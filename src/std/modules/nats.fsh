@@ -2076,3 +2076,139 @@ export class JetStreamManager {
     this.consumers = new ConsumerManager(writer, state, done, prefix, timeout);
   }
 }
+
+// Options for NatsRoomAdapter.
+// subject names the NATS subject shared by every copy of the service.
+export type NatsRoomAdapterOptions = {
+  subject?: string;
+};
+
+type __natsRoomState = {
+  closed: boolean;
+  sub: Subscription | null;
+  done: Channel<boolean> | null;
+};
+
+// Cross-server WebSocket room adapter over std:nats publish and subscribe.
+// Messages sent while the NATS link is down fail without buffering and increment droppedCount.
+export class NatsRoomAdapter {
+  #conn: NatsConnection;
+  #subject: string;
+  #shared: shared<{
+    state: Lock<__natsRoomState>;
+    dropped: Atomic<i64>;
+  }>;
+
+  constructor(conn: NatsConnection, options: NatsRoomAdapterOptions = {}) {
+    this.#conn = conn;
+    this.#subject = options.subject ?? "fish.ws.rooms";
+    this.#shared = shared({
+      state: new Lock<__natsRoomState>({
+        closed: false,
+        sub: null,
+        done: null,
+      }),
+      dropped: new Atomic(0),
+    });
+  }
+
+  get subject(): string {
+    return this.#subject.clone();
+  }
+
+  get droppedCount(): i64 {
+    return this.#shared.dropped.load();
+  }
+
+  async publish(
+    this: Ref<this>,
+    _room: string,
+    payload: string,
+  ): Promise<null | Error> {
+    const sharedState = this.#shared.clone();
+    const isClosed = sharedState.state.update((s): boolean => s.closed);
+    if (isClosed) {
+      sharedState.dropped.add(1);
+      return new Error("NatsRoomAdapter is closed");
+    }
+    const conn = this.#conn.clone();
+    const subject = this.#subject.clone();
+    try {
+      await conn.publish(subject, payload);
+      return null;
+    } catch (e) {
+      sharedState.dropped.add(1);
+      return new Error(e.message);
+    }
+  }
+
+  async subscribe(
+    this: Ref<this>,
+    inbox: Channel<{ room: string; payload: string }>,
+  ): Promise<null | Error> {
+    const sharedState = this.#shared.clone();
+    const isClosed = sharedState.state.update((s): boolean => s.closed);
+    if (isClosed) return new Error("NatsRoomAdapter is closed");
+    const conn = this.#conn.clone();
+    const subject = this.#subject.clone();
+    try {
+      const sub = await conn.subscribe(subject);
+      const done = new Channel<boolean>(1);
+      const kept = sharedState.state.update((s): boolean => {
+        if (s.closed) return false;
+        s.sub = sub.clone();
+        s.done = done.clone();
+        return true;
+      });
+      if (!kept) {
+        try {
+          await sub.unsubscribe();
+        } catch (_e) {}
+        done.close();
+        return new Error("NatsRoomAdapter is closed");
+      }
+      spawn(async () => {
+        for await (const msg of sub.messages()) {
+          inbox.trySend({ room: "", payload: msg.string() });
+        }
+        done.close();
+      });
+      return null;
+    } catch (e) {
+      return new Error(e.message);
+    }
+  }
+
+  async close(this: Ref<this>): Promise<void> {
+    const snap = this.#shared.state.update(
+      (
+        s,
+      ): {
+        sub: Subscription | null;
+        done: Channel<boolean> | null;
+      } => {
+        s.closed = true;
+        const sub = s.sub !== null ? s.sub!.clone() : null;
+        const done = s.done !== null ? s.done!.clone() : null;
+        s.sub = null;
+        s.done = null;
+        return { sub: sub, done: done };
+      },
+    );
+    if (snap.sub !== null) {
+      try {
+        await snap.sub!.unsubscribe();
+      } catch (_e) {}
+    }
+    if (snap.done !== null) {
+      await snap.done!.receive();
+    }
+  }
+}
+
+export function natsRoomAdapter(
+  conn: NatsConnection,
+  options: NatsRoomAdapterOptions = {},
+): NatsRoomAdapter {
+  return new NatsRoomAdapter(conn, options);
+}

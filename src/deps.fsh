@@ -456,6 +456,11 @@ function equivalents(): Map<string, Equivalent> {
   );
   add(
     m,
+    ["@octokit/app", "@octokit/rest", "octokit"],
+    IN_STD("std:github's GitHubApp"),
+  );
+  add(
+    m,
     ["express-session", "connect-redis", "hono-sessions"],
     IN_STD("std:session's session and req.session"),
   );

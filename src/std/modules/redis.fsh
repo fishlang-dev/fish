@@ -29,6 +29,8 @@ export type RedisClientOptions = { url?: string; poolSize?: i64 };
 export type SetOptions = { EX?: i64; PX?: i64; NX?: boolean; XX?: boolean };
 // A message published to a channel the subscriber listens on.
 export type RedisMessage = { channel: string; message: string };
+// Options for RedisClient.subscribe: an AbortSignal ends the subscription and closes its socket.
+export type RedisSubscribeOptions = { signal?: AbortSignal };
 // A sorted set member paired with its score.
 export type ZMember = { score: f64; value: string };
 // ZADD's options: add-only, update-only, score-comparison bounds, and counting changed scores.
@@ -186,8 +188,16 @@ class Conn {
   }
 
   // Reads another chunk from the server, throwing when the connection ends early.
-  async fill(this: Mut<this>): Promise<void> throws IoError | AbortError {
-    const got = await this.stream.read(65536);
+  async fill(
+    this: Mut<this>,
+    signal: AbortSignal | null = null,
+  ): Promise<void> throws IoError | AbortError {
+    let got: u8[];
+    if (signal !== null) {
+      got = await this.stream.read(65536, signal.clone());
+    } else {
+      got = await this.stream.read(65536);
+    }
     if (got.length === 0)
       throw new IoError("the Redis server closed the connection");
     for (const b of got) this.buffer.push(b);
@@ -196,6 +206,7 @@ class Conn {
   // The next reply, an error reply given rather than thrown, parsed incrementally across reads.
   async reply(
     this: Mut<this>,
+    signal: AbortSignal | null = null,
   ): Promise<RedisReply | RedisError> throws IoError | AbortError {
     let stack: Frame[] = [];
     while (true) {
@@ -206,7 +217,7 @@ class Conn {
         if (end >= 0) break;
         const n = this.buffer.length as i64;
         scan = n > (this.at as i64) ? n - 1 : (this.at as i64);
-        await this.fill();
+        await this.fill(signal !== null ? signal.clone() : null);
       }
       const pos = this.at as i64;
       const kind = this.buffer[pos as usize];
@@ -237,7 +248,7 @@ class Conn {
           this.at = next as usize;
           this.compact();
           while ((this.buffer.length as i64) - (this.at as i64) - 2 < n)
-            await this.fill();
+            await this.fill(signal !== null ? signal.clone() : null);
           const start = this.at as i64;
           value = new TextDecoder().decode(this.buffer.slice(start, start + n));
           this.at = (start + n + 2) as usize;
@@ -480,6 +491,33 @@ export class RedisClient {
     return asText(reply);
   }
 
+  // Values for multiple keys, null for any key that does not exist.
+  async mGet(
+    this: Ref<this>,
+    keys: string[],
+  ): Promise<(string | null)[]> throws RedisError | IoError | AbortError {
+    if (keys.length === 0) return [];
+    let args: string[] = ["MGET"];
+    for (const k of keys) args.push(k);
+    const reply = await this.sendCommand(args);
+    return asOptionalStringArray(reply);
+  }
+
+  // Sets multiple key-value pairs atomically.
+  async mSet(
+    this: Ref<this>,
+    entries: Record<string, string>,
+  ): Promise<string> throws RedisError | IoError | AbortError {
+    let args: string[] = ["MSET"];
+    for (const [k, v] of Object.entries(entries)) {
+      args.push(k);
+      args.push(v);
+    }
+    if (args.length === 1) return "OK";
+    const reply = await this.sendCommand(args);
+    return asText(reply);
+  }
+
   async incr(
     this: Ref<this>,
     key: string,
@@ -689,18 +727,28 @@ export class RedisClient {
   }
 
   // The messages published to the channels, on a connection of their own that stays subscribed
-  // until the loop over them ends.
+  // until the loop over them ends or options.signal aborts.
   async *subscribe(
     this: Ref<this>,
     channels: string | string[],
+    options: RedisSubscribeOptions = {},
   ): AsyncGenerator<RedisMessage> throws RedisError | IoError | AbortError {
+    const signal = options.signal ?? null;
+    if (signal !== null && signal.aborted) return;
     let conn = await Conn.open(this.config);
     let args: string[] = ["SUBSCRIBE"];
     if (typeof channels === "string") args.push(channels);
     else for (const c of channels) args.push(c);
     await conn.stream.write(encode(args));
     while (true) {
-      const reply = await conn.reply();
+      if (signal !== null && signal.aborted) break;
+      let reply: RedisReply | RedisError = null;
+      try {
+        reply = await conn.reply(signal !== null ? signal.clone() : null);
+      } catch (e) {
+        if (e instanceof AbortError && signal !== null && signal.aborted) break;
+        throw e;
+      }
       if (reply instanceof RedisError) throw reply;
       if (!Array.isArray(reply) || reply.length !== 3) continue;
       const kind = reply[0].clone();
@@ -1653,6 +1701,18 @@ async function execMultiOnConn(
   }
   const execReply = await conn.reply();
   if (execReply instanceof RedisError) {
+    if (
+      execReply.code === "EXECABORT" &&
+      queueError !== null &&
+      (queueError.code === "MOVED" ||
+        queueError.code === "ASK" ||
+        queueError.code === "READONLY" ||
+        queueError.code === "LOADING" ||
+        queueError.code === "CLUSTERDOWN" ||
+        queueError.code === "TRYAGAIN")
+    ) {
+      return { clean: true, aborted: false, values: [], error: queueError };
+    }
     return { clean: true, aborted: false, values: [], error: execReply };
   }
   if (execReply === null) {
@@ -3107,4 +3167,2519 @@ function buildEvalArgs(
   for (const k of keys) out.push(k);
   for (const a of args) out.push(a);
   return out;
+}
+
+// Options for RedisRoomAdapter.
+// channel names the Redis pub/sub channel shared by every copy of the service.
+export type RedisRoomAdapterOptions = {
+  channel?: string;
+};
+
+type __redisRoomState = {
+  closed: boolean;
+  stopper: AbortController;
+  done: Channel<boolean> | null;
+};
+
+// Cross-server WebSocket room adapter over std:redis PUBLISH and SUBSCRIBE.
+// Messages sent while the Redis link is down fail without buffering and increment droppedCount.
+// close() aborts the underlying SUBSCRIBE read signal and waits for the subscriber task and
+// dedicated socket to exit cleanly.
+export class RedisRoomAdapter {
+  #client: RedisClient;
+  #channel: string;
+  #shared: shared<{
+    state: Lock<__redisRoomState>;
+    dropped: Atomic<i64>;
+  }>;
+
+  constructor(client: RedisClient, options: RedisRoomAdapterOptions = {}) {
+    this.#client = client;
+    this.#channel = options.channel ?? "fish:ws:rooms";
+    this.#shared = shared({
+      state: new Lock<__redisRoomState>({
+        closed: false,
+        stopper: new AbortController(),
+        done: null,
+      }),
+      dropped: new Atomic(0),
+    });
+  }
+
+  get channel(): string {
+    return this.#channel.clone();
+  }
+
+  get droppedCount(): i64 {
+    return this.#shared.dropped.load();
+  }
+
+  async publish(
+    this: Ref<this>,
+    _room: string,
+    payload: string,
+  ): Promise<null | Error> {
+    const sharedState = this.#shared.clone();
+    const isClosed = sharedState.state.update((s): boolean => s.closed);
+    if (isClosed) {
+      sharedState.dropped.add(1);
+      return new Error("RedisRoomAdapter is closed");
+    }
+    const client = this.#client.clone();
+    const channel = this.#channel.clone();
+    try {
+      await client.publish(channel, payload);
+      return null;
+    } catch (e) {
+      sharedState.dropped.add(1);
+      return new Error(e.message);
+    }
+  }
+
+  async subscribe(
+    this: Ref<this>,
+    inbox: Channel<{ room: string; payload: string }>,
+  ): Promise<null | Error> {
+    const done = new Channel<boolean>(1);
+    const stop = this.#shared.state.update((s): AbortSignal | null => {
+      if (s.closed) return null;
+      s.done = done.clone();
+      return s.stopper.signal;
+    });
+    if (stop === null) {
+      done.close();
+      return new Error("RedisRoomAdapter is closed");
+    }
+    const client = this.#client.clone();
+    const channel = this.#channel.clone();
+    const stopSig = stop!;
+    spawn(async () => {
+      try {
+        for await (const msg of client.subscribe(channel, {
+          signal: stopSig.clone(),
+        })) {
+          if (stopSig.aborted) break;
+          inbox.trySend({ room: "", payload: msg.message });
+        }
+      } catch (_e) {}
+      done.close();
+    });
+    return null;
+  }
+
+  async close(this: Ref<this>): Promise<void> {
+    const snap = this.#shared.state.update(
+      (
+        s,
+      ): {
+        stopper: AbortController;
+        done: Channel<boolean> | null;
+      } => {
+        s.closed = true;
+        const done = s.done !== null ? s.done!.clone() : null;
+        s.done = null;
+        return { stopper: s.stopper.clone(), done: done };
+      },
+    );
+    snap.stopper.abort();
+    if (snap.done !== null) {
+      await snap.done!.receive();
+    }
+  }
+}
+
+export function redisRoomAdapter(
+  client: RedisClient,
+  options: RedisRoomAdapterOptions = {},
+): RedisRoomAdapter {
+  return new RedisRoomAdapter(client, options);
+}
+
+// ============================================================================
+// Redis Cluster and Sentinel
+// ============================================================================
+
+const CLUSTER_SLOT_COUNT: i64 = 16384;
+
+// Computes the Redis Cluster hash slot (0..16383) using CRC-16/XMODEM (poly 0x1021, init 0).
+// If the key contains a non-empty {hashtag} (first '{' and first '}' after it), only the
+// substring between them is hashed.
+export function hashSlot(key: string): i64 {
+  const bytes = new TextEncoder().encode(key);
+  const len = bytes.length as i64;
+  let start: i64 = 0;
+  let end: i64 = len;
+  let openIdx: i64 = -1;
+  for (let i: i64 = 0; i < len; i++) {
+    if (bytes[i as usize] === 123) {
+      openIdx = i;
+      break;
+    }
+  }
+  if (openIdx >= 0) {
+    let closeIdx: i64 = -1;
+    for (let i: i64 = openIdx + 1; i < len; i++) {
+      if (bytes[i as usize] === 125) {
+        closeIdx = i;
+        break;
+      }
+    }
+    if (closeIdx > openIdx + 1) {
+      start = openIdx + 1;
+      end = closeIdx;
+    }
+  }
+  let crc: i64 = 0;
+  for (let i: i64 = start; i < end; i++) {
+    crc = crc ^ ((bytes[i as usize] as i64) << 8);
+    for (let b: i64 = 0; b < 8; b++) {
+      if ((crc & 0x8000) !== 0) {
+        crc = ((crc << 1) ^ 0x1021) & 0xffff;
+      } else {
+        crc = (crc << 1) & 0xffff;
+      }
+    }
+  }
+  return crc & 16383;
+}
+
+// A host and port pair identifying a Redis server or Sentinel node.
+export type RedisNodeAddress = {
+  host: string;
+  port: i64;
+};
+
+// Options for connectCluster / RedisCluster.
+export type RedisClusterOptions = {
+  user?: string;
+  password?: string;
+  tls?: boolean;
+  poolSize?: i64;
+  maxRedirects?: i64;
+};
+
+// Options for connectSentinel / RedisSentinel.
+export type RedisSentinelOptions = {
+  sentinels: (string | RedisNodeAddress)[];
+  masterName: string;
+  user?: string;
+  password?: string;
+  sentinelUser?: string;
+  sentinelPassword?: string;
+  db?: i64;
+  tls?: boolean;
+  poolSize?: i64;
+  verifyRole?: boolean;
+};
+
+type ParsedNode = {
+  host: string;
+  port: i64;
+  user: string;
+  password: string;
+  tls: boolean;
+};
+
+function nodeKey(host: string, port: i64): string {
+  if (host.includes(":") && !host.startsWith("[")) {
+    return "[" + host + "]:" + String(port);
+  }
+  return host + ":" + String(port);
+}
+
+function parseHostPort(
+  spec: string,
+  defaultPort: i64,
+): RedisNodeAddress throws TypeError {
+  const trimmed = spec.trim();
+  if (trimmed.length === 0)
+    throw new TypeError("Redis node address must not be empty");
+  if (trimmed.startsWith("[")) {
+    const closeBracket = trimmed.indexOf("]");
+    if (closeBracket < 0)
+      throw new TypeError("invalid IPv6 Redis node address: " + trimmed);
+    const host = trimmed.slice(1, closeBracket);
+    if (host.length === 0)
+      throw new TypeError("Redis node host must not be empty");
+    const rest = trimmed.slice(closeBracket + 1);
+    if (rest.length === 0) return { host: host, port: defaultPort };
+    if (!rest.startsWith(":"))
+      throw new TypeError("invalid Redis node address: " + trimmed);
+    const port = parseInt(rest.slice(1));
+    if (port === null || port < 1 || port > 65535)
+      throw new TypeError("invalid Redis node port in: " + trimmed);
+    return { host: host, port: port };
+  }
+  const colon = trimmed.lastIndexOf(":");
+  if (colon < 0) return { host: trimmed, port: defaultPort };
+  const host = trimmed.slice(0, colon);
+  if (host.length === 0)
+    throw new TypeError("Redis node host must not be empty");
+  const port = parseInt(trimmed.slice(colon + 1));
+  if (port === null || port < 1 || port > 65535)
+    throw new TypeError("invalid Redis node port in: " + trimmed);
+  return { host: host, port: port };
+}
+
+function parseNodeInput(
+  input: string | RedisNodeAddress,
+  defaultPort: i64,
+  defaultUser: string,
+  defaultPassword: string,
+  defaultTls: boolean,
+): ParsedNode throws TypeError {
+  if (typeof input === "string") {
+    if (input.startsWith("redis://") || input.startsWith("rediss://")) {
+      const cfg = config(input, 1);
+      return {
+        host: cfg.host,
+        port: cfg.port,
+        user: cfg.user.length > 0 ? cfg.user : defaultUser,
+        password: cfg.password.length > 0 ? cfg.password : defaultPassword,
+        tls: cfg.tls || defaultTls,
+      };
+    }
+    const addr = parseHostPort(input, defaultPort);
+    return {
+      host: addr.host,
+      port: addr.port,
+      user: defaultUser,
+      password: defaultPassword,
+      tls: defaultTls,
+    };
+  }
+  if (input.host.length === 0)
+    throw new TypeError("Redis node host must not be empty");
+  if (input.port < 1 || input.port > 65535)
+    throw new TypeError("invalid Redis node port: " + String(input.port));
+  return {
+    host: input.host.clone(),
+    port: input.port,
+    user: defaultUser,
+    password: defaultPassword,
+    tls: defaultTls,
+  };
+}
+
+// Validates that all keys in a command or batch map to the same hash slot.
+// Returns -1 when keys is empty; otherwise returns the shared slot or throws a CROSSSLOT RedisError
+// naming the conflicting keys and their slots.
+function assertSameSlot(keys: Ref<string[]>): i64 throws RedisError {
+  if (keys.length === 0) return -1;
+  const firstKey = keys[0];
+  const firstSlot = hashSlot(firstKey.clone());
+  for (let i: usize = 1; i < keys.length; i++) {
+    const k = keys[i];
+    const s = hashSlot(k.clone());
+    if (s !== firstSlot) {
+      throw new RedisError(
+        "CROSSSLOT Keys in request don't hash to the same slot: '" +
+          firstKey +
+          "' (slot " +
+          String(firstSlot) +
+          ") and '" +
+          k +
+          "' (slot " +
+          String(s) +
+          ")",
+      );
+    }
+  }
+  return firstSlot;
+}
+
+// Extracts the key arguments from a Redis command for cluster slot routing and cross-slot checks.
+function extractCommandKeys(args: Ref<string[]>): string[] {
+  if (args.length === 0) return [];
+  const cmd = args[0].toUpperCase();
+  if (
+    cmd === "PING" ||
+    cmd === "ECHO" ||
+    cmd === "QUIT" ||
+    cmd === "AUTH" ||
+    cmd === "HELLO" ||
+    cmd === "SELECT" ||
+    cmd === "INFO" ||
+    cmd === "TIME" ||
+    cmd === "DBSIZE" ||
+    cmd === "CLUSTER" ||
+    cmd === "COMMAND" ||
+    cmd === "CONFIG" ||
+    cmd === "CLIENT" ||
+    cmd === "SCRIPT" ||
+    cmd === "ROLE" ||
+    cmd === "SENTINEL" ||
+    cmd === "MULTI" ||
+    cmd === "EXEC" ||
+    cmd === "DISCARD" ||
+    cmd === "UNWATCH" ||
+    cmd === "ASKING" ||
+    cmd === "PUBLISH" ||
+    cmd === "SUBSCRIBE" ||
+    cmd === "UNSUBSCRIBE"
+  ) {
+    return [];
+  }
+  if (
+    cmd === "DEL" ||
+    cmd === "UNLINK" ||
+    cmd === "EXISTS" ||
+    cmd === "MGET" ||
+    cmd === "WATCH" ||
+    cmd === "TOUCH" ||
+    cmd === "SINTER" ||
+    cmd === "SUNION" ||
+    cmd === "SDIFF" ||
+    cmd === "PFCOUNT" ||
+    cmd === "SINTERSTORE" ||
+    cmd === "SUNIONSTORE" ||
+    cmd === "SDIFFSTORE"
+  ) {
+    let out: string[] = [];
+    for (let i: usize = 1; i < args.length; i++) out.push(args[i].clone());
+    return out;
+  }
+  if (cmd === "MSET" || cmd === "MSETNX") {
+    let out: string[] = [];
+    let i: usize = 1;
+    while (i < args.length) {
+      out.push(args[i].clone());
+      i += 2;
+    }
+    return out;
+  }
+  if (
+    cmd === "EVAL" ||
+    cmd === "EVALSHA" ||
+    cmd === "EVAL_RO" ||
+    cmd === "EVALSHA_RO" ||
+    cmd === "FCALL" ||
+    cmd === "FCALL_RO"
+  ) {
+    if (args.length < 3) return [];
+    const numKeys = parseInt(args[2]) ?? 0;
+    let out: string[] = [];
+    for (let i: i64 = 0; i < numKeys; i++) {
+      const idx = (3 + i) as usize;
+      if (idx < args.length) out.push(args[idx].clone());
+    }
+    return out;
+  }
+  if (
+    cmd === "RENAME" ||
+    cmd === "RENAMENX" ||
+    cmd === "COPY" ||
+    cmd === "SMOVE" ||
+    cmd === "LMOVE" ||
+    cmd === "BLMOVE" ||
+    cmd === "RPOPLPUSH" ||
+    cmd === "BRPOPLPUSH"
+  ) {
+    let out: string[] = [];
+    if (args.length >= 2) out.push(args[1].clone());
+    if (args.length >= 3) out.push(args[2].clone());
+    return out;
+  }
+  if (cmd === "ZUNIONSTORE" || cmd === "ZINTERSTORE" || cmd === "ZDIFFSTORE") {
+    let out: string[] = [];
+    if (args.length >= 2) out.push(args[1].clone());
+    if (args.length >= 3) {
+      const numKeys = parseInt(args[2]) ?? 0;
+      for (let i: i64 = 0; i < numKeys; i++) {
+        const idx = (3 + i) as usize;
+        if (idx < args.length) out.push(args[idx].clone());
+      }
+    }
+    return out;
+  }
+  if (cmd === "ZUNION" || cmd === "ZINTER" || cmd === "ZDIFF") {
+    let out: string[] = [];
+    if (args.length >= 2) {
+      const numKeys = parseInt(args[1]) ?? 0;
+      for (let i: i64 = 0; i < numKeys; i++) {
+        const idx = (2 + i) as usize;
+        if (idx < args.length) out.push(args[idx].clone());
+      }
+    }
+    return out;
+  }
+  if (cmd === "XREAD" || cmd === "XREADGROUP") {
+    let streamsIdx: i64 = -1;
+    for (let i: usize = 1; i < args.length; i++) {
+      if (args[i].toUpperCase() === "STREAMS") {
+        streamsIdx = i as i64;
+        break;
+      }
+    }
+    if (streamsIdx < 0) return [];
+    const restCount = (args.length as i64) - streamsIdx - 1;
+    const keyCount = restCount / 2;
+    let out: string[] = [];
+    for (let i: i64 = 0; i < keyCount; i++) {
+      out.push(args[(streamsIdx + 1 + i) as usize].clone());
+    }
+    return out;
+  }
+  if (cmd === "XGROUP") {
+    if (args.length >= 3) return [args[2].clone()];
+    return [];
+  }
+  if (cmd === "BITOP") {
+    let out: string[] = [];
+    for (let i: usize = 2; i < args.length; i++) out.push(args[i].clone());
+    return out;
+  }
+  if (args.length >= 2) return [args[1].clone()];
+  return [];
+}
+
+type ClusterRedirect = {
+  kind: "MOVED" | "ASK";
+  slot: i64;
+  host: string;
+  port: i64;
+};
+
+function parseClusterRedirect(err: Ref<RedisError>): ClusterRedirect | null {
+  if (err.code !== "MOVED" && err.code !== "ASK") return null;
+  const parts = err.message.split(" ");
+  if (parts.length < 3) return null;
+  const slot = parseInt(parts[1]);
+  if (slot === null || slot < 0 || slot >= CLUSTER_SLOT_COUNT) return null;
+  try {
+    const addr = parseHostPort(parts[2], 6379);
+    return {
+      kind: err.code === "MOVED" ? "MOVED" : "ASK",
+      slot: slot,
+      host: addr.host,
+      port: addr.port,
+    };
+  } catch (_e) {
+    return null;
+  }
+}
+
+type SlotRange = {
+  start: i64;
+  end: i64;
+  host: string;
+  port: i64;
+};
+
+function parseClusterSlotsReply(
+  reply: RedisReply,
+  fallbackHost: string,
+): SlotRange[] throws RedisError {
+  const entries = asArray(reply);
+  let ranges: SlotRange[] = [];
+  for (const entry of entries) {
+    const row = asArray(entry.clone());
+    if (row.length < 3) continue;
+    const start = asInteger(row[0].clone());
+    const end = asInteger(row[1].clone());
+    const master = asArray(row[2].clone());
+    if (master.length < 2) continue;
+    const rawHost = asText(master[0].clone());
+    const host = rawHost.length === 0 ? fallbackHost.clone() : rawHost;
+    const port = asInteger(master[1].clone());
+    if (port < 1 || port > 65535) continue;
+    ranges.push({ start: start, end: end, host: host, port: port });
+  }
+  return ranges;
+}
+
+function parseClusterShardsReply(
+  reply: RedisReply,
+  fallbackHost: string,
+): SlotRange[] throws RedisError {
+  const shards = asArray(reply);
+  let ranges: SlotRange[] = [];
+  for (const shard of shards) {
+    const kv = asArray(shard.clone());
+    let slotPairs: i64[] = [];
+    let masterHost = "";
+    let masterPort: i64 = -1;
+    let i: usize = 0;
+    while (i + 1 < kv.length) {
+      const k = asText(kv[i].clone());
+      const v = kv[i + 1].clone();
+      if (k === "slots") {
+        const sArr = asArray(v);
+        for (const sItem of sArr) slotPairs.push(asInteger(sItem.clone()));
+      } else if (k === "nodes") {
+        const nArr = asArray(v);
+        for (const nodeItem of nArr) {
+          const nKv = asArray(nodeItem.clone());
+          let role = "";
+          let endpoint = "";
+          let ip = "";
+          let port: i64 = -1;
+          let j: usize = 0;
+          while (j + 1 < nKv.length) {
+            const nk = asText(nKv[j].clone());
+            const nv = nKv[j + 1].clone();
+            if (nk === "role" && typeof nv === "string") role = nv;
+            else if (nk === "endpoint" && typeof nv === "string") endpoint = nv;
+            else if (nk === "ip" && typeof nv === "string") ip = nv;
+            else if (nk === "port" && typeof nv === "number") port = nv;
+            j += 2;
+          }
+          if (role === "master" && port >= 1 && port <= 65535) {
+            masterHost =
+              endpoint.length > 0
+                ? endpoint
+                : ip.length > 0
+                  ? ip
+                  : fallbackHost.clone();
+            masterPort = port;
+            break;
+          }
+        }
+      }
+      i += 2;
+    }
+    if (masterPort >= 1 && masterPort <= 65535) {
+      let p: usize = 0;
+      while (p + 1 < slotPairs.length) {
+        ranges.push({
+          start: slotPairs[p],
+          end: slotPairs[p + 1],
+          host: masterHost.clone(),
+          port: masterPort,
+        });
+        p += 2;
+      }
+    }
+  }
+  return ranges;
+}
+
+// Sends ASKING followed by cmd on the same pooled connection of client.
+async function sendAskingOnClient(
+  client: Ref<RedisClient>,
+  args: Ref<string[]>,
+): Promise<RedisReply> throws RedisError | IoError | AbortError {
+  const parts = client.poolParts();
+  const state = parts.state;
+  const _permit = await state.gate.acquire();
+  const idle = state.idle.update((cs) => cs.pop());
+  let conn: Conn;
+  if (idle === null) conn = await Conn.open(parts.config);
+  else conn = idle;
+  const batch: string[][] = [["ASKING"], args.clone()];
+  await conn.stream.write(encodeBatch(batch));
+  const askReply = await conn.reply();
+  const cmdReply = await conn.reply();
+  state.idle.update((cs) => cs.push(conn));
+  if (askReply instanceof RedisError) throw askReply;
+  if (cmdReply instanceof RedisError) throw cmdReply;
+  return cmdReply;
+}
+
+// Sends ASKING followed by EVALSHA (with NOSCRIPT fallback to EVAL) on the same pooled connection.
+async function sendAskingEvalScriptOnClient(
+  client: Ref<RedisClient>,
+  script: string,
+  sha: string,
+  keys: string[],
+  args: string[],
+): Promise<RedisReply> throws RedisError | IoError | AbortError {
+  const parts = client.poolParts();
+  const state = parts.state;
+  const _permit = await state.gate.acquire();
+  const idle = state.idle.update((cs) => cs.pop());
+  let conn: Conn;
+  if (idle === null) conn = await Conn.open(parts.config);
+  else conn = idle;
+  const shaCmd = buildEvalArgs("EVALSHA", sha, keys.clone(), args.clone());
+  await conn.stream.write(encodeBatch([["ASKING"], shaCmd]));
+  const askReply = await conn.reply();
+  let reply = await conn.reply();
+  if (
+    !(askReply instanceof RedisError) &&
+    reply instanceof RedisError &&
+    reply.code === "NOSCRIPT"
+  ) {
+    const evalCmd = buildEvalArgs("EVAL", script, keys, args);
+    await conn.stream.write(encodeBatch([["ASKING"], evalCmd]));
+    const askReply2 = await conn.reply();
+    reply = await conn.reply();
+    if (askReply2 instanceof RedisError) {
+      state.idle.update((cs) => cs.push(conn));
+      throw askReply2;
+    }
+  }
+  state.idle.update((cs) => cs.push(conn));
+  if (askReply instanceof RedisError) throw askReply;
+  if (reply instanceof RedisError) throw reply;
+  return reply;
+}
+
+// Executes a pipeline batch on client, optionally prepending ASKING before each command
+// on the same connection (since ASKING is one-shot outside MULTI).
+async function execPipelineOnClient(
+  client: Ref<RedisClient>,
+  commands: Ref<string[][]>,
+  asking: boolean,
+): Promise<PipelineReply[]> throws RedisError | IoError | AbortError {
+  const parts = client.poolParts();
+  const state = parts.state;
+  const _permit = await state.gate.acquire();
+  const idle = state.idle.update((cs) => cs.pop());
+  let conn: Conn;
+  if (idle === null) conn = await Conn.open(parts.config);
+  else conn = idle;
+  let wire: string[][] = [];
+  for (const cmd of commands) {
+    if (asking) wire.push(["ASKING"]);
+    wire.push(cmd.clone());
+  }
+  await conn.stream.write(encodeBatch(wire));
+  let askErr: RedisError | null = null;
+  let results: PipelineReply[] = [];
+  for (let i: usize = 0; i < commands.length; i++) {
+    if (asking) {
+      const askReply = await conn.reply();
+      if (askReply instanceof RedisError && askErr === null) askErr = askReply;
+    }
+    const r = await conn.reply();
+    if (r instanceof RedisError) results.push({ ok: false, error: r });
+    else results.push({ ok: true, value: r });
+  }
+  state.idle.update((cs) => cs.push(conn));
+  if (askErr !== null) throw askErr;
+  return results;
+}
+
+// Executes a MULTI/EXEC batch on client, optionally prepending ASKING on the same connection.
+async function execMultiOnClient(
+  client: Ref<RedisClient>,
+  commands: Ref<string[][]>,
+  asking: boolean,
+): Promise<RedisReply[] | null> throws RedisError | IoError | AbortError {
+  const parts = client.poolParts();
+  const state = parts.state;
+  const _permit = await state.gate.acquire();
+  const idle = state.idle.update((cs) => cs.pop());
+  let conn: Conn;
+  if (idle === null) conn = await Conn.open(parts.config);
+  else conn = idle;
+  if (asking) {
+    await conn.stream.write(encode(["ASKING"]));
+    const askReply = await conn.reply();
+    if (askReply instanceof RedisError) {
+      state.idle.update((cs) => cs.push(conn));
+      throw askReply;
+    }
+  }
+  const outcome = await execMultiOnConn(conn, commands);
+  if (outcome.clean) state.idle.update((cs) => cs.push(conn));
+  if (outcome.error !== null) throw outcome.error;
+  if (outcome.aborted) return null;
+  return outcome.values;
+}
+
+type ClusterState = {
+  slots: string[];
+  nodes: Map<string, RedisClient>;
+  nodeAddrs: Map<string, RedisNodeAddress>;
+  seeds: RedisNodeAddress[];
+  closed: boolean;
+};
+
+type ClusterShared = {
+  lock: Lock<ClusterState>;
+};
+
+// A Redis Cluster client that routes each command to its key's slot owner, follows MOVED
+// and ASK redirections, and refuses cross-slot multi-key commands or batches before sending.
+export class RedisCluster {
+  private user: string;
+  private password: string;
+  private tls: boolean;
+  private poolSize: i64;
+  private maxRedirects: i64;
+  private state: shared<ClusterShared>;
+
+  constructor(
+    seeds: RedisNodeAddress[],
+    user: string,
+    password: string,
+    tls: boolean,
+    poolSize: i64,
+    maxRedirects: i64,
+  ) {
+    let slots: string[] = [];
+    for (let i: i64 = 0; i < CLUSTER_SLOT_COUNT; i++) slots.push("");
+    let nodeAddrs = new Map<string, RedisNodeAddress>();
+    for (const s of seeds) {
+      nodeAddrs.set(nodeKey(s.host, s.port), {
+        host: s.host.clone(),
+        port: s.port,
+      });
+    }
+    this.user = user;
+    this.password = password;
+    this.tls = tls;
+    this.poolSize = poolSize;
+    this.maxRedirects = maxRedirects;
+    this.state = shared<ClusterShared>({
+      lock: new Lock<ClusterState>({
+        slots: slots,
+        nodes: new Map<string, RedisClient>(),
+        nodeAddrs: nodeAddrs,
+        seeds: seeds,
+        closed: false,
+      }),
+    });
+  }
+
+  private makeNodeConfig(this: Ref<this>, host: string, port: i64): Config {
+    return {
+      host: host,
+      port: port,
+      user: this.user.clone(),
+      password: this.password.clone(),
+      database: 0,
+      tls: this.tls,
+      max: this.poolSize,
+    };
+  }
+
+  private getOrCreateClient(
+    this: Ref<this>,
+    host: string,
+    port: i64,
+  ): RedisClient throws RedisError {
+    const key = nodeKey(host, port);
+    const cfg = this.makeNodeConfig(host.clone(), port);
+    const existing = this.state.lock.update((s): RedisClient | null => {
+      if (s.closed) return null;
+      if (!s.nodeAddrs.has(key)) {
+        s.nodeAddrs.set(key.clone(), { host: host.clone(), port: port });
+      }
+      const found = s.nodes.get(key);
+      if (found !== null) return found.clone();
+      const client = new RedisClient(cfg);
+      s.nodes.set(key.clone(), client.clone());
+      return client;
+    });
+    if (existing === null)
+      throw new RedisError("ERR RedisCluster client is closed");
+    return existing;
+  }
+
+  private getClientByKey(
+    this: Ref<this>,
+    key: string,
+  ): RedisClient throws RedisError {
+    const addr = this.state.lock.update((s): RedisNodeAddress | null => {
+      if (s.closed) return null;
+      const found = s.nodeAddrs.get(key);
+      if (found !== null) return { host: found.host.clone(), port: found.port };
+      return null;
+    });
+    if (addr === null) {
+      try {
+        const parsed = parseHostPort(key, 6379);
+        return this.getOrCreateClient(parsed.host, parsed.port);
+      } catch (_e) {
+        throw new RedisError("ERR unknown cluster node " + key);
+      }
+    }
+    return this.getOrCreateClient(addr.host, addr.port);
+  }
+
+  // Returns the currently cached owner ("host:port") for a hash slot, or null if unassigned.
+  slotOwner(this: Ref<this>, slot: i64): string | null {
+    if (slot < 0 || slot >= CLUSTER_SLOT_COUNT) return null;
+    return this.state.lock.update((s): string | null => {
+      const owner = s.slots[slot as usize];
+      return owner.length === 0 ? null : owner.clone();
+    });
+  }
+
+  // Queries known nodes (or seeds) for CLUSTER SLOTS (falling back to CLUSTER SHARDS)
+  // and updates the 16384-slot routing table.
+  async refreshSlots(
+    this: Ref<this>,
+  ): Promise<void> throws RedisError | IoError | AbortError {
+    const candidates = this.state.lock.update((s): RedisNodeAddress[] => {
+      let out: RedisNodeAddress[] = [];
+      let seen = new Set<string>();
+      for (const [k, addr] of s.nodeAddrs.entries()) {
+        if (!seen.has(k)) {
+          seen.add(k.clone());
+          out.push({ host: addr.host.clone(), port: addr.port });
+        }
+      }
+      for (const seed of s.seeds) {
+        const k = nodeKey(seed.host, seed.port);
+        if (!seen.has(k)) {
+          seen.add(k);
+          out.push({ host: seed.host.clone(), port: seed.port });
+        }
+      }
+      return out;
+    });
+    let lastErr: RedisError | IoError | AbortError | null = null;
+    for (const addr of candidates) {
+      try {
+        const client = this.getOrCreateClient(addr.host.clone(), addr.port);
+        let ranges: SlotRange[] = [];
+        try {
+          const reply = await client.sendCommand(["CLUSTER", "SLOTS"]);
+          ranges = parseClusterSlotsReply(reply, addr.host.clone());
+        } catch (slotErr) {
+          if (slotErr instanceof RedisError) {
+            const shardReply = await client.sendCommand(["CLUSTER", "SHARDS"]);
+            ranges = parseClusterShardsReply(shardReply, addr.host.clone());
+          } else {
+            throw slotErr;
+          }
+        }
+        if (ranges.length === 0) {
+          lastErr = new RedisError("ERR CLUSTER SLOTS returned no slot ranges");
+          continue;
+        }
+        this.state.lock.update((s) => {
+          for (const r of ranges) {
+            const k = nodeKey(r.host, r.port);
+            s.nodeAddrs.set(k.clone(), {
+              host: r.host.clone(),
+              port: r.port,
+            });
+            let lo = r.start < 0 ? 0 : r.start;
+            let hi =
+              r.end >= CLUSTER_SLOT_COUNT ? CLUSTER_SLOT_COUNT - 1 : r.end;
+            for (let slot = lo; slot <= hi; slot++) {
+              s.slots[slot as usize] = k.clone();
+            }
+          }
+        });
+        return;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    if (lastErr !== null) {
+      throw lastErr;
+    }
+    throw new RedisError("ERR failed to refresh Redis Cluster slots");
+  }
+
+  private async resolveNodeForSlot(
+    this: Ref<this>,
+    slot: i64,
+  ): Promise<string> throws RedisError | IoError | AbortError {
+    let target = this.state.lock.update((s): string => {
+      if (s.closed) return "";
+      if (slot >= 0 && slot < CLUSTER_SLOT_COUNT) {
+        const owner = s.slots[slot as usize];
+        if (owner.length > 0) return owner.clone();
+      }
+      if (slot < 0) {
+        for (const [k, _addr] of s.nodeAddrs.entries()) return k.clone();
+        if (s.seeds.length > 0)
+          return nodeKey(s.seeds[0].host, s.seeds[0].port);
+      }
+      return "";
+    });
+    if (target.length > 0) return target;
+    await this.refreshSlots();
+    target = this.state.lock.update((s): string => {
+      if (slot >= 0 && slot < CLUSTER_SLOT_COUNT) {
+        const owner = s.slots[slot as usize];
+        if (owner.length > 0) return owner.clone();
+      }
+      for (const [k, _addr] of s.nodeAddrs.entries()) return k.clone();
+      if (s.seeds.length > 0) return nodeKey(s.seeds[0].host, s.seeds[0].port);
+      return "";
+    });
+    if (target.length === 0)
+      throw new RedisError("ERR no Redis Cluster node available for slot");
+    return target;
+  }
+
+  private applyMoved(this: Ref<this>, redir: Ref<ClusterRedirect>): string {
+    const key = nodeKey(redir.host, redir.port);
+    this.state.lock.update((s) => {
+      s.nodeAddrs.set(key.clone(), {
+        host: redir.host.clone(),
+        port: redir.port,
+      });
+      if (redir.slot >= 0 && redir.slot < CLUSTER_SLOT_COUNT) {
+        s.slots[redir.slot as usize] = key.clone();
+      }
+    });
+    return key;
+  }
+
+  // Sends an arbitrary Redis command, routing to its key's slot owner and following MOVED/ASK.
+  async sendCommand(
+    this: Ref<this>,
+    args: string[],
+  ): Promise<RedisReply> throws RedisError | IoError | AbortError {
+    const keys = extractCommandKeys(args);
+    const slot = assertSameSlot(keys);
+    return await this.sendToSlot(slot, args);
+  }
+
+  // Alias for sendCommand.
+  async command(
+    this: Ref<this>,
+    args: string[],
+  ): Promise<RedisReply> throws RedisError | IoError | AbortError {
+    return await this.sendCommand(args);
+  }
+
+  async sendToSlot(
+    this: Ref<this>,
+    slot: i64,
+    args: string[],
+  ): Promise<RedisReply> throws RedisError | IoError | AbortError {
+    let targetKey = await this.resolveNodeForSlot(slot);
+    let asking = false;
+    let attempt: i64 = 0;
+    while (true) {
+      try {
+        const client = this.getClientByKey(targetKey.clone());
+        if (asking) {
+          return await sendAskingOnClient(client, args);
+        }
+        return await client.sendCommand(args.clone());
+      } catch (e) {
+        if (e instanceof RedisError) {
+          const redir = parseClusterRedirect(e);
+          if (redir === null || attempt >= this.maxRedirects) throw e;
+          attempt += 1;
+          if (redir.kind === "MOVED") {
+            targetKey = this.applyMoved(redir);
+            try {
+              await this.refreshSlots();
+            } catch (_refreshErr) {}
+            // Keep the explicit MOVED owner if topology refresh returned stale data.
+            this.applyMoved(redir);
+            asking = false;
+          } else {
+            // ASK: route this single attempt with ASKING without updating the slot table.
+            this.getOrCreateClient(redir.host.clone(), redir.port);
+            targetKey = nodeKey(redir.host, redir.port);
+            asking = true;
+          }
+          continue;
+        }
+        if (e instanceof IoError && attempt < this.maxRedirects) {
+          attempt += 1;
+          asking = false;
+          try {
+            await this.refreshSlots();
+            targetKey = await this.resolveNodeForSlot(slot);
+            continue;
+          } catch (_refreshErr) {
+            throw e;
+          }
+        }
+        throw e;
+      }
+    }
+  }
+
+  async execClusterPipeline(
+    this: Ref<this>,
+    commands: string[][],
+  ): Promise<PipelineReply[]> throws RedisError | IoError | AbortError {
+    if (commands.length === 0) return [];
+    let allKeys: string[] = [];
+    for (const cmd of commands) {
+      for (const k of extractCommandKeys(cmd)) allKeys.push(k);
+    }
+    const slot = assertSameSlot(allKeys);
+    let targetKey = await this.resolveNodeForSlot(slot);
+    let asking = false;
+    let attempt: i64 = 0;
+    while (true) {
+      try {
+        const client = this.getClientByKey(targetKey.clone());
+        const replies = await execPipelineOnClient(client, commands, asking);
+        // If any reply in the batch is a MOVED/ASK redirect, follow it up to maxRedirects.
+        let foundRedir: ClusterRedirect | null = null;
+        for (const r of replies) {
+          if (!r.ok) {
+            const redir = parseClusterRedirect(r.error);
+            if (redir !== null) {
+              foundRedir = redir;
+              break;
+            }
+          }
+        }
+        if (foundRedir !== null && attempt < this.maxRedirects) {
+          attempt += 1;
+          if (foundRedir.kind === "MOVED") {
+            targetKey = this.applyMoved(foundRedir);
+            try {
+              await this.refreshSlots();
+            } catch (_refreshErr) {}
+            this.applyMoved(foundRedir);
+            asking = false;
+          } else {
+            this.getOrCreateClient(foundRedir.host.clone(), foundRedir.port);
+            targetKey = nodeKey(foundRedir.host, foundRedir.port);
+            asking = true;
+          }
+          continue;
+        }
+        return replies;
+      } catch (e) {
+        if (e instanceof IoError && attempt < this.maxRedirects) {
+          attempt += 1;
+          asking = false;
+          try {
+            await this.refreshSlots();
+            targetKey = await this.resolveNodeForSlot(slot);
+            continue;
+          } catch (_refreshErr) {
+            throw e;
+          }
+        }
+        throw e;
+      }
+    }
+  }
+
+  async execClusterMulti(
+    this: Ref<this>,
+    commands: string[][],
+  ): Promise<RedisReply[] | null> throws RedisError | IoError | AbortError {
+    if (commands.length === 0) return [];
+    let allKeys: string[] = [];
+    for (const cmd of commands) {
+      for (const k of extractCommandKeys(cmd)) allKeys.push(k);
+    }
+    const slot = assertSameSlot(allKeys);
+    let targetKey = await this.resolveNodeForSlot(slot);
+    let asking = false;
+    let attempt: i64 = 0;
+    while (true) {
+      try {
+        const client = this.getClientByKey(targetKey.clone());
+        return await execMultiOnClient(client, commands, asking);
+      } catch (e) {
+        if (e instanceof RedisError) {
+          const redir = parseClusterRedirect(e);
+          if (redir === null || attempt >= this.maxRedirects) throw e;
+          attempt += 1;
+          if (redir.kind === "MOVED") {
+            targetKey = this.applyMoved(redir);
+            try {
+              await this.refreshSlots();
+            } catch (_refreshErr) {}
+            this.applyMoved(redir);
+            asking = false;
+          } else {
+            this.getOrCreateClient(redir.host.clone(), redir.port);
+            targetKey = nodeKey(redir.host, redir.port);
+            asking = true;
+          }
+          continue;
+        }
+        if (e instanceof IoError && attempt < this.maxRedirects) {
+          attempt += 1;
+          asking = false;
+          try {
+            await this.refreshSlots();
+            targetKey = await this.resolveNodeForSlot(slot);
+            continue;
+          } catch (_refreshErr) {
+            throw e;
+          }
+        }
+        throw e;
+      }
+    }
+  }
+
+  async ping(
+    this: Ref<this>,
+  ): Promise<string> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["PING"]);
+    return asText(reply);
+  }
+
+  async get(
+    this: Ref<this>,
+    key: string,
+  ): Promise<string | null> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["GET", key]);
+    return asOptionalText(reply);
+  }
+
+  async set(
+    this: Ref<this>,
+    key: string,
+    value: string,
+    options: SetOptions = {},
+  ): Promise<string | null> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(buildSetArgs(key, value, options));
+    return asOptionalText(reply);
+  }
+
+  async mGet(
+    this: Ref<this>,
+    keys: string[],
+  ): Promise<(string | null)[]> throws RedisError | IoError | AbortError {
+    if (keys.length === 0) return [];
+    let args: string[] = ["MGET"];
+    for (const k of keys) args.push(k);
+    const reply = await this.sendCommand(args);
+    return asOptionalStringArray(reply);
+  }
+
+  async mSet(
+    this: Ref<this>,
+    entries: Record<string, string>,
+  ): Promise<string> throws RedisError | IoError | AbortError {
+    let args: string[] = ["MSET"];
+    for (const [k, v] of Object.entries(entries)) {
+      args.push(k);
+      args.push(v);
+    }
+    if (args.length === 1) return "OK";
+    const reply = await this.sendCommand(args);
+    return asText(reply);
+  }
+
+  async del(
+    this: Ref<this>,
+    keys: string | string[],
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const args = buildDelArgs(keys);
+    if (args.length === 1) return 0;
+    const reply = await this.sendCommand(args);
+    return asInteger(reply);
+  }
+
+  async exists(
+    this: Ref<this>,
+    keys: string | string[],
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    let args: string[] = ["EXISTS"];
+    pushStrings(args, keys);
+    if (args.length === 1) return 0;
+    const reply = await this.sendCommand(args);
+    return asInteger(reply);
+  }
+
+  async incr(
+    this: Ref<this>,
+    key: string,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["INCR", key]);
+    return asInteger(reply);
+  }
+
+  async incrBy(
+    this: Ref<this>,
+    key: string,
+    by: i64,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["INCRBY", key, String(by)]);
+    return asInteger(reply);
+  }
+
+  async decr(
+    this: Ref<this>,
+    key: string,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["DECR", key]);
+    return asInteger(reply);
+  }
+
+  async expire(
+    this: Ref<this>,
+    key: string,
+    seconds: i64,
+  ): Promise<boolean> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["EXPIRE", key, String(seconds)]);
+    return asInteger(reply) === 1;
+  }
+
+  async pExpire(
+    this: Ref<this>,
+    key: string,
+    milliseconds: i64,
+  ): Promise<boolean> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand([
+      "PEXPIRE",
+      key,
+      String(milliseconds),
+    ]);
+    return asInteger(reply) === 1;
+  }
+
+  async ttl(
+    this: Ref<this>,
+    key: string,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["TTL", key]);
+    return asInteger(reply);
+  }
+
+  async pTtl(
+    this: Ref<this>,
+    key: string,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["PTTL", key]);
+    return asInteger(reply);
+  }
+
+  async hSet(
+    this: Ref<this>,
+    key: string,
+    fieldOrValues: string | Record<string, string>,
+    value?: string,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const args = buildHSetArgs(key, fieldOrValues, value);
+    if (args.length === 2) return 0;
+    const reply = await this.sendCommand(args);
+    return asInteger(reply);
+  }
+
+  async hGet(
+    this: Ref<this>,
+    key: string,
+    field: string,
+  ): Promise<string | null> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["HGET", key, field]);
+    return asOptionalText(reply);
+  }
+
+  async hGetAll(
+    this: Ref<this>,
+    key: string,
+  ): Promise<Record<string, string>> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["HGETALL", key]);
+    return asStringRecord(reply);
+  }
+
+  async hDel(
+    this: Ref<this>,
+    key: string,
+    fields: string | string[],
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    let args: string[] = ["HDEL", key];
+    pushStrings(args, fields);
+    if (args.length === 2) return 0;
+    const reply = await this.sendCommand(args);
+    return asInteger(reply);
+  }
+
+  async lPush(
+    this: Ref<this>,
+    key: string,
+    elements: string | string[],
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    let args: string[] = ["LPUSH", key];
+    pushStrings(args, elements);
+    if (args.length === 2) return await this.lLen(key);
+    const reply = await this.sendCommand(args);
+    return asInteger(reply);
+  }
+
+  async rPush(
+    this: Ref<this>,
+    key: string,
+    elements: string | string[],
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    let args: string[] = ["RPUSH", key];
+    pushStrings(args, elements);
+    if (args.length === 2) return await this.lLen(key);
+    const reply = await this.sendCommand(args);
+    return asInteger(reply);
+  }
+
+  async lRange(
+    this: Ref<this>,
+    key: string,
+    start: i64,
+    stop: i64,
+  ): Promise<string[]> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand([
+      "LRANGE",
+      key,
+      String(start),
+      String(stop),
+    ]);
+    return asStringArray(reply);
+  }
+
+  async lLen(
+    this: Ref<this>,
+    key: string,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["LLEN", key]);
+    return asInteger(reply);
+  }
+
+  async sAdd(
+    this: Ref<this>,
+    key: string,
+    members: string | string[],
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    let args: string[] = ["SADD", key];
+    pushStrings(args, members);
+    if (args.length === 2) return 0;
+    const reply = await this.sendCommand(args);
+    return asInteger(reply);
+  }
+
+  async sMembers(
+    this: Ref<this>,
+    key: string,
+  ): Promise<string[]> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["SMEMBERS", key]);
+    return asStringArray(reply);
+  }
+
+  async zAdd(
+    this: Ref<this>,
+    key: string,
+    members: ZMember | ZMember[],
+    options: ZAddOptions = {},
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    if (Array.isArray(members) && members.length === 0) return 0;
+    const reply = await this.sendCommand(buildZAddArgs(key, members, options));
+    return asInteger(reply);
+  }
+
+  async zRange(
+    this: Ref<this>,
+    key: string,
+    min: i64 | string,
+    max: i64 | string,
+    options: ZRangeOptions = {},
+  ): Promise<string[]> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(
+      zRangeArgs(key, min, max, options, false),
+    );
+    return asStringArray(reply);
+  }
+
+  async eval(
+    this: Ref<this>,
+    script: string,
+    keys: string[] = [],
+    args: string[] = [],
+  ): Promise<RedisReply> throws RedisError | IoError | AbortError {
+    const slot = assertSameSlot(keys);
+    return await this.sendToSlot(
+      slot,
+      buildEvalArgs("EVAL", script, keys, args),
+    );
+  }
+
+  async evalSha(
+    this: Ref<this>,
+    sha: string,
+    keys: string[] = [],
+    args: string[] = [],
+  ): Promise<RedisReply> throws RedisError | IoError | AbortError {
+    const slot = assertSameSlot(keys);
+    return await this.sendToSlot(
+      slot,
+      buildEvalArgs("EVALSHA", sha, keys, args),
+    );
+  }
+
+  async evalScript(
+    this: Ref<this>,
+    script: string,
+    keys: string[] = [],
+    args: string[] = [],
+  ): Promise<RedisReply> throws RedisError | IoError | AbortError {
+    const slot = assertSameSlot(keys);
+    const sha = scriptSha1(script.clone());
+    let targetKey = await this.resolveNodeForSlot(slot);
+    let asking = false;
+    let attempt: i64 = 0;
+    while (true) {
+      try {
+        const client = this.getClientByKey(targetKey.clone());
+        if (asking) {
+          return await sendAskingEvalScriptOnClient(
+            client,
+            script.clone(),
+            sha.clone(),
+            keys.clone(),
+            args.clone(),
+          );
+        }
+        return await client.evalScriptWithSha(
+          script.clone(),
+          sha.clone(),
+          keys.clone(),
+          args.clone(),
+        );
+      } catch (e) {
+        if (e instanceof RedisError) {
+          const redir = parseClusterRedirect(e);
+          if (redir === null || attempt >= this.maxRedirects) throw e;
+          attempt += 1;
+          if (redir.kind === "MOVED") {
+            targetKey = this.applyMoved(redir);
+            try {
+              await this.refreshSlots();
+            } catch (_refreshErr) {}
+            this.applyMoved(redir);
+            asking = false;
+          } else {
+            this.getOrCreateClient(redir.host.clone(), redir.port);
+            targetKey = nodeKey(redir.host, redir.port);
+            asking = true;
+          }
+          continue;
+        }
+        if (e instanceof IoError && attempt < this.maxRedirects) {
+          attempt += 1;
+          asking = false;
+          try {
+            await this.refreshSlots();
+            targetKey = await this.resolveNodeForSlot(slot);
+            continue;
+          } catch (_refreshErr) {
+            throw e;
+          }
+        }
+        throw e;
+      }
+    }
+  }
+
+  // Starts a pipeline batch bound to this cluster. All keys in the batch must map to one slot.
+  pipeline(this: Ref<this>): RedisClusterPipeline {
+    return new RedisClusterPipeline(this.clone());
+  }
+
+  // Starts a MULTI/EXEC batch bound to this cluster. All keys in the batch must map to one slot.
+  multi(this: Ref<this>): RedisClusterMulti {
+    return new RedisClusterMulti(this.clone());
+  }
+
+  // Closes all per-node connection pools cleanly.
+  close(this: Ref<this>): void {
+    const clients = this.state.lock.update((s): RedisClient[] => {
+      s.closed = true;
+      let out: RedisClient[] = [];
+      for (const [_k, c] of s.nodes.entries()) out.push(c.clone());
+      s.nodes.clear();
+      return out;
+    });
+    for (const c of clients) c.close();
+  }
+}
+
+// Pipeline builder for RedisCluster. Refuses cross-slot batches before sending.
+export class RedisClusterPipeline {
+  private cluster: RedisCluster;
+  private commands: string[][] = [];
+
+  constructor(cluster: RedisCluster) {
+    this.cluster = cluster;
+  }
+
+  get length(): usize {
+    return this.commands.length;
+  }
+
+  command(this: Mut<this>, args: string[]): Mut<this> {
+    this.commands.push(args);
+    return this;
+  }
+
+  ping(this: Mut<this>): Mut<this> {
+    this.commands.push(["PING"]);
+    return this;
+  }
+
+  get(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["GET", key]);
+    return this;
+  }
+
+  set(
+    this: Mut<this>,
+    key: string,
+    value: string,
+    options: SetOptions = {},
+  ): Mut<this> {
+    this.commands.push(buildSetArgs(key, value, options));
+    return this;
+  }
+
+  mGet(this: Mut<this>, keys: string[]): Mut<this> {
+    if (keys.length === 0) return this;
+    let args: string[] = ["MGET"];
+    for (const k of keys) args.push(k);
+    this.commands.push(args);
+    return this;
+  }
+
+  mSet(this: Mut<this>, entries: Record<string, string>): Mut<this> {
+    let args: string[] = ["MSET"];
+    for (const [k, v] of Object.entries(entries)) {
+      args.push(k);
+      args.push(v);
+    }
+    if (args.length > 1) this.commands.push(args);
+    return this;
+  }
+
+  del(this: Mut<this>, keys: string | string[]): Mut<this> {
+    const args = buildDelArgs(keys);
+    if (args.length > 1) this.commands.push(args);
+    return this;
+  }
+
+  incr(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["INCR", key]);
+    return this;
+  }
+
+  incrBy(this: Mut<this>, key: string, by: i64): Mut<this> {
+    this.commands.push(["INCRBY", key, String(by)]);
+    return this;
+  }
+
+  decr(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["DECR", key]);
+    return this;
+  }
+
+  expire(this: Mut<this>, key: string, seconds: i64): Mut<this> {
+    this.commands.push(["EXPIRE", key, String(seconds)]);
+    return this;
+  }
+
+  hSet(
+    this: Mut<this>,
+    key: string,
+    fieldOrValues: string | Record<string, string>,
+    value?: string,
+  ): Mut<this> {
+    const args = buildHSetArgs(key, fieldOrValues, value);
+    if (args.length > 2) this.commands.push(args);
+    return this;
+  }
+
+  hGet(this: Mut<this>, key: string, field: string): Mut<this> {
+    this.commands.push(["HGET", key, field]);
+    return this;
+  }
+
+  lPush(this: Mut<this>, key: string, elements: string | string[]): Mut<this> {
+    let args: string[] = ["LPUSH", key];
+    pushStrings(args, elements);
+    if (args.length > 2) this.commands.push(args);
+    return this;
+  }
+
+  sAdd(this: Mut<this>, key: string, members: string | string[]): Mut<this> {
+    let args: string[] = ["SADD", key];
+    pushStrings(args, members);
+    if (args.length > 2) this.commands.push(args);
+    return this;
+  }
+
+  zAdd(
+    this: Mut<this>,
+    key: string,
+    members: ZMember | ZMember[],
+    options: ZAddOptions = {},
+  ): Mut<this> {
+    if (Array.isArray(members) && members.length === 0) return this;
+    this.commands.push(buildZAddArgs(key, members, options));
+    return this;
+  }
+
+  eval(
+    this: Mut<this>,
+    script: string,
+    keys: string[] = [],
+    args: string[] = [],
+  ): Mut<this> {
+    this.commands.push(buildEvalArgs("EVAL", script, keys, args));
+    return this;
+  }
+
+  evalSha(
+    this: Mut<this>,
+    sha: string,
+    keys: string[] = [],
+    args: string[] = [],
+  ): Mut<this> {
+    this.commands.push(buildEvalArgs("EVALSHA", sha, keys, args));
+    return this;
+  }
+
+  async exec(
+    this: Mut<this>,
+  ): Promise<PipelineReply[]> throws RedisError | IoError | AbortError {
+    const commands = this.commands.clone();
+    this.commands = [];
+    return await this.cluster.execClusterPipeline(commands);
+  }
+}
+
+// MULTI/EXEC builder for RedisCluster. Refuses cross-slot transactions before sending.
+export class RedisClusterMulti {
+  private cluster: RedisCluster;
+  private commands: string[][] = [];
+
+  constructor(cluster: RedisCluster) {
+    this.cluster = cluster;
+  }
+
+  get length(): usize {
+    return this.commands.length;
+  }
+
+  command(this: Mut<this>, args: string[]): Mut<this> {
+    this.commands.push(args);
+    return this;
+  }
+
+  ping(this: Mut<this>): Mut<this> {
+    this.commands.push(["PING"]);
+    return this;
+  }
+
+  get(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["GET", key]);
+    return this;
+  }
+
+  set(
+    this: Mut<this>,
+    key: string,
+    value: string,
+    options: SetOptions = {},
+  ): Mut<this> {
+    this.commands.push(buildSetArgs(key, value, options));
+    return this;
+  }
+
+  mGet(this: Mut<this>, keys: string[]): Mut<this> {
+    if (keys.length === 0) return this;
+    let args: string[] = ["MGET"];
+    for (const k of keys) args.push(k);
+    this.commands.push(args);
+    return this;
+  }
+
+  mSet(this: Mut<this>, entries: Record<string, string>): Mut<this> {
+    let args: string[] = ["MSET"];
+    for (const [k, v] of Object.entries(entries)) {
+      args.push(k);
+      args.push(v);
+    }
+    if (args.length > 1) this.commands.push(args);
+    return this;
+  }
+
+  del(this: Mut<this>, keys: string | string[]): Mut<this> {
+    const args = buildDelArgs(keys);
+    if (args.length > 1) this.commands.push(args);
+    return this;
+  }
+
+  incr(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["INCR", key]);
+    return this;
+  }
+
+  incrBy(this: Mut<this>, key: string, by: i64): Mut<this> {
+    this.commands.push(["INCRBY", key, String(by)]);
+    return this;
+  }
+
+  decr(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["DECR", key]);
+    return this;
+  }
+
+  expire(this: Mut<this>, key: string, seconds: i64): Mut<this> {
+    this.commands.push(["EXPIRE", key, String(seconds)]);
+    return this;
+  }
+
+  hSet(
+    this: Mut<this>,
+    key: string,
+    fieldOrValues: string | Record<string, string>,
+    value?: string,
+  ): Mut<this> {
+    const args = buildHSetArgs(key, fieldOrValues, value);
+    if (args.length > 2) this.commands.push(args);
+    return this;
+  }
+
+  hGet(this: Mut<this>, key: string, field: string): Mut<this> {
+    this.commands.push(["HGET", key, field]);
+    return this;
+  }
+
+  lPush(this: Mut<this>, key: string, elements: string | string[]): Mut<this> {
+    let args: string[] = ["LPUSH", key];
+    pushStrings(args, elements);
+    if (args.length > 2) this.commands.push(args);
+    return this;
+  }
+
+  sAdd(this: Mut<this>, key: string, members: string | string[]): Mut<this> {
+    let args: string[] = ["SADD", key];
+    pushStrings(args, members);
+    if (args.length > 2) this.commands.push(args);
+    return this;
+  }
+
+  zAdd(
+    this: Mut<this>,
+    key: string,
+    members: ZMember | ZMember[],
+    options: ZAddOptions = {},
+  ): Mut<this> {
+    if (Array.isArray(members) && members.length === 0) return this;
+    this.commands.push(buildZAddArgs(key, members, options));
+    return this;
+  }
+
+  eval(
+    this: Mut<this>,
+    script: string,
+    keys: string[] = [],
+    args: string[] = [],
+  ): Mut<this> {
+    this.commands.push(buildEvalArgs("EVAL", script, keys, args));
+    return this;
+  }
+
+  evalSha(
+    this: Mut<this>,
+    sha: string,
+    keys: string[] = [],
+    args: string[] = [],
+  ): Mut<this> {
+    this.commands.push(buildEvalArgs("EVALSHA", sha, keys, args));
+    return this;
+  }
+
+  async exec(
+    this: Mut<this>,
+  ): Promise<RedisReply[] | null> throws RedisError | IoError | AbortError {
+    const commands = this.commands.clone();
+    this.commands = [];
+    return await this.cluster.execClusterMulti(commands);
+  }
+}
+
+// Connects to a Redis Cluster from one or more seed nodes and populates the slot routing table.
+export async function connectCluster(
+  nodes: (string | RedisNodeAddress)[],
+  options: RedisClusterOptions = {},
+): Promise<RedisCluster> throws RedisError | IoError | AbortError | TypeError {
+  if (nodes.length === 0)
+    throw new TypeError("connectCluster requires at least one seed node");
+  const poolSize = options.poolSize ?? 10;
+  if (poolSize < 1)
+    throw new TypeError(
+      "poolSize is a whole number of at least 1, not " + String(poolSize),
+    );
+  const maxRedirects = options.maxRedirects ?? 5;
+  if (maxRedirects < 0)
+    throw new TypeError(
+      "maxRedirects must be non-negative, not " + String(maxRedirects),
+    );
+  let user = options.user ?? "";
+  let password = options.password ?? "";
+  let tls = options.tls === true;
+  let seeds: RedisNodeAddress[] = [];
+  for (const n of nodes) {
+    const parsed = parseNodeInput(
+      n.clone(),
+      6379,
+      user.clone(),
+      password.clone(),
+      tls,
+    );
+    if (user.length === 0 && parsed.user.length > 0) user = parsed.user;
+    if (password.length === 0 && parsed.password.length > 0)
+      password = parsed.password;
+    if (!tls && parsed.tls) tls = true;
+    seeds.push({ host: parsed.host, port: parsed.port });
+  }
+  const cluster = new RedisCluster(
+    seeds,
+    user,
+    password,
+    tls,
+    poolSize,
+    maxRedirects,
+  );
+  await cluster.refreshSlots();
+  return cluster;
+}
+
+// ============================================================================
+// Redis Sentinel
+// ============================================================================
+
+type SentinelState = {
+  masterAddr: RedisNodeAddress | null;
+  client: RedisClient | null;
+  closed: boolean;
+};
+
+type SentinelShared = {
+  lock: Lock<SentinelState>;
+};
+
+function isFailoverRedisError(e: Ref<RedisError>): boolean {
+  return (
+    e.code === "READONLY" ||
+    e.code === "LOADING" ||
+    e.code === "CLUSTERDOWN" ||
+    e.code === "TRYAGAIN"
+  );
+}
+
+function isFailoverError(e: Ref<RedisError | IoError | AbortError>): boolean {
+  if (e instanceof IoError) return true;
+  if (e instanceof RedisError) return isFailoverRedisError(e);
+  return false;
+}
+
+// A Redis client backed by Sentinel discovery and automatic failover following.
+// Queries the configured Sentinel nodes in order to find the current primary, verifies its
+// role, and on connection loss or READONLY re-discovers the new primary and retries once.
+export class RedisSentinel {
+  private sentinels: RedisNodeAddress[];
+  private masterName: string;
+  private user: string;
+  private password: string;
+  private sentinelUser: string;
+  private sentinelPassword: string;
+  private db: i64;
+  private tls: boolean;
+  private poolSize: i64;
+  private verifyRole: boolean;
+  private state: shared<SentinelShared>;
+
+  constructor(
+    sentinels: RedisNodeAddress[],
+    masterName: string,
+    user: string,
+    password: string,
+    sentinelUser: string,
+    sentinelPassword: string,
+    db: i64,
+    tls: boolean,
+    poolSize: i64,
+    verifyRole: boolean,
+  ) {
+    this.sentinels = sentinels;
+    this.masterName = masterName;
+    this.user = user;
+    this.password = password;
+    this.sentinelUser = sentinelUser;
+    this.sentinelPassword = sentinelPassword;
+    this.db = db;
+    this.tls = tls;
+    this.poolSize = poolSize;
+    this.verifyRole = verifyRole;
+    this.state = shared<SentinelShared>({
+      lock: new Lock<SentinelState>({
+        masterAddr: null,
+        client: null,
+        closed: false,
+      }),
+    });
+  }
+
+  // Returns the address of the currently connected primary, or null if not connected.
+  currentMaster(this: Ref<this>): RedisNodeAddress | null {
+    return this.state.lock.update((s): RedisNodeAddress | null => {
+      if (s.masterAddr === null) return null;
+      return { host: s.masterAddr.host.clone(), port: s.masterAddr.port };
+    });
+  }
+
+  // Queries sentinels in order for the current primary, connects to it, verifies its role,
+  // and swaps it in cleanly (closing any previous primary client).
+  async discoverMaster(
+    this: Ref<this>,
+  ): Promise<RedisClient> throws RedisError | IoError | AbortError {
+    const isClosed = this.state.lock.update((s): boolean => s.closed);
+    if (isClosed) throw new RedisError("ERR RedisSentinel client is closed");
+    let lastErr: RedisError | IoError | AbortError | null = null;
+    for (const sentinel of this.sentinels) {
+      try {
+        const sCfg: Config = {
+          host: sentinel.host.clone(),
+          port: sentinel.port,
+          user: this.sentinelUser.clone(),
+          password: this.sentinelPassword.clone(),
+          database: 0,
+          tls: this.tls,
+          max: 1,
+        };
+        let conn = await Conn.open(sCfg);
+        const query: string[] = [
+          "SENTINEL",
+          "get-master-addr-by-name",
+          this.masterName.clone(),
+        ];
+        const reply = await conn.call(query);
+        if (reply === null) {
+          lastErr = new RedisError(
+            "ERR sentinel does not know master '" + this.masterName + "'",
+          );
+          continue;
+        }
+        const pair = asArray(reply);
+        if (pair.length < 2) {
+          lastErr = new RedisError(
+            "ERR malformed SENTINEL get-master-addr-by-name reply",
+          );
+          continue;
+        }
+        const host = asText(pair[0].clone());
+        const portVal = pair[1].clone();
+        let port: i64 = 0;
+        if (typeof portVal === "string") port = parseInt(portVal) ?? 0;
+        else if (typeof portVal === "number") port = portVal;
+        if (host.length === 0 || port < 1 || port > 65535) {
+          lastErr = new RedisError(
+            "ERR invalid master address returned by sentinel",
+          );
+          continue;
+        }
+        const mCfg: Config = {
+          host: host.clone(),
+          port: port,
+          user: this.user.clone(),
+          password: this.password.clone(),
+          database: this.db,
+          tls: this.tls,
+          max: this.poolSize,
+        };
+        const candidate = new RedisClient(mCfg);
+        await candidate.connect();
+        if (this.verifyRole) {
+          try {
+            const roleReply = await candidate.sendCommand(["ROLE"]);
+            const roleArr = asArray(roleReply);
+            if (roleArr.length > 0) {
+              const role = asText(roleArr[0].clone());
+              if (role !== "master") {
+                candidate.close();
+                lastErr = new RedisError(
+                  "ERR sentinel candidate " +
+                    nodeKey(host, port) +
+                    " has role '" +
+                    role +
+                    "', expected 'master'",
+                );
+                continue;
+              }
+            }
+          } catch (roleErr) {
+            if (
+              roleErr instanceof RedisError &&
+              roleErr.message.toLowerCase().includes("unknown command")
+            ) {
+              // Server does not implement ROLE; proceed with the connected primary.
+            } else {
+              candidate.close();
+              throw roleErr;
+            }
+          }
+        }
+        const old = this.state.lock.update((s): RedisClient | null => {
+          if (s.closed) return candidate.clone();
+          const prev = s.client !== null ? s.client.clone() : null;
+          s.masterAddr = { host: host.clone(), port: port };
+          s.client = candidate.clone();
+          return prev;
+        });
+        if (old !== null) old.close();
+        const closedNow = this.state.lock.update((s): boolean => s.closed);
+        if (closedNow) {
+          candidate.close();
+          throw new RedisError("ERR RedisSentinel client is closed");
+        }
+        return candidate;
+      } catch (e) {
+        lastErr = e;
+      }
+    }
+    if (lastErr !== null) {
+      throw lastErr;
+    }
+    throw new RedisError(
+      "ERR failed to discover master '" + this.masterName + "' from sentinels",
+    );
+  }
+
+  private async activeClient(
+    this: Ref<this>,
+  ): Promise<RedisClient> throws RedisError | IoError | AbortError {
+    const existing = this.state.lock.update((s): RedisClient | null => {
+      if (s.closed) return null;
+      return s.client !== null ? s.client.clone() : null;
+    });
+    if (existing !== null) return existing;
+    return await this.discoverMaster();
+  }
+
+  // Sends a command to the active primary; on connection loss or READONLY, re-discovers
+  // the primary through Sentinel and retries once.
+  async sendCommand(
+    this: Ref<this>,
+    args: string[],
+  ): Promise<RedisReply> throws RedisError | IoError | AbortError {
+    const client = await this.activeClient();
+    try {
+      return await client.sendCommand(args.clone());
+    } catch (e) {
+      if (!isFailoverError(e)) throw e;
+      const nextClient = await this.discoverMaster();
+      return await nextClient.sendCommand(args);
+    }
+  }
+
+  // Alias for sendCommand.
+  async command(
+    this: Ref<this>,
+    args: string[],
+  ): Promise<RedisReply> throws RedisError | IoError | AbortError {
+    return await this.sendCommand(args);
+  }
+
+  async execSentinelPipeline(
+    this: Ref<this>,
+    commands: string[][],
+  ): Promise<PipelineReply[]> throws RedisError | IoError | AbortError {
+    if (commands.length === 0) return [];
+    const client = await this.activeClient();
+    try {
+      const replies = await execPipelineOnClient(client, commands, false);
+      let hasReadonly = false;
+      for (const r of replies) {
+        if (!r.ok && isFailoverRedisError(r.error)) {
+          hasReadonly = true;
+          break;
+        }
+      }
+      if (!hasReadonly) return replies;
+      const nextClient = await this.discoverMaster();
+      return await execPipelineOnClient(nextClient, commands, false);
+    } catch (e) {
+      if (!isFailoverError(e)) throw e;
+      const nextClient = await this.discoverMaster();
+      return await execPipelineOnClient(nextClient, commands, false);
+    }
+  }
+
+  async execSentinelMulti(
+    this: Ref<this>,
+    commands: string[][],
+  ): Promise<RedisReply[] | null> throws RedisError | IoError | AbortError {
+    if (commands.length === 0) return [];
+    const client = await this.activeClient();
+    try {
+      return await execMultiOnClient(client, commands, false);
+    } catch (e) {
+      if (!isFailoverError(e)) throw e;
+      const nextClient = await this.discoverMaster();
+      return await execMultiOnClient(nextClient, commands, false);
+    }
+  }
+
+  async ping(
+    this: Ref<this>,
+  ): Promise<string> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["PING"]);
+    return asText(reply);
+  }
+
+  async get(
+    this: Ref<this>,
+    key: string,
+  ): Promise<string | null> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["GET", key]);
+    return asOptionalText(reply);
+  }
+
+  async set(
+    this: Ref<this>,
+    key: string,
+    value: string,
+    options: SetOptions = {},
+  ): Promise<string | null> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(buildSetArgs(key, value, options));
+    return asOptionalText(reply);
+  }
+
+  async mGet(
+    this: Ref<this>,
+    keys: string[],
+  ): Promise<(string | null)[]> throws RedisError | IoError | AbortError {
+    if (keys.length === 0) return [];
+    let args: string[] = ["MGET"];
+    for (const k of keys) args.push(k);
+    const reply = await this.sendCommand(args);
+    return asOptionalStringArray(reply);
+  }
+
+  async mSet(
+    this: Ref<this>,
+    entries: Record<string, string>,
+  ): Promise<string> throws RedisError | IoError | AbortError {
+    let args: string[] = ["MSET"];
+    for (const [k, v] of Object.entries(entries)) {
+      args.push(k);
+      args.push(v);
+    }
+    if (args.length === 1) return "OK";
+    const reply = await this.sendCommand(args);
+    return asText(reply);
+  }
+
+  async del(
+    this: Ref<this>,
+    keys: string | string[],
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const args = buildDelArgs(keys);
+    if (args.length === 1) return 0;
+    const reply = await this.sendCommand(args);
+    return asInteger(reply);
+  }
+
+  async exists(
+    this: Ref<this>,
+    keys: string | string[],
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    let args: string[] = ["EXISTS"];
+    pushStrings(args, keys);
+    if (args.length === 1) return 0;
+    const reply = await this.sendCommand(args);
+    return asInteger(reply);
+  }
+
+  async incr(
+    this: Ref<this>,
+    key: string,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["INCR", key]);
+    return asInteger(reply);
+  }
+
+  async incrBy(
+    this: Ref<this>,
+    key: string,
+    by: i64,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["INCRBY", key, String(by)]);
+    return asInteger(reply);
+  }
+
+  async decr(
+    this: Ref<this>,
+    key: string,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["DECR", key]);
+    return asInteger(reply);
+  }
+
+  async expire(
+    this: Ref<this>,
+    key: string,
+    seconds: i64,
+  ): Promise<boolean> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["EXPIRE", key, String(seconds)]);
+    return asInteger(reply) === 1;
+  }
+
+  async hSet(
+    this: Ref<this>,
+    key: string,
+    fieldOrValues: string | Record<string, string>,
+    value?: string,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const args = buildHSetArgs(key, fieldOrValues, value);
+    if (args.length === 2) return 0;
+    const reply = await this.sendCommand(args);
+    return asInteger(reply);
+  }
+
+  async hGet(
+    this: Ref<this>,
+    key: string,
+    field: string,
+  ): Promise<string | null> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["HGET", key, field]);
+    return asOptionalText(reply);
+  }
+
+  async lPush(
+    this: Ref<this>,
+    key: string,
+    elements: string | string[],
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    let args: string[] = ["LPUSH", key];
+    pushStrings(args, elements);
+    if (args.length === 2) {
+      const lenReply = await this.sendCommand(["LLEN", key]);
+      return asInteger(lenReply);
+    }
+    const reply = await this.sendCommand(args);
+    return asInteger(reply);
+  }
+
+  async sAdd(
+    this: Ref<this>,
+    key: string,
+    members: string | string[],
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    let args: string[] = ["SADD", key];
+    pushStrings(args, members);
+    if (args.length === 2) return 0;
+    const reply = await this.sendCommand(args);
+    return asInteger(reply);
+  }
+
+  async zAdd(
+    this: Ref<this>,
+    key: string,
+    members: ZMember | ZMember[],
+    options: ZAddOptions = {},
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    if (Array.isArray(members) && members.length === 0) return 0;
+    const reply = await this.sendCommand(buildZAddArgs(key, members, options));
+    return asInteger(reply);
+  }
+
+  async eval(
+    this: Ref<this>,
+    script: string,
+    keys: string[] = [],
+    args: string[] = [],
+  ): Promise<RedisReply> throws RedisError | IoError | AbortError {
+    return await this.sendCommand(buildEvalArgs("EVAL", script, keys, args));
+  }
+
+  async evalSha(
+    this: Ref<this>,
+    sha: string,
+    keys: string[] = [],
+    args: string[] = [],
+  ): Promise<RedisReply> throws RedisError | IoError | AbortError {
+    return await this.sendCommand(buildEvalArgs("EVALSHA", sha, keys, args));
+  }
+
+  async evalScript(
+    this: Ref<this>,
+    script: string,
+    keys: string[] = [],
+    args: string[] = [],
+  ): Promise<RedisReply> throws RedisError | IoError | AbortError {
+    const sha = scriptSha1(script.clone());
+    const client = await this.activeClient();
+    try {
+      return await client.evalScriptWithSha(
+        script.clone(),
+        sha.clone(),
+        keys.clone(),
+        args.clone(),
+      );
+    } catch (e) {
+      if (!isFailoverError(e)) throw e;
+      const nextClient = await this.discoverMaster();
+      return await nextClient.evalScriptWithSha(script, sha, keys, args);
+    }
+  }
+
+  pipeline(this: Ref<this>): RedisSentinelPipeline {
+    return new RedisSentinelPipeline(this.clone());
+  }
+
+  multi(this: Ref<this>): RedisSentinelMulti {
+    return new RedisSentinelMulti(this.clone());
+  }
+
+  close(this: Ref<this>): void {
+    const prev = this.state.lock.update((s): RedisClient | null => {
+      s.closed = true;
+      s.masterAddr = null;
+      const c = s.client !== null ? s.client.clone() : null;
+      s.client = null;
+      return c;
+    });
+    if (prev !== null) prev.close();
+  }
+}
+
+// Pipeline builder for RedisSentinel. Follows failover on connection loss or READONLY.
+export class RedisSentinelPipeline {
+  private sentinel: RedisSentinel;
+  private commands: string[][] = [];
+
+  constructor(sentinel: RedisSentinel) {
+    this.sentinel = sentinel;
+  }
+
+  get length(): usize {
+    return this.commands.length;
+  }
+
+  command(this: Mut<this>, args: string[]): Mut<this> {
+    this.commands.push(args);
+    return this;
+  }
+
+  get(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["GET", key]);
+    return this;
+  }
+
+  set(
+    this: Mut<this>,
+    key: string,
+    value: string,
+    options: SetOptions = {},
+  ): Mut<this> {
+    this.commands.push(buildSetArgs(key, value, options));
+    return this;
+  }
+
+  del(this: Mut<this>, keys: string | string[]): Mut<this> {
+    const args = buildDelArgs(keys);
+    if (args.length > 1) this.commands.push(args);
+    return this;
+  }
+
+  incr(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["INCR", key]);
+    return this;
+  }
+
+  async exec(
+    this: Mut<this>,
+  ): Promise<PipelineReply[]> throws RedisError | IoError | AbortError {
+    const commands = this.commands.clone();
+    this.commands = [];
+    return await this.sentinel.execSentinelPipeline(commands);
+  }
+}
+
+// MULTI/EXEC builder for RedisSentinel. Follows failover on connection loss or READONLY.
+export class RedisSentinelMulti {
+  private sentinel: RedisSentinel;
+  private commands: string[][] = [];
+
+  constructor(sentinel: RedisSentinel) {
+    this.sentinel = sentinel;
+  }
+
+  get length(): usize {
+    return this.commands.length;
+  }
+
+  command(this: Mut<this>, args: string[]): Mut<this> {
+    this.commands.push(args);
+    return this;
+  }
+
+  get(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["GET", key]);
+    return this;
+  }
+
+  set(
+    this: Mut<this>,
+    key: string,
+    value: string,
+    options: SetOptions = {},
+  ): Mut<this> {
+    this.commands.push(buildSetArgs(key, value, options));
+    return this;
+  }
+
+  del(this: Mut<this>, keys: string | string[]): Mut<this> {
+    const args = buildDelArgs(keys);
+    if (args.length > 1) this.commands.push(args);
+    return this;
+  }
+
+  incr(this: Mut<this>, key: string): Mut<this> {
+    this.commands.push(["INCR", key]);
+    return this;
+  }
+
+  async exec(
+    this: Mut<this>,
+  ): Promise<RedisReply[] | null> throws RedisError | IoError | AbortError {
+    const commands = this.commands.clone();
+    this.commands = [];
+    return await this.sentinel.execSentinelMulti(commands);
+  }
+}
+
+// Connects to a Redis primary discovered through Sentinel and follows failovers automatically.
+export async function connectSentinel(
+  options: RedisSentinelOptions,
+): Promise<RedisSentinel> throws RedisError | IoError | AbortError | TypeError {
+  if (options.sentinels.length === 0)
+    throw new TypeError("connectSentinel requires at least one sentinel node");
+  if (options.masterName.length === 0)
+    throw new TypeError("connectSentinel requires a non-empty masterName");
+  const poolSize = options.poolSize ?? 10;
+  if (poolSize < 1)
+    throw new TypeError(
+      "poolSize is a whole number of at least 1, not " + String(poolSize),
+    );
+  const db = options.db ?? 0;
+  if (db < 0)
+    throw new TypeError("db must be a non-negative integer, not " + String(db));
+  const tls = options.tls === true;
+  const user = options.user ?? "";
+  const password = options.password ?? "";
+  const sentinelUser = options.sentinelUser ?? "";
+  const sentinelPassword = options.sentinelPassword ?? "";
+  const verifyRole = options.verifyRole !== false;
+  let sentinels: RedisNodeAddress[] = [];
+  for (const s of options.sentinels) {
+    const parsed = parseNodeInput(
+      s.clone(),
+      26379,
+      sentinelUser.clone(),
+      sentinelPassword.clone(),
+      tls,
+    );
+    sentinels.push({ host: parsed.host, port: parsed.port });
+  }
+  const client = new RedisSentinel(
+    sentinels,
+    options.masterName,
+    user,
+    password,
+    sentinelUser,
+    sentinelPassword,
+    db,
+    tls,
+    poolSize,
+    verifyRole,
+  );
+  await client.discoverMaster();
+  return client;
 }

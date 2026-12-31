@@ -892,6 +892,9 @@ export const STD_MODULES: Record<string, string> = {
   llm: LLM,
   // An OAuth 2.0 authorization code client with PKCE, and OpenID Connect, imported as std:oauth.
   oauth: readText("src/std/modules/oauth.fsh"),
+  // A GitHub App client with RS256 App JWTs, cached installation tokens, typed requests, rate-limit
+  // handling and Link-header pagination, imported as std:github.
+  github: readText("src/std/modules/github.fsh"),
   // WebAuthn passkeys verified on the server, with 'none' attestation, imported as std:webauthn.
   webauthn: readText("src/std/modules/webauthn.fsh"),
   // Files mapped into memory read-only, imported as std:mmap.
@@ -1081,6 +1084,7 @@ export const STD_ONLY = new Set<string>([
   "mcp",
   "llm",
   "oauth",
+  "github",
   "cli",
   "webauthn",
   "math",

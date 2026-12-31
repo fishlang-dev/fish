@@ -1,3 +1,8 @@
+import {
+  resolveSrv as dnsResolveSrv,
+  resolveTxt as dnsResolveTxt,
+} from "std:dns/promises";
+
 declare function fsh_rt_crypto_digest(
   which: i64,
   key: Ptr<u8>,
@@ -52,6 +57,64 @@ export type BsonDate = { $date: string };
 export type BsonValue = Json;
 export type BsonDoc = Map<string, Json>;
 
+// Read preference mode: "primary" (default), "primaryPreferred", "secondary",
+// "secondaryPreferred", or "nearest".
+export type ReadPreferenceMode = string;
+
+// A DNS SRV record returned when resolving mongodb+srv:// seedlists.
+export type MongoSrvRecord = {
+  name: string;
+  port: i64;
+  priority: i64;
+  weight: i64;
+};
+
+// Optional DNS resolver hook for mongodb+srv:// discovery (defaults to std:dns/promises).
+export type SrvResolver = {
+  resolveSrv: (hostname: string) => Promise<MongoSrvRecord[]> throws IoError;
+  resolveTxt: (hostname: string) => Promise<string[][]> throws IoError;
+};
+
+// Options for MongoClient.connect.
+export type MongoClientOptions = {
+  replicaSet?: string;
+  readPreference?: ReadPreferenceMode;
+  retryReads?: boolean;
+  retryWrites?: boolean;
+  directConnection?: boolean;
+  srvResolver?: SrvResolver;
+  hostAliases?: Map<string, string>;
+};
+
+// Options for Db.collection.
+export type CollectionOptions = {
+  readPreference?: ReadPreferenceMode;
+};
+
+// Discovered state of a single MongoDB server in a topology.
+export type ServerDescription = {
+  address: string;
+  host: string;
+  port: i64;
+  type: string;
+  setName: string;
+  primary: string;
+  hosts: string[];
+  electionId: string;
+  setVersion: i64;
+  maxWireVersion: i64;
+  roundTripTimeMS: i64;
+  lastUpdateTime: i64;
+  error: string;
+};
+
+// Snapshot of the client's discovered topology.
+export type TopologyDescription = {
+  type: string;
+  setName: string;
+  servers: Map<string, ServerDescription>;
+};
+
 // A find's sort as Mongoose writes it, field names in order, each with a leading '-' when it sorts
 // descending, as "-age name"; and how many documents to skip, give at most, and fetch per round trip.
 export type FindOptions = {
@@ -59,6 +122,7 @@ export type FindOptions = {
   limit?: i64;
   skip?: i64;
   batchSize?: i64;
+  readPreference?: ReadPreferenceMode;
   session?: ClientSession;
 };
 // Whether an update or replace that matches nothing inserts instead, plus optional arrayFilters and hint.
@@ -75,6 +139,7 @@ export type AggregateOptions = {
   batchSize?: i64;
   comment?: string;
   hint?: BsonValue;
+  readPreference?: ReadPreferenceMode;
   session?: ClientSession;
 };
 // Options for Collection.createIndex.
@@ -91,6 +156,7 @@ export type CreateIndexOptions = {
 export type ListIndexesOptions = {
   batchSize?: i64;
   maxTimeMS?: i64;
+  readPreference?: ReadPreferenceMode;
   session?: ClientSession;
 };
 // One index descriptor returned by Collection.listIndexes.
@@ -137,10 +203,12 @@ export type FindOneAndDeleteOptions = {
 export type DistinctOptions = {
   maxTimeMS?: i64;
   comment?: string;
+  readPreference?: ReadPreferenceMode;
   session?: ClientSession;
 };
-// Options for commands that only take a session.
+// Options for commands that take a session (and optional readPreference for reads).
 export type CommandSessionOptions = {
+  readPreference?: ReadPreferenceMode;
   session?: ClientSession;
 };
 // Read concern for a transaction.
@@ -199,6 +267,7 @@ export type ChangeStreamOptions = {
   batchSize?: i64;
   maxAwaitTimeMS?: i64;
   maxResumeAttempts?: i64;
+  readPreference?: ReadPreferenceMode;
   session?: ClientSession;
 };
 // Individual operations accepted by Collection.bulkWrite.
@@ -916,16 +985,49 @@ function hmac(key: Ref<u8[]>, data: string): u8[] throws IoError {
   return digest(1, key, new TextEncoder().encode(data), 0);
 }
 
-// What a URL asks for: authSource is the database the user is defined in.
-type Config = {
+type SeedHost = {
   host: string;
   port: i64;
+};
+
+// What a URL asks for: authSource is the database the user is defined in.
+type Config = {
+  seeds: SeedHost[];
   user: string;
   password: string;
   database: string;
   authSource: string;
   tls: boolean;
   max: i64;
+  replicaSet: string;
+  readPreference: ReadPreferenceMode;
+  retryReads: boolean;
+  retryWrites: boolean;
+  directConnection: boolean;
+  hostAliases: Map<string, string>;
+};
+
+type HelloReply = {
+  isWritablePrimary?: boolean;
+  ismaster?: boolean;
+  secondary?: boolean;
+  arbiterOnly?: boolean;
+  setName?: string;
+  hosts?: string[];
+  passives?: string[];
+  arbiters?: string[];
+  primary?: string;
+  me?: string;
+  electionId?: BsonValue;
+  setVersion?: i64;
+  maxWireVersion?: i64;
+  msg?: string;
+};
+
+type OpenHostResult = {
+  conn: Conn;
+  hello: HelloReply;
+  rttMs: i64;
 };
 
 type Sasl = { conversationId: i64; done: boolean; payload: u8[] };
@@ -945,20 +1047,42 @@ class Conn {
     this.stream = stream;
   }
 
-  // A connection to the server, which must speak OP_MSG, signed in when the URL names a user.
-  static async open(
+  // Opens a connection to one host, running hello (with isMaster fallback) and SCRAM-SHA-256.
+  static async openHost(
     c: Ref<Config>,
-  ): Promise<Conn> throws MongoError | BsonError | IoError | AbortError {
-    const stream = await TcpStream.connect(c.host, c.port);
+    host: string,
+    port: i64,
+  ): Promise<OpenHostResult> throws
+    MongoError | BsonError | IoError | AbortError {
+    const alias = c.hostAliases.get(host.toLowerCase());
+    const dialHost = alias !== null ? alias : host.clone();
+    const stream = await TcpStream.connect(dialHost, port);
     if (c.tls)
-      await __tlsClient(stream, c.host, "", new AbortController().signal);
+      await __tlsClient(stream, host, "", new AbortController().signal);
     let conn = new Conn(stream);
+    const t0 = Date.now();
     let hello = new Doc();
     hello.int32("hello", 1);
     hello.string("$db", "admin");
     const helloBytes = hello.done();
-    const helloJson = await conn.exchange(helloBytes);
-    const reply = readAs<{ maxWireVersion?: i64 }>(checked(helloJson));
+    let replyJson = "";
+    try {
+      const raw = await conn.exchange(helloBytes);
+      replyJson = checked(raw);
+    } catch (e) {
+      if (e instanceof MongoError && e.code === 59) {
+        let im = new Doc();
+        im.int32("isMaster", 1);
+        im.string("$db", "admin");
+        const imBytes = im.done();
+        const rawIm = await conn.exchange(imBytes);
+        replyJson = checked(rawIm);
+      } else {
+        throw e;
+      }
+    }
+    const rttMs = Date.now() - t0;
+    const reply = readAs<HelloReply>(replyJson);
     const wire = reply.maxWireVersion ?? 0;
     if (wire < 6)
       throw new MongoError(
@@ -969,7 +1093,7 @@ class Conn {
         "",
       );
     if (c.user.length > 0) await conn.scram(c);
-    return conn;
+    return { conn: conn, hello: reply, rttMs: rttMs < 0 ? 0 : rttMs };
   }
 
   // Sends a command document and gives its reply as JSON text, whatever its ok.
@@ -1127,9 +1251,41 @@ function option(params: Ref<URLSearchParams>, name: string): string | null {
   return null;
 }
 
+// Normalizes a readPreference mode string to its canonical MongoDB name.
+function normalizeReadPreference(
+  mode: string,
+): ReadPreferenceMode throws TypeError {
+  const lower = mode.toLowerCase();
+  if (lower === "primary") return "primary";
+  if (lower === "primarypreferred") return "primaryPreferred";
+  if (lower === "secondary") return "secondary";
+  if (lower === "secondarypreferred") return "secondaryPreferred";
+  if (lower === "nearest") return "nearest";
+  throw new TypeError(
+    "readPreference must be primary, primaryPreferred, secondary, secondaryPreferred, or nearest, not " +
+      __shown(mode),
+  );
+}
+
+// Parses a boolean URL option ("true" or "false").
+function boolOption(
+  params: Ref<URLSearchParams>,
+  name: string,
+  defaultVal: boolean,
+): boolean throws TypeError {
+  const val = option(params, name);
+  if (val === null) return defaultVal;
+  if (val === "true") return true;
+  if (val === "false") return false;
+  throw new TypeError(name + " is 'true' or 'false', not " + __shown(val));
+}
+
 // Whether the URL asks for TLS, by tls or its older name ssl. Every certificate is verified, so
 // the options that loosen that are only checked for being well formed.
-function wantsTls(params: Ref<URLSearchParams>): boolean throws TypeError {
+function wantsTls(
+  params: Ref<URLSearchParams>,
+  defaultTls: boolean,
+): boolean throws TypeError {
   let given: string | null = null;
   for (const [key, value] of params.entries()) {
     const name = key.toLowerCase();
@@ -1150,75 +1306,928 @@ function wantsTls(params: Ref<URLSearchParams>): boolean throws TypeError {
       );
     given = value;
   }
-  if (given === null) __plainText(params, "", "tls=true");
+  if (given === null) {
+    if (!defaultTls) __plainText(params, "", "tls=true");
+    return defaultTls;
+  }
   return given === "true";
 }
 
-// A mongodb:// URL as what to connect to: user, password, host, port and database, then
-// authSource, tls (or ssl) and maxPoolSize from its query.
-function config(url: string): Config throws TypeError {
-  if (url.startsWith("mongodb+srv:"))
-    throw new TypeError(
-      "a mongodb+srv:// URL needs DNS SRV lookups, which Fish's driver doesn't make yet; give a mongodb:// URL naming one host",
-    );
-  const parts = url.split("/");
-  const authority = parts.length > 2 ? parts[2] : "";
-  if (authority.includes(","))
-    throw new TypeError(
-      "the MongoDB URL names several hosts, and Fish's driver connects to one; name the replica set's primary",
-    );
-  let u = new URL("mongodb://localhost");
-  try {
-    u = new URL(url);
-  } catch (e) {
-    // The URL itself isn't repeated, as it may hold a password.
-    throw new TypeError("the MongoDB URL can't be read as a URL: " + e.message);
+function stripTrailingDot(name: string): string {
+  if (name.endsWith(".")) return name.slice(0, (name.length as i64) - 1);
+  return name;
+}
+
+// Normalizes a host and port into a canonical map key ("host:port" or "[ipv6]:port").
+function addrKey(host: string, port: i64): string {
+  const h = host.toLowerCase();
+  if (h.includes(":")) return "[" + h + "]:" + String(port);
+  return h + ":" + String(port);
+}
+
+// Parses a single host[:port] or [ipv6][:port] seed entry.
+function parseHostPort(entry: string): SeedHost throws TypeError {
+  const trimmed = entry.trim();
+  if (trimmed.length === 0)
+    throw new TypeError("the MongoDB URL contains an empty host entry");
+  if (trimmed.startsWith("[")) {
+    const close = trimmed.indexOf("]");
+    if (close < 0)
+      throw new TypeError("the MongoDB URL has an unclosed IPv6 host literal");
+    const host = trimmed.slice(1, close);
+    if (host.length === 0)
+      throw new TypeError("the MongoDB URL contains an empty IPv6 host");
+    const rest = trimmed.slice(close + 1);
+    if (rest.length === 0) return { host: host, port: 27017 };
+    if (!rest.startsWith(":"))
+      throw new TypeError(
+        "the MongoDB URL has invalid characters after IPv6 host",
+      );
+    const portText = rest.slice(1);
+    const port = /^[0-9]+$/.test(portText) ? (parseInt(portText) ?? -1) : -1;
+    if (port < 1 || port > 65535)
+      throw new TypeError(
+        "the MongoDB URL has an invalid port " + __shown(portText),
+      );
+    return { host: host, port: port };
   }
-  if (u.protocol !== "mongodb:")
+  const colon = trimmed.lastIndexOf(":");
+  if (colon >= 0) {
+    const host = trimmed.slice(0, colon);
+    const portText = trimmed.slice(colon + 1);
+    if (host.length === 0)
+      throw new TypeError("the MongoDB URL contains an empty host");
+    if (portText.length === 0) return { host: host, port: 27017 };
+    const port = /^[0-9]+$/.test(portText) ? (parseInt(portText) ?? -1) : -1;
+    if (port < 1 || port > 65535)
+      throw new TypeError(
+        "the MongoDB URL has an invalid port " + __shown(portText),
+      );
+    return { host: host, port: port };
+  }
+  return { host: trimmed, port: 27017 };
+}
+
+function parseAddrString(addr: string): SeedHost | null {
+  try {
+    return parseHostPort(addr);
+  } catch (_e) {
+    return null;
+  }
+}
+
+// Validates an SRV target against the parent domain per MongoDB's Initial DNS Seedlist Discovery spec.
+function validateSrvTarget(
+  target: string,
+  parentDomain: string,
+): string throws TypeError {
+  const norm = stripTrailingDot(target).toLowerCase();
+  const suffix = "." + parentDomain;
+  if (!norm.endsWith(suffix) || norm.length <= suffix.length)
     throw new TypeError(
-      "a MongoDB URL starts with mongodb://, not " + u.protocol,
+      "SRV target '" +
+        target +
+        "' does not share parent domain '" +
+        parentDomain +
+        "'",
     );
-  const port = u.port.length === 0 ? 27017 : (parseInt(u.port) ?? 27017);
-  const database = decoded(
-    u.pathname.startsWith("/") ? u.pathname.slice(1) : u.pathname,
-  );
-  const maxText = option(u.searchParams, "maxPoolSize") ?? "100";
+  return norm;
+}
+
+// Parses a mongodb:// or mongodb+srv:// URL (resolving SRV and TXT records when needed).
+async function resolveConfig(
+  url: string,
+  options: Ref<MongoClientOptions>,
+): Promise<Config> throws TypeError | IoError {
+  const isSrv = url.startsWith("mongodb+srv://");
+  const isStd = url.startsWith("mongodb://");
+
+  if (!isSrv && !isStd) {
+    let bad = new URL("mongodb://localhost");
+    try {
+      bad = new URL(url);
+    } catch (e) {
+      throw new TypeError(
+        "the MongoDB URL can't be read as a URL: " + e.message,
+      );
+    }
+    throw new TypeError(
+      "a MongoDB URL starts with mongodb://, not " + bad.protocol,
+    );
+  }
+
+  let seeds: SeedHost[] = [];
+  let user = "";
+  let password = "";
+  let database = "";
+  let params = new URLSearchParams();
+
+  if (isSrv) {
+    const rest = url.slice(14);
+    let authEnd = rest.length as i64;
+    const slashIdx = rest.indexOf("/");
+    const qIdx = rest.indexOf("?");
+    if (slashIdx >= 0 && slashIdx < authEnd) authEnd = slashIdx;
+    if (qIdx >= 0 && qIdx < authEnd) authEnd = qIdx;
+    const authority = rest.slice(0, authEnd);
+    const tail = rest.slice(authEnd);
+
+    let hostsPart = authority;
+    const atIdx = authority.lastIndexOf("@");
+    if (atIdx >= 0) {
+      const userinfo = authority.slice(0, atIdx);
+      hostsPart = authority.slice(atIdx + 1);
+      const colonIdx = userinfo.indexOf(":");
+      if (colonIdx >= 0) {
+        user = decoded(userinfo.slice(0, colonIdx));
+        password = decoded(userinfo.slice(colonIdx + 1));
+      } else {
+        user = decoded(userinfo);
+      }
+    }
+
+    if (hostsPart.includes(","))
+      throw new TypeError(
+        "a mongodb+srv:// URL must name a single hostname, not multiple hosts",
+      );
+    if (hostsPart.includes(":") || hostsPart.includes("["))
+      throw new TypeError("a mongodb+srv:// URL must not specify a port");
+    const normHost = stripTrailingDot(hostsPart).toLowerCase();
+    const labels = normHost.split(".");
+    let validLabels = labels.length >= 3;
+    for (const lbl of labels) {
+      if (lbl.length === 0) validLabels = false;
+    }
+    if (!validLabels)
+      throw new TypeError(
+        "a mongodb+srv:// hostname must have at least three dot-separated parts",
+      );
+    const parentDomain = labels.slice(1).join(".");
+
+    let tailUrl = new URL("mongodb://localhost");
+    try {
+      const normTail =
+        tail.length === 0 ? "/" : tail.startsWith("/") ? tail : "/" + tail;
+      tailUrl = new URL("mongodb://localhost" + normTail);
+    } catch (e) {
+      throw new TypeError(
+        "the MongoDB URL can't be read as a URL: " + e.message,
+      );
+    }
+    database = decoded(
+      tailUrl.pathname.startsWith("/")
+        ? tailUrl.pathname.slice(1)
+        : tailUrl.pathname,
+    );
+
+    const srvQuery = "_mongodb._tcp." + normHost;
+    let srvRecords: MongoSrvRecord[] = [];
+    if (options.srvResolver !== undefined) {
+      srvRecords = await options.srvResolver.resolveSrv(srvQuery);
+    } else {
+      const nativeSrv = await dnsResolveSrv(srvQuery);
+      for (const r of nativeSrv) {
+        srvRecords.push({
+          name: r.name,
+          port: r.port,
+          priority: r.priority,
+          weight: r.weight,
+        });
+      }
+    }
+    if (srvRecords.length === 0)
+      throw new IoError(
+        "DNS SRV lookup for " + srvQuery + " returned no records",
+      );
+    for (const rec of srvRecords) {
+      const validHost = validateSrvTarget(rec.name, parentDomain);
+      if (rec.port < 1 || rec.port > 65535)
+        throw new TypeError(
+          "SRV record for '" +
+            rec.name +
+            "' has invalid port " +
+            String(rec.port),
+        );
+      seeds.push({ host: validHost, port: rec.port });
+    }
+
+    // Optional TXT record for default options (authSource, replicaSet, loadBalanced).
+    let txtRecords: string[][] = [];
+    try {
+      if (options.srvResolver !== undefined) {
+        txtRecords = await options.srvResolver.resolveTxt(normHost);
+      } else {
+        txtRecords = await dnsResolveTxt(normHost);
+      }
+    } catch (_e) {
+      txtRecords = [];
+    }
+    if (txtRecords.length > 1)
+      throw new TypeError(
+        "DNS TXT lookup for " +
+          normHost +
+          " returned multiple TXT records; at most one is allowed",
+      );
+    if (txtRecords.length === 1) {
+      const txtParams = new URLSearchParams(txtRecords[0].join(""));
+      for (const [k, v] of txtParams.entries()) {
+        const lower = k.toLowerCase();
+        if (
+          lower !== "authsource" &&
+          lower !== "replicaset" &&
+          lower !== "loadbalanced"
+        )
+          throw new TypeError(
+            "DNS TXT option " +
+              __shown(k) +
+              " is not allowed; only authSource, replicaSet, and loadBalanced are permitted",
+          );
+        params.set(k, v);
+      }
+    }
+    // Connection string query parameters override TXT record options.
+    for (const [k, v] of tailUrl.searchParams.entries()) {
+      let existingKey = "";
+      for (const [ek, _ev] of params.entries()) {
+        if (ek.toLowerCase() === k.toLowerCase()) existingKey = ek;
+      }
+      if (existingKey.length > 0) params.delete(existingKey);
+      params.append(k, v);
+    }
+  } else {
+    const rest = url.slice(10);
+    let authEnd = rest.length as i64;
+    const slashIdx = rest.indexOf("/");
+    const qIdx = rest.indexOf("?");
+    if (slashIdx >= 0 && slashIdx < authEnd) authEnd = slashIdx;
+    if (qIdx >= 0 && qIdx < authEnd) authEnd = qIdx;
+    const authority = rest.slice(0, authEnd);
+    const tail = rest.slice(authEnd);
+
+    const atIdx = authority.lastIndexOf("@");
+    const hostsPart = atIdx >= 0 ? authority.slice(atIdx + 1) : authority;
+
+    if (hostsPart.includes(",")) {
+      if (atIdx >= 0) {
+        const userinfo = authority.slice(0, atIdx);
+        const colonIdx = userinfo.indexOf(":");
+        if (colonIdx >= 0) {
+          user = decoded(userinfo.slice(0, colonIdx));
+          password = decoded(userinfo.slice(colonIdx + 1));
+        } else {
+          user = decoded(userinfo);
+        }
+      }
+      for (const part of hostsPart.split(",")) {
+        seeds.push(parseHostPort(part));
+      }
+      let tailUrl = new URL("mongodb://localhost");
+      try {
+        const normTail =
+          tail.length === 0 ? "/" : tail.startsWith("/") ? tail : "/" + tail;
+        tailUrl = new URL("mongodb://localhost" + normTail);
+      } catch (e) {
+        throw new TypeError(
+          "the MongoDB URL can't be read as a URL: " + e.message,
+        );
+      }
+      database = decoded(
+        tailUrl.pathname.startsWith("/")
+          ? tailUrl.pathname.slice(1)
+          : tailUrl.pathname,
+      );
+      params = tailUrl.searchParams;
+    } else {
+      let u = new URL("mongodb://localhost");
+      try {
+        u = new URL(url);
+      } catch (e) {
+        // The URL itself isn't repeated, as it may hold a password.
+        throw new TypeError(
+          "the MongoDB URL can't be read as a URL: " + e.message,
+        );
+      }
+      if (u.protocol !== "mongodb:")
+        throw new TypeError(
+          "a MongoDB URL starts with mongodb://, not " + u.protocol,
+        );
+      const port = u.port.length === 0 ? 27017 : (parseInt(u.port) ?? 27017);
+      const host = u.hostname.startsWith("[")
+        ? u.hostname.slice(1, (u.hostname.length as i64) - 1)
+        : u.hostname;
+      seeds.push({ host: host.length === 0 ? "localhost" : host, port: port });
+      user = decoded(u.username);
+      password = decoded(u.password);
+      database = decoded(
+        u.pathname.startsWith("/") ? u.pathname.slice(1) : u.pathname,
+      );
+      params = u.searchParams;
+    }
+  }
+
+  const maxText = option(params, "maxPoolSize") ?? "100";
   const max = /^[0-9]+$/.test(maxText) ? (parseInt(maxText) ?? 0) : 0;
   if (max < 1)
     throw new TypeError(
       "maxPoolSize is a whole number of at least 1, not " + __shown(maxText),
     );
-  const mechanism = option(u.searchParams, "authMechanism") ?? "SCRAM-SHA-256";
+  const mechanism = option(params, "authMechanism") ?? "SCRAM-SHA-256";
   if (mechanism !== "SCRAM-SHA-256")
     throw new TypeError(
       "authMechanism " +
         __shown(mechanism) +
         " isn't one Fish's driver speaks; it speaks SCRAM-SHA-256",
     );
-  const tls = wantsTls(u.searchParams);
-  const host = u.hostname.startsWith("[")
-    ? u.hostname.slice(1, (u.hostname.length as i64) - 1)
-    : u.hostname;
+  const tls = wantsTls(params, isSrv);
   const authSource =
-    option(u.searchParams, "authSource") ??
+    option(params, "authSource") ??
     (database.length === 0 ? "admin" : database);
+
+  const replicaSet =
+    options.replicaSet !== undefined
+      ? options.replicaSet.clone()
+      : (option(params, "replicaSet") ?? "");
+  const readPrefRaw =
+    options.readPreference !== undefined
+      ? options.readPreference.clone()
+      : (option(params, "readPreference") ?? "primary");
+  const readPreference = normalizeReadPreference(readPrefRaw);
+  const retryReads =
+    options.retryReads !== undefined
+      ? options.retryReads
+      : boolOption(params, "retryReads", true);
+  const retryWrites =
+    options.retryWrites !== undefined
+      ? options.retryWrites
+      : boolOption(params, "retryWrites", true);
+  const directConnection =
+    options.directConnection !== undefined
+      ? options.directConnection
+      : boolOption(params, "directConnection", false);
+
+  let hostAliases = new Map<string, string>();
+  if (options.hostAliases !== undefined) {
+    for (const [k, v] of options.hostAliases) {
+      hostAliases.set(k.toLowerCase(), v.clone());
+    }
+  }
+
   return {
-    host: host.length === 0 ? "localhost" : host,
-    port: port,
-    user: decoded(u.username),
-    password: decoded(u.password),
+    seeds: seeds,
+    user: user,
+    password: password,
     database: database.length === 0 ? "test" : database,
     authSource: authSource,
     tls: tls,
     max: max,
+    replicaSet: replicaSet,
+    readPreference: readPreference,
+    retryReads: retryReads,
+    retryWrites: retryWrites,
+    directConnection: directConnection,
+    hostAliases: hostAliases,
   };
 }
 
-type Shared = { gate: Semaphore; idle: Lock<Conn[]> };
+// Appends raw BSON element bytes to an already-framed BSON document.
+function appendBsonFields(
+  baseDoc: Ref<u8[]>,
+  extraBody: Ref<u8[]>,
+): u8[] throws BsonError {
+  if ((baseDoc.length as i64) < 5)
+    throw new BsonError("cannot append fields to a malformed BSON document");
+  const baseLen = baseDoc.length as i64;
+  const newLen = baseLen + (extraBody.length as i64);
+  let out: u8[] = [];
+  le32(out, newLen);
+  for (let i: i64 = 4; i < baseLen - 1; i++) out.push(baseDoc[i as usize]);
+  for (const b of extraBody) out.push(b);
+  out.push(0);
+  return out;
+}
 
-// A client of one server, as the Node driver's MongoClient: commands run on a pool of connections,
-// at most maxPoolSize, each running one command at a time; a connection that breaks is dropped and
-// the next command opens another. Clones share the pool.
+// Appends $readPreference: { mode } to a command document.
+function appendReadPreference(
+  baseDoc: Ref<u8[]>,
+  mode: ReadPreferenceMode,
+): u8[] throws BsonError {
+  let rp = new Doc();
+  rp.string("mode", mode);
+  let extra = new Doc();
+  extra.nested(3, "$readPreference", rp.done());
+  return appendBsonFields(baseDoc, extra.body);
+}
+
+// Appends lsid (if not already present) and txnNumber for a retryable write outside a transaction.
+function appendRetryWriteFields(
+  baseDoc: Ref<u8[]>,
+  lsidBytes: Ref<u8[]>,
+  txnNumber: i64,
+  hasLsid: boolean,
+): u8[] throws BsonError {
+  let extra = new Doc();
+  if (!hasLsid) writeLsid(extra, lsidBytes);
+  extra.int64("txnNumber", txnNumber);
+  return appendBsonFields(baseDoc, extra.body);
+}
+
+// Returns true when a MongoError indicates the target server stepped down or became unreachable.
+function isTopologyChangeMongoError(e: Ref<MongoError>): boolean {
+  const code = e.code;
+  return (
+    code === 91 || // ShutdownInProgress
+    code === 189 || // PrimarySteppedDown
+    code === 10107 || // NotWritablePrimary
+    code === 11600 || // InterruptedAtShutdown
+    code === 11602 || // InterruptedDueToReplStateChange
+    code === 13435 || // NotPrimaryNoSecondaryOk
+    code === 13436
+  ); // NotPrimaryOrSecondary
+}
+
+// Returns true when a read MongoError is retryable once after failover per MongoDB's Retryable Reads spec.
+function isRetryableReadMongoError(e: Ref<MongoError>): boolean {
+  if (e.hasErrorLabel("RetryableReadError")) return true;
+  const code = e.code;
+  return (
+    code === 6 || // HostUnreachable
+    code === 7 || // HostNotFound
+    code === 89 || // NetworkTimeout
+    code === 91 || // ShutdownInProgress
+    code === 133 || // FailedToSatisfyReadPreference
+    code === 189 || // PrimarySteppedDown
+    code === 9001 || // SocketException
+    code === 10107 || // NotWritablePrimary
+    code === 11600 || // InterruptedAtShutdown
+    code === 11602 || // InterruptedDueToReplStateChange
+    code === 13435 || // NotPrimaryNoSecondaryOk
+    code === 13436
+  ); // NotPrimaryOrSecondary
+}
+
+// Returns true when a write MongoError is retryable once after failover per MongoDB's Retryable Writes spec.
+function isRetryableWriteMongoError(e: Ref<MongoError>): boolean {
+  if (e.hasErrorLabel("RetryableWriteError")) return true;
+  const code = e.code;
+  return (
+    code === 6 || // HostUnreachable
+    code === 7 || // HostNotFound
+    code === 89 || // NetworkTimeout
+    code === 91 || // ShutdownInProgress
+    code === 189 || // PrimarySteppedDown
+    code === 9001 || // SocketException
+    code === 10107 || // NotWritablePrimary
+    code === 11600 || // InterruptedAtShutdown
+    code === 11602 || // InterruptedDueToReplStateChange
+    code === 13435 || // NotPrimaryNoSecondaryOk
+    code === 13436
+  ); // NotPrimaryOrSecondary
+}
+
+type HostPool = shared<{
+  host: string;
+  port: i64;
+  gate: Semaphore;
+  idle: Lock<Conn[]>;
+}>;
+
+type TopologyState = {
+  type: string;
+  setName: string;
+  maxElectionId: string;
+  maxSetVersion: i64;
+  servers: Map<string, ServerDescription>;
+  pools: Map<string, HostPool>;
+  rrCounter: i64;
+  implicitSessionId: u8[];
+  implicitTxnNumber: i64;
+};
+
+type Shared = { lock: Lock<TopologyState> };
+
+type ReadCommandResult = {
+  replyJson: string;
+  serverAddr: string;
+};
+
+function makeUnknownServer(host: string, port: i64): ServerDescription {
+  return {
+    address: addrKey(host, port),
+    host: host,
+    port: port,
+    type: "unknown",
+    setName: "",
+    primary: "",
+    hosts: [],
+    electionId: "",
+    setVersion: -1,
+    maxWireVersion: 0,
+    roundTripTimeMS: 0,
+    lastUpdateTime: 0,
+    error: "",
+  };
+}
+
+function electionIdText(v: Ref<BsonValue | undefined>): string {
+  if (v === undefined || v === null) return "";
+  if (typeof v === "string") return v.clone();
+  if (v instanceof Map) {
+    const oid = v.get("$oid");
+    if (oid !== null && typeof oid === "string") return oid.clone();
+  }
+  return JSON.stringify(v);
+}
+
+// Compares two (setVersion, electionId) tuples: <0 if a < b, 0 if equal, >0 if a > b.
+function compareElection(
+  setVerA: i64,
+  elecA: string,
+  setVerB: i64,
+  elecB: string,
+): i64 {
+  if (setVerA !== setVerB) return setVerA < setVerB ? -1 : 1;
+  if (elecA === elecB) return 0;
+  return elecA < elecB ? -1 : 1;
+}
+
+function ensureHostPool(
+  topo: Mut<TopologyState>,
+  host: string,
+  port: i64,
+  maxPoolSize: i64,
+): HostPool {
+  const key = addrKey(host, port);
+  const existing = topo.pools.get(key);
+  if (existing !== null) return existing.clone();
+  const empty: Conn[] = [];
+  const pool: HostPool = shared({
+    host: host.clone(),
+    port: port,
+    gate: new Semaphore(maxPoolSize),
+    idle: new Lock<Conn[]>(empty),
+  });
+  topo.pools.set(key, pool.clone());
+  return pool;
+}
+
+function recomputeTopologyType(
+  topo: Mut<TopologyState>,
+  directConnection: boolean,
+): void {
+  if (directConnection) {
+    topo.type = "single";
+    return;
+  }
+  let hasPrimary = false;
+  let hasRsMember = false;
+  let hasStandaloneOrMongos = false;
+  for (const [_k, sd] of topo.servers) {
+    if (sd.type === "rsPrimary") {
+      hasPrimary = true;
+      hasRsMember = true;
+    } else if (
+      sd.type === "rsSecondary" ||
+      sd.type === "rsArbiter" ||
+      sd.type === "rsOther"
+    ) {
+      hasRsMember = true;
+    } else if (sd.type === "standalone" || sd.type === "mongos") {
+      hasStandaloneOrMongos = true;
+    }
+  }
+  if (hasPrimary) topo.type = "replicaSetWithPrimary";
+  else if (hasRsMember || topo.setName.length > 0)
+    topo.type = "replicaSetNoPrimary";
+  else if (hasStandaloneOrMongos) topo.type = "single";
+  else topo.type = "unknown";
+}
+
+// Updates topology state with a hello/isMaster reply and returns newly discovered hosts to probe.
+function applyHello(
+  topo: Mut<TopologyState>,
+  config: Ref<Config>,
+  host: string,
+  port: i64,
+  reply: Ref<HelloReply>,
+  rttMs: i64,
+): SeedHost[] {
+  const key = addrKey(host, port);
+  const replySetName = reply.setName ?? "";
+  const isWritablePrimary =
+    reply.isWritablePrimary === true || reply.ismaster === true;
+  const isSecondary = reply.secondary === true;
+  const isArbiter = reply.arbiterOnly === true;
+  const isMongos = reply.msg === "isdbgrid";
+
+  let serverType = "unknown";
+  if (isMongos) {
+    serverType = "mongos";
+  } else if (replySetName.length > 0) {
+    if (isWritablePrimary) serverType = "rsPrimary";
+    else if (isSecondary) serverType = "rsSecondary";
+    else if (isArbiter) serverType = "rsArbiter";
+    else serverType = "rsOther";
+  } else {
+    serverType = "standalone";
+  }
+
+  // Verify replicaSet name matches configured replicaSet if any.
+  if (config.replicaSet.length > 0 && replySetName !== config.replicaSet) {
+    let bad = makeUnknownServer(host.clone(), port);
+    bad.error =
+      "replicaSet name mismatch: expected '" +
+      config.replicaSet +
+      "', got '" +
+      replySetName +
+      "'";
+    bad.lastUpdateTime = Date.now();
+    topo.servers.set(key, bad);
+    recomputeTopologyType(topo, config.directConnection);
+    return [];
+  }
+
+  if (topo.setName.length === 0 && replySetName.length > 0) {
+    topo.setName = replySetName.clone();
+  }
+
+  const elecId = electionIdText(reply.electionId);
+  const setVer = reply.setVersion ?? -1;
+
+  // SDAM election staleness check for rsPrimary.
+  if (serverType === "rsPrimary") {
+    if (elecId.length > 0 && topo.maxElectionId.length > 0) {
+      const cmp = compareElection(
+        setVer,
+        elecId,
+        topo.maxSetVersion,
+        topo.maxElectionId,
+      );
+      if (cmp < 0) {
+        // Stale primary from an older election; ignore its primary claim.
+        let stale = makeUnknownServer(host.clone(), port);
+        stale.setName = replySetName.clone();
+        stale.electionId = elecId;
+        stale.setVersion = setVer;
+        stale.lastUpdateTime = Date.now();
+        stale.error = "stale primary electionId";
+        topo.servers.set(key, stale);
+        recomputeTopologyType(topo, config.directConnection);
+        return [];
+      }
+    }
+    if (elecId.length > 0) {
+      topo.maxElectionId = elecId.clone();
+      topo.maxSetVersion = setVer;
+    }
+    // Demote any other server previously recorded as rsPrimary.
+    let oldPrimaries: string[] = [];
+    for (const [k, sd] of topo.servers) {
+      if (k !== key && sd.type === "rsPrimary") oldPrimaries.push(k);
+    }
+    for (const k of oldPrimaries) {
+      const old = topo.servers.get(k);
+      if (old !== null) {
+        let updated = old.clone();
+        updated.type = "unknown";
+        topo.servers.set(k, updated);
+      }
+    }
+  }
+
+  let discoveredHosts: string[] = [];
+  if (reply.hosts !== undefined) {
+    for (const h of reply.hosts) discoveredHosts.push(h.clone());
+  }
+  let primaryNorm = "";
+  if (reply.primary !== undefined && reply.primary.length > 0) {
+    const parsed = parseAddrString(reply.primary);
+    primaryNorm =
+      parsed !== null
+        ? addrKey(parsed.host, parsed.port)
+        : reply.primary.clone();
+  }
+
+  const desc: ServerDescription = {
+    address: key.clone(),
+    host: host.clone(),
+    port: port,
+    type: serverType,
+    setName: replySetName,
+    primary: primaryNorm,
+    hosts: discoveredHosts.clone(),
+    electionId: elecId,
+    setVersion: setVer,
+    maxWireVersion: reply.maxWireVersion ?? 0,
+    roundTripTimeMS: rttMs,
+    lastUpdateTime: Date.now(),
+    error: "",
+  };
+  topo.servers.set(key, desc);
+  ensureHostPool(topo, host, port, config.max);
+
+  let toProbe: SeedHost[] = [];
+  if (!config.directConnection) {
+    let candidates: string[] = [];
+    for (const h of discoveredHosts) candidates.push(h);
+    if (reply.primary !== undefined && reply.primary.length > 0)
+      candidates.push(reply.primary.clone());
+    for (const cand of candidates) {
+      const parsed = parseAddrString(cand);
+      if (parsed === null) continue;
+      const ck = addrKey(parsed.host, parsed.port);
+      if (!topo.servers.has(ck)) {
+        topo.servers.set(
+          ck,
+          makeUnknownServer(parsed.host.clone(), parsed.port),
+        );
+        ensureHostPool(topo, parsed.host, parsed.port, config.max);
+        toProbe.push(parsed);
+      }
+    }
+  }
+
+  recomputeTopologyType(topo, config.directConnection);
+  return toProbe;
+}
+
+// Marks a server as unknown and drops its idle connections.
+function markServerUnknown(
+  topo: Mut<TopologyState>,
+  key: string,
+  errMsg: string,
+  directConnection: boolean,
+): void {
+  const existing = topo.servers.get(key);
+  if (existing !== null) {
+    let updated = existing.clone();
+    updated.type = "unknown";
+    updated.error = errMsg;
+    updated.lastUpdateTime = Date.now();
+    topo.servers.set(key, updated);
+  }
+  const pool = topo.pools.get(key);
+  if (pool !== null) {
+    pool.idle.update((cs) => {
+      while (cs.length > 0) cs.pop();
+    });
+  }
+  recomputeTopologyType(topo, directConnection);
+}
+
+// Selects a server key from the current topology for a read or write operation.
+function selectServer(
+  topo: Mut<TopologyState>,
+  readPref: ReadPreferenceMode,
+  isWrite: boolean,
+  inTransaction: boolean,
+): { key: string; serverType: string } | null {
+  let primaries: ServerDescription[] = [];
+  let secondaries: ServerDescription[] = [];
+  let standalones: ServerDescription[] = [];
+
+  for (const [_k, sd] of topo.servers) {
+    if (sd.type === "rsPrimary") primaries.push(sd.clone());
+    else if (sd.type === "rsSecondary") secondaries.push(sd.clone());
+    else if (sd.type === "standalone" || sd.type === "mongos")
+      standalones.push(sd.clone());
+  }
+
+  // Writes and in-transaction operations always route to primary (or standalone/mongos).
+  if (isWrite || inTransaction) {
+    if (primaries.length > 0) {
+      return {
+        key: primaries[0].address.clone(),
+        serverType: primaries[0].type.clone(),
+      };
+    }
+    if (standalones.length > 0) {
+      return {
+        key: standalones[0].address.clone(),
+        serverType: standalones[0].type.clone(),
+      };
+    }
+    return null;
+  }
+
+  // Single-server topology (standalone, mongos, or directConnection).
+  if (topo.type === "single") {
+    if (primaries.length > 0)
+      return {
+        key: primaries[0].address.clone(),
+        serverType: primaries[0].type.clone(),
+      };
+    if (standalones.length > 0)
+      return {
+        key: standalones[0].address.clone(),
+        serverType: standalones[0].type.clone(),
+      };
+    if (secondaries.length > 0)
+      return {
+        key: secondaries[0].address.clone(),
+        serverType: secondaries[0].type.clone(),
+      };
+    return null;
+  }
+
+  // Replica set read preferences.
+  if (readPref === "primary") {
+    if (primaries.length > 0)
+      return {
+        key: primaries[0].address.clone(),
+        serverType: primaries[0].type.clone(),
+      };
+    if (standalones.length > 0)
+      return {
+        key: standalones[0].address.clone(),
+        serverType: standalones[0].type.clone(),
+      };
+    return null;
+  }
+
+  if (readPref === "primaryPreferred") {
+    if (primaries.length > 0)
+      return {
+        key: primaries[0].address.clone(),
+        serverType: primaries[0].type.clone(),
+      };
+    if (secondaries.length > 0) {
+      const idx = (topo.rrCounter % (secondaries.length as i64)) as usize;
+      topo.rrCounter += 1;
+      return {
+        key: secondaries[idx].address.clone(),
+        serverType: secondaries[idx].type.clone(),
+      };
+    }
+    if (standalones.length > 0)
+      return {
+        key: standalones[0].address.clone(),
+        serverType: standalones[0].type.clone(),
+      };
+    return null;
+  }
+
+  if (readPref === "secondary") {
+    if (secondaries.length > 0) {
+      const idx = (topo.rrCounter % (secondaries.length as i64)) as usize;
+      topo.rrCounter += 1;
+      return {
+        key: secondaries[idx].address.clone(),
+        serverType: secondaries[idx].type.clone(),
+      };
+    }
+    return null;
+  }
+
+  if (readPref === "secondaryPreferred") {
+    if (secondaries.length > 0) {
+      const idx = (topo.rrCounter % (secondaries.length as i64)) as usize;
+      topo.rrCounter += 1;
+      return {
+        key: secondaries[idx].address.clone(),
+        serverType: secondaries[idx].type.clone(),
+      };
+    }
+    if (primaries.length > 0)
+      return {
+        key: primaries[0].address.clone(),
+        serverType: primaries[0].type.clone(),
+      };
+    if (standalones.length > 0)
+      return {
+        key: standalones[0].address.clone(),
+        serverType: standalones[0].type.clone(),
+      };
+    return null;
+  }
+
+  // "nearest": pick among all eligible primaries and secondaries within 15ms of lowest RTT.
+  let eligible: ServerDescription[] = [];
+  for (const p of primaries) eligible.push(p.clone());
+  for (const s of secondaries) eligible.push(s.clone());
+  if (eligible.length === 0) {
+    if (standalones.length > 0)
+      return {
+        key: standalones[0].address.clone(),
+        serverType: standalones[0].type.clone(),
+      };
+    return null;
+  }
+  let minRtt = eligible[0].roundTripTimeMS;
+  for (const s of eligible) {
+    if (s.roundTripTimeMS < minRtt) minRtt = s.roundTripTimeMS;
+  }
+  let near: ServerDescription[] = [];
+  for (const s of eligible) {
+    if (s.roundTripTimeMS <= minRtt + 15) near.push(s.clone());
+  }
+  const idx = (topo.rrCounter % (near.length as i64)) as usize;
+  topo.rrCounter += 1;
+  return { key: near[idx].address.clone(), serverType: near[idx].type.clone() };
+}
+
+// A client of a MongoDB deployment (standalone or replica set), as the Node driver's MongoClient:
+// commands run on per-host pools of at most maxPoolSize connections, with SDAM topology discovery,
+// read preferences, and single-retry failover for retryable reads and writes. Clones share state.
 export class MongoClient {
   private config: Config;
   private state: shared<Shared>;
@@ -1228,20 +2237,132 @@ export class MongoClient {
     this.state = state;
   }
 
-  // A client of the server url names, with one connection opened now, so a wrong address or
-  // password fails here.
+  // Connects to the standalone server or replica set named by url (mongodb:// or mongodb+srv://),
+  // probing seeds to discover the topology before returning.
   static async connect(
     url: string,
+    options: MongoClientOptions = {},
   ): Promise<MongoClient> throws
     MongoError | BsonError | IoError | AbortError | TypeError {
-    const c = config(url);
-    const conn = await Conn.open(c);
-    const idle: Conn[] = [conn];
-    const gate = new Semaphore(c.max);
-    return new MongoClient(
+    const c = await resolveConfig(url, options);
+    let servers = new Map<string, ServerDescription>();
+    let pools = new Map<string, HostPool>();
+    for (const seed of c.seeds) {
+      const key = addrKey(seed.host, seed.port);
+      if (!servers.has(key)) {
+        servers.set(key, makeUnknownServer(seed.host.clone(), seed.port));
+        const empty: Conn[] = [];
+        pools.set(
+          key,
+          shared({
+            host: seed.host.clone(),
+            port: seed.port,
+            gate: new Semaphore(c.max),
+            idle: new Lock<Conn[]>(empty),
+          }),
+        );
+      }
+    }
+    const init: TopologyState = {
+      type: c.directConnection
+        ? "single"
+        : c.replicaSet.length > 0
+          ? "replicaSetNoPrimary"
+          : "unknown",
+      setName: c.replicaSet.clone(),
+      maxElectionId: "",
+      maxSetVersion: -1,
+      servers: servers,
+      pools: pools,
+      rrCounter: 0,
+      implicitSessionId: newSessionUuid(),
+      implicitTxnNumber: 0,
+    };
+    const client = new MongoClient(
       c,
-      shared<Shared>({ gate: gate, idle: new Lock<Conn[]>(idle) }),
+      shared<Shared>({ lock: new Lock<TopologyState>(init) }),
     );
+    await client.initialDiscover();
+    return client;
+  }
+
+  // Returns a snapshot of the client's discovered topology.
+  topologyDescription(this: Ref<this>): TopologyDescription {
+    return this.state.lock.update((t): TopologyDescription => {
+      let copy = new Map<string, ServerDescription>();
+      for (const [k, v] of t.servers) copy.set(k, v.clone());
+      return {
+        type: t.type.clone(),
+        setName: t.setName.clone(),
+        servers: copy,
+      };
+    });
+  }
+
+  // Default read preference configured on this client.
+  get readPreference(): ReadPreferenceMode {
+    return this.config.readPreference.clone();
+  }
+
+  // Whether retryable reads are enabled on this client.
+  get retryReads(): boolean {
+    return this.config.retryReads;
+  }
+
+  // Whether retryable writes are enabled on this client.
+  get retryWrites(): boolean {
+    return this.config.retryWrites;
+  }
+
+  // Re-probes all known servers in the topology to discover elections or recovered nodes.
+  async refreshTopology(this: Ref<this>): Promise<void> {
+    let queue: SeedHost[] = this.state.lock.update((t): SeedHost[] => {
+      let out: SeedHost[] = [];
+      for (const [_k, sd] of t.servers) {
+        out.push({ host: sd.host.clone(), port: sd.port });
+      }
+      return out;
+    });
+    let probed = new Set<string>();
+    while (queue.length > 0) {
+      const target = queue.shift()!;
+      const key = addrKey(target.host, target.port);
+      if (probed.has(key)) continue;
+      probed.add(key);
+      try {
+        const opened = await Conn.openHost(
+          this.config,
+          target.host,
+          target.port,
+        );
+        const conn = opened.conn;
+        const hello = opened.hello;
+        const rttMs = opened.rttMs;
+        const more = this.state.lock.update((t): SeedHost[] => {
+          const added = applyHello(
+            t,
+            this.config,
+            target.host,
+            target.port,
+            hello,
+            rttMs,
+          );
+          const pool = ensureHostPool(
+            t,
+            target.host,
+            target.port,
+            this.config.max,
+          );
+          pool.idle.update((cs) => cs.push(conn));
+          return added;
+        });
+        for (const m of more) queue.push(m.clone());
+      } catch (e) {
+        this.state.lock.update((t) => {
+          markServerUnknown(t, key, e.message, this.config.directConnection);
+        });
+      }
+    }
   }
 
   // A database by name, the URL's when none is given, and "test" when it names none either.
@@ -1278,14 +2399,18 @@ export class MongoClient {
     }
   }
 
-  // Closes the idle connections; a command after this opens new ones.
+  // Closes idle connections across all discovered hosts; a command after this opens new ones.
   async close(this: Ref<this>): Promise<void> {
-    this.state.idle.update((cs) => {
-      while (cs.length > 0) cs.pop();
+    this.state.lock.update((t) => {
+      for (const [_k, pool] of t.pools) {
+        pool.idle.update((cs) => {
+          while (cs.length > 0) cs.pop();
+        });
+      }
     });
   }
 
-  // Runs a command document, what names it shown in its trace span, and gives its reply's JSON.
+  // Runs a command document on the primary, what names it shown in its trace span, and gives its reply's JSON.
   async run(
     this: Ref<this>,
     what: string,
@@ -1296,8 +2421,7 @@ export class MongoClient {
     return await this.asking(what, body, asked, session);
   }
 
-  // The same, with asked set once the command may have reached the server; refused when it was
-  // set already.
+  // Runs a command document on the primary, with asked set once the command may have reached the server.
   async asking(
     this: Ref<this>,
     what: string,
@@ -1307,7 +2431,8 @@ export class MongoClient {
   ): Promise<string> throws MongoError | BsonError | IoError | AbortError {
     let traced = __traceQuery("mongodb", what);
     try {
-      const out = await this.exchange(body, asked);
+      const picked = await this.selectPrimaryOrRefresh();
+      const out = await this.exchangeOnHost(picked.key, body, asked);
       __traceDone(traced, null);
       return out;
     } catch (e) {
@@ -1323,26 +2448,385 @@ export class MongoClient {
     }
   }
 
-  private async exchange(
+  // Runs a read command according to readPreference (or primary inside a transaction),
+  // retrying once after a failover when retryable and retryReads is enabled.
+  async __runRead(
     this: Ref<this>,
+    what: string,
+    baseBody: Ref<u8[]>,
+    readPref: ReadPreferenceMode | undefined,
+    session: ClientSession | undefined,
+    retryable: boolean,
+    asked: Ref<Atomic<boolean>>,
+  ): Promise<ReadCommandResult> throws
+    MongoError | BsonError | IoError | AbortError {
+    let traced = __traceQuery("mongodb", what);
+    const inTxn = session !== undefined && session.inTransaction;
+    let effectiveMode: ReadPreferenceMode = this.config.readPreference.clone();
+    if (inTxn) {
+      effectiveMode = "primary";
+    } else if (readPref !== undefined) {
+      try {
+        effectiveMode = normalizeReadPreference(readPref);
+      } catch (e) {
+        __traceDone(traced, e.message);
+        throw new MongoError(e.message, 0, "InvalidReadPreference");
+      }
+    }
+    const canRetry = retryable && this.config.retryReads && !inTxn;
+    let attempt: i64 = 0;
+
+    while (true) {
+      try {
+        const picked = await this.selectForReadOrRefresh(effectiveMode, inTxn);
+        const attachRp =
+          !inTxn &&
+          (picked.serverType === "rsSecondary" ||
+            (effectiveMode !== "primary" && this.isReplicaSetOrMongos()));
+        const wireBody = attachRp
+          ? appendReadPreference(baseBody, effectiveMode)
+          : baseBody.clone();
+        const replyJson = await this.exchangeOnHost(
+          picked.key,
+          wireBody,
+          asked,
+        );
+        __traceDone(traced, null);
+        return { replyJson: replyJson, serverAddr: picked.key };
+      } catch (e) {
+        let retryableErr = false;
+        if (e instanceof IoError) retryableErr = e.message !== PASSED;
+        else if (e instanceof MongoError)
+          retryableErr = isRetryableReadMongoError(e);
+        if (canRetry && attempt === 0 && retryableErr) {
+          attempt += 1;
+          asked.store(false);
+          await this.refreshTopology();
+          continue;
+        }
+        if (
+          session !== undefined &&
+          e instanceof MongoError &&
+          e.hasErrorLabel("TransientTransactionError")
+        ) {
+          session.__markTransientError();
+        }
+        __traceDone(traced, e.message);
+        throw e;
+      }
+    }
+  }
+
+  // Runs a command pinned to a specific server (used for getMore and killCursors).
+  async __runPinned(
+    this: Ref<this>,
+    what: string,
+    body: Ref<u8[]>,
+    serverAddr: string,
+    session: ClientSession | undefined,
+    asked: Ref<Atomic<boolean>>,
+  ): Promise<string> throws MongoError | BsonError | IoError | AbortError {
+    if (serverAddr.length === 0)
+      return await this.asking(what, body, asked, session);
+    let traced = __traceQuery("mongodb", what);
+    try {
+      const out = await this.exchangeOnHost(serverAddr, body, asked);
+      __traceDone(traced, null);
+      return out;
+    } catch (e) {
+      if (
+        session !== undefined &&
+        e instanceof MongoError &&
+        e.hasErrorLabel("TransientTransactionError")
+      ) {
+        session.__markTransientError();
+      }
+      __traceDone(traced, e.message);
+      throw e;
+    }
+  }
+
+  // Runs a write command on the primary, attaching lsid + txnNumber and retrying once with
+  // the same lsid + txnNumber after a failover when retryable and retryWrites is enabled.
+  async __runWrite(
+    this: Ref<this>,
+    what: string,
+    baseBody: Ref<u8[]>,
+    session: ClientSession | undefined,
+    retryable: boolean,
+  ): Promise<string> throws MongoError | BsonError | IoError | AbortError {
+    let traced = __traceQuery("mongodb", what);
+    const inTxn = session !== undefined && session.inTransaction;
+    const useRetryWrite =
+      retryable &&
+      this.config.retryWrites &&
+      !inTxn &&
+      this.isReplicaSetOrMongos();
+
+    let wireBody = baseBody.clone();
+    if (useRetryWrite) {
+      if (session !== undefined) {
+        const info = session.__nextTxnNumber();
+        if (info.ended)
+          throw new MongoError(
+            "Cannot use a session that has ended",
+            0,
+            "SessionEnded",
+          );
+        wireBody = appendRetryWriteFields(
+          baseBody,
+          info.id,
+          info.txnNumber,
+          true,
+        );
+      } else {
+        const implicit = this.state.lock.update(
+          (t): { id: u8[]; txnNumber: i64 } => {
+            t.implicitTxnNumber += 1;
+            return {
+              id: t.implicitSessionId.clone(),
+              txnNumber: t.implicitTxnNumber,
+            };
+          },
+        );
+        wireBody = appendRetryWriteFields(
+          baseBody,
+          implicit.id,
+          implicit.txnNumber,
+          false,
+        );
+      }
+    }
+
+    let attempt: i64 = 0;
+    while (true) {
+      try {
+        const picked = await this.selectPrimaryOrRefresh();
+        const asked = new Atomic(false);
+        const out = await this.exchangeOnHost(picked.key, wireBody, asked);
+        __traceDone(traced, null);
+        return out;
+      } catch (e) {
+        let retryableErr = false;
+        if (e instanceof IoError) retryableErr = e.message !== PASSED;
+        else if (e instanceof MongoError)
+          retryableErr = isRetryableWriteMongoError(e);
+        if (useRetryWrite && attempt === 0 && retryableErr) {
+          attempt += 1;
+          await this.refreshTopology();
+          continue;
+        }
+        if (
+          session !== undefined &&
+          e instanceof MongoError &&
+          e.hasErrorLabel("TransientTransactionError")
+        ) {
+          session.__markTransientError();
+        }
+        __traceDone(traced, e.message);
+        throw e;
+      }
+    }
+  }
+
+  private isReplicaSetOrMongos(this: Ref<this>): boolean {
+    return this.state.lock.update((t): boolean => {
+      if (
+        t.type === "replicaSetWithPrimary" ||
+        t.type === "replicaSetNoPrimary"
+      )
+        return true;
+      for (const [_k, sd] of t.servers) {
+        if (
+          sd.type === "rsPrimary" ||
+          sd.type === "rsSecondary" ||
+          sd.type === "mongos"
+        )
+          return true;
+      }
+      return false;
+    });
+  }
+
+  private async initialDiscover(
+    this: Ref<this>,
+  ): Promise<void> throws MongoError | BsonError | IoError | AbortError {
+    let queue: SeedHost[] = [];
+    for (const s of this.config.seeds) queue.push(s.clone());
+    let probed = new Set<string>();
+    let anySucceeded = false;
+    let anyAccepted = false;
+    let lastMongoErr: MongoError | null = null;
+    let lastIoErr: IoError | null = null;
+    let lastBsonErr: BsonError | null = null;
+
+    while (queue.length > 0) {
+      const target = queue.shift()!;
+      const key = addrKey(target.host, target.port);
+      if (probed.has(key)) continue;
+      probed.add(key);
+      try {
+        const opened = await Conn.openHost(
+          this.config,
+          target.host,
+          target.port,
+        );
+        anySucceeded = true;
+        const conn = opened.conn;
+        const hello = opened.hello;
+        const rttMs = opened.rttMs;
+        const res = this.state.lock.update(
+          (t): { added: SeedHost[]; accepted: boolean } => {
+            const added = applyHello(
+              t,
+              this.config,
+              target.host,
+              target.port,
+              hello,
+              rttMs,
+            );
+            const sd = t.servers.get(key);
+            const okServer = sd !== null && sd.type !== "unknown";
+            if (okServer) {
+              const pool = ensureHostPool(
+                t,
+                target.host,
+                target.port,
+                this.config.max,
+              );
+              pool.idle.update((cs) => cs.push(conn));
+            }
+            return { added: added, accepted: okServer };
+          },
+        );
+        if (res.accepted) anyAccepted = true;
+        for (const m of res.added) queue.push(m.clone());
+      } catch (e) {
+        const errMsg = e.message;
+        if (e instanceof MongoError) lastMongoErr = e;
+        else if (e instanceof BsonError) lastBsonErr = e;
+        else if (e instanceof IoError) lastIoErr = e;
+        else throw e;
+        this.state.lock.update((t) => {
+          markServerUnknown(t, key, errMsg, this.config.directConnection);
+        });
+      }
+    }
+
+    if (!anySucceeded) {
+      if (lastMongoErr !== null) throw lastMongoErr;
+      if (lastBsonErr !== null) throw lastBsonErr;
+      if (lastIoErr !== null) throw lastIoErr;
+      throw new IoError("could not connect to any MongoDB server in seed list");
+    }
+    if (this.config.replicaSet.length > 0 && !anyAccepted) {
+      throw new MongoError(
+        "no server matched replicaSet '" + this.config.replicaSet + "'",
+        0,
+        "ReplicaSetMismatch",
+      );
+    }
+  }
+
+  private async selectPrimaryOrRefresh(
+    this: Ref<this>,
+  ): Promise<{ key: string; serverType: string }> throws MongoError {
+    const first = this.state.lock.update((t) =>
+      selectServer(t, "primary", true, false),
+    );
+    if (first !== null) return first;
+    await this.refreshTopology();
+    const second = this.state.lock.update((t) =>
+      selectServer(t, "primary", true, false),
+    );
+    if (second !== null) return second;
+    throw new MongoError(
+      "no primary server available",
+      10107,
+      "NotWritablePrimary",
+    );
+  }
+
+  private async selectForReadOrRefresh(
+    this: Ref<this>,
+    readPref: ReadPreferenceMode,
+    inTxn: boolean,
+  ): Promise<{ key: string; serverType: string }> throws MongoError {
+    const first = this.state.lock.update((t) =>
+      selectServer(t, readPref, false, inTxn),
+    );
+    if (first !== null) return first;
+    await this.refreshTopology();
+    const second = this.state.lock.update((t) =>
+      selectServer(t, readPref, false, inTxn),
+    );
+    if (second !== null) return second;
+    throw new MongoError(
+      "no suitable server available for readPreference '" + readPref + "'",
+      133,
+      "FailedToSatisfyReadPreference",
+    );
+  }
+
+  private async exchangeOnHost(
+    this: Ref<this>,
+    key: string,
     body: Ref<u8[]>,
     asked: Ref<Atomic<boolean>>,
   ): Promise<string> throws MongoError | BsonError | IoError | AbortError {
-    const state = this.state.clone();
-    const _permit = await state.gate.acquire();
-    const idle = state.idle.update((cs) => cs.pop());
+    const pool = this.state.lock.update((t): HostPool | null => {
+      const p = t.pools.get(key);
+      return p !== null ? p.clone() : null;
+    });
+    if (pool === null)
+      throw new IoError("unknown MongoDB server '" + key + "'");
+    const _permit = await pool.gate.acquire();
+    const idle = pool.idle.update((cs) => cs.pop());
     let conn: Conn;
-    if (idle === null) conn = await Conn.open(this.config);
-    else conn = idle;
+    if (idle === null) {
+      try {
+        const opened = await Conn.openHost(this.config, pool.host, pool.port);
+        conn = opened.conn;
+      } catch (e) {
+        const topoErr =
+          (e instanceof IoError && e.message !== PASSED) ||
+          (e instanceof MongoError && isTopologyChangeMongoError(e));
+        if (topoErr) {
+          this.state.lock.update((t) => {
+            markServerUnknown(t, key, e.message, this.config.directConnection);
+          });
+        }
+        throw e;
+      }
+    } else {
+      conn = idle;
+    }
     if (asked.exchange(true)) throw new IoError(PASSED);
-    const reply = await conn.exchange(body);
+    let reply = "";
+    try {
+      reply = await conn.exchange(body);
+    } catch (e) {
+      if (e instanceof IoError && e.message !== PASSED) {
+        this.state.lock.update((t) => {
+          markServerUnknown(t, key, e.message, this.config.directConnection);
+        });
+      }
+      throw e;
+    }
     // The server answered, so the connection is whole and goes back to the pool.
-    state.idle.update((cs) => cs.push(conn));
+    pool.idle.update((cs) => cs.push(conn));
     try {
       return checked(reply);
     } catch (e) {
       // A command the server refused did nothing, so it may be asked again.
-      if (e instanceof MongoError) asked.store(false);
+      if (e instanceof MongoError) {
+        asked.store(false);
+        if (isTopologyChangeMongoError(e)) {
+          this.state.lock.update((t) => {
+            markServerUnknown(t, key, e.message, this.config.directConnection);
+          });
+        }
+      }
       throw e;
     }
   }
@@ -1804,6 +3288,21 @@ export class ClientSession {
     });
   }
 
+  // Internal: allocates the next monotonic txnNumber for a retryable write outside a transaction.
+  __nextTxnNumber(this: Ref<this>): {
+    ended: boolean;
+    id: u8[];
+    txnNumber: i64;
+  } {
+    return this.state.lock.update(
+      (s): { ended: boolean; id: u8[]; txnNumber: i64 } => {
+        if (s.ended) return { ended: true, id: [], txnNumber: 0 };
+        s.txnNumber += 1;
+        return { ended: false, id: s.id.clone(), txnNumber: s.txnNumber };
+      },
+    );
+  }
+
   // Internal: reads and transitions session/transaction wire state for one outgoing command.
   __prepareCommand(this: Ref<this>): SessionAttachInfo {
     return this.state.lock.update((s): SessionAttachInfo => {
@@ -1891,11 +3390,16 @@ export class Db {
   }
 
   // A collection whose documents read and write as T.
-  collection<T>(this: Ref<this>, name: string): Collection<T> {
+  collection<T>(
+    this: Ref<this>,
+    name: string,
+    options: CollectionOptions = {},
+  ): Collection<T> {
     return new Collection<T>(
       this.client.clone(),
       this.databaseName.clone(),
       name,
+      options.readPreference.clone(),
     );
   }
 }
@@ -2019,11 +3523,26 @@ export class Collection<T> {
   readonly collectionName: string;
   private client: MongoClient;
   private database: string;
+  private defaultReadPreference: ReadPreferenceMode | undefined;
 
-  constructor(client: MongoClient, database: string, name: string) {
+  constructor(
+    client: MongoClient,
+    database: string,
+    name: string,
+    defaultReadPreference: ReadPreferenceMode | undefined = undefined,
+  ) {
     this.client = client;
     this.database = database;
     this.collectionName = name;
+    this.defaultReadPreference = defaultReadPreference;
+  }
+
+  private effectiveReadPref(
+    this: Ref<this>,
+    opPref: ReadPreferenceMode | undefined,
+  ): ReadPreferenceMode | undefined {
+    if (opPref !== undefined) return opPref.clone();
+    return this.defaultReadPreference.clone();
   }
 
   // Writes a document, given an ObjectId _id when it has none.
@@ -2041,6 +3560,7 @@ export class Collection<T> {
       docs,
       true,
       options.session.clone(),
+      true,
     );
     return { insertedId: id };
   }
@@ -2064,6 +3584,7 @@ export class Collection<T> {
       written,
       true,
       options.session.clone(),
+      true,
     );
     const reply = readAs<Inserted>(replyJson);
     return { insertedCount: reply.n, insertedIds: ids };
@@ -2075,12 +3596,14 @@ export class Collection<T> {
     filter: F,
     options: FindOptions = {},
   ): FindCursor<T> throws BsonError {
+    const rp = this.effectiveReadPref(options.readPreference.clone());
     return new FindCursor<T>(
       this.client.clone(),
       this.database.clone(),
       this.collectionName.clone(),
       serialize(filter),
       options,
+      rp,
     );
   }
 
@@ -2176,12 +3699,16 @@ export class Collection<T> {
     d.string("$db", this.database);
     const dBytes = d.done();
 
-    const replyJson = await this.client.run(
+    const asked = new Atomic(false);
+    const res = await this.client.__runRead(
       "count " + this.collectionName,
       dBytes,
+      this.effectiveReadPref(options.readPreference.clone()),
       session,
+      true,
+      asked,
     );
-    const reply = readAs<Inserted>(replyJson);
+    const reply = readAs<Inserted>(res.replyJson);
     return reply.n;
   }
 
@@ -2192,7 +3719,13 @@ export class Collection<T> {
     options: AggregateOptions = {},
   ): Promise<R[]> throws MongoError | BsonError | IoError | AbortError {
     let stages: u8[][] = [];
-    for (const stage of pipeline) stages.push(serialize(stage));
+    let isWriteStage = false;
+    for (const stage of pipeline) {
+      const stageJson = JSON.stringify(stage);
+      if (stageJson.includes('"$out"') || stageJson.includes('"$merge"'))
+        isWriteStage = true;
+      stages.push(bsonOf(stageJson));
+    }
     let d = new Doc();
     d.string("aggregate", this.collectionName);
     d.array("pipeline", stages);
@@ -2212,16 +3745,33 @@ export class Collection<T> {
     d.string("$db", this.database);
     const dBytes = d.done();
 
-    const replyJson = await this.client.run(
-      "aggregate " + this.collectionName,
-      dBytes,
-      session.clone(),
-    );
+    let replyJson = "";
+    let serverAddr = "";
+    if (isWriteStage) {
+      replyJson = await this.client.run(
+        "aggregate " + this.collectionName,
+        dBytes,
+        session.clone(),
+      );
+    } else {
+      const asked = new Atomic(false);
+      const res = await this.client.__runRead(
+        "aggregate " + this.collectionName,
+        dBytes,
+        this.effectiveReadPref(options.readPreference.clone()),
+        session.clone(),
+        true,
+        asked,
+      );
+      replyJson = res.replyJson;
+      serverAddr = res.serverAddr;
+    }
     return await this.drainCursor<R>(
       replyJson,
       this.collectionName,
       batchSize,
       session,
+      serverAddr,
     );
   }
 
@@ -2234,12 +3784,19 @@ export class Collection<T> {
   ): ChangeStream<T> throws BsonError {
     let stages: u8[][] = [];
     for (const stage of pipeline) stages.push(serialize(stage));
+    let merged = options.clone();
+    if (
+      merged.readPreference === undefined &&
+      this.defaultReadPreference !== undefined
+    ) {
+      merged.readPreference = this.defaultReadPreference.clone();
+    }
     return new ChangeStream<T>(
       this.client.clone(),
       this.database.clone(),
       this.collectionName.clone(),
       stages,
-      options,
+      merged,
     );
   }
 
@@ -2325,16 +3882,21 @@ export class Collection<T> {
     d.string("$db", this.database);
     const dBytes = d.done();
 
-    const replyJson = await this.client.run(
+    const asked = new Atomic(false);
+    const res = await this.client.__runRead(
       "listIndexes " + this.collectionName,
       dBytes,
+      this.effectiveReadPref(options.readPreference.clone()),
       session.clone(),
+      true,
+      asked,
     );
     return await this.drainCursor<IndexInfo>(
-      replyJson,
+      res.replyJson,
       this.collectionName,
       batchSize,
       session,
+      res.serverAddr,
     );
   }
 
@@ -2423,12 +3985,16 @@ export class Collection<T> {
     d.string("$db", this.database);
     const dBytes = d.done();
 
-    const replyJson = await this.client.run(
+    const asked = new Atomic(false);
+    const res = await this.client.__runRead(
       "distinct " + this.collectionName,
       dBytes,
+      this.effectiveReadPref(options.readPreference.clone()),
       session,
+      true,
+      asked,
     );
-    const reply = readAs<DistinctReply>(replyJson);
+    const reply = readAs<DistinctReply>(res.replyJson);
     return reply.values;
   }
 
@@ -2454,6 +4020,7 @@ export class Collection<T> {
     let batchKinds: i64[] = [];
     let batchDocs: u8[][][] = [];
     let batchIndices: i64[][] = [];
+    let batchRetryable: boolean[] = [];
 
     for (let i: usize = 0; i < operations.length; i++) {
       const op = operations[i].clone();
@@ -2472,13 +4039,16 @@ export class Collection<T> {
         );
 
       let kind: i64 = 0;
+      let opRetryable = false;
       let encoded: u8[] = [];
       if (op.insertOne !== undefined) {
         kind = 1;
+        opRetryable = true;
         const [written, _id] = withId(serialize(op.insertOne.document));
         encoded = written;
       } else if (op.updateOne !== undefined) {
         kind = 2;
+        opRetryable = true;
         encoded = this.encodeUpdateEntry(
           serialize(op.updateOne.filter),
           serialize(op.updateOne.update),
@@ -2489,6 +4059,7 @@ export class Collection<T> {
         );
       } else if (op.updateMany !== undefined) {
         kind = 2;
+        opRetryable = false;
         encoded = this.encodeUpdateEntry(
           serialize(op.updateMany.filter),
           serialize(op.updateMany.update),
@@ -2499,6 +4070,7 @@ export class Collection<T> {
         );
       } else if (op.replaceOne !== undefined) {
         kind = 2;
+        opRetryable = true;
         encoded = this.encodeUpdateEntry(
           serialize(op.replaceOne.filter),
           replacement(serialize(op.replaceOne.replacement)),
@@ -2509,6 +4081,7 @@ export class Collection<T> {
         );
       } else if (op.deleteOne !== undefined) {
         kind = 3;
+        opRetryable = true;
         encoded = this.encodeDeleteEntry(
           serialize(op.deleteOne.filter),
           1,
@@ -2516,6 +4089,7 @@ export class Collection<T> {
         );
       } else if (op.deleteMany !== undefined) {
         kind = 3;
+        opRetryable = false;
         encoded = this.encodeDeleteEntry(
           serialize(op.deleteMany.filter),
           0,
@@ -2528,10 +4102,12 @@ export class Collection<T> {
         if (last > 0 && batchKinds[last - 1] === kind) {
           batchDocs[last - 1].push(encoded);
           batchIndices[last - 1].push(i as i64);
+          if (!opRetryable) batchRetryable[last - 1] = false;
         } else {
           batchKinds.push(kind);
           batchDocs.push([encoded]);
           batchIndices.push([i as i64]);
+          batchRetryable.push(opRetryable);
         }
       } else {
         let slot: i64 = -1;
@@ -2544,10 +4120,12 @@ export class Collection<T> {
         if (slot >= 0) {
           batchDocs[slot as usize].push(encoded);
           batchIndices[slot as usize].push(i as i64);
+          if (!opRetryable) batchRetryable[slot as usize] = false;
         } else {
           batchKinds.push(kind);
           batchDocs.push([encoded]);
           batchIndices.push([i as i64]);
+          batchRetryable.push(opRetryable);
         }
       }
     }
@@ -2556,6 +4134,7 @@ export class Collection<T> {
     const session = options.session.clone();
     for (let b: usize = 0; b < batchKinds.length; b++) {
       const kind = batchKinds[b];
+      const canRetryBatch = batchRetryable[b];
       try {
         if (kind === 1) {
           const replyJson = await this.write(
@@ -2564,6 +4143,7 @@ export class Collection<T> {
             batchDocs[b],
             ordered,
             session.clone(),
+            canRetryBatch,
           );
           const reply = readAs<Inserted>(replyJson);
           result.insertedCount += reply.n;
@@ -2574,6 +4154,7 @@ export class Collection<T> {
             batchDocs[b],
             ordered,
             session.clone(),
+            canRetryBatch,
           );
           const reply = readAs<Updated>(replyJson);
           const upsertedList = reply.upserted;
@@ -2606,6 +4187,7 @@ export class Collection<T> {
             batchDocs[b],
             ordered,
             session.clone(),
+            canRetryBatch,
           );
           const reply = readAs<Inserted>(replyJson);
           result.deletedCount += reply.n;
@@ -2665,10 +4247,11 @@ export class Collection<T> {
     d.string("$db", this.database);
     const dBytes = d.done();
 
-    const replyJson = await this.client.run(
+    const replyJson = await this.client.__runWrite(
       "findAndModify " + this.collectionName,
       dBytes,
       session,
+      true,
     );
     const reply = readAs<FindAndModifyReply<T>>(replyJson);
     const v = reply.value;
@@ -2682,6 +4265,7 @@ export class Collection<T> {
     collectionName: string,
     batchSize: i64 | undefined,
     session: ClientSession | undefined = undefined,
+    serverAddr: string = "",
   ): Promise<R[]> throws MongoError | BsonError | IoError | AbortError {
     let out: R[] = [];
     let reply = readAs<Cursor<R>>(initialJson);
@@ -2700,10 +4284,13 @@ export class Collection<T> {
       attachSession(gm, session.clone());
       gm.string("$db", this.database);
       const gmBytes = gm.done();
-      const moreJson = await this.client.run(
+      const gmAsked = new Atomic(false);
+      const moreJson = await this.client.__runPinned(
         "getMore " + collectionName,
         gmBytes,
+        serverAddr,
         session.clone(),
+        gmAsked,
       );
       reply = readAs<Cursor<R>>(moreJson);
       const next = reply.cursor.nextBatch;
@@ -2772,6 +4359,7 @@ export class Collection<T> {
       updates,
       true,
       options.session.clone(),
+      !multi,
     );
     const reply = readAs<Updated>(replyJson);
     const upsertedList = reply.upserted;
@@ -2809,6 +4397,7 @@ export class Collection<T> {
       deletes,
       true,
       session,
+      limit === 1,
     );
     const reply = readAs<Inserted>(replyJson);
     return { deletedCount: reply.n };
@@ -2822,6 +4411,7 @@ export class Collection<T> {
     docs: Ref<u8[][]>,
     ordered: boolean = true,
     session: ClientSession | undefined = undefined,
+    retryable: boolean = false,
   ): Promise<string> throws MongoError | BsonError | IoError | AbortError {
     let d = new Doc();
     d.string(command, this.collectionName);
@@ -2831,10 +4421,11 @@ export class Collection<T> {
     d.string("$db", this.database);
     const dBytes = d.done();
 
-    return await this.client.run(
+    return await this.client.__runWrite(
       command + " " + this.collectionName,
       dBytes,
       session,
+      retryable,
     );
   }
 }
@@ -2850,6 +4441,8 @@ export class FindCursor<T> {
   private collection: string;
   private filter: u8[];
   private options: FindOptions;
+  private readPreference: ReadPreferenceMode | undefined;
+  private serverAddr: string = "";
   private id: i64 = 0;
   private started: boolean = false;
   // The batch not yet given out, in reverse, so the next document is popped off its end.
@@ -2866,12 +4459,14 @@ export class FindCursor<T> {
     collection: string,
     filter: u8[],
     options: FindOptions,
+    readPreference: ReadPreferenceMode | undefined = undefined,
   ) {
     this.client = client;
     this.database = database;
     this.collection = collection;
     this.filter = filter;
     this.options = options;
+    this.readPreference = readPreference;
   }
 
   // The next document, or null once there are no more.
@@ -2912,11 +4507,19 @@ export class FindCursor<T> {
     d.string("killCursors", this.collection);
     d.nested(4, "cursors", ids.done());
     d.string("$db", this.database);
+    const pinned = this.serverAddr.clone();
     this.id = 0;
     this.started = true;
     const dBytes = d.done();
 
-    await this.client.run("killCursors " + this.collection, dBytes);
+    const killAsked = new Atomic(false);
+    await this.client.__runPinned(
+      "killCursors " + this.collection,
+      dBytes,
+      pinned,
+      undefined,
+      killAsked,
+    );
   }
 
   // Fetches the next batch, holding saying whether the caller has documents it hasn't given out.
@@ -2955,9 +4558,51 @@ export class FindCursor<T> {
     const what = (this.started ? "getMore " : "find ") + this.collection;
     const dBytes = d.done();
     let replyJson = "";
-    if (holding) replyJson = await this.client.run(what, dBytes, session);
-    else
-      replyJson = await this.client.asking(what, dBytes, after.asked, session);
+    if (!this.started) {
+      if (holding) {
+        const findAsked = new Atomic(false);
+        const res = await this.client.__runRead(
+          what,
+          dBytes,
+          this.readPreference.clone(),
+          session,
+          true,
+          findAsked,
+        );
+        replyJson = res.replyJson;
+        this.serverAddr = res.serverAddr;
+      } else {
+        const res = await this.client.__runRead(
+          what,
+          dBytes,
+          this.readPreference.clone(),
+          session,
+          true,
+          after.asked,
+        );
+        replyJson = res.replyJson;
+        this.serverAddr = res.serverAddr;
+      }
+    } else {
+      if (holding) {
+        const gmAsked = new Atomic(false);
+        replyJson = await this.client.__runPinned(
+          what,
+          dBytes,
+          this.serverAddr,
+          session,
+          gmAsked,
+        );
+      } else {
+        replyJson = await this.client.__runPinned(
+          what,
+          dBytes,
+          this.serverAddr,
+          session,
+          after.asked,
+        );
+      }
+    }
     const reply = readAs<Cursor<T>>(replyJson);
     this.after = shared({ asked: new Atomic(false) });
     this.started = true;
@@ -2982,6 +4627,7 @@ type ChangeStreamCursorReply<T> = {
 
 type ChangeStreamState<T> = {
   id: i64;
+  serverAddr: string;
   started: boolean;
   closed: boolean;
   invalidated: boolean;
@@ -3053,6 +4699,7 @@ export class ChangeStream<T> {
     this.options = options;
     const init: ChangeStreamState<T> = {
       id: 0,
+      serverAddr: "",
       started: false,
       closed: false,
       invalidated: false,
@@ -3097,6 +4744,7 @@ export class ChangeStream<T> {
           events: ChangeStreamEvent<T>[];
           started: boolean;
           id: i64;
+          serverAddr: string;
           resumeToken: ResumeToken | null;
           hasYieldedOrPostBatch: boolean;
         } => {
@@ -3119,6 +4767,7 @@ export class ChangeStream<T> {
               events: [ev],
               started: s.started,
               id: s.id,
+              serverAddr: s.serverAddr.clone(),
               resumeToken: null,
               hasYieldedOrPostBatch: s.hasYieldedOrPostBatch,
             };
@@ -3130,6 +4779,7 @@ export class ChangeStream<T> {
               events: [],
               started: s.started,
               id: s.id,
+              serverAddr: s.serverAddr.clone(),
               resumeToken: null,
               hasYieldedOrPostBatch: s.hasYieldedOrPostBatch,
             };
@@ -3142,6 +4792,7 @@ export class ChangeStream<T> {
               events: [],
               started: true,
               id: 0,
+              serverAddr: s.serverAddr.clone(),
               resumeToken: null,
               hasYieldedOrPostBatch: s.hasYieldedOrPostBatch,
             };
@@ -3152,6 +4803,7 @@ export class ChangeStream<T> {
             events: [],
             started: s.started,
             id: s.id,
+            serverAddr: s.serverAddr.clone(),
             resumeToken: s.resumeToken !== null ? s.resumeToken.clone() : null,
             hasYieldedOrPostBatch: s.hasYieldedOrPostBatch,
           };
@@ -3175,7 +4827,30 @@ export class ChangeStream<T> {
               pop.hasYieldedOrPostBatch,
             )
           : this.buildGetMoreCommand(pop.id);
-        const replyJson = await this.client.run(cmdWhat, cmdBytes);
+        let replyJson = "";
+        let newServerAddr = pop.serverAddr.clone();
+        if (!isGetMore) {
+          const asked = new Atomic(false);
+          const res = await this.client.__runRead(
+            cmdWhat,
+            cmdBytes,
+            this.options.readPreference.clone(),
+            this.options.session.clone(),
+            false,
+            asked,
+          );
+          replyJson = res.replyJson;
+          newServerAddr = res.serverAddr;
+        } else {
+          const asked = new Atomic(false);
+          replyJson = await this.client.__runPinned(
+            cmdWhat,
+            cmdBytes,
+            pop.serverAddr,
+            this.options.session.clone(),
+            asked,
+          );
+        }
 
         const reply = readAs<ChangeStreamCursorReply<T>>(replyJson);
         const newId = reply.cursor.id;
@@ -3189,6 +4864,7 @@ export class ChangeStream<T> {
         const emptyAndEnded = this.state.lock.update((s): boolean => {
           s.started = true;
           s.id = newId;
+          s.serverAddr = newServerAddr;
           if (docs.length === 0) {
             if (pbrt !== undefined) {
               s.resumeToken = pbrt.clone();
@@ -3216,14 +4892,17 @@ export class ChangeStream<T> {
         if (!resumable || resumeAttempts >= maxResumes) throw e;
 
         resumeAttempts += 1;
-        const oldId = this.state.lock.update((s): i64 => {
-          const prev = s.id;
-          s.id = 0;
-          s.started = false;
-          return prev;
-        });
-        if (oldId !== 0) {
-          await this.killCursorBestEffort(oldId);
+        const prev = this.state.lock.update(
+          (s): { id: i64; serverAddr: string } => {
+            const p = { id: s.id, serverAddr: s.serverAddr.clone() };
+            s.id = 0;
+            s.serverAddr = "";
+            s.started = false;
+            return p;
+          },
+        );
+        if (prev.id !== 0) {
+          await this.killCursorBestEffort(prev.id, prev.serverAddr);
         }
       }
     }
@@ -3241,16 +4920,19 @@ export class ChangeStream<T> {
 
   // Closes the change stream and issues killCursors best-effort if a server cursor is open.
   async close(this: Ref<this>): Promise<void> {
-    const oldId = this.state.lock.update((s): i64 => {
-      const prev = s.id;
-      s.id = 0;
-      s.closed = true;
-      s.started = true;
-      s.batch = [];
-      return prev;
-    });
-    if (oldId !== 0) {
-      await this.killCursorBestEffort(oldId);
+    const prev = this.state.lock.update(
+      (s): { id: i64; serverAddr: string } => {
+        const p = { id: s.id, serverAddr: s.serverAddr.clone() };
+        s.id = 0;
+        s.serverAddr = "";
+        s.closed = true;
+        s.started = true;
+        s.batch = [];
+        return p;
+      },
+    );
+    if (prev.id !== 0) {
+      await this.killCursorBestEffort(prev.id, prev.serverAddr);
     }
   }
 
@@ -3317,6 +4999,7 @@ export class ChangeStream<T> {
   private async killCursorBestEffort(
     this: Ref<this>,
     cursorId: i64,
+    serverAddr: string = "",
   ): Promise<void> {
     try {
       let ids = new Doc();
@@ -3326,7 +5009,14 @@ export class ChangeStream<T> {
       d.nested(4, "cursors", ids.done());
       d.string("$db", this.database);
       const dBytes = d.done();
-      await this.client.run("killCursors " + this.collection, dBytes);
+      const asked = new Atomic(false);
+      await this.client.__runPinned(
+        "killCursors " + this.collection,
+        dBytes,
+        serverAddr,
+        undefined,
+        asked,
+      );
     } catch (_e) {
       // Best-effort cleanup; ignore errors on dead connections or expired cursors.
     }

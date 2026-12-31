@@ -21,8 +21,6 @@
 // expect: back: 1 hi 2 2.5 5000000000
 // expect: bad type: true
 // expect: bad url: a MongoDB URL starts with mongodb://, not http:
-// expect: bad url: a mongodb+srv:// URL needs DNS SRV lookups, which Fish's driver doesn't make yet; give a mongodb:// URL naming one host
-// expect: bad url: the MongoDB URL names several hosts, and Fish's driver connects to one; name the replica set's primary
 // expect: bad url: maxPoolSize is a whole number of at least 1, not '0'
 // expect: bad url: maxPoolSize is a whole number of at least 1, not '0'
 // expect: bad url: tls is 'true' or 'false', not '1'
@@ -151,7 +149,7 @@ async function main(): Promise<void> throws MongoError | BsonError | IoError | A
   } catch (e) {
     console.log("bad type:", e instanceof BsonError);
   }
-  for (const url of ["http://x", "mongodb+srv://c.example.com", "mongodb://a:1,b:2/db", "mongodb://h/?maxPoolSize=0", ...TLS_URLS]) {
+  for (const url of ["http://x", "mongodb://h/?maxPoolSize=0", ...TLS_URLS]) {
     try {
       await MongoClient.connect(url);
     } catch (e) {
