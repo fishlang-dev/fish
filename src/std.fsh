@@ -732,6 +732,9 @@ export const STD_MODULES: Record<string, string> = {
   csv: readText("src/std/modules/csv.fsh"),
   // TOML 1.0 read into a typed object, imported as std:toml: fishc's own parser, then the reader.
   toml: readText("src/toml.fsh") + readText("src/std/modules/toml.fsh"),
+  // YAML 1.2 read into a typed value and written back, imported as std:yaml: fishc's own parser,
+  // then the typed reader and block-style writer.
+  yaml: readText("src/yaml.fsh") + "\n" + readText("src/std/modules/yaml.fsh"),
   // Ownership annotations on C declarations, imported as std:ffi: @frees(fn) on a C type, @owns and
   // @borrows on declared functions and their parameters, giving safe wrappers that free on drop.
   ffi: readText("src/std/modules/ffi.fsh"),
@@ -1030,6 +1033,7 @@ export const STD_ONLY = new Set<string>([
   "date",
   "csv",
   "toml",
+  "yaml",
   "xml",
   "markdown",
   "sanitize",
