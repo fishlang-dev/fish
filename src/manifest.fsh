@@ -102,7 +102,14 @@ export type Manifest = {
   distTargets?: string[];
   scripts?: Script[];
   links?: string[];
+  licenses?: LicensePolicy;
   dir: string;
+};
+// `[licenses]` policy: the SPDX license identifiers allowed across dependencies, and any package
+// names allowed regardless of license (including unknown licenses).
+export type LicensePolicy = {
+  allow?: string[];
+  allowPackages?: string[];
 };
 // A `fishc lint` rule's level in `[lint]`: `off` neither reports nor fixes it, `warn` reports it
 // without failing the lint, and `error`, every rule's level unless `[lint]` names it, fails it.
@@ -244,6 +251,7 @@ export function readManifest(src: string, dir: string): Manifest {
     ["profile.release", PROFILE_KEYS.clone()],
     ["dist", ["targets"]],
     ["scripts", []],
+    ["licenses", ["allow", "allow-packages", "allowPackages"]],
   ]);
   for (const [name, found] of tables) {
     // A workspace's dependencies are read with the workspace, which a package needn't be.
@@ -529,7 +537,70 @@ export function readManifest(src: string, dir: string): Manifest {
   }
   const authors = authorList(pkg.keys);
   if (authors !== undefined) made.authors = authors;
+  const licenses = licensePolicyIn(tables.get("licenses"));
+  if (licenses !== undefined) made.licenses = licenses;
   return made;
+}
+
+// `[licenses]`: `allow = ["MIT", ...]` and optional `allow-packages` / `allowPackages = ["pkg", ...]`.
+/** @throws {CompileError} */
+function licensePolicyIn(
+  table: Ref<Table | Table[] | undefined>,
+): LicensePolicy | undefined {
+  if (table === undefined || Array.isArray(table)) return undefined;
+  let policy: LicensePolicy = {};
+  const allowEntry = table.keys.get("allow");
+  if (allowEntry !== undefined) {
+    const form = `'allow' under [licenses] is a list of SPDX license identifiers, as in allow = ["MIT", "Apache-2.0"]`;
+    const list = allowEntry.value.value;
+    if (!Array.isArray(list))
+      throw new CompileError(
+        "E0905",
+        form,
+        allowEntry.value.start,
+        allowEntry.value.end,
+      );
+    let allow: string[] = [];
+    for (const item of list) {
+      const val: Ref<TomlValue> = item.value;
+      if (typeof val !== "string" || !spdxExpression(val))
+        throw new CompileError("E0905", form, item.start, item.end);
+      const trimmed = val.trim();
+      if (!allow.includes(trimmed)) allow.push(trimmed);
+    }
+    policy.allow = allow;
+  }
+  const pkgKebab = table.keys.get("allow-packages");
+  const pkgCamel = table.keys.get("allowPackages");
+  if (pkgKebab !== undefined && pkgCamel !== undefined)
+    throw new CompileError(
+      "E0905",
+      `use either 'allow-packages' or 'allowPackages' under [licenses], not both`,
+      pkgCamel.key.start,
+      pkgCamel.key.end,
+    );
+  const pkgEntry = pkgKebab ?? pkgCamel;
+  if (pkgEntry !== undefined) {
+    const form = `'${pkgEntry.key.value}' under [licenses] is a list of package names, as in ${pkgEntry.key.value} = ["my-pkg"]`;
+    const list = pkgEntry.value.value;
+    if (!Array.isArray(list))
+      throw new CompileError(
+        "E0905",
+        form,
+        pkgEntry.value.start,
+        pkgEntry.value.end,
+      );
+    let pkgs: string[] = [];
+    for (const item of list) {
+      const val: Ref<TomlValue> = item.value;
+      if (typeof val !== "string" || val.trim() === "")
+        throw new CompileError("E0905", form, item.start, item.end);
+      const trimmed = val.trim();
+      if (!pkgs.includes(trimmed)) pkgs.push(trimmed);
+    }
+    policy.allowPackages = pkgs;
+  }
+  return policy;
 }
 
 // `[scripts]`, as in `test = "fishc test"`: each a shell command, as package.json's scripts are.

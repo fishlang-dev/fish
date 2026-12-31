@@ -51,6 +51,7 @@ export type NpmPart = {
   sha256: string;
   direct: boolean;
   dependsOn: string[];
+  license?: string;
 };
 
 // The IR comment line a kept package is carried through a build as, and kept in its output cache.
@@ -123,11 +124,13 @@ function npmRoot(file: string): string | undefined {
 
 type Kept = { key: string; part: NpmPart; files: string[] };
 
+type NpmMeta = { name: string; version: string; license?: string };
+
 // The `name@version` of the package at `root`, read once.
 function keyAt(
-  keys: Mut<Map<string, { name: string; version: string }>>,
+  keys: Mut<Map<string, NpmMeta>>,
   root: string,
-): { name: string; version: string } {
+): NpmMeta {
   const known = keys.get(root);
   if (known !== undefined) return known!.clone();
   const meta = metaOf(root);
@@ -139,7 +142,7 @@ function keyAt(
 // one version, installed at two places, are one part whose hash covers both.
 function keptPackages(b: Ref<Bundler>, direct: Ref<usize[]>): NpmPart[] {
   let kept: Kept[] = [];
-  let keys = new Map<string, { name: string; version: string }>();
+  let keys = new Map<string, NpmMeta>();
   for (let u: usize = 0; u < b.units.length; u++) {
     const root = npmRoot(b.units[u]!.file);
     if (root === undefined) continue;
@@ -147,15 +150,17 @@ function keptPackages(b: Ref<Bundler>, direct: Ref<usize[]>): NpmPart[] {
     const key = `${meta.name}@${meta.version}`;
     let at = kept.findIndex((k) => k.key === key);
     if (at < 0) {
+      let part: NpmPart = {
+        name: meta.name,
+        version: meta.version,
+        sha256: "",
+        direct: false,
+        dependsOn: [],
+      };
+      if (meta.license !== undefined) part.license = meta.license;
       kept.push({
         key,
-        part: {
-          name: meta.name,
-          version: meta.version,
-          sha256: "",
-          direct: false,
-          dependsOn: [],
-        },
+        part,
         files: [],
       });
       at = (kept.length - 1) as i64;
@@ -199,18 +204,52 @@ function keptPackages(b: Ref<Bundler>, direct: Ref<usize[]>): NpmPart[] {
   return parts;
 }
 
-// The name and version of the package at `root`, from its package.json, else its directory's name.
-function metaOf(root: string): { name: string; version: string } {
-  let meta: { name?: string; version?: string } = {};
+// The license string in a package.json's text: `"license": "MIT"`, legacy `"license": { "type": "MIT" }`,
+// or legacy `"licenses": [{ "type": "MIT" }, ...]`.
+export function npmLicenseIn(text: string): string | undefined {
   try {
-    meta = JSON.parse<{ name?: string; version?: string }>(
-      readFileSync(join(root, "package.json"), "utf8"),
-    );
+    const s = JSON.parse<{ license?: string }>(text);
+    if (s.license !== undefined && s.license!.trim() !== "")
+      return s.license!.trim();
   } catch (_e) {}
-  return {
+  try {
+    const o = JSON.parse<{ license?: { type?: string } }>(text);
+    if (
+      o.license !== undefined &&
+      o.license!.type !== undefined &&
+      o.license!.type!.trim() !== ""
+    )
+      return o.license!.type!.trim();
+  } catch (_e) {}
+  try {
+    const a = JSON.parse<{ licenses?: { type?: string }[] }>(text);
+    if (a.licenses !== undefined && a.licenses!.length > 0) {
+      let types: string[] = [];
+      for (const entry of a.licenses!) {
+        if (entry.type !== undefined && entry.type!.trim() !== "")
+          types.push(entry.type!.trim());
+      }
+      if (types.length > 0) return types.join(" OR ");
+    }
+  } catch (_e) {}
+  return undefined;
+}
+
+// The name, version and license of the package at `root`, from its package.json, else its directory's name.
+function metaOf(root: string): NpmMeta {
+  let meta: { name?: string; version?: string } = {};
+  let license: string | undefined = undefined;
+  try {
+    const text = readFileSync(join(root, "package.json"), "utf8");
+    meta = JSON.parse<{ name?: string; version?: string }>(text);
+    license = npmLicenseIn(text);
+  } catch (_e) {}
+  let out: NpmMeta = {
     name: meta.name ?? packageOf(`${root}/`) ?? basename(root),
     version: meta.version ?? "0.0.0",
   };
+  if (license !== undefined) out.license = license;
+  return out;
 }
 
 // A directory by its real path, as the files resolved in it are given.
