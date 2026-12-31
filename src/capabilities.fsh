@@ -71,11 +71,11 @@ const MODULES: Row[] = [
     "fs fs/promises bun:sqlite tar zip sim kv mmap migrations cassette test flags",
   ],
   [["fs", "net"], "site sqlite smtp"],
-  [["net", "spawn"], "jsonrpc"],
+  [["net", "spawn"], "jsonrpc mcp"],
   [["spawn"], "child_process services worker git pty"],
   [
     ["net"],
-    "tls dgram express dns dns/promises mcp llm oauth github postgres redis grpc s3 kafka nats mqtt mongodb amqp mysql sentry proxy systemd",
+    "tls dgram express dns dns/promises llm oauth github postgres redis grpc s3 kafka nats mqtt mongodb amqp mysql sentry proxy systemd",
   ],
   [
     [],
