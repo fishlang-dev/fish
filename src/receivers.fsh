@@ -1038,8 +1038,6 @@ export class Receivers<C extends Context> {
         e.start,
         e.end,
       );
-    if (this.linked(callee))
-      throw unsupported("unsupported.optionalCallsInOptionalChain", e);
     if (m.owned === true)
       throw unsupported("unsupported.optionalCallsMethodsTakingObjectOver", e);
     if (this.typing().promiseElement(m.returns) !== undefined)

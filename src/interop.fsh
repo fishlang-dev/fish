@@ -7941,11 +7941,16 @@ export class Interop<C extends Context> {
   ): { type: Type; what: string } {
     const arg10396_1 = this.typing().rec(t).of;
     const fn = this.typing().callableOf.get(arg10396_1)!;
+    const actual = this.ctx.tables().rewrites.rewritten(callee) ?? callee;
     // A field holding it is read as any field is.
-    if (!this.ctx.held().types.has(callee)) this.ctx.value(callee);
+    if (!this.ctx.held().types.has(actual)) this.ctx.value(actual);
     // Read by a link of an optional chain, it is an Option, called only where it holds one.
-    if (callee.kind === "member" && this.receivers().linked(callee))
-      this.ctx.coercions().set(callee, t);
+    if (
+      actual.kind === "member" &&
+      this.receivers().linked(actual) &&
+      this.ctx.held().optionalCallables?.has(e) !== true
+    )
+      this.ctx.coercions().set(actual, t);
     if (e.typeArgs.length > 0)
       throw catalogued(
         "E0106",
@@ -7959,8 +7964,12 @@ export class Interop<C extends Context> {
         e,
         this.typing().rec(fn).params.length,
       );
-      if (packed !== undefined && packed.kind === "call")
+      if (packed !== undefined && packed.kind === "call") {
+        const opt = this.ctx.held().optionalCallables?.get(e);
+        if (opt !== undefined)
+          this.ctx.instance().optionalCallables?.setId(packed.id, opt);
         return this.callableCall(packed, packed.callee, t);
+      }
     }
     const count = this.typing().rec(fn).params.length;
     const least =
@@ -7968,8 +7977,12 @@ export class Interop<C extends Context> {
       leastArgs(this.typing().rec(fn).names, count);
     if (e.args.length < count && e.args.length >= least) {
       const filled = this.expecting().fillNulls(e, count);
-      if (filled !== undefined && filled.kind === "call")
+      if (filled !== undefined && filled.kind === "call") {
+        const opt = this.ctx.held().optionalCallables?.get(e);
+        if (opt !== undefined)
+          this.ctx.instance().optionalCallables?.setId(filled.id, opt);
         return this.callableCall(filled, filled.callee, t);
+      }
     }
     if (e.args.length !== count)
       throw catalogued(
@@ -7994,13 +8007,13 @@ export class Interop<C extends Context> {
       );
     }
     if (this.typing().holdsRef(this.typing().rec(fn).returns))
-      this.expecting().borrowsAt(e, [cloneExpr(callee)]);
+      this.expecting().borrowsAt(e, [cloneExpr(actual)]);
     const tables = this.ctx.tables();
     tables.dynCalls.setId(e.id, {
       index: 0,
       mutable: false,
       owned: false,
-      callable: cloneExpr(callee),
+      callable: cloneExpr(actual),
     });
     const thrown = this.typing().rec(fn).throws;
     if (thrown !== undefined)

@@ -101,7 +101,6 @@ export const LIFTS: Lift[] = [
       "expr.optionalChainCall",
       "unsupported.optionalCalls",
       "unsupported.optionalCallsFunctionsGivingPromise",
-      "unsupported.optionalCallsInOptionalChain",
       "unsupported.optionalCallsMethodsGivingPromise",
       "unsupported.optionalCallsMethodsTakingObjectOver",
       "unsupported.optionalChainsCallingAbort",

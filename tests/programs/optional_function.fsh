@@ -131,12 +131,19 @@ function main() {
   run(false);
 }
 // case: optional_function_chain
-// error: optional calls in an optional chain are not supported yet
-type Inner = { f?: () => void };
+// expect: ran 1
+// expect: none
+type Inner = { f?: (n: i64) => i64 };
 type Outer = { inner?: Inner };
 function main() {
-  const o: Outer = {};
-  o.inner?.f?.();
+  const present: Outer = { inner: { f: (n) => { console.log("ran", n); return n + 1; } } };
+  const got = present.inner?.f?.(1);
+  if (got !== 2) console.log("wrong");
+  const missingFn: Outer = { inner: {} };
+  const a = missingFn.inner?.f?.(2);
+  const missingInner: Outer = {};
+  const b = missingInner.inner?.f?.(3);
+  if (a === undefined && b === undefined) console.log("none");
 }
 // case: optional_function_called_with_two_type_arguments
 class P {
