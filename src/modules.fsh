@@ -582,7 +582,7 @@ class Loader {
       lowerImportTypes(cx.ids, parsed);
       lowerDynamicImports(cx.ids, parsed);
     }
-    if (!std && /\bspawnWorker\b/.test(text)) {
+    if (!std && /\b(?:spawnWorker|workerPool)\b/.test(text)) {
       const calls = workerCalls(parsed);
       let numbers: usize[] = [];
       for (const c of calls) numbers.push(this.workerNumber(cx, path, c));

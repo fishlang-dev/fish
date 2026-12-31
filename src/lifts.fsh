@@ -878,6 +878,7 @@ export const LIFTS: Lift[] = [
       "modules.wholeModuleType",
       "modules.typeofWholeModule",
       "modules.workerPath",
+      "modules.workerPoolPath",
       "modules.workerMain",
     ],
   },

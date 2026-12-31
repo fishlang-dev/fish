@@ -298,7 +298,7 @@ function writtenPath(entry: string, m: Ref<Module>): string {
 // parse still says what it reads; ANY for a package or an alias, which may lead to any file.
 function namedIn(path: string, src: string): string[] {
   let out: string[] = [];
-  const named = /(?:from|import|spawnWorker)\s*\(?\s*["']([^"'\n]+)["']/g;
+  const named = /(?:from|import|spawnWorker|workerPool)\s*\(?\s*["']([^"'\n]+)["']/g;
   for (const m of src.matchAll(named)) {
     const to = m[1]!;
     if (/^\.\.?(\/|$)/.test(to)) {
