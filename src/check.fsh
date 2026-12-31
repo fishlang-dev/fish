@@ -9972,6 +9972,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.state.sight = this.cx.resolver().openSight(sightOf, outerSight);
     this.cx.resolver().setSight(this.state.sight);
     this.state.targets = [];
+    this.state.returnSites = [];
     this.state.facts = [];
     this.state.handlers = [];
     this.state.comptimeDepth = 0;
@@ -11206,6 +11207,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         );
       this.cx.tables.typing.setRec(generatorType, r);
     }
+    this.control().resolveInferredReturn();
     const gives =
       this.state.declared ?? this.state.inferred ?? this.neverGives() ?? "void";
     if (this.state.declared === undefined) this.givesNarrowed(gives);
