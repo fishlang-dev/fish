@@ -4,7 +4,7 @@
 // expect: unsubscribe: a=only-a b_next=b-still-alive
 // expect: link_down: local=1 a1=down-1 a2=down-2 dropped=2 adapterDropped=2 recovered_a=back-up recovered_b=back-up
 // expect: in_process: local=1 msg=local-only stats=1,0,0,0,0
-// expect: custom_adapter: calls=1 closed=true
+// expect: custom_adapter: calls=1 closed=true closedDrop=1 conflictRejected=true
 // expect: adapters_wired: redis=fish:ws:rooms nats=fish.ws.rooms postgres=fish_ws_rooms
 // expect: shutdown: subs=0 done=true
 // Cross-server WebSocket rooms over RoomAdapter: multi-server fanout with self-origin
@@ -16,17 +16,14 @@ import {
   encodeRoomEnvelope,
   inProcessRoomAdapter,
   MemoryRoomBus,
-  natsRoomAdapter,
-  postgresRoomAdapter,
-  redisRoomAdapter,
   RoomHub,
   serveRooms,
   type RoomAdapter,
   type RoomMessage,
 } from "std:http";
-import { NatsConnection } from "std:nats";
-import { Pool as PostgresPool } from "std:postgres";
-import { RedisClient } from "std:redis";
+import { NatsConnection, natsRoomAdapter } from "std:nats";
+import { Pool as PostgresPool, postgresRoomAdapter } from "std:postgres";
+import { RedisClient, redisRoomAdapter } from "std:redis";
 
 // Compile-time and type-check verification that Redis, NATS, and Postgres adapters
 // conform to Dyn<RoomAdapter> against the real std:redis, std:nats, and std:postgres types.
@@ -313,7 +310,8 @@ async function main(): Promise<void> throws IoError {
   assert(inProcErr === null, "inProcessRoomAdapter publish should return null");
   await explicitInProc.close();
 
-  // 7. Custom RoomAdapter implementation.
+  // 7. Custom RoomAdapter implementation, post-close publishAsync drop counting,
+  // and serveRooms conflicting adapter/hub guard.
   const custom = new RecordingAdapter();
   const customHub = new RoomHub({
     adapter: custom.clone(),
@@ -322,11 +320,27 @@ async function main(): Promise<void> throws IoError {
   await customHub.start();
   await customHub.publishAsync("alerts", "ping");
   await customHub.close();
+  await customHub.publishAsync("alerts", "after-close");
+  let conflictRejected = false;
+  try {
+    const conflictHub = new RoomHub({ nodeId: "h1" });
+    await serveRooms(
+      { port: 0, hostname: "127.0.0.1", nodeId: "h2" },
+      new Router().handler(),
+      conflictHub,
+    );
+  } catch (_e) {
+    conflictRejected = true;
+  }
   console.log(
     "custom_adapter: calls=" +
       String(custom.published) +
       " closed=" +
-      String(custom.isClosed),
+      String(custom.isClosed) +
+      " closedDrop=" +
+      String(customHub.droppedRoomMessages) +
+      " conflictRejected=" +
+      String(conflictRejected),
   );
 
   // Keep references to the Redis/NATS/Postgres wiring functions so the compiler type-checks

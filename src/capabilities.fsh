@@ -177,11 +177,11 @@ const MEMBERS = new Map<string, Row[]>([
     [
       [
         ["net"],
-        "createServer createServerAsync Server ServerResponse ClientRequest request get",
+        "createServer createServerAsync Server ServerResponse ClientRequest request get RoomServer serveRooms",
       ],
       [
         [],
-        "METHODS STATUS_CODES validateHeaderName validateHeaderValue IncomingMessage __httpCreateState __httpBuildResponse",
+        "METHODS STATUS_CODES validateHeaderName validateHeaderValue IncomingMessage __httpCreateState __httpBuildResponse encodeRoomEnvelope decodeRoomEnvelope InProcessRoomAdapter inProcessRoomAdapter MemoryRoomBus MemoryRoomAdapter RoomConnection RoomHub",
       ],
     ],
   ],

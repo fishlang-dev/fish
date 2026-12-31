@@ -1,8 +1,4 @@
-import { randomUUID } from "std:crypto";
-import { NatsConnection, Subscription as NatsSubscription } from "std:nats";
-import { Pool as PostgresPool } from "std:postgres";
 import { shutdown } from "std:process";
-import { RedisClient } from "std:redis";
 
 // Node's http server and client, on serve and fetch: createServer's listener is called with each
 // request and its response, and request/get send over fetch giving an IncomingMessage whose body
@@ -1457,12 +1453,23 @@ export function decodeRoomEnvelope(raw: Ref<string>): RoomEnvelope | null {
   }
 }
 
-async function __roomWaitAbort(signal: AbortSignal): Promise<void> {
-  while (!signal.aborted) {
-    try {
-      await sleep(86400000, signal.clone());
-    } catch (_e) {}
-  }
+const __roomNodeSeq = new Atomic(0);
+
+function __roomRandomNodeId(): string {
+  const seq = __roomNodeSeq.add(1) + 1;
+  const now = Date.now();
+  const r1 = Math.floor(Math.random() * 4294967296.0) as i64;
+  const r2 = Math.floor(Math.random() * 4294967296.0) as i64;
+  return (
+    "node-" +
+    String(now) +
+    "-" +
+    String(seq) +
+    "-" +
+    String(r1) +
+    "-" +
+    String(r2)
+  );
 }
 
 // Zero-overhead in-process RoomAdapter default. Keeps rooms strictly inside one process:
@@ -1698,417 +1705,6 @@ export class MemoryRoomAdapter {
   }
 }
 
-// Options for RedisRoomAdapter.
-// channel names the Redis pub/sub channel shared by every copy of the service.
-export type RedisRoomAdapterOptions = {
-  channel?: string;
-};
-
-type __redisRoomState = {
-  closed: boolean;
-  stopper: AbortController;
-  done: Channel<boolean> | null;
-};
-
-// Cross-server room adapter over std:redis PUBLISH and SUBSCRIBE.
-// Messages sent while the Redis link is down fail without buffering and increment droppedCount.
-export class RedisRoomAdapter {
-  #client: RedisClient;
-  #channel: string;
-  #shared: shared<{
-    state: Lock<__redisRoomState>;
-    dropped: Atomic<i64>;
-  }>;
-
-  constructor(client: RedisClient, options: RedisRoomAdapterOptions = {}) {
-    this.#client = client;
-    this.#channel = options.channel ?? "fish:ws:rooms";
-    this.#shared = shared({
-      state: new Lock<__redisRoomState>({
-        closed: false,
-        stopper: new AbortController(),
-        done: null,
-      }),
-      dropped: new Atomic(0),
-    });
-  }
-
-  get channel(): string {
-    return this.#channel.clone();
-  }
-
-  get droppedCount(): i64 {
-    return this.#shared.dropped.load();
-  }
-
-  async publish(
-    this: Ref<this>,
-    _room: string,
-    payload: string,
-  ): Promise<null | Error> {
-    const sharedState = this.#shared.clone();
-    const isClosed = sharedState.state.update((s): boolean => s.closed);
-    if (isClosed) {
-      sharedState.dropped.add(1);
-      return new Error("RedisRoomAdapter is closed");
-    }
-    const client = this.#client.clone();
-    const channel = this.#channel.clone();
-    try {
-      await client.publish(channel, payload);
-      return null;
-    } catch (e) {
-      sharedState.dropped.add(1);
-      return new Error(e.message);
-    }
-  }
-
-  async subscribe(
-    this: Ref<this>,
-    inbox: Channel<RoomMessage>,
-  ): Promise<null | Error> {
-    const done = new Channel<boolean>(1);
-    const stop = this.#shared.state.update((s): AbortSignal | null => {
-      if (s.closed) return null;
-      s.done = done.clone();
-      return s.stopper.signal;
-    });
-    if (stop === null) {
-      done.close();
-      return new Error("RedisRoomAdapter is closed");
-    }
-    const client = this.#client.clone();
-    const channel = this.#channel.clone();
-    const stopSig = stop!;
-    spawn(async () => {
-      const localDone = new AbortController();
-      const raceStop = AbortSignal.any([stopSig.clone(), localDone.signal]);
-      await Promise.race([
-        __redisRoomReadLoop(client, channel, inbox, stopSig.clone()),
-        __roomWaitAbort(raceStop),
-      ]);
-      localDone.abort();
-      done.close();
-    });
-    return null;
-  }
-
-  async close(this: Ref<this>): Promise<void> {
-    const snap = this.#shared.state.update(
-      (
-        s,
-      ): {
-        stopper: AbortController;
-        done: Channel<boolean> | null;
-      } => {
-        s.closed = true;
-        const done = s.done !== null ? s.done!.clone() : null;
-        s.done = null;
-        return { stopper: s.stopper.clone(), done: done };
-      },
-    );
-    snap.stopper.abort();
-    if (snap.done !== null) {
-      await snap.done!.receive();
-    }
-  }
-}
-
-async function __redisRoomReadLoop(
-  client: RedisClient,
-  channel: string,
-  inbox: Channel<RoomMessage>,
-  stop: AbortSignal,
-): Promise<void> {
-  try {
-    for await (const msg of client.subscribe(channel)) {
-      if (stop.aborted) break;
-      inbox.trySend({ room: "", payload: msg.message });
-    }
-  } catch (_e) {}
-}
-
-export function redisRoomAdapter(
-  client: RedisClient,
-  options: RedisRoomAdapterOptions = {},
-): RedisRoomAdapter {
-  return new RedisRoomAdapter(client, options);
-}
-
-// Options for NatsRoomAdapter.
-// subject names the NATS subject shared by every copy of the service.
-export type NatsRoomAdapterOptions = {
-  subject?: string;
-};
-
-type __natsRoomState = {
-  closed: boolean;
-  sub: NatsSubscription | null;
-  done: Channel<boolean> | null;
-};
-
-// Cross-server room adapter over std:nats publish and subscribe.
-// Messages sent while the NATS link is down fail without buffering and increment droppedCount.
-export class NatsRoomAdapter {
-  #conn: NatsConnection;
-  #subject: string;
-  #shared: shared<{
-    state: Lock<__natsRoomState>;
-    dropped: Atomic<i64>;
-  }>;
-
-  constructor(conn: NatsConnection, options: NatsRoomAdapterOptions = {}) {
-    this.#conn = conn;
-    this.#subject = options.subject ?? "fish.ws.rooms";
-    this.#shared = shared({
-      state: new Lock<__natsRoomState>({
-        closed: false,
-        sub: null,
-        done: null,
-      }),
-      dropped: new Atomic(0),
-    });
-  }
-
-  get subject(): string {
-    return this.#subject.clone();
-  }
-
-  get droppedCount(): i64 {
-    return this.#shared.dropped.load();
-  }
-
-  async publish(
-    this: Ref<this>,
-    _room: string,
-    payload: string,
-  ): Promise<null | Error> {
-    const sharedState = this.#shared.clone();
-    const isClosed = sharedState.state.update((s): boolean => s.closed);
-    if (isClosed) {
-      sharedState.dropped.add(1);
-      return new Error("NatsRoomAdapter is closed");
-    }
-    const conn = this.#conn.clone();
-    const subject = this.#subject.clone();
-    try {
-      await conn.publish(subject, payload);
-      return null;
-    } catch (e) {
-      sharedState.dropped.add(1);
-      return new Error(e.message);
-    }
-  }
-
-  async subscribe(
-    this: Ref<this>,
-    inbox: Channel<RoomMessage>,
-  ): Promise<null | Error> {
-    const sharedState = this.#shared.clone();
-    const isClosed = sharedState.state.update((s): boolean => s.closed);
-    if (isClosed) return new Error("NatsRoomAdapter is closed");
-    const conn = this.#conn.clone();
-    const subject = this.#subject.clone();
-    try {
-      const sub = await conn.subscribe(subject);
-      const done = new Channel<boolean>(1);
-      const kept = sharedState.state.update((s): boolean => {
-        if (s.closed) return false;
-        s.sub = sub.clone();
-        s.done = done.clone();
-        return true;
-      });
-      if (!kept) {
-        try {
-          await sub.unsubscribe();
-        } catch (_e) {}
-        done.close();
-        return new Error("NatsRoomAdapter is closed");
-      }
-      spawn(async () => {
-        for await (const msg of sub.messages()) {
-          inbox.trySend({ room: "", payload: msg.string() });
-        }
-        done.close();
-      });
-      return null;
-    } catch (e) {
-      return new Error(e.message);
-    }
-  }
-
-  async close(this: Ref<this>): Promise<void> {
-    const snap = this.#shared.state.update(
-      (
-        s,
-      ): {
-        sub: NatsSubscription | null;
-        done: Channel<boolean> | null;
-      } => {
-        s.closed = true;
-        const sub = s.sub !== null ? s.sub!.clone() : null;
-        const done = s.done !== null ? s.done!.clone() : null;
-        s.sub = null;
-        s.done = null;
-        return { sub: sub, done: done };
-      },
-    );
-    if (snap.sub !== null) {
-      try {
-        await snap.sub!.unsubscribe();
-      } catch (_e) {}
-    }
-    if (snap.done !== null) {
-      await snap.done!.receive();
-    }
-  }
-}
-
-export function natsRoomAdapter(
-  conn: NatsConnection,
-  options: NatsRoomAdapterOptions = {},
-): NatsRoomAdapter {
-  return new NatsRoomAdapter(conn, options);
-}
-
-// Options for PostgresRoomAdapter.
-// channel names the Postgres LISTEN/NOTIFY channel shared by every copy of the service.
-export type PostgresRoomAdapterOptions = {
-  channel?: string;
-};
-
-type __pgRoomState = {
-  closed: boolean;
-  stopper: AbortController;
-  done: Channel<boolean> | null;
-};
-
-// Cross-server room adapter over std:postgres LISTEN and NOTIFY.
-// Postgres NOTIFY payloads are limited to 8000 bytes; oversized messages or link failures
-// are dropped without buffering and increment droppedCount.
-export class PostgresRoomAdapter {
-  #pool: PostgresPool;
-  #channel: string;
-  #shared: shared<{
-    state: Lock<__pgRoomState>;
-    dropped: Atomic<i64>;
-  }>;
-
-  constructor(pool: PostgresPool, options: PostgresRoomAdapterOptions = {}) {
-    this.#pool = pool;
-    this.#channel = options.channel ?? "fish_ws_rooms";
-    this.#shared = shared({
-      state: new Lock<__pgRoomState>({
-        closed: false,
-        stopper: new AbortController(),
-        done: null,
-      }),
-      dropped: new Atomic(0),
-    });
-  }
-
-  get channel(): string {
-    return this.#channel.clone();
-  }
-
-  get droppedCount(): i64 {
-    return this.#shared.dropped.load();
-  }
-
-  async publish(
-    this: Ref<this>,
-    _room: string,
-    payload: string,
-  ): Promise<null | Error> {
-    const sharedState = this.#shared.clone();
-    const isClosed = sharedState.state.update((s): boolean => s.closed);
-    if (isClosed) {
-      sharedState.dropped.add(1);
-      return new Error("PostgresRoomAdapter is closed");
-    }
-    const pool = this.#pool.clone();
-    const channel = this.#channel.clone();
-    try {
-      await pool.notify(channel, payload);
-      return null;
-    } catch (e) {
-      sharedState.dropped.add(1);
-      return new Error(e.message);
-    }
-  }
-
-  async subscribe(
-    this: Ref<this>,
-    inbox: Channel<RoomMessage>,
-  ): Promise<null | Error> {
-    const done = new Channel<boolean>(1);
-    const stop = this.#shared.state.update((s): AbortSignal | null => {
-      if (s.closed) return null;
-      s.done = done.clone();
-      return s.stopper.signal;
-    });
-    if (stop === null) {
-      done.close();
-      return new Error("PostgresRoomAdapter is closed");
-    }
-    const pool = this.#pool.clone();
-    const channel = this.#channel.clone();
-    const stopSig = stop!;
-    spawn(async () => {
-      const localDone = new AbortController();
-      const raceStop = AbortSignal.any([stopSig.clone(), localDone.signal]);
-      await Promise.race([
-        __pgRoomListenLoop(pool, channel, inbox, stopSig.clone()),
-        __roomWaitAbort(raceStop),
-      ]);
-      localDone.abort();
-      done.close();
-    });
-    return null;
-  }
-
-  async close(this: Ref<this>): Promise<void> {
-    const snap = this.#shared.state.update(
-      (
-        s,
-      ): {
-        stopper: AbortController;
-        done: Channel<boolean> | null;
-      } => {
-        s.closed = true;
-        const done = s.done !== null ? s.done!.clone() : null;
-        s.done = null;
-        return { stopper: s.stopper.clone(), done: done };
-      },
-    );
-    snap.stopper.abort();
-    if (snap.done !== null) {
-      await snap.done!.receive();
-    }
-  }
-}
-
-async function __pgRoomListenLoop(
-  pool: PostgresPool,
-  channel: string,
-  inbox: Channel<RoomMessage>,
-  stop: AbortSignal,
-): Promise<void> {
-  try {
-    for await (const note of pool.listen(channel)) {
-      if (stop.aborted) break;
-      inbox.trySend({ room: "", payload: note.payload });
-    }
-  } catch (_e) {}
-}
-
-export function postgresRoomAdapter(
-  pool: PostgresPool,
-  options: PostgresRoomAdapterOptions = {},
-): PostgresRoomAdapter {
-  return new PostgresRoomAdapter(pool, options);
-}
-
 type __roomTable = {
   rooms: Map<string, Map<i64, WebSocketSender>>;
   byConn: Map<i64, Set<string>>;
@@ -2210,7 +1806,7 @@ export class RoomHub {
   constructor(options: RoomHubOptions = {}) {
     let adapters: Dyn<RoomAdapter>[] = [];
     if (options.adapter !== null) adapters.push(options.adapter!);
-    const nodeId = options.nodeId ?? randomUUID();
+    const nodeId = options.nodeId ?? __roomRandomNodeId();
     this.#state = shared({
       nodeId: nodeId,
       nextConnId: new Atomic(1),
@@ -2474,14 +2070,21 @@ export class RoomHub {
   ): Promise<i64> {
     const local = __roomDeliverLocal(this.#state, room, data, skipId);
     this.#state.publishedLocal.add(1);
-    const adapter = this.#state.transport.update(
-      (slot): Dyn<RoomAdapter> | null => {
-        if (slot.closed || slot.adapter.length === 0) return null;
+    const pick = this.#state.transport.update(
+      (slot): { hasAdapter: boolean; adapter: Dyn<RoomAdapter> | null } => {
+        if (slot.adapter.length === 0)
+          return { hasAdapter: false, adapter: null };
+        if (slot.closed || !slot.started)
+          return { hasAdapter: true, adapter: null };
         slot.inFlight += 1;
-        return slot.adapter[0].clone();
+        return { hasAdapter: true, adapter: slot.adapter[0].clone() };
       },
     );
-    if (adapter === null) return local;
+    if (!pick.hasAdapter) return local;
+    if (pick.adapter === null) {
+      this.#state.droppedRemote.add(1);
+      return local;
+    }
     const envelope = encodeRoomEnvelope(
       this.#state.nodeId.clone(),
       room.clone(),
@@ -2489,7 +2092,7 @@ export class RoomHub {
     );
     await __roomPublishRemote(
       this.#state.clone(),
-      adapter!,
+      pick.adapter!,
       room.clone(),
       envelope,
     );
@@ -2710,6 +2313,11 @@ export async function serveRooms(
   handler: (req: Request) => Promise<Response>,
   hub?: RoomHub,
 ): Promise<RoomServer> throws IoError {
+  if (hub !== null && (options.adapter !== null || options.nodeId !== null)) {
+    throw new IoError(
+      "serveRooms takes adapter/nodeId either in options or on the passed RoomHub, not both",
+    );
+  }
   const activeHub =
     hub !== null
       ? hub!
