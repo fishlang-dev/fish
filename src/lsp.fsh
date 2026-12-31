@@ -651,6 +651,7 @@ function diagnostic(
           implementQuick(lines, path, text, e.sources, uri, e) ??
           matchQuick(lines, path, text, e.sources, uri, e) ??
           renameQuick(lines, path, text, e.sources, uri, e) ??
+          importQuick(lines, path, text, e.sources, uri, e) ??
           quickFix(lines, text, d);
         if (fix !== undefined) d.data = [fix!];
       }
@@ -806,6 +807,29 @@ function renameQuick(
 ): Quick | undefined {
   for (const f of e.fixes) {
     if (f.kind !== "rename" || f.edits.length !== 1) continue;
+    const ed: Ref<TextEdit> = f.edits[0]!;
+    const at = located(lines, path, text, sources, ed.start, ed.end);
+    if (at === undefined || at.uri !== uri) continue;
+    return {
+      title: f.message,
+      edits: [{ range: at.range, newText: ed.text }],
+      preferred: true,
+    };
+  }
+  return undefined;
+}
+
+// Converts a missing-import Fix on an E0401 diagnostic into an LSP Quick fix.
+function importQuick(
+  lines: Mut<Lines>,
+  path: string,
+  text: string,
+  sources: Ref<Source[]>,
+  uri: string,
+  e: Ref<CompileError>,
+): Quick | undefined {
+  for (const f of e.fixes) {
+    if (f.kind !== "import" || f.edits.length !== 1) continue;
     const ed: Ref<TextEdit> = f.edits[0]!;
     const at = located(lines, path, text, sources, ed.start, ed.end);
     if (at === undefined || at.uri !== uri) continue;

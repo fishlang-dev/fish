@@ -67,7 +67,8 @@ import {
   unchanged,
   type Kept,
 } from "./incremental.fsh";
-import { load, type Loaded } from "./modules.fsh";
+import { load, type Loaded, type Module } from "./modules.fsh";
+import { withMissingImports, type ImportSource } from "./completion.fsh";
 import { frameShape } from "./layout.fsh";
 import { movedStmt } from "./nodes.fsh";
 import type { Stmt } from "./parser.fsh";
@@ -147,7 +148,7 @@ export class Queries {
   // What `prepared` loaded, checked afresh.
   /** @throws {CompileError | Error | IoError} */
   checkedPrepared(this: Ref<this>, prepared: Prepared): Kept {
-    return checkedPrepared(prepared, this.editing);
+    return checkedPrepared(prepared, this.editing, this.open);
   }
 }
 
@@ -200,6 +201,7 @@ function checkedAfresh(
   return checkedPrepared(
     preparedFrom(session, file, looked, manifest, open, editing),
     editing,
+    open,
   );
 }
 
@@ -270,7 +272,11 @@ function preparedFrom(
 
 // The program `prepared` loaded, checked.
 /** @throws {CompileError | Error | IoError} */
-function checkedPrepared(prepared: Prepared, editing: boolean): Kept {
+function checkedPrepared(
+  prepared: Prepared,
+  editing: boolean,
+  open: Ref<Map<string, string>>,
+): Kept {
   let { compilation, loaded, contents, key } = prepared;
   // The check on disk is noted, but what is checked here is kept for a rebuild or an editor, which
   // need the checked program itself; only `fishc check` takes the warnings a hit gives instead.
@@ -279,7 +285,7 @@ function checkedPrepared(prepared: Prepared, editing: boolean): Kept {
     compilation.session,
     found !== undefined ? "cache hit" : "cache miss",
   );
-  let made = checkedLoaded(compilation, loaded, false, editing);
+  let made = checkedLoaded(compilation, loaded, false, editing, open);
   if (key !== "" && found === undefined) kept(key, made.checked);
   return {
     checked: made.checked,
@@ -462,7 +468,14 @@ function rechecked(
   }
   if (k.parts === undefined) return spent(k);
   let { checked, parts, loaded, contents } = k;
-  let done = recheckedSourced(checked, parts!, bodies, loaded.sources);
+  let done = recheckedSourced(
+    checked,
+    parts!,
+    bodies,
+    loaded.sources,
+    loaded.modules,
+    open,
+  );
   if (done.fallback !== undefined) {
     let { tables } = done.checked;
     return { done: undefined, session: tables.session };
@@ -540,7 +553,7 @@ export function checkedSourceKeeping(
   let program = compilation;
   let modules = loadedFrom(program, file, src, looked, open);
   stopAfter(program.session, "parse");
-  return checkedLoaded(program, modules, taken, editing);
+  return checkedLoaded(program, modules, taken, editing, open);
 }
 
 // The program loaded, then expanded and checked. Apart from the load so that whatever drives a
@@ -551,6 +564,7 @@ export function checkedLoaded(
   loaded: Loaded,
   taken: Set<string> | false,
   editing: boolean,
+  open: Ref<Map<string, string>>,
 ): { checked: Checked; loaded: Loaded; parts: CheckerParts | undefined } {
   let program = compilation;
   let modules = loaded;
@@ -581,17 +595,29 @@ export function checkedLoaded(
       );
     throw e;
   }
-  let { checked, parts } = checkedProgram(
-    program,
-    statements,
-    taken,
-    modules.sources,
-    editing,
-    syntax,
-  );
-  for (let i: usize = 0; i < checked.warnings.length; i++)
-    checked.warnings[i]!.sources = [...modules.sources];
-  return { checked, loaded: modules, parts };
+  try {
+    let { checked, parts } = checkedProgram(
+      program,
+      statements,
+      taken,
+      modules.sources,
+      editing,
+      syntax,
+    );
+    for (let i: usize = 0; i < checked.warnings.length; i++)
+      checked.warnings[i]!.sources = [...modules.sources];
+    return { checked, loaded: modules, parts };
+  } catch (e) {
+    if (e instanceof CompileError)
+      throw withMissingImports(e, moduleSources(modules.modules), open);
+    throw e;
+  }
+}
+
+function moduleSources(modules: Ref<Module[]>): ImportSource[] {
+  let out: ImportSource[] = [];
+  for (const m of modules) out.push({ path: m.path, base: m.base, src: m.src });
+  return out;
 }
 
 // The schema the package holding `file` names under `[sql] schema`, its text from the open
@@ -693,6 +719,8 @@ function recheckedSourced(
   parts: CheckerParts,
   bodies: Replaced[],
   sources: Ref<Source[]>,
+  modules: Ref<Module[]>,
+  open: Ref<Map<string, string>>,
 ): {
   checked: Checked;
   parts: CheckerParts;
@@ -702,7 +730,12 @@ function recheckedSourced(
   try {
     return recheckKept(checked, parts, bodies, frameShape);
   } catch (e) {
-    if (e instanceof CompileError) throw sourced(e, undefined, sources);
+    if (e instanceof CompileError)
+      throw withMissingImports(
+        sourced(e, undefined, sources),
+        moduleSources(modules),
+        open,
+      );
     throw e;
   }
 }
