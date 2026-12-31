@@ -1,5 +1,6 @@
 import { hmac, timingSafeEqual } from "crypto";
 import {
+  execute as __dbExecute,
   query as __dbQuery,
   DatabaseError,
   RowError,
@@ -7,11 +8,17 @@ import {
   type DbValue,
 } from "std:db";
 
-// A value a compiled query passes as a parameter, as std:postgres and std:sqlite bind them.
+// A value a compiled query passes as a parameter, as std:postgres, std:sqlite and std:mysql bind them.
 export type QueryValue = null | boolean | i64 | f64 | string | u8[];
 
-// Whose SQL a query compiles to: `$1` parameters for Postgres, `?` for SQLite.
-export type Dialect = "postgres" | "sqlite";
+// Whose SQL a query compiles to: `$1` parameters for Postgres, `?` for SQLite and MySQL.
+export type Dialect = "postgres" | "sqlite" | "mysql";
+
+// The result of executing an insert on a dialect without RETURNING (such as MySQL or SQLite).
+export type InsertResult = {
+  insertId: i64;
+  affectedRows: i64;
+};
 
 export type ComparisonOperator =
   | "="
@@ -230,13 +237,20 @@ class Writer {
   }
 }
 
-// A single identifier double-quoted without splitting on dots (for aliases).
-function quoteIdent(name: string): string {
+// A single identifier quoted for the dialect without splitting on dots (for aliases).
+function quoteIdent(dialect: Dialect, name: string): string {
+  if (dialect === "mysql") return "`" + name.replaceAll("`", "``") + "`";
   return '"' + name.replaceAll('"', '""') + '"';
 }
 
-// An identifier double-quoted, a `table.column` reference part by part.
-function quoted(name: string): string {
+// An identifier quoted for the dialect, a `table.column` reference part by part.
+function quoted(dialect: Dialect, name: string): string {
+  if (dialect === "mysql") {
+    return name
+      .split(".")
+      .map((p) => "`" + p.replaceAll("`", "``") + "`")
+      .join(".");
+  }
   return name
     .split(".")
     .map((p) => '"' + p.replaceAll('"', '""') + '"')
@@ -244,11 +258,12 @@ function quoted(name: string): string {
 }
 
 function formatAggregate(
+  dialect: Dialect,
   fn: AggregateFn,
   column: string,
   distinct: boolean,
 ): string {
-  const col = column === "*" ? "*" : quoted(column);
+  const col = column === "*" ? "*" : quoted(dialect, column);
   return fn + "(" + (distinct ? "distinct " : "") + col + ")";
 }
 
@@ -333,13 +348,13 @@ function writeCondTree(
 ): void {
   const node = tree.nodes[idx as usize]!.clone();
   if (node.kind === "cmp") {
-    w.text(quoted(node.column) + " " + node.op + " ");
+    w.text(quoted(w.dialect, node.column) + " " + node.op + " ");
     w.value(node.value.clone());
     return;
   }
   if (node.kind === "aggCmp") {
     w.text(
-      formatAggregate(node.fn, node.column, node.distinct) +
+      formatAggregate(w.dialect, node.fn, node.column, node.distinct) +
         " " +
         node.op +
         " ",
@@ -376,25 +391,34 @@ function conditions(w: Mut<Writer>, parts: Ref<Parts>): void {
   writeCondTree(w, parts.whereExpr, parts.whereExpr.root, false);
 }
 
-function writeReturning(w: Mut<Writer>, cols: Ref<string[]>): void {
+function writeReturning(
+  w: Mut<Writer>,
+  cols: Ref<string[]>,
+): void throws TypeError {
   if (cols.length === 0) return;
+  if (w.dialect === "mysql") {
+    throw new TypeError(
+      "MySQL does not support RETURNING; use executeInsertId(), executeInsert(), or std:mysql Pool.runQuery() for insertId and affectedRows",
+    );
+  }
   w.text(
-    " returning " + cols.map((c) => (c === "*" ? "*" : quoted(c))).join(", "),
+    " returning " +
+      cols.map((c) => (c === "*" ? "*" : quoted(w.dialect, c))).join(", "),
   );
 }
 
-function formatSelectItem(item: Ref<SelectItem>): string {
+function formatSelectItem(dialect: Dialect, item: Ref<SelectItem>): string {
   if (item.kind === "column") {
     const c = item.column;
     if (c === "*") return c;
     if (c.endsWith(".*"))
-      return quoted(c.slice(0, (c.length as i64) - 2)) + ".*";
-    return quoted(c);
+      return quoted(dialect, c.slice(0, (c.length as i64) - 2)) + ".*";
+    return quoted(dialect, c);
   }
   return (
-    formatAggregate(item.fn, item.column, item.distinct) +
+    formatAggregate(dialect, item.fn, item.column, item.distinct) +
     " as " +
-    quoteIdent(item.alias)
+    quoteIdent(dialect, item.alias)
   );
 }
 
@@ -408,7 +432,7 @@ function selectSql(
   if (parts.distinctOn.length > 0) {
     w.text(
       "select distinct on (" +
-        parts.distinctOn.map((c) => quoted(c)).join(", ") +
+        parts.distinctOn.map((c) => quoted(parts.dialect, c)).join(", ") +
         ") ",
     );
   } else if (parts.distinct) {
@@ -419,19 +443,21 @@ function selectSql(
   w.text(
     parts.selectItems.length === 0
       ? "*"
-      : parts.selectItems.map((item) => formatSelectItem(item)).join(", "),
+      : parts.selectItems
+          .map((item) => formatSelectItem(parts.dialect, item))
+          .join(", "),
   );
-  w.text(" from " + quoted(parts.table));
+  w.text(" from " + quoted(parts.dialect, parts.table));
   for (const j of parts.joins)
     w.text(
       " " +
         j.kind +
         " join " +
-        quoted(j.table) +
+        quoted(parts.dialect, j.table) +
         " on " +
-        quoted(j.left) +
+        quoted(parts.dialect, j.left) +
         " = " +
-        quoted(j.right),
+        quoted(parts.dialect, j.right),
     );
   if (cursorValues === null) {
     conditions(w, parts);
@@ -446,7 +472,10 @@ function selectSql(
     w.text(")");
   }
   if (parts.groupBy.length > 0) {
-    w.text(" group by " + parts.groupBy.map((c) => quoted(c)).join(", "));
+    w.text(
+      " group by " +
+        parts.groupBy.map((c) => quoted(parts.dialect, c)).join(", "),
+    );
   }
   if (parts.havingExpr.root >= 0) {
     w.text(" having ");
@@ -455,13 +484,25 @@ function selectSql(
   let firstOrder = true;
   for (const o of parts.orders) {
     const nulls = o.nulls ?? (explicitNulls ? "last" : null);
-    w.text(
-      (firstOrder ? " order by " : ", ") +
-        quoted(o.column) +
-        " " +
-        o.direction +
-        (nulls !== null ? " nulls " + nulls : ""),
-    );
+    const col = quoted(parts.dialect, o.column);
+    if (parts.dialect === "mysql" && nulls !== null) {
+      w.text(
+        (firstOrder ? " order by " : ", ") +
+          col +
+          (nulls === "last" ? " is null asc, " : " is null desc, ") +
+          col +
+          " " +
+          o.direction,
+      );
+    } else {
+      w.text(
+        (firstOrder ? " order by " : ", ") +
+          col +
+          " " +
+          o.direction +
+          (nulls !== null ? " nulls " + nulls : ""),
+      );
+    }
     firstOrder = false;
   }
   const lim = limitOverride !== null ? limitOverride : parts.limit;
@@ -925,7 +966,7 @@ function writeStrictAfter(
   order: Ref<Order>,
   val: Ref<QueryValue>,
 ): void {
-  const col = quoted(order.column);
+  const col = quoted(w.dialect, order.column);
   const nulls = order.nulls ?? "last";
   const op = order.direction === "asc" ? ">" : "<";
   if (val === null) {
@@ -945,7 +986,7 @@ function writeEq(
   order: Ref<Order>,
   val: Ref<QueryValue>,
 ): void {
-  const col = quoted(order.column);
+  const col = quoted(w.dialect, order.column);
   if (val === null) {
     w.text(col + " is null");
   } else {
@@ -1065,7 +1106,7 @@ export class CursorQuery<O> {
     CursorError | DatabaseError | IoError | RowError {
     // std:db takes ? placeholders and numbers them for Postgres itself.
     let dbParts = this.parts.clone();
-    dbParts.dialect = "sqlite";
+    if (dbParts.dialect === "postgres") dbParts.dialect = "sqlite";
     const w = selectSql(dbParts, this.cursorValues, true, this.pageSize + 1);
     let params: DbValue[] = [];
     for (const p of w.parameters) params.push(p.clone());
@@ -1291,10 +1332,23 @@ function insertSql(parts: Ref<Parts>): Writer throws TypeError {
   if (parts.rows.length === 0)
     throw new TypeError("an insert needs a row; add one with values()");
   let w = new Writer(parts.dialect);
-  w.text("insert into " + quoted(parts.table));
-  if (parts.names.length === 0) w.text(" default values");
-  else {
-    w.text(" (" + parts.names.map((n) => quoted(n)).join(", ") + ") values ");
+  const isMysql = parts.dialect === "mysql";
+  const mysqlIgnore =
+    isMysql &&
+    parts.onConflict !== null &&
+    parts.onConflict!.action === "nothing";
+  w.text(
+    (mysqlIgnore ? "insert ignore into " : "insert into ") +
+      quoted(parts.dialect, parts.table),
+  );
+  if (parts.names.length === 0) {
+    w.text(isMysql ? " () values ()" : " default values");
+  } else {
+    w.text(
+      " (" +
+        parts.names.map((n) => quoted(parts.dialect, n)).join(", ") +
+        ") values ",
+    );
     let first = true;
     for (const row of parts.rows) {
       w.text(first ? "(" : ", (");
@@ -1310,36 +1364,65 @@ function insertSql(parts: Ref<Parts>): Writer throws TypeError {
   }
   if (parts.onConflict !== null) {
     const oc = parts.onConflict!.clone();
-    w.text(" on conflict");
-    if (oc.target.length > 0) {
-      w.text(" (" + oc.target.map((c) => quoted(c)).join(", ") + ")");
-    }
-    if (oc.action === "nothing") {
-      w.text(" do nothing");
-    } else {
-      if (oc.target.length === 0)
-        throw new TypeError(
-          "onConflict doUpdateSet requires at least one conflict target column",
-        );
-      if (oc.setNames.length === 0 && oc.excluded.length === 0)
-        throw new TypeError(
-          "onConflict doUpdateSet requires at least one column to update",
-        );
-      w.text(" do update set ");
-      let firstSet = true;
-      let i: usize = 0;
-      for (const v of oc.setValues) {
-        if (!firstSet) w.text(", ");
-        firstSet = false;
-        w.text(quoted(oc.setNames[i]!) + " = ");
-        w.value(v.clone());
-        i++;
+    if (isMysql) {
+      if (oc.action === "update") {
+        if (oc.setNames.length === 0 && oc.excluded.length === 0)
+          throw new TypeError(
+            "onConflict doUpdateSet requires at least one column to update",
+          );
+        w.text(" on duplicate key update ");
+        let firstSet = true;
+        let i: usize = 0;
+        for (const v of oc.setValues) {
+          if (!firstSet) w.text(", ");
+          firstSet = false;
+          w.text(quoted(parts.dialect, oc.setNames[i]!) + " = ");
+          w.value(v.clone());
+          i++;
+        }
+        for (const col of oc.excluded) {
+          if (!firstSet) w.text(", ");
+          firstSet = false;
+          const q = quoted(parts.dialect, col);
+          w.text(q + " = values(" + q + ")");
+        }
       }
-      for (const col of oc.excluded) {
-        if (!firstSet) w.text(", ");
-        firstSet = false;
-        const q = quoted(col);
-        w.text(q + " = excluded." + q);
+    } else {
+      w.text(" on conflict");
+      if (oc.target.length > 0) {
+        w.text(
+          " (" +
+            oc.target.map((c) => quoted(parts.dialect, c)).join(", ") +
+            ")",
+        );
+      }
+      if (oc.action === "nothing") {
+        w.text(" do nothing");
+      } else {
+        if (oc.target.length === 0)
+          throw new TypeError(
+            "onConflict doUpdateSet requires at least one conflict target column",
+          );
+        if (oc.setNames.length === 0 && oc.excluded.length === 0)
+          throw new TypeError(
+            "onConflict doUpdateSet requires at least one column to update",
+          );
+        w.text(" do update set ");
+        let firstSet = true;
+        let i: usize = 0;
+        for (const v of oc.setValues) {
+          if (!firstSet) w.text(", ");
+          firstSet = false;
+          w.text(quoted(parts.dialect, oc.setNames[i]!) + " = ");
+          w.value(v.clone());
+          i++;
+        }
+        for (const col of oc.excluded) {
+          if (!firstSet) w.text(", ");
+          firstSet = false;
+          const q = quoted(parts.dialect, col);
+          w.text(q + " = excluded." + q);
+        }
       }
     }
   }
@@ -1351,12 +1434,12 @@ function updateSql(parts: Ref<Parts>): Writer throws TypeError {
   if (parts.names.length === 0)
     throw new TypeError("an update needs a column to set; add one with set()");
   let w = new Writer(parts.dialect);
-  w.text("update " + quoted(parts.table) + " set ");
+  w.text("update " + quoted(parts.dialect, parts.table) + " set ");
   // A null value is an element like any other, so the values are read by looping, not by index.
   let i: usize = 0;
   for (const v of parts.assigned) {
     if (i > 0) w.text(", ");
-    w.text(quoted(parts.names[i]!) + " = ");
+    w.text(quoted(parts.dialect, parts.names[i]!) + " = ");
     w.value(v.clone());
     i++;
   }
@@ -1365,9 +1448,9 @@ function updateSql(parts: Ref<Parts>): Writer throws TypeError {
   return w;
 }
 
-function deleteSql(parts: Ref<Parts>): Writer {
+function deleteSql(parts: Ref<Parts>): Writer throws TypeError {
   let w = new Writer(parts.dialect);
-  w.text("delete from " + quoted(parts.table));
+  w.text("delete from " + quoted(parts.dialect, parts.table));
   conditions(w, parts);
   writeReturning(w, parts.returning);
   return w;
@@ -1375,7 +1458,7 @@ function deleteSql(parts: Ref<Parts>): Writer {
 
 function selectSqlForDb(parts: Ref<Parts>): Writer {
   let dbParts = parts.clone();
-  dbParts.dialect = "sqlite";
+  if (dbParts.dialect === "postgres") dbParts.dialect = "sqlite";
   const noCursor: QueryValue[] | null = null;
   return selectSql(dbParts, noCursor);
 }
@@ -1710,7 +1793,7 @@ export class SelectQueryBuilder<
     );
   }
 
-  // Postgres DISTINCT ON (...); throws TypeError on SQLite, which does not support DISTINCT ON.
+  // Postgres DISTINCT ON (...); throws TypeError on SQLite and MySQL, which do not support it.
   distinctOn(
     this: Ref<this>,
     columns: ColumnRef<S>[],
@@ -2287,9 +2370,43 @@ export class InsertQueryBuilder<DB, T extends keyof DB, O = {}> {
     db: Ref<Database>,
   ): Promise<O[]> throws TypeError | DatabaseError | IoError | RowError {
     let dbParts = this.parts.clone();
-    dbParts.dialect = "sqlite";
+    if (dbParts.dialect === "postgres") dbParts.dialect = "sqlite";
     const w = insertSql(dbParts);
     return await __executeWriter<O>(db, w);
+  }
+
+  // Runs the insert on MySQL or SQLite and returns affectedRows and the generated insertId
+  // in place of RETURNING. For concurrent MySQL pools, prefer Pool.runQuery(q.compile()).
+  async executeInsert(
+    this: Ref<this>,
+    db: Ref<Database>,
+  ): Promise<InsertResult> throws
+    TypeError | DatabaseError | IoError | RowError {
+    if (this.parts.dialect === "postgres") {
+      throw new TypeError(
+        "executeInsert() is for mysql and sqlite; on postgres use returning([...])",
+      );
+    }
+    const w = insertSql(this.parts);
+    let params: DbValue[] = [];
+    for (const p of w.parameters) params.push(p.clone());
+    const affectedRows = await __dbExecute(db, w.sql, params);
+    const idSql =
+      this.parts.dialect === "mysql"
+        ? "select last_insert_id() as id"
+        : "select last_insert_rowid() as id";
+    const rows = await __dbQuery<{ id: i64 }>(db, idSql, []);
+    const insertId = rows.length > 0 ? rows[0]!.id : 0;
+    return { insertId: insertId, affectedRows: affectedRows };
+  }
+
+  // Runs the insert on MySQL or SQLite and returns the generated insertId.
+  async executeInsertId(
+    this: Ref<this>,
+    db: Ref<Database>,
+  ): Promise<i64> throws TypeError | DatabaseError | IoError | RowError {
+    const res = await this.executeInsert(db);
+    return res.insertId;
   }
 
   async executeTakeFirst(
@@ -2417,7 +2534,7 @@ export class UpdateQueryBuilder<DB, T extends keyof DB, O = {}> {
     db: Ref<Database>,
   ): Promise<O[]> throws TypeError | DatabaseError | IoError | RowError {
     let dbParts = this.parts.clone();
-    dbParts.dialect = "sqlite";
+    if (dbParts.dialect === "postgres") dbParts.dialect = "sqlite";
     const w = updateSql(dbParts);
     return await __executeWriter<O>(db, w);
   }
@@ -2512,7 +2629,7 @@ export class DeleteQueryBuilder<DB, T extends keyof DB, O = {}> {
     return new DeleteQueryBuilder<DB, T, O & DB[T]>(parts);
   }
 
-  compile(this: Ref<this>): CompiledQuery<O> {
+  compile(this: Ref<this>): CompiledQuery<O> throws TypeError {
     const w = deleteSql(this.parts);
     return new CompiledQuery<O>(w.sql, w.parameters);
   }
@@ -2520,9 +2637,9 @@ export class DeleteQueryBuilder<DB, T extends keyof DB, O = {}> {
   async execute(
     this: Ref<this>,
     db: Ref<Database>,
-  ): Promise<O[]> throws DatabaseError | IoError | RowError {
+  ): Promise<O[]> throws TypeError | DatabaseError | IoError | RowError {
     let dbParts = this.parts.clone();
-    dbParts.dialect = "sqlite";
+    if (dbParts.dialect === "postgres") dbParts.dialect = "sqlite";
     const w = deleteSql(dbParts);
     return await __executeWriter<O>(db, w);
   }
@@ -2530,7 +2647,7 @@ export class DeleteQueryBuilder<DB, T extends keyof DB, O = {}> {
   async executeTakeFirst(
     this: Ref<this>,
     db: Ref<Database>,
-  ): Promise<O | null> throws DatabaseError | IoError | RowError {
+  ): Promise<O | null> throws TypeError | DatabaseError | IoError | RowError {
     let rows = await this.execute(db);
     let first = rows.splice(0, 1);
     return first.pop();
@@ -2539,7 +2656,7 @@ export class DeleteQueryBuilder<DB, T extends keyof DB, O = {}> {
   async executeTakeFirstOrThrow(
     this: Ref<this>,
     db: Ref<Database>,
-  ): Promise<O> throws DatabaseError | IoError | RowError {
+  ): Promise<O> throws TypeError | DatabaseError | IoError | RowError {
     const row = await this.executeTakeFirst(db);
     if (row === null) throw new RowError("query returned no rows");
     return row;

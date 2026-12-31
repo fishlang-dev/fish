@@ -1,5 +1,27 @@
 import { sha1, sha256 } from "crypto";
+import type { CompiledQuery } from "std:query";
 import { DatabaseError, type DbValue, type Dialect } from "std:db";
+import {
+  __claimToken,
+  __clampListLimit,
+  __jobSettings,
+  __jobState,
+  __nextCronSlot,
+  __queueSettings,
+  __repeatSlotKey,
+  __resolvedRepeatKey,
+  __retryDelay,
+  __LEASE_LAPSED,
+  type __RawJobRow,
+  type DeadJob,
+  type EnqueueOptions,
+  type Job,
+  type JobSettings,
+  type JobSummary,
+  type QueueOptions,
+  type QueueSettings,
+  type RepeatOptions,
+} from "std:jobs";
 
 // A value a statement's ? placeholders can take, sent in MySQL's binary form: a boolean as a
 // TINYINT, a Date as its UTC time in DATETIME's form.
@@ -1050,6 +1072,26 @@ export class Pool {
     return rowsAs<T>(outcome.rows);
   }
 
+  // The rows a query std:query compiled gives, typed by what it selected.
+  async executeQuery<T>(
+    this: Ref<this>,
+    q: Ref<CompiledQuery<T>>,
+  ): Promise<T[]> throws MysqlError | RowError | IoError | AbortError {
+    let params: SqlValue[] = [];
+    for (const p of q.parameters) params.push(p.clone());
+    return await this.query<T>(q.sql, params);
+  }
+
+  // Runs a compiled write query and returns its affectedRows and AUTO_INCREMENT insertId.
+  async runQuery<T>(
+    this: Ref<this>,
+    q: Ref<CompiledQuery<T>>,
+  ): Promise<RunResult> throws MysqlError | IoError | AbortError {
+    let params: SqlValue[] = [];
+    for (const p of q.parameters) params.push(p.clone());
+    return await this.run(q.sql, params);
+  }
+
   // The first row sql gives as a T, or null when it gives none.
   async queryOne<T>(
     this: Ref<this>,
@@ -1272,6 +1314,26 @@ export class Transaction {
     return rowsAs<T>(outcome.rows);
   }
 
+  // The rows a query std:query compiled gives, typed by what it selected.
+  async executeQuery<T>(
+    this: Mut<this>,
+    q: Ref<CompiledQuery<T>>,
+  ): Promise<T[]> throws MysqlError | RowError | IoError | AbortError {
+    let params: SqlValue[] = [];
+    for (const p of q.parameters) params.push(p.clone());
+    return await this.query<T>(q.sql, params);
+  }
+
+  // Runs a compiled write query and returns its affectedRows and AUTO_INCREMENT insertId.
+  async runQuery<T>(
+    this: Mut<this>,
+    q: Ref<CompiledQuery<T>>,
+  ): Promise<RunResult> throws MysqlError | IoError | AbortError {
+    let params: SqlValue[] = [];
+    for (const p of q.parameters) params.push(p.clone());
+    return await this.run(q.sql, params);
+  }
+
   // The first row sql gives as a T, or null when it gives none.
   async queryOne<T>(
     this: Mut<this>,
@@ -1412,3 +1474,422 @@ export class Transaction {
 }
 
 const ENDED = "the transaction has ended; begin another with Pool.begin";
+
+const MYSQL_SCHEMA =
+  "CREATE TABLE IF NOT EXISTS fish_jobs (id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY, queue VARCHAR(255) NOT NULL, payload LONGTEXT NOT NULL, state VARCHAR(16) NOT NULL DEFAULT 'ready', attempts BIGINT NOT NULL DEFAULT 0, max_attempts BIGINT NOT NULL, run_at BIGINT NOT NULL, claim VARCHAR(64) NULL, last_error TEXT NULL, priority BIGINT NOT NULL DEFAULT 0, unique_key VARCHAR(255) NULL, active_unique_key VARCHAR(255) GENERATED ALWAYS AS (IF(state = 'ready', unique_key, NULL)) STORED, cron VARCHAR(255) NULL, tz VARCHAR(128) NULL, repeat_key VARCHAR(255) NULL, INDEX fish_jobs_due (queue, state, run_at), INDEX fish_jobs_priority_due (queue, state, priority DESC, run_at, id), UNIQUE KEY fish_jobs_unique_active (queue, active_unique_key)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4";
+
+const MYSQL_ENQUEUE =
+  "INSERT IGNORE INTO fish_jobs (queue, payload, max_attempts, run_at, priority, unique_key, cron, tz, repeat_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
+
+const MYSQL_FIND_UNIQUE =
+  "SELECT id FROM fish_jobs WHERE queue = ? AND unique_key = ? AND state = 'ready' LIMIT 1";
+
+const MYSQL_LAPSED =
+  "UPDATE fish_jobs SET state = 'dead', claim = NULL, last_error = ? WHERE queue = ? AND state = 'ready' AND attempts >= max_attempts AND run_at <= ?";
+
+const MYSQL_SELECT_CLAIM =
+  "SELECT id, queue, payload, attempts, max_attempts AS maxAttempts, priority, unique_key AS uniqueKey, cron, tz, repeat_key AS repeatKey FROM fish_jobs WHERE queue = ? AND state = 'ready' AND attempts < max_attempts AND run_at <= ? ORDER BY priority DESC, run_at ASC, id ASC LIMIT 1 FOR UPDATE SKIP LOCKED";
+
+const MYSQL_MARK_CLAIMED =
+  "UPDATE fish_jobs SET attempts = attempts + 1, run_at = ?, claim = ? WHERE id = ?";
+
+type MysqlPreparedJob = {
+  params: SqlValue[];
+  uniqueKey: string | null;
+};
+
+type MysqlClaimedRow = {
+  id: i64;
+  queue: string;
+  payload: string;
+  attempts: i64;
+  maxAttempts: i64;
+  priority: i64;
+  uniqueKey: string | null;
+  cron: string | null;
+  tz: string | null;
+  repeatKey: string | null;
+};
+
+function prepareMysqlJob(
+  queue: Ref<string>,
+  payload: Ref<string>,
+  options: Ref<EnqueueOptions>,
+): MysqlPreparedJob throws TypeError {
+  const o: JobSettings = __jobSettings(options);
+  const baseMs = Date.now() + o.delay;
+  let runAt = baseMs;
+  let uniqueKey = o.uniqueKey;
+  let repeatKey = o.repeatKey;
+  if (o.cron !== null) {
+    const tzStr = o.tz ?? "utc";
+    runAt = __nextCronSlot(o.cron, baseMs, tzStr.clone());
+    const rk = __resolvedRepeatKey(
+      o.cron,
+      tzStr,
+      payload,
+      repeatKey,
+      uniqueKey,
+    );
+    uniqueKey = __repeatSlotKey(rk, runAt);
+    repeatKey = rk;
+  }
+  const params: SqlValue[] = [
+    queue.clone(),
+    payload.clone(),
+    o.maxAttempts,
+    runAt,
+    o.priority,
+    uniqueKey === null ? null : uniqueKey.clone(),
+    o.cron === null ? null : o.cron.clone(),
+    o.tz === null ? null : o.tz.clone(),
+    repeatKey === null ? null : repeatKey.clone(),
+  ];
+  return { params, uniqueKey };
+}
+
+// Options for MysqlQueue.enqueue: the shared delay, maxAttempts, priority, uniqueKey, and
+// repeating cron fields, plus an optional open Transaction to insert the job inside.
+export type MysqlEnqueueOptions =
+  | EnqueueOptions
+  | {
+      delay?: i64;
+      maxAttempts?: i64;
+      priority?: i64;
+      uniqueKey?: string;
+      cron?: string;
+      tz?: string;
+      repeatKey?: string;
+      tx: Mut<Transaction>;
+    };
+
+// A queue of jobs in the MySQL table fish_jobs. Workers on any number of pools and machines
+// may claim from it at once using FOR UPDATE SKIP LOCKED; each due job goes to one of them.
+export class MysqlQueue {
+  private pool: Pool;
+  private options: QueueSettings;
+
+  private constructor(pool: Pool, options: QueueSettings) {
+    this.pool = pool;
+    this.options = options;
+  }
+
+  // The queue in pool's database, making fish_jobs when it is missing.
+  static async open(
+    pool: Pool,
+    options: QueueOptions = {},
+  ): Promise<MysqlQueue> throws MysqlError | IoError | AbortError | TypeError {
+    const s = __queueSettings(options);
+    await pool.exec(MYSQL_SCHEMA);
+    return new MysqlQueue(pool, s);
+  }
+
+  // Another handle on the same pool and queue settings.
+  clone(this: Ref<this>): MysqlQueue {
+    return new MysqlQueue(this.pool.clone(), this.options.clone());
+  }
+
+  // Closes the underlying pool.
+  async close(this: Ref<this>): Promise<void> {
+    await this.pool.close();
+  }
+
+  // What 'await using' a queue awaits at the end of its scope: close().
+  async [Symbol.asyncDispose](this: Mut<this>): Promise<void> {
+    await this.close();
+  }
+
+  // Adds a job to queue and gives its id. When options includes an open tx, inserts the job on
+  // that transaction so it commits or rolls back with whatever else tx wrote. When uniqueKey
+  // matches an active (waiting or running) job in the same queue, skips inserting a duplicate and
+  // returns that active job's id.
+  async enqueue(
+    this: Ref<this>,
+    queue: string,
+    payload: string,
+    options: MysqlEnqueueOptions = {},
+  ): Promise<i64> throws
+    MysqlError | RowError | IoError | AbortError | TypeError {
+    if ("tx" in options) {
+      const base: EnqueueOptions = {
+        delay: options.delay,
+        maxAttempts: options.maxAttempts,
+        priority: options.priority,
+        uniqueKey: options.uniqueKey,
+        cron: options.cron,
+        tz: options.tz,
+        repeatKey: options.repeatKey,
+      };
+      return await this.enqueueIn(options.tx, queue, payload, base);
+    }
+    const prepared = prepareMysqlJob(queue, payload, options);
+    for (let attempt: i64 = 0; attempt < 3; attempt++) {
+      const out = await this.pool.run(MYSQL_ENQUEUE, prepared.params.clone());
+      if (out.affectedRows > 0) return out.insertId;
+      if (prepared.uniqueKey === null) return out.insertId;
+      const existing = await this.pool.queryOne<{ id: i64 }>(
+        MYSQL_FIND_UNIQUE,
+        [queue.clone(), prepared.uniqueKey.clone()],
+      );
+      if (existing !== null) return existing.id;
+    }
+    throw new MysqlError(
+      "failed to enqueue unique job after retries",
+      1062,
+      "23000",
+    );
+  }
+
+  // Adds a job to queue as part of tx, a transaction of the queue's database, and gives its id: the
+  // job is there to claim once tx commits, with whatever else tx wrote, and never if it doesn't.
+  async enqueueIn(
+    this: Ref<this>,
+    tx: Mut<Transaction>,
+    queue: string,
+    payload: string,
+    options: EnqueueOptions = {},
+  ): Promise<i64> throws
+    MysqlError | RowError | IoError | AbortError | TypeError {
+    const prepared = prepareMysqlJob(queue, payload, options);
+    for (let attempt: i64 = 0; attempt < 3; attempt++) {
+      const out = await tx.run(MYSQL_ENQUEUE, prepared.params.clone());
+      if (out.affectedRows > 0) return out.insertId;
+      if (prepared.uniqueKey === null) return out.insertId;
+      const existing = await tx.queryOne<{ id: i64 }>(MYSQL_FIND_UNIQUE, [
+        queue.clone(),
+        prepared.uniqueKey.clone(),
+      ]);
+      if (existing !== null) return existing.id;
+    }
+    throw new MysqlError(
+      "failed to enqueue unique job after retries",
+      1062,
+      "23000",
+    );
+  }
+
+  // Schedules a repeating job on a five-field cron expression. Guarantees at-most-once enqueue
+  // per scheduled slot across concurrent callers or replicas.
+  async repeat(
+    this: Ref<this>,
+    queue: string,
+    payload: string,
+    cron: string,
+    options: RepeatOptions = {},
+  ): Promise<i64> throws
+    MysqlError | RowError | IoError | AbortError | TypeError {
+    const opts: EnqueueOptions = {
+      maxAttempts: options.maxAttempts,
+      priority: options.priority,
+      tz: options.tz,
+      repeatKey: options.repeatKey,
+      uniqueKey: options.uniqueKey,
+      cron,
+    };
+    return await this.enqueue(queue, payload, opts);
+  }
+
+  // Removes pending (unclaimed) scheduled slots for a repeating job identified by repeatKey.
+  async unrepeat(
+    this: Ref<this>,
+    queue: string,
+    repeatKey: string,
+  ): Promise<i64> throws MysqlError | IoError | AbortError {
+    return await this.pool.execute(
+      "DELETE FROM fish_jobs WHERE queue = ? AND repeat_key = ? AND state = 'ready' AND claim IS NULL",
+      [queue, repeatKey],
+    );
+  }
+
+  // The highest-priority, oldest due job of queue, claimed atomically with FOR UPDATE SKIP LOCKED
+  // for the queue's lease, or null when none is due. For a repeating job on its first attempt,
+  // automatically schedules the next future cron slot with at-most-once deduplication.
+  async claim(
+    this: Ref<this>,
+    queue: string,
+  ): Promise<Job | null> throws MysqlError | RowError | IoError | AbortError {
+    const now = Date.now();
+    await this.pool.execute(MYSQL_LAPSED, [__LEASE_LAPSED, queue.clone(), now]);
+    let tx = await this.pool.begin();
+    let row: MysqlClaimedRow | null = null;
+    try {
+      row = await tx.queryOne<MysqlClaimedRow>(MYSQL_SELECT_CLAIM, [
+        queue.clone(),
+        now,
+      ]);
+      if (row === null) {
+        await tx.commit();
+        return null;
+      }
+      const claim = __claimToken();
+      await tx.execute(MYSQL_MARK_CLAIMED, [
+        now + this.options.lease,
+        claim,
+        row.id,
+      ]);
+      await tx.commit();
+    } catch (e) {
+      try {
+        await tx.rollback();
+      } catch (_rb) {}
+      throw e;
+    }
+    const claimed = row!;
+    const attempts = claimed.attempts + 1;
+    if (attempts === 1 && claimed.cron !== null && claimed.repeatKey !== null) {
+      try {
+        const tzOpt = claimed.tz === null ? undefined : claimed.tz.clone();
+        let nextSlot = __nextCronSlot(claimed.cron, now, tzOpt);
+        let nextUniqueKey = __repeatSlotKey(claimed.repeatKey, nextSlot);
+        if (claimed.uniqueKey !== null && nextUniqueKey === claimed.uniqueKey) {
+          const tzOpt2 = claimed.tz === null ? undefined : claimed.tz.clone();
+          nextSlot = __nextCronSlot(claimed.cron, nextSlot, tzOpt2);
+          nextUniqueKey = __repeatSlotKey(claimed.repeatKey, nextSlot);
+        }
+        await this.pool.run(MYSQL_ENQUEUE, [
+          claimed.queue.clone(),
+          claimed.payload.clone(),
+          claimed.maxAttempts,
+          nextSlot,
+          claimed.priority,
+          nextUniqueKey,
+          claimed.cron.clone(),
+          claimed.tz === null ? null : claimed.tz.clone(),
+          claimed.repeatKey.clone(),
+        ]);
+      } catch (_e) {
+        // Ignore invalid stored cron or transient conflict so claim still returns the claimed job.
+      }
+    }
+    return {
+      id: claimed.id,
+      queue: claimed.queue,
+      payload: claimed.payload,
+      attempts: attempts,
+      maxAttempts: claimed.maxAttempts,
+    };
+  }
+
+  // Ends a job that ran. False when its lease ran out and another worker claimed it again.
+  async complete(
+    this: Ref<this>,
+    job: Ref<Job>,
+  ): Promise<boolean> throws MysqlError | IoError | AbortError {
+    const deleted = await this.pool.execute(
+      "DELETE FROM fish_jobs WHERE id = ? AND attempts = ? AND state = 'ready'",
+      [job.id, job.attempts],
+    );
+    return deleted > 0;
+  }
+
+  // Retries a job that failed after the backoff, or once it has used its attempts moves it to the
+  // dead letters, keeping error. False when its lease ran out and another worker claimed it again.
+  async fail(
+    this: Ref<this>,
+    job: Ref<Job>,
+    error: string,
+  ): Promise<boolean> throws MysqlError | IoError | AbortError {
+    if (job.attempts >= job.maxAttempts) {
+      const buried = await this.pool.execute(
+        "UPDATE fish_jobs SET state = 'dead', claim = NULL, last_error = ? WHERE id = ? AND attempts = ? AND state = 'ready'",
+        [error, job.id, job.attempts],
+      );
+      return buried > 0;
+    }
+    const due = Date.now() + __retryDelay(this.options.backoff, job.attempts);
+    const rescheduled = await this.pool.execute(
+      "UPDATE fish_jobs SET run_at = ?, claim = NULL, last_error = ? WHERE id = ? AND attempts = ? AND state = 'ready'",
+      [due, error, job.id, job.attempts],
+    );
+    return rescheduled > 0;
+  }
+
+  // queue's dead letters, oldest first.
+  async dead(
+    this: Ref<this>,
+    queue: string,
+  ): Promise<DeadJob[]> throws MysqlError | RowError | IoError | AbortError {
+    return await this.pool.query<DeadJob>(
+      "SELECT id, queue, payload, attempts, COALESCE(last_error, '') AS error FROM fish_jobs WHERE queue = ? AND state = 'dead' ORDER BY id",
+      [queue],
+    );
+  }
+
+  // Puts a dead letter (including a lapsed last-attempt lease) back in its queue, due now with
+  // its attempts reset. When queue is given, refuses to retry a job in another queue.
+  async retry(
+    this: Ref<this>,
+    id: i64,
+    queue?: string,
+  ): Promise<boolean> throws MysqlError | IoError | AbortError {
+    const now = Date.now();
+    if (queue !== undefined && queue.length > 0) {
+      const revived = await this.pool.execute(
+        "UPDATE fish_jobs SET state = 'ready', attempts = 0, run_at = ?, claim = NULL, last_error = NULL WHERE id = ? AND queue = ? AND (state = 'dead' OR (state = 'ready' AND attempts >= max_attempts AND run_at <= ?))",
+        [now, id, queue, now],
+      );
+      return revived > 0;
+    }
+    const revived = await this.pool.execute(
+      "UPDATE fish_jobs SET state = 'ready', attempts = 0, run_at = ?, claim = NULL, last_error = NULL WHERE id = ? AND (state = 'dead' OR (state = 'ready' AND attempts >= max_attempts AND run_at <= ?))",
+      [now, id, now],
+    );
+    return revived > 0;
+  }
+
+  // Lists waiting, running, and dead jobs (optionally filtered to one queue), oldest first,
+  // bounded by limit (default 200, max 1000).
+  async listJobs(
+    this: Ref<this>,
+    queue?: string,
+    limit?: i64,
+  ): Promise<JobSummary[] | Error> {
+    try {
+      const now = Date.now();
+      const cap = __clampListLimit(limit);
+      const baseSql =
+        "SELECT id, queue, payload, CASE WHEN state = 'dead' OR (state = 'ready' AND attempts >= max_attempts AND run_at <= ?) THEN 'dead' WHEN state = 'ready' AND claim IS NOT NULL AND run_at > ? THEN 'running' ELSE 'waiting' END AS state, attempts, max_attempts AS maxAttempts, run_at AS runAt, COALESCE(last_error, '') AS lastError FROM fish_jobs";
+      let rows: __RawJobRow[] = [];
+      if (queue !== undefined && queue.length > 0) {
+        rows = await this.pool.query<__RawJobRow>(
+          baseSql + " WHERE queue = ? ORDER BY id LIMIT ?",
+          [now, now, queue, cap],
+        );
+      } else {
+        rows = await this.pool.query<__RawJobRow>(
+          baseSql + " ORDER BY id LIMIT ?",
+          [now, now, cap],
+        );
+      }
+      let out: JobSummary[] = [];
+      for (const r of rows) {
+        out.push({
+          id: r.id,
+          queue: r.queue.clone(),
+          payload: r.payload.clone(),
+          state: __jobState(r.state),
+          attempts: r.attempts,
+          maxAttempts: r.maxAttempts,
+          runAt: r.runAt,
+          lastError: r.lastError.clone(),
+        });
+      }
+      return out;
+    } catch (e) {
+      return new Error(e.message);
+    }
+  }
+
+  // Retries a dead job by id through this queue's own retry method, optionally scoped to queue.
+  async retryJob(
+    this: Ref<this>,
+    id: i64,
+    queue?: string,
+  ): Promise<boolean | Error> {
+    try {
+      return await this.retry(id, queue);
+    } catch (e) {
+      return new Error(e.message);
+    }
+  }
+}

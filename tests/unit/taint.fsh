@@ -26,7 +26,7 @@ const PLAIN = new Map<string, string[]>([
       "url",
     ],
   ],
-  ["mysql", ["name", "url"]],
+  ["mysql", ["cron", "error", "name", "payload", "queue", "repeatKey", "url"]],
   [
     "sqlite",
     [
