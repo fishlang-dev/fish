@@ -4807,6 +4807,9 @@ class JsEmitter {
     if (big !== undefined) return big;
     const mem = this.checked.tables.memCalls.get(e);
     if (mem !== undefined) return this.moved(e, mem!);
+    const hint = this.checked.tables.hintCalls.get(e);
+    if (hint !== undefined)
+      return hint === "assume" ? "void 0" : this.value(e.args[0]!);
     if (target === undefined && callee.kind === "member" && json === undefined)
       this.marks(e, callee);
     else if (target !== undefined && callee.kind === "member") {

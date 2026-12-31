@@ -895,8 +895,10 @@ export type Tables = {
   panics: NodeMap<Expr, string>;
   // Calls of std:mem's functions, which move values in and out of the places they lend.
   memCalls: NodeMap<Expr, "take" | "replace" | "swap">;
-  // Calls of std:math's bit operations, by function, each an LLVM intrinsic on its integer.
+  // Calls of std:math's bit operations and integer bit intrinsics, by canonical operation name.
   bitCalls: NodeMap<Expr, string>;
+  // Calls of the branch-hint intrinsics (`likely`, `unlikely`, `assume`), by name.
+  hintCalls: NodeMap<Expr, string>;
   regexStringCalls: NodeMap<Expr, string>;
   // The regex method calls, by method.
   regexCalls: NodeMap<Expr, "test" | "exec" | "testAt" | "execAt">;
@@ -1259,6 +1261,7 @@ export function newTables({
     panics: new NodeMap<Expr, string>(),
     memCalls: new NodeMap<Expr, "take" | "replace" | "swap">(),
     bitCalls: new NodeMap<Expr, string>(),
+    hintCalls: new NodeMap<Expr, string>(),
     regexStringCalls: new NodeMap<Expr, string>(),
     regexCalls: new NodeMap<Expr, "test" | "exec" | "testAt" | "execAt">(),
     regexNews: new NodeSet<Expr>(),

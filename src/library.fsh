@@ -3073,6 +3073,69 @@ export class Library<C extends Context> {
     return { type: result, what };
   }
 
+  // `x.clz()`, `x.ctz()`, `x.popcount()`, `x.bswap()`, `x.rotl(n)` and `x.rotr(n)` on any
+  // integer width, lowered through the same LLVM intrinsics as the free-function forms.
+  /** @throws {CompileError} */
+  integerBitCall(
+    this: Mut<this>,
+    e: Ref<Call>,
+    callee: Ref<Extract<Expr, { kind: "member" }>>,
+    type: Integer,
+    canonical: string,
+  ): { type: Type; what: string } {
+    const what = `'${callee.name}'`;
+    if (callee.optional || this.receivers().linked(callee))
+      throw catalogued(
+        "E0801",
+        "expr.optionalChainCall",
+        [what],
+        callee.start,
+        callee.end,
+      );
+    if (e.optional)
+      throw catalogued(
+        "E0505",
+        "expr.alwaysThere",
+        [callee.name],
+        e.start,
+        e.end,
+      );
+    if (e.typeArgs.length > 0)
+      throw catalogued("E0106", "expr.callNoTypeArg", [what], e.start, e.end);
+    const objType = this.ctx.held().types.get(callee.object)!;
+    this.coercion().loaded(callee.object, objType);
+    const rotate = canonical === "rotateLeft" || canonical === "rotateRight";
+    const expected: usize = rotate ? 1 : 0;
+    if (
+      e.args.length !== expected ||
+      (rotate && e.args[0]!.kind === "spread")
+    )
+      throw catalogued(
+        "E0504",
+        rotate ? "expr.integerOpArg" : "expr.callNoArg",
+        rotate ? [what, "u32"] : [what],
+        e.start,
+        e.end,
+      );
+    if (rotate) {
+      const by: Ref<Expr> = e.args[0]!;
+      const n = this.ctx.read(by);
+      if (n !== "u32" && !this.ctx.takesNumber(by, "u32"))
+        throw catalogued(
+          "E0111",
+          "expr.bitRotateBy",
+          [callee.name, this.typing().show(n)],
+          by.start,
+          by.end,
+        );
+    }
+    this.ctx.tables().bitCalls.setId(e.id, canonical);
+    return {
+      type: rotate || canonical === "swapBytes" ? type : "u32",
+      what,
+    };
+  }
+
   // `u8.from(x)`, x when it fits in a `u8` and null when it doesn't, and `u8.saturate(x)`, x
   // clamped to the range, where `x as u8` keeps the low bits.
   /** @throws {CompileError} */

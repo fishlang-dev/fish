@@ -5634,13 +5634,24 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           if (p.kind === "property") this.expr(cx, p.value);
       return;
     }
+    if (cx.tables.bitCalls.has(e)) {
+      const name = cx.tables.bitCalls.get(e)!;
+      const rotate = name === "rotateLeft" || name === "rotateRight";
+      if (
+        e.callee.kind === "member" &&
+        e.args.length === (rotate ? 1 : 0)
+      )
+        this.expr(cx, e.callee.object);
+      for (const a of e.args) this.expr(cx, a);
+      return;
+    }
     if (
       cx.tables.asserts.has(e) ||
       cx.tables.panics.has(e) ||
       cx.tables.printCalls.has(e) ||
       cx.tables.formatCalls.has(e) ||
-      cx.tables.bitCalls.has(e) ||
       cx.tables.floatBits.has(e) ||
+      cx.tables.hintCalls.has(e) ||
       cx.tables.jsonCalls.get(e) === "stringify" ||
       cx.tables.kindTests.has(e) ||
       cx.tables.fixedArrays.has(e) ||

@@ -1849,6 +1849,8 @@ export const ENGLISH: Record<string, string> = {
   "expr.bitRotateBy":
     "'{0}' takes the bits to rotate by as a 'u32', not '{1}'; convert it with 'as', as in 'n as u32'",
   "expr.bitTypeArgs": "'{0}' takes no type argument",
+  "expr.hintArgs": "'{0}' takes one boolean",
+  "expr.hintBoolean": "'{0}' takes a 'boolean', not '{1}'",
   "expr.tupleNoElementAt": "'{0}' has no element known to be at {1}",
   "expr.tuplePastRest":
     "an element of '{0}' past its first {1} is read from the end, as '.at(-1)' reads the last",

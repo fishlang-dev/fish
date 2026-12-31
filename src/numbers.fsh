@@ -927,23 +927,33 @@ export class Numbers<H extends CodegenHost> {
     return result;
   }
 
-  // std:math's bit operations, each LLVM's intrinsic on x's own width: a zero input counts the
-  // whole width, a rotation's amount is taken modulo the width by the funnel shift, and an 8-bit
-  // byte swap is x itself.
+  // Bit operations on any integer width, each lowered to LLVM's intrinsic on x's own width: a
+  // zero input counts the whole width, a rotation's amount is taken modulo the width by the
+  // funnel shift, and an 8-bit byte swap is x itself. Handles both free-function calls and
+  // integer method calls.
   bitCall(
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "call" }>>,
     name: string,
   ): string {
+    const rotate = name === "rotateLeft" || name === "rotateRight";
+    const callee: Ref<Expr> = e.callee;
+    const method =
+      callee.kind === "member" && e.args.length === (rotate ? 1 : 0);
+    const target: Ref<Expr> =
+      callee.kind === "member" && e.args.length === (rotate ? 1 : 0)
+        ? callee.object
+        : e.args[0]!;
     const type = this.host.tables.typing.lower(
-      this.host.valueType(e.args[0]!),
+      this.host.valueType(target),
     ) as Integer;
     const { bits } = integerInfo(type);
     const ty = `i${bits}`;
-    const x = this.host.value(e.args[0]!, false);
+    const x = this.host.value(target, false);
     const result = this.host.temp();
-    if (name === "rotateLeft" || name === "rotateRight") {
-      const n = this.host.value(e.args[1]!, false);
+    if (rotate) {
+      const by: Ref<Expr> = method ? e.args[0]! : e.args[1]!;
+      const n = this.host.value(by, false);
       let amount = n;
       if (bits !== 32) {
         amount = this.host.temp();
@@ -980,6 +990,27 @@ export class Numbers<H extends CodegenHost> {
     if (bits === 32) return count;
     this.host.emit(
       `${result} = ${bits < 32 ? "zext" : "trunc"} ${ty} ${count} to i32`,
+    );
+    return result;
+  }
+
+  // Branch-hint intrinsics: `likely(c)` -> `@llvm.expect.i1(c, true)`, `unlikely(c)` ->
+  // `@llvm.expect.i1(c, false)`, and `assume(c)` -> `@llvm.assume(c)`.
+  hintCall(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    name: string,
+  ): string | undefined {
+    const cond = this.host.value(e.args[0]!, false);
+    if (name === "assume") {
+      this.host.intrinsics.add("declare void @llvm.assume(i1)");
+      this.host.emit(`call void @llvm.assume(i1 ${cond})`);
+      return undefined;
+    }
+    this.host.intrinsics.add("declare i1 @llvm.expect.i1(i1, i1)");
+    const result = this.host.temp();
+    this.host.emit(
+      `${result} = call i1 @llvm.expect.i1(i1 ${cond}, i1 ${name === "likely" ? "true" : "false"})`,
     );
     return result;
   }

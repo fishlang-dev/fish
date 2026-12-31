@@ -2674,6 +2674,7 @@ export class Lowering {
     ) {
       const bits = this.bits(ty);
       this.value(o0 + 1, X9);
+      if (bits < 64) this.zeroExtend(X9, X9, bits);
       if (name.startsWith("llvm.ctlz.")) {
         this.emit(0xdac01000 | (X9 << 5) | X9);
         if (bits < 64) this.addImm(X9, X9, bits - 64);
@@ -2706,6 +2707,47 @@ export class Lowering {
         this.emit(0x1e260000 | (D16 << 5) | X9);
       }
       this.zeroExtend(X9, X9, bits);
+      this.store(res, X9);
+      return;
+    }
+    if (name.startsWith("llvm.fshl.") || name.startsWith("llvm.fshr.")) {
+      const left = name.startsWith("llvm.fshl.");
+      const bits = this.bits(ty);
+      this.value(o0 + 1, X9);
+      this.value(o0 + 2, X10);
+      this.value(o0 + 3, X11);
+      if (bits < 64) {
+        this.zeroExtend(X9, X9, bits);
+        this.zeroExtend(X10, X10, bits);
+      }
+      this.movImm(X12, bits - 1);
+      this.r3(0x8a000000, X11, X11, X12);
+      if (bits < 64) {
+        // Concatenate (a << bits) | b in 64 bits, then shift and extract.
+        this.emit(0xaa000000 | (X9 << 16) | (bits << 10) | (X10 << 5) | X12);
+        if (left) {
+          this.r3(0x9ac02000, X12, X12, X11);
+          this.lsrImm(X9, X12, bits);
+        } else {
+          this.r3(0x9ac02400, X9, X12, X11);
+        }
+        this.zeroExtend(X9, X9, bits);
+      } else {
+        this.r3(0xcb000000, X13, ZR, X11);
+        if (left) {
+          this.r3(0x9ac02000, X12, X9, X11);
+          this.r3(0x9ac02400, X14, X10, X13);
+          this.r3(0xaa000000, X12, X12, X14);
+          this.cmpImm(X11, 0);
+          this.csel(X9, X9, X12, EQ);
+        } else {
+          this.r3(0x9ac02400, X12, X10, X11);
+          this.r3(0x9ac02000, X14, X9, X13);
+          this.r3(0xaa000000, X12, X12, X14);
+          this.cmpImm(X11, 0);
+          this.csel(X9, X10, X12, EQ);
+        }
+      }
       this.store(res, X9);
       return;
     }

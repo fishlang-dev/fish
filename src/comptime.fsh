@@ -3208,6 +3208,33 @@ class Interpreter<H extends ComptimeHost> {
       const args = this.args(f, target, e.args);
       return this.call(target, args, own, e);
     }
+    if (this.host.tables.bitCalls.has(e)) {
+      const name = this.host.tables.bitCalls.get(e)!;
+      const rotate = name === "rotateLeft" || name === "rotateRight";
+      const method =
+        callee.kind === "member" && e.args.length === (rotate ? 1 : 0);
+      const targetExpr: Ref<Expr> =
+        callee.kind === "member" && e.args.length === (rotate ? 1 : 0)
+          ? callee.object
+          : e.args[0]!;
+      const x = bigOfValue(this.valueOf(f, targetExpr));
+      const integer = this.host.tables.typing.lower(
+        this.typeOf(f, targetExpr),
+      ) as Integer;
+      const by = rotate
+        ? bigOfValue(this.valueOf(f, method ? e.args[0]! : e.args[1]!))
+        : 0n;
+      return this.bitValue(name, x, by, integer);
+    }
+    if (this.host.tables.hintCalls.has(e)) {
+      const name = this.host.tables.hintCalls.get(e)!;
+      const cond = this.valueOf(f, e.args[0]!) as boolean;
+      if (name === "assume") {
+        if (!cond) this.panic("assumed condition was false", e);
+        return undefined;
+      }
+      return cond;
+    }
     if (target !== undefined) {
       const args = this.args(f, target, e.args);
       return this.call(target, args, undefined, e);
@@ -4959,6 +4986,57 @@ class Interpreter<H extends ComptimeHost> {
       }
     }
     return this.unsupported("comptime.unsupportedOperator", at, [op]);
+  }
+
+  // Bit intrinsics evaluated at compile time on any integer width.
+  private bitValue(name: string, x: bigint, by: bigint, type: Integer): bigint {
+    const { bits } = integerInfo(type);
+    const width = BigInt(bits);
+    const mask = (1n << width) - 1n;
+    const u = x & mask;
+    if (name === "leadingZeros") {
+      if (u === 0n) return width;
+      let count = 0n;
+      for (let bit = width - 1n; bit >= 0n; bit--) {
+        if (((u >> bit) & 1n) !== 0n) break;
+        count++;
+      }
+      return count;
+    }
+    if (name === "trailingZeros") {
+      if (u === 0n) return width;
+      let count = 0n;
+      for (let bit = 0n; bit < width; bit++) {
+        if (((u >> bit) & 1n) !== 0n) break;
+        count++;
+      }
+      return count;
+    }
+    if (name === "countOnes") {
+      let count = 0n;
+      let cur = u;
+      while (cur !== 0n) {
+        if ((cur & 1n) !== 0n) count++;
+        cur >>= 1n;
+      }
+      return count;
+    }
+    if (name === "swapBytes") {
+      const bytes = bits / 8;
+      let swapped = 0n;
+      for (let i: usize = 0; i < bytes; i++) {
+        const byte = (u >> BigInt(i * 8)) & 0xffn;
+        swapped |= byte << BigInt((bytes - 1 - i) * 8);
+      }
+      return wrap(swapped, type);
+    }
+    const shift = (by & 0xffffffffn) % width;
+    if (shift === 0n) return wrap(u, type);
+    const rotated =
+      name === "rotateLeft"
+        ? ((u << shift) | (u >> (width - shift))) & mask
+        : ((u >> shift) | (u << (width - shift))) & mask;
+    return wrap(rotated, type);
   }
 
   // `x.checkedAdd(y)` and its kin, as the program computes them: the exact result, then null,
