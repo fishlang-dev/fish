@@ -25,6 +25,7 @@ export type ComparisonOperator =
   | "not like"
   | "is"
   | "is not";
+export type AggregateFn = "count" | "sum" | "avg" | "min" | "max";
 export type OrderDirection = "asc" | "desc";
 export type NullsOrder = "first" | "last";
 export type OrderOptions = {
@@ -69,8 +70,18 @@ export type ColumnValue<S, R> = R extends `${infer T}.${infer C}`
 type ColumnName<R> = R extends `${infer T}.${infer C}` ? C : R;
 // The row selecting `C` gives: each column under its own name.
 export type Selection<S, C> = { [P in C as ColumnName<P>]: ColumnValue<S, P> };
+// The row returning `C` from a single table row `R` gives.
+export type RowSelection<R, C extends keyof R> = { [P in C]: R[P] };
 // A table a left join reads, each column null where no row matched.
 export type Nullable<T> = { [P in keyof T]: T[P] | null };
+// Compile-time check ensuring every selected non-aggregated column appears in groupBy
+// whenever grouping or aggregates are present in a select query.
+type GroupCol<G> = G extends string ? G : never;
+type GroupingCheck<HasGroup, Sel, Grp> = HasGroup extends true
+  ? Exclude<Sel, Grp> extends never
+    ? never[]
+    : [error: "selected non-aggregated columns must appear in groupBy"]
+  : never[];
 
 // A query's SQL and the values its placeholders stand for, giving rows of type O.
 export class CompiledQuery<O> {
@@ -99,7 +110,29 @@ function numbered(parts: string[]): string {
   return text;
 }
 
-type Condition = { column: string; op: string; value: QueryValue };
+type SelectItem =
+  | { kind: "column"; column: string }
+  | {
+      kind: "agg";
+      fn: AggregateFn;
+      column: string;
+      distinct: boolean;
+      alias: string;
+    };
+
+type CondNode =
+  | { kind: "cmp"; column: string; op: string; value: QueryValue }
+  | {
+      kind: "aggCmp";
+      fn: AggregateFn;
+      column: string;
+      distinct: boolean;
+      op: string;
+      value: QueryValue;
+    }
+  | { kind: "and"; items: CondNode[] }
+  | { kind: "or"; items: CondNode[] };
+
 type Join = { kind: string; table: string; left: string; right: string };
 type Order = {
   column: string;
@@ -108,21 +141,35 @@ type Order = {
   unique: boolean;
 };
 
+type OnConflictSpec = {
+  target: string[];
+  action: "nothing" | "update";
+  setNames: string[];
+  setValues: QueryValue[];
+  excluded: string[];
+};
+
 // What a query has been given so far, rendered once it is compiled. An insert's column names and
 // each row's values are `names` and `rows`; an update's are `names` and `assigned`.
 type Parts = {
   dialect: Dialect;
   cursorSecret: u8[] | null;
   table: string;
-  columns: string[];
+  distinct: boolean;
+  distinctOn: string[];
+  selectItems: SelectItem[];
   joins: Join[];
-  conditions: Condition[];
+  whereExpr: CondNode | null;
+  groupBy: string[];
+  havingExpr: CondNode | null;
   orders: Order[];
   limit: i64 | null;
   offset: i64 | null;
   names: string[];
   rows: QueryValue[][];
   assigned: QueryValue[];
+  onConflict: OnConflictSpec | null;
+  returning: string[];
 };
 
 function parts(
@@ -134,15 +181,21 @@ function parts(
     dialect: dialect,
     cursorSecret: cursorSecret,
     table: table,
-    columns: [],
+    distinct: false,
+    distinctOn: [],
+    selectItems: [],
     joins: [],
-    conditions: [],
+    whereExpr: null,
+    groupBy: [],
+    havingExpr: null,
     orders: [],
     limit: null,
     offset: null,
     names: [],
     rows: [],
     assigned: [],
+    onConflict: null,
+    returning: [],
   };
 }
 
@@ -164,6 +217,11 @@ class Writer {
   }
 }
 
+// A single identifier double-quoted without splitting on dots (for aliases).
+function quoteIdent(name: string): string {
+  return '"' + name.replaceAll('"', '""') + '"';
+}
+
 // An identifier double-quoted, a `table.column` reference part by part.
 function quoted(name: string): string {
   return name
@@ -172,20 +230,111 @@ function quoted(name: string): string {
     .join(".");
 }
 
-function conditionsBody(w: Mut<Writer>, parts: Ref<Parts>): void {
-  let first = true;
-  for (const c of parts.conditions) {
-    if (!first) w.text(" and ");
-    first = false;
-    w.text(quoted(c.column) + " " + c.op + " ");
-    w.value(c.value.clone());
+function formatAggregate(
+  fn: AggregateFn,
+  column: string,
+  distinct: boolean,
+): string {
+  const col = column === "*" ? "*" : quoted(column);
+  return fn + "(" + (distinct ? "distinct " : "") + col + ")";
+}
+
+function appendAndCond(
+  existing: CondNode | null,
+  added: CondNode,
+): CondNode {
+  if (existing === null) return added;
+  if (existing.kind === "and") {
+    let items = existing.items.clone();
+    items.push(added);
+    return { kind: "and", items: items };
   }
+  return { kind: "and", items: [existing, added] };
+}
+
+function appendOrCond(
+  existing: CondNode | null,
+  added: CondNode,
+): CondNode {
+  if (existing === null) return added;
+  if (existing.kind === "or") {
+    let items = existing.items.clone();
+    items.push(added);
+    return { kind: "or", items: items };
+  }
+  return { kind: "or", items: [existing, added] };
+}
+
+function writeCondNode(
+  w: Mut<Writer>,
+  node: Ref<CondNode>,
+  wrapCompound: boolean,
+): void {
+  if (node.kind === "cmp") {
+    w.text(quoted(node.column) + " " + node.op + " ");
+    w.value(node.value.clone());
+    return;
+  }
+  if (node.kind === "aggCmp") {
+    w.text(
+      formatAggregate(node.fn, node.column, node.distinct) +
+        " " +
+        node.op +
+        " ",
+    );
+    w.value(node.value.clone());
+    return;
+  }
+  if (node.kind === "and") {
+    if (wrapCompound && node.items.length > 1) w.text("(");
+    let first = true;
+    for (const item of node.items) {
+      if (!first) w.text(" and ");
+      first = false;
+      const needsWrap = item.kind === "or";
+      writeCondNode(w, item, needsWrap);
+    }
+    if (wrapCompound && node.items.length > 1) w.text(")");
+    return;
+  }
+  if (wrapCompound && node.items.length > 1) w.text("(");
+  let first = true;
+  for (const item of node.items) {
+    if (!first) w.text(" or ");
+    first = false;
+    const needsWrap = item.kind === "and";
+    writeCondNode(w, item, needsWrap);
+  }
+  if (wrapCompound && node.items.length > 1) w.text(")");
 }
 
 function conditions(w: Mut<Writer>, parts: Ref<Parts>): void {
-  if (parts.conditions.length === 0) return;
+  if (parts.whereExpr === null) return;
   w.text(" where ");
-  conditionsBody(w, parts);
+  writeCondNode(w, parts.whereExpr!, false);
+}
+
+function writeReturning(w: Mut<Writer>, cols: Ref<string[]>): void {
+  if (cols.length === 0) return;
+  w.text(
+    " returning " +
+      cols.map((c) => (c === "*" ? "*" : quoted(c))).join(", "),
+  );
+}
+
+function formatSelectItem(item: Ref<SelectItem>): string {
+  if (item.kind === "column") {
+    const c = item.column;
+    if (c === "*") return c;
+    if (c.endsWith(".*"))
+      return quoted(c.slice(0, (c.length as i64) - 2)) + ".*";
+    return quoted(c);
+  }
+  return (
+    formatAggregate(item.fn, item.column, item.distinct) +
+    " as " +
+    quoteIdent(item.alias)
+  );
 }
 
 function selectSql(
@@ -195,19 +344,21 @@ function selectSql(
   limitOverride: i64 | null = null,
 ): Writer {
   let w = new Writer(parts.dialect);
+  if (parts.distinctOn.length > 0) {
+    w.text(
+      "select distinct on (" +
+        parts.distinctOn.map((c) => quoted(c)).join(", ") +
+        ") ",
+    );
+  } else if (parts.distinct) {
+    w.text("select distinct ");
+  } else {
+    w.text("select ");
+  }
   w.text(
-    "select " +
-      (parts.columns.length === 0
-        ? "*"
-        : parts.columns
-            .map((c) =>
-              c === "*"
-                ? c
-                : c.endsWith(".*")
-                  ? quoted(c.slice(0, (c.length as i64) - 2)) + ".*"
-                  : quoted(c),
-            )
-            .join(", ")),
+    parts.selectItems.length === 0
+      ? "*"
+      : parts.selectItems.map((item) => formatSelectItem(item)).join(", "),
   );
   w.text(" from " + quoted(parts.table));
   for (const j of parts.joins)
@@ -223,15 +374,22 @@ function selectSql(
     );
   if (cursorValues === null) {
     conditions(w, parts);
-  } else if (parts.conditions.length === 0) {
+  } else if (parts.whereExpr === null) {
     w.text(" where ");
     writeKeysetAfter(w, parts.orders, cursorValues);
   } else {
     w.text(" where (");
-    conditionsBody(w, parts);
+    writeCondNode(w, parts.whereExpr!, false);
     w.text(") and (");
     writeKeysetAfter(w, parts.orders, cursorValues);
     w.text(")");
+  }
+  if (parts.groupBy.length > 0) {
+    w.text(" group by " + parts.groupBy.map((c) => quoted(c)).join(", "));
+  }
+  if (parts.havingExpr !== null) {
+    w.text(" having ");
+    writeCondNode(w, parts.havingExpr!, false);
   }
   let firstOrder = true;
   for (const o of parts.orders) {
@@ -836,7 +994,341 @@ export class CursorQuery<O> {
   }
 }
 
-export class SelectQueryBuilder<DB, S, TB, O> {
+// An unaliased aggregate expression, usable in selectFn() (with .as()) or havingFn().
+export class AggregateExpr<V = QueryValue> {
+  fn: AggregateFn;
+  column: string;
+  isDistinct: boolean;
+  constructor(fn: AggregateFn, column: string, isDistinct: boolean = false) {
+    this.fn = fn;
+    this.column = column;
+    this.isDistinct = isDistinct;
+  }
+
+  distinct(this: Ref<this>): AggregateExpr<V> {
+    return new AggregateExpr<V>(this.fn, this.column, true);
+  }
+
+  as<A extends string>(
+    this: Ref<this>,
+    alias: A,
+  ): AliasedAggregateExpr<A, V> {
+    return new AliasedAggregateExpr<A, V>(
+      this.fn,
+      this.column,
+      this.isDistinct,
+      alias,
+    );
+  }
+}
+
+// An aliased aggregate expression produced by AggregateExpr.as(), carrying its alias and value type.
+export class AliasedAggregateExpr<A extends string, V> {
+  fn: AggregateFn;
+  column: string;
+  isDistinct: boolean;
+  alias: A;
+  constructor(fn: AggregateFn, column: string, isDistinct: boolean, alias: A) {
+    this.fn = fn;
+    this.column = column;
+    this.isDistinct = isDistinct;
+    this.alias = alias;
+  }
+}
+
+// Type-checked aggregate constructors scoped to the tables S a query reads.
+export class AggregateBuilder<S> {
+  count(
+    this: Ref<this>,
+    column: ColumnRef<S> | "*" = "*",
+  ): AggregateExpr<i64> {
+    return new AggregateExpr<i64>("count", column, false);
+  }
+
+  countAll(this: Ref<this>): AggregateExpr<i64> {
+    return new AggregateExpr<i64>("count", "*", false);
+  }
+
+  sum(this: Ref<this>, column: ColumnRef<S>): AggregateExpr<f64 | null> {
+    return new AggregateExpr<f64 | null>("sum", column, false);
+  }
+
+  avg(this: Ref<this>, column: ColumnRef<S>): AggregateExpr<f64 | null> {
+    return new AggregateExpr<f64 | null>("avg", column, false);
+  }
+
+  min<R extends ColumnRef<S>>(
+    this: Ref<this>,
+    column: R,
+  ): AggregateExpr<ColumnValue<S, R> | null> {
+    return new AggregateExpr<ColumnValue<S, R> | null>("min", column, false);
+  }
+
+  max<R extends ColumnRef<S>>(
+    this: Ref<this>,
+    column: R,
+  ): AggregateExpr<ColumnValue<S, R> | null> {
+    return new AggregateExpr<ColumnValue<S, R> | null>("max", column, false);
+  }
+}
+
+// Passed to selectFn() and havingFn() callbacks to build type-checked aggregate expressions.
+export class ExpressionBuilder<S> {
+  fn: AggregateBuilder<S>;
+  constructor() {
+    this.fn = new AggregateBuilder<S>();
+  }
+}
+
+// Builds a grouped OR (or nested AND/OR) condition expression for whereOr() and whereAnd().
+export class ConditionBuilder<S> {
+  items: CondNode[];
+  constructor(items: CondNode[] = []) {
+    this.items = items;
+  }
+
+  where<R extends ColumnRef<S>>(
+    this: Ref<this>,
+    column: R,
+    op: ComparisonOperator,
+    value: ColumnValue<S, R>,
+  ): ConditionBuilder<S> {
+    let items = this.items.clone();
+    const v: QueryValue = value;
+    items.push({ kind: "cmp", column: column, op: op, value: v });
+    return new ConditionBuilder<S>(items);
+  }
+
+  or<R extends ColumnRef<S>>(
+    this: Ref<this>,
+    column: R,
+    op: ComparisonOperator,
+    value: ColumnValue<S, R>,
+  ): ConditionBuilder<S> {
+    return this.where(column, op, value);
+  }
+
+  and(
+    this: Ref<this>,
+    build: (eb: ConditionBuilder<S>) => ConditionBuilder<S>,
+  ): ConditionBuilder<S> {
+    const built = build(new ConditionBuilder<S>());
+    if (built.items.length === 0) return new ConditionBuilder<S>(this.items.clone());
+    let items = this.items.clone();
+    if (built.items.length === 1) items.push(built.items[0]!.clone());
+    else items.push({ kind: "and", items: built.items.clone() });
+    return new ConditionBuilder<S>(items);
+  }
+
+  orGroup(
+    this: Ref<this>,
+    build: (eb: ConditionBuilder<S>) => ConditionBuilder<S>,
+  ): ConditionBuilder<S> {
+    const built = build(new ConditionBuilder<S>());
+    if (built.items.length === 0) return new ConditionBuilder<S>(this.items.clone());
+    let items = this.items.clone();
+    if (built.items.length === 1) items.push(built.items[0]!.clone());
+    else items.push({ kind: "or", items: built.items.clone() });
+    return new ConditionBuilder<S>(items);
+  }
+}
+
+// The finished conflict resolution clause returned by an onConflict() callback.
+export class OnConflictClause {
+  spec: OnConflictSpec;
+  constructor(spec: OnConflictSpec) {
+    this.spec = spec;
+  }
+}
+
+// Builds an ON CONFLICT clause for InsertQueryBuilder.onConflict().
+export class OnConflictBuilder<DB, T extends keyof DB> {
+  target: string[];
+  constructor(target: string[] = []) {
+    this.target = target;
+  }
+
+  column(
+    this: Ref<this>,
+    col: keyof DB[T],
+  ): OnConflictBuilder<DB, T> {
+    let target = this.target.clone();
+    target.push(col);
+    return new OnConflictBuilder<DB, T>(target);
+  }
+
+  columns(
+    this: Ref<this>,
+    cols: (keyof DB[T])[],
+  ): OnConflictBuilder<DB, T> {
+    let target = this.target.clone();
+    for (const c of cols) target.push(c);
+    return new OnConflictBuilder<DB, T>(target);
+  }
+
+  doNothing(this: Ref<this>): OnConflictClause {
+    return new OnConflictClause({
+      target: this.target.clone(),
+      action: "nothing",
+      setNames: [],
+      setValues: [],
+      excluded: [],
+    });
+  }
+
+  doUpdateSet(
+    this: Ref<this>,
+    values: Partial<DB[T]>,
+  ): OnConflictClause {
+    let setNames: string[] = [];
+    let setValues: QueryValue[] = [];
+    for (const [k, v] of Object.entries(values)) {
+      if (v === undefined) continue;
+      const value: QueryValue = v;
+      setNames.push(k);
+      setValues.push(value);
+    }
+    return new OnConflictClause({
+      target: this.target.clone(),
+      action: "update",
+      setNames: setNames,
+      setValues: setValues,
+      excluded: [],
+    });
+  }
+
+  doUpdateSetExcluded(
+    this: Ref<this>,
+    cols: (keyof DB[T])[],
+  ): OnConflictClause {
+    let excluded: string[] = [];
+    for (const c of cols) excluded.push(c);
+    return new OnConflictClause({
+      target: this.target.clone(),
+      action: "update",
+      setNames: [],
+      setValues: [],
+      excluded: excluded,
+    });
+  }
+}
+
+function insertSql(parts: Ref<Parts>): Writer throws TypeError {
+  if (parts.rows.length === 0)
+    throw new TypeError("an insert needs a row; add one with values()");
+  let w = new Writer(parts.dialect);
+  w.text("insert into " + quoted(parts.table));
+  if (parts.names.length === 0) w.text(" default values");
+  else {
+    w.text(
+      " (" + parts.names.map((n) => quoted(n)).join(", ") + ") values ",
+    );
+    let first = true;
+    for (const row of parts.rows) {
+      w.text(first ? "(" : ", (");
+      first = false;
+      let next = false;
+      for (const v of row) {
+        if (next) w.text(", ");
+        next = true;
+        w.value(v.clone());
+      }
+      w.text(")");
+    }
+  }
+  if (parts.onConflict !== null) {
+    const oc = parts.onConflict!.clone();
+    w.text(" on conflict");
+    if (oc.target.length > 0) {
+      w.text(" (" + oc.target.map((c) => quoted(c)).join(", ") + ")");
+    }
+    if (oc.action === "nothing") {
+      w.text(" do nothing");
+    } else {
+      if (oc.target.length === 0)
+        throw new TypeError(
+          "onConflict doUpdateSet requires at least one conflict target column",
+        );
+      if (oc.setNames.length === 0 && oc.excluded.length === 0)
+        throw new TypeError(
+          "onConflict doUpdateSet requires at least one column to update",
+        );
+      w.text(" do update set ");
+      let firstSet = true;
+      let i: usize = 0;
+      for (const v of oc.setValues) {
+        if (!firstSet) w.text(", ");
+        firstSet = false;
+        w.text(quoted(oc.setNames[i]!) + " = ");
+        w.value(v.clone());
+        i++;
+      }
+      for (const col of oc.excluded) {
+        if (!firstSet) w.text(", ");
+        firstSet = false;
+        const q = quoted(col);
+        w.text(q + " = excluded." + q);
+      }
+    }
+  }
+  writeReturning(w, parts.returning);
+  return w;
+}
+
+function updateSql(parts: Ref<Parts>): Writer throws TypeError {
+  if (parts.names.length === 0)
+    throw new TypeError(
+      "an update needs a column to set; add one with set()",
+    );
+  let w = new Writer(parts.dialect);
+  w.text("update " + quoted(parts.table) + " set ");
+  // A null value is an element like any other, so the values are read by looping, not by index.
+  let i: usize = 0;
+  for (const v of parts.assigned) {
+    if (i > 0) w.text(", ");
+    w.text(quoted(parts.names[i]!) + " = ");
+    w.value(v.clone());
+    i++;
+  }
+  conditions(w, parts);
+  writeReturning(w, parts.returning);
+  return w;
+}
+
+function deleteSql(parts: Ref<Parts>): Writer {
+  let w = new Writer(parts.dialect);
+  w.text("delete from " + quoted(parts.table));
+  conditions(w, parts);
+  writeReturning(w, parts.returning);
+  return w;
+}
+
+function selectSqlForDb(parts: Ref<Parts>): Writer {
+  let dbParts = parts.clone();
+  dbParts.dialect = "sqlite";
+  const noCursor: QueryValue[] | null = null;
+  return selectSql(dbParts, noCursor);
+}
+
+async function __executeWriter<O>(
+  db: Ref<Database>,
+  w: Ref<Writer>,
+): Promise<O[]> throws DatabaseError | IoError | RowError {
+  let params: DbValue[] = [];
+  for (const p of w.parameters) params.push(p.clone());
+  return await __dbQuery<O>(db, w.sql, params);
+}
+
+export class SelectQueryBuilder<
+  DB,
+  S,
+  TB,
+  O,
+  Sel = never,
+  Grp = never,
+  HasGroup = false,
+  Aliases = never,
+> {
   parts: Parts;
   constructor(parts: Parts) {
     this.parts = parts;
@@ -846,17 +1338,335 @@ export class SelectQueryBuilder<DB, S, TB, O> {
   select<C extends ColumnRef<S>>(
     this: Ref<this>,
     columns: C[],
-  ): SelectQueryBuilder<DB, S, TB, O & Selection<S, C>> {
+  ): SelectQueryBuilder<
+    DB,
+    S,
+    TB,
+    O & Selection<S, C>,
+    Sel | C,
+    Grp,
+    HasGroup,
+    Aliases
+  > {
     let parts = this.parts.clone();
-    for (const c of columns) parts.columns.push(c);
-    return new SelectQueryBuilder<DB, S, TB, O & Selection<S, C>>(parts);
+    for (const c of columns)
+      parts.selectItems.push({ kind: "column", column: c });
+    return new SelectQueryBuilder<
+      DB,
+      S,
+      TB,
+      O & Selection<S, C>,
+      Sel | C,
+      Grp,
+      HasGroup,
+      Aliases
+    >(parts);
   }
 
   // Adds every column of the table the query selects from.
-  selectAll(this: Ref<this>): SelectQueryBuilder<DB, S, TB, O & S[TB]> {
+  selectAll(
+    this: Ref<this>,
+  ): SelectQueryBuilder<
+    DB,
+    S,
+    TB,
+    O & S[TB],
+    Sel | (keyof S[TB] & string),
+    Grp,
+    HasGroup,
+    Aliases
+  > {
     let parts = this.parts.clone();
-    parts.columns.push(parts.table + ".*");
-    return new SelectQueryBuilder<DB, S, TB, O & S[TB]>(parts);
+    parts.selectItems.push({ kind: "column", column: parts.table + ".*" });
+    return new SelectQueryBuilder<
+      DB,
+      S,
+      TB,
+      O & S[TB],
+      Sel | (keyof S[TB] & string),
+      Grp,
+      HasGroup,
+      Aliases
+    >(parts);
+  }
+
+  // Adds an aliased aggregate built via ExpressionBuilder (eb => eb.fn.count("id").as("n")).
+  selectFn<A extends string, V>(
+    this: Ref<this>,
+    build: (eb: ExpressionBuilder<S>) => AliasedAggregateExpr<A, V>,
+  ): SelectQueryBuilder<
+    DB,
+    S,
+    TB,
+    O & Record<A, V>,
+    Sel,
+    Grp,
+    true,
+    Aliases | A
+  > {
+    const agg = build(new ExpressionBuilder<S>());
+    let parts = this.parts.clone();
+    parts.selectItems.push({
+      kind: "agg",
+      fn: agg.fn,
+      column: agg.column,
+      distinct: agg.isDistinct,
+      alias: agg.alias,
+    });
+    return new SelectQueryBuilder<
+      DB,
+      S,
+      TB,
+      O & Record<A, V>,
+      Sel,
+      Grp,
+      true,
+      Aliases | A
+    >(parts);
+  }
+
+  selectCount<A extends string>(
+    this: Ref<this>,
+    column: ColumnRef<S> | "*",
+    alias: A,
+  ): SelectQueryBuilder<
+    DB,
+    S,
+    TB,
+    O & Record<A, i64>,
+    Sel,
+    Grp,
+    true,
+    Aliases | A
+  > {
+    let parts = this.parts.clone();
+    parts.selectItems.push({
+      kind: "agg",
+      fn: "count",
+      column: column,
+      distinct: false,
+      alias: alias,
+    });
+    return new SelectQueryBuilder<
+      DB,
+      S,
+      TB,
+      O & Record<A, i64>,
+      Sel,
+      Grp,
+      true,
+      Aliases | A
+    >(parts);
+  }
+
+  selectCountDistinct<A extends string>(
+    this: Ref<this>,
+    column: ColumnRef<S>,
+    alias: A,
+  ): SelectQueryBuilder<
+    DB,
+    S,
+    TB,
+    O & Record<A, i64>,
+    Sel,
+    Grp,
+    true,
+    Aliases | A
+  > {
+    let parts = this.parts.clone();
+    parts.selectItems.push({
+      kind: "agg",
+      fn: "count",
+      column: column,
+      distinct: true,
+      alias: alias,
+    });
+    return new SelectQueryBuilder<
+      DB,
+      S,
+      TB,
+      O & Record<A, i64>,
+      Sel,
+      Grp,
+      true,
+      Aliases | A
+    >(parts);
+  }
+
+  selectSum<A extends string>(
+    this: Ref<this>,
+    column: ColumnRef<S>,
+    alias: A,
+  ): SelectQueryBuilder<
+    DB,
+    S,
+    TB,
+    O & Record<A, f64 | null>,
+    Sel,
+    Grp,
+    true,
+    Aliases | A
+  > {
+    let parts = this.parts.clone();
+    parts.selectItems.push({
+      kind: "agg",
+      fn: "sum",
+      column: column,
+      distinct: false,
+      alias: alias,
+    });
+    return new SelectQueryBuilder<
+      DB,
+      S,
+      TB,
+      O & Record<A, f64 | null>,
+      Sel,
+      Grp,
+      true,
+      Aliases | A
+    >(parts);
+  }
+
+  selectAvg<A extends string>(
+    this: Ref<this>,
+    column: ColumnRef<S>,
+    alias: A,
+  ): SelectQueryBuilder<
+    DB,
+    S,
+    TB,
+    O & Record<A, f64 | null>,
+    Sel,
+    Grp,
+    true,
+    Aliases | A
+  > {
+    let parts = this.parts.clone();
+    parts.selectItems.push({
+      kind: "agg",
+      fn: "avg",
+      column: column,
+      distinct: false,
+      alias: alias,
+    });
+    return new SelectQueryBuilder<
+      DB,
+      S,
+      TB,
+      O & Record<A, f64 | null>,
+      Sel,
+      Grp,
+      true,
+      Aliases | A
+    >(parts);
+  }
+
+  selectMin<R extends ColumnRef<S>, A extends string>(
+    this: Ref<this>,
+    column: R,
+    alias: A,
+  ): SelectQueryBuilder<
+    DB,
+    S,
+    TB,
+    O & Record<A, ColumnValue<S, R> | null>,
+    Sel,
+    Grp,
+    true,
+    Aliases | A
+  > {
+    let parts = this.parts.clone();
+    parts.selectItems.push({
+      kind: "agg",
+      fn: "min",
+      column: column,
+      distinct: false,
+      alias: alias,
+    });
+    return new SelectQueryBuilder<
+      DB,
+      S,
+      TB,
+      O & Record<A, ColumnValue<S, R> | null>,
+      Sel,
+      Grp,
+      true,
+      Aliases | A
+    >(parts);
+  }
+
+  selectMax<R extends ColumnRef<S>, A extends string>(
+    this: Ref<this>,
+    column: R,
+    alias: A,
+  ): SelectQueryBuilder<
+    DB,
+    S,
+    TB,
+    O & Record<A, ColumnValue<S, R> | null>,
+    Sel,
+    Grp,
+    true,
+    Aliases | A
+  > {
+    let parts = this.parts.clone();
+    parts.selectItems.push({
+      kind: "agg",
+      fn: "max",
+      column: column,
+      distinct: false,
+      alias: alias,
+    });
+    return new SelectQueryBuilder<
+      DB,
+      S,
+      TB,
+      O & Record<A, ColumnValue<S, R> | null>,
+      Sel,
+      Grp,
+      true,
+      Aliases | A
+    >(parts);
+  }
+
+  distinct(
+    this: Ref<this>,
+  ): SelectQueryBuilder<DB, S, TB, O, Sel, Grp, HasGroup, Aliases> {
+    let parts = this.parts.clone();
+    parts.distinct = true;
+    parts.distinctOn = [];
+    return new SelectQueryBuilder<DB, S, TB, O, Sel, Grp, HasGroup, Aliases>(
+      parts,
+    );
+  }
+
+  // Postgres DISTINCT ON (...); throws TypeError on SQLite, which does not support DISTINCT ON.
+  distinctOn(
+    this: Ref<this>,
+    columns: ColumnRef<S>[],
+  ): SelectQueryBuilder<
+    DB,
+    S,
+    TB,
+    O,
+    Sel,
+    Grp,
+    HasGroup,
+    Aliases
+  > throws TypeError {
+    if (this.parts.dialect !== "postgres")
+      throw new TypeError(
+        "distinctOn() is only supported for the postgres dialect",
+      );
+    if (columns.length === 0)
+      throw new TypeError("distinctOn() requires at least one column");
+    let parts = this.parts.clone();
+    parts.distinct = false;
+    parts.distinctOn = [];
+    for (const c of columns) parts.distinctOn.push(c);
+    return new SelectQueryBuilder<DB, S, TB, O, Sel, Grp, HasGroup, Aliases>(
+      parts,
+    );
   }
 
   innerJoin<J extends keyof DB>(
@@ -864,10 +1674,28 @@ export class SelectQueryBuilder<DB, S, TB, O> {
     table: J,
     left: ColumnRef<S & Record<J, DB[J]>>,
     right: ColumnRef<S & Record<J, DB[J]>>,
-  ): SelectQueryBuilder<DB, S & Record<J, DB[J]>, TB, O> {
+  ): SelectQueryBuilder<
+    DB,
+    S & Record<J, DB[J]>,
+    TB,
+    O,
+    Sel,
+    Grp,
+    HasGroup,
+    Aliases
+  > {
     let parts = this.parts.clone();
     parts.joins.push({ kind: "inner", table: table, left: left, right: right });
-    return new SelectQueryBuilder<DB, S & Record<J, DB[J]>, TB, O>(parts);
+    return new SelectQueryBuilder<
+      DB,
+      S & Record<J, DB[J]>,
+      TB,
+      O,
+      Sel,
+      Grp,
+      HasGroup,
+      Aliases
+    >(parts);
   }
 
   // A left join's columns are null where no row of `table` matched.
@@ -876,12 +1704,28 @@ export class SelectQueryBuilder<DB, S, TB, O> {
     table: J,
     left: ColumnRef<S & Record<J, DB[J]>>,
     right: ColumnRef<S & Record<J, DB[J]>>,
-  ): SelectQueryBuilder<DB, S & Record<J, Nullable<DB[J]>>, TB, O> {
+  ): SelectQueryBuilder<
+    DB,
+    S & Record<J, Nullable<DB[J]>>,
+    TB,
+    O,
+    Sel,
+    Grp,
+    HasGroup,
+    Aliases
+  > {
     let parts = this.parts.clone();
     parts.joins.push({ kind: "left", table: table, left: left, right: right });
-    return new SelectQueryBuilder<DB, S & Record<J, Nullable<DB[J]>>, TB, O>(
-      parts,
-    );
+    return new SelectQueryBuilder<
+      DB,
+      S & Record<J, Nullable<DB[J]>>,
+      TB,
+      O,
+      Sel,
+      Grp,
+      HasGroup,
+      Aliases
+    >(parts);
   }
 
   // Keeps the rows where the column compares so with the value; several are all required.
@@ -890,19 +1734,294 @@ export class SelectQueryBuilder<DB, S, TB, O> {
     column: R,
     op: ComparisonOperator,
     value: ColumnValue<S, R>,
-  ): SelectQueryBuilder<DB, S, TB, O> {
+  ): SelectQueryBuilder<DB, S, TB, O, Sel, Grp, HasGroup, Aliases> {
     let parts = this.parts.clone();
     const v: QueryValue = value;
-    parts.conditions.push({ column: column, op: op, value: v });
-    return new SelectQueryBuilder<DB, S, TB, O>(parts);
+    parts.whereExpr = appendAndCond(parts.whereExpr, {
+      kind: "cmp",
+      column: column,
+      op: op,
+      value: v,
+    });
+    return new SelectQueryBuilder<DB, S, TB, O, Sel, Grp, HasGroup, Aliases>(
+      parts,
+    );
+  }
+
+  // Combines with previous conditions using OR.
+  orWhere<R extends ColumnRef<S>>(
+    this: Ref<this>,
+    column: R,
+    op: ComparisonOperator,
+    value: ColumnValue<S, R>,
+  ): SelectQueryBuilder<DB, S, TB, O, Sel, Grp, HasGroup, Aliases> {
+    let parts = this.parts.clone();
+    const v: QueryValue = value;
+    parts.whereExpr = appendOrCond(parts.whereExpr, {
+      kind: "cmp",
+      column: column,
+      op: op,
+      value: v,
+    });
+    return new SelectQueryBuilder<DB, S, TB, O, Sel, Grp, HasGroup, Aliases>(
+      parts,
+    );
+  }
+
+  // Adds a parenthesized OR group (a = ? or b = ?), ANDed with any existing conditions.
+  whereOr(
+    this: Ref<this>,
+    build: (eb: ConditionBuilder<S>) => ConditionBuilder<S>,
+  ): SelectQueryBuilder<DB, S, TB, O, Sel, Grp, HasGroup, Aliases> {
+    const built = build(new ConditionBuilder<S>());
+    if (built.items.length === 0)
+      return new SelectQueryBuilder<DB, S, TB, O, Sel, Grp, HasGroup, Aliases>(
+        this.parts.clone(),
+      );
+    let parts = this.parts.clone();
+    const node: CondNode =
+      built.items.length === 1
+        ? built.items[0]!.clone()
+        : { kind: "or", items: built.items.clone() };
+    parts.whereExpr = appendAndCond(parts.whereExpr, node);
+    return new SelectQueryBuilder<DB, S, TB, O, Sel, Grp, HasGroup, Aliases>(
+      parts,
+    );
+  }
+
+  // Adds a grouped AND condition, ANDed with any existing conditions.
+  whereAnd(
+    this: Ref<this>,
+    build: (eb: ConditionBuilder<S>) => ConditionBuilder<S>,
+  ): SelectQueryBuilder<DB, S, TB, O, Sel, Grp, HasGroup, Aliases> {
+    const built = build(new ConditionBuilder<S>());
+    if (built.items.length === 0)
+      return new SelectQueryBuilder<DB, S, TB, O, Sel, Grp, HasGroup, Aliases>(
+        this.parts.clone(),
+      );
+    let parts = this.parts.clone();
+    const node: CondNode =
+      built.items.length === 1
+        ? built.items[0]!.clone()
+        : { kind: "and", items: built.items.clone() };
+    parts.whereExpr = appendAndCond(parts.whereExpr, node);
+    return new SelectQueryBuilder<DB, S, TB, O, Sel, Grp, HasGroup, Aliases>(
+      parts,
+    );
+  }
+
+  // Groups rows by the given columns.
+  groupBy<G extends ColumnRef<S>>(
+    this: Ref<this>,
+    columns: G[],
+  ): SelectQueryBuilder<DB, S, TB, O, Sel, Grp | GroupCol<G>, true, Aliases> {
+    let parts = this.parts.clone();
+    for (const c of columns) parts.groupBy.push(c);
+    return new SelectQueryBuilder<
+      DB,
+      S,
+      TB,
+      O,
+      Sel,
+      Grp | GroupCol<G>,
+      true,
+      Aliases
+    >(parts);
+  }
+
+  // Groups rows by a single column.
+  groupByColumn<G extends ColumnRef<S>>(
+    this: Ref<this>,
+    column: G,
+  ): SelectQueryBuilder<DB, S, TB, O, Sel, Grp | GroupCol<G>, true, Aliases> {
+    let parts = this.parts.clone();
+    parts.groupBy.push(column);
+    return new SelectQueryBuilder<
+      DB,
+      S,
+      TB,
+      O,
+      Sel,
+      Grp | GroupCol<G>,
+      true,
+      Aliases
+    >(parts);
+  }
+
+  // Filters grouped rows on a column value.
+  having<R extends ColumnRef<S>>(
+    this: Ref<this>,
+    column: R,
+    op: ComparisonOperator,
+    value: ColumnValue<S, R>,
+  ): SelectQueryBuilder<DB, S, TB, O, Sel, Grp, true, Aliases> {
+    let parts = this.parts.clone();
+    const v: QueryValue = value;
+    parts.havingExpr = appendAndCond(parts.havingExpr, {
+      kind: "cmp",
+      column: column,
+      op: op,
+      value: v,
+    });
+    return new SelectQueryBuilder<DB, S, TB, O, Sel, Grp, true, Aliases>(parts);
+  }
+
+  orHaving<R extends ColumnRef<S>>(
+    this: Ref<this>,
+    column: R,
+    op: ComparisonOperator,
+    value: ColumnValue<S, R>,
+  ): SelectQueryBuilder<DB, S, TB, O, Sel, Grp, true, Aliases> {
+    let parts = this.parts.clone();
+    const v: QueryValue = value;
+    parts.havingExpr = appendOrCond(parts.havingExpr, {
+      kind: "cmp",
+      column: column,
+      op: op,
+      value: v,
+    });
+    return new SelectQueryBuilder<DB, S, TB, O, Sel, Grp, true, Aliases>(parts);
+  }
+
+  // Filters grouped rows on an aggregate built via ExpressionBuilder (eb => eb.fn.count("id")).
+  havingFn<V extends QueryValue>(
+    this: Ref<this>,
+    build: (eb: ExpressionBuilder<S>) => AggregateExpr<V>,
+    op: ComparisonOperator,
+    value: V,
+  ): SelectQueryBuilder<DB, S, TB, O, Sel, Grp, true, Aliases> {
+    const agg = build(new ExpressionBuilder<S>());
+    let parts = this.parts.clone();
+    const v: QueryValue = value;
+    parts.havingExpr = appendAndCond(parts.havingExpr, {
+      kind: "aggCmp",
+      fn: agg.fn,
+      column: agg.column,
+      distinct: agg.isDistinct,
+      op: op,
+      value: v,
+    });
+    return new SelectQueryBuilder<DB, S, TB, O, Sel, Grp, true, Aliases>(parts);
+  }
+
+  havingCount(
+    this: Ref<this>,
+    column: ColumnRef<S> | "*",
+    op: ComparisonOperator,
+    value: i64,
+  ): SelectQueryBuilder<DB, S, TB, O, Sel, Grp, true, Aliases> {
+    let parts = this.parts.clone();
+    parts.havingExpr = appendAndCond(parts.havingExpr, {
+      kind: "aggCmp",
+      fn: "count",
+      column: column,
+      distinct: false,
+      op: op,
+      value: value,
+    });
+    return new SelectQueryBuilder<DB, S, TB, O, Sel, Grp, true, Aliases>(parts);
+  }
+
+  havingCountDistinct(
+    this: Ref<this>,
+    column: ColumnRef<S>,
+    op: ComparisonOperator,
+    value: i64,
+  ): SelectQueryBuilder<DB, S, TB, O, Sel, Grp, true, Aliases> {
+    let parts = this.parts.clone();
+    parts.havingExpr = appendAndCond(parts.havingExpr, {
+      kind: "aggCmp",
+      fn: "count",
+      column: column,
+      distinct: true,
+      op: op,
+      value: value,
+    });
+    return new SelectQueryBuilder<DB, S, TB, O, Sel, Grp, true, Aliases>(parts);
+  }
+
+  havingSum(
+    this: Ref<this>,
+    column: ColumnRef<S>,
+    op: ComparisonOperator,
+    value: i64 | f64,
+  ): SelectQueryBuilder<DB, S, TB, O, Sel, Grp, true, Aliases> {
+    let parts = this.parts.clone();
+    const v: QueryValue = value;
+    parts.havingExpr = appendAndCond(parts.havingExpr, {
+      kind: "aggCmp",
+      fn: "sum",
+      column: column,
+      distinct: false,
+      op: op,
+      value: v,
+    });
+    return new SelectQueryBuilder<DB, S, TB, O, Sel, Grp, true, Aliases>(parts);
+  }
+
+  havingAvg(
+    this: Ref<this>,
+    column: ColumnRef<S>,
+    op: ComparisonOperator,
+    value: i64 | f64,
+  ): SelectQueryBuilder<DB, S, TB, O, Sel, Grp, true, Aliases> {
+    let parts = this.parts.clone();
+    const v: QueryValue = value;
+    parts.havingExpr = appendAndCond(parts.havingExpr, {
+      kind: "aggCmp",
+      fn: "avg",
+      column: column,
+      distinct: false,
+      op: op,
+      value: v,
+    });
+    return new SelectQueryBuilder<DB, S, TB, O, Sel, Grp, true, Aliases>(parts);
+  }
+
+  havingMin<R extends ColumnRef<S>>(
+    this: Ref<this>,
+    column: R,
+    op: ComparisonOperator,
+    value: ColumnValue<S, R>,
+  ): SelectQueryBuilder<DB, S, TB, O, Sel, Grp, true, Aliases> {
+    let parts = this.parts.clone();
+    const v: QueryValue = value;
+    parts.havingExpr = appendAndCond(parts.havingExpr, {
+      kind: "aggCmp",
+      fn: "min",
+      column: column,
+      distinct: false,
+      op: op,
+      value: v,
+    });
+    return new SelectQueryBuilder<DB, S, TB, O, Sel, Grp, true, Aliases>(parts);
+  }
+
+  havingMax<R extends ColumnRef<S>>(
+    this: Ref<this>,
+    column: R,
+    op: ComparisonOperator,
+    value: ColumnValue<S, R>,
+  ): SelectQueryBuilder<DB, S, TB, O, Sel, Grp, true, Aliases> {
+    let parts = this.parts.clone();
+    const v: QueryValue = value;
+    parts.havingExpr = appendAndCond(parts.havingExpr, {
+      kind: "aggCmp",
+      fn: "max",
+      column: column,
+      distinct: false,
+      op: op,
+      value: v,
+    });
+    return new SelectQueryBuilder<DB, S, TB, O, Sel, Grp, true, Aliases>(parts);
   }
 
   orderBy(
     this: Ref<this>,
-    column: ColumnRef<S>,
+    column: ColumnRef<S> | Aliases,
     direction: OrderDirection = "asc",
     options?: OrderOptions,
-  ): SelectQueryBuilder<DB, S, TB, O> {
+  ): SelectQueryBuilder<DB, S, TB, O, Sel, Grp, HasGroup, Aliases> {
     let parts = this.parts.clone();
     parts.orders.push({
       column: column,
@@ -910,19 +2029,31 @@ export class SelectQueryBuilder<DB, S, TB, O> {
       nulls: options?.nulls ?? null,
       unique: options?.unique ?? false,
     });
-    return new SelectQueryBuilder<DB, S, TB, O>(parts);
+    return new SelectQueryBuilder<DB, S, TB, O, Sel, Grp, HasGroup, Aliases>(
+      parts,
+    );
   }
 
-  limit(this: Ref<this>, n: i64): SelectQueryBuilder<DB, S, TB, O> {
+  limit(
+    this: Ref<this>,
+    n: i64,
+  ): SelectQueryBuilder<DB, S, TB, O, Sel, Grp, HasGroup, Aliases> {
     let parts = this.parts.clone();
     parts.limit = n;
-    return new SelectQueryBuilder<DB, S, TB, O>(parts);
+    return new SelectQueryBuilder<DB, S, TB, O, Sel, Grp, HasGroup, Aliases>(
+      parts,
+    );
   }
 
-  offset(this: Ref<this>, n: i64): SelectQueryBuilder<DB, S, TB, O> {
+  offset(
+    this: Ref<this>,
+    n: i64,
+  ): SelectQueryBuilder<DB, S, TB, O, Sel, Grp, HasGroup, Aliases> {
     let parts = this.parts.clone();
     parts.offset = n;
-    return new SelectQueryBuilder<DB, S, TB, O>(parts);
+    return new SelectQueryBuilder<DB, S, TB, O, Sel, Grp, HasGroup, Aliases>(
+      parts,
+    );
   }
 
   // Paginates an ordered and limited query past `cursor` (or from the start when null/undefined),
@@ -983,13 +2114,49 @@ export class SelectQueryBuilder<DB, S, TB, O> {
     );
   }
 
-  compile(this: Ref<this>): CompiledQuery<O> {
+  compile(
+    this: Ref<this>,
+    ..._check: GroupingCheck<HasGroup, Sel, Grp>
+  ): CompiledQuery<O> {
     const w = selectSql(this.parts, null);
     return new CompiledQuery<O>(w.sql, w.parameters);
   }
+
+  async execute(
+    this: Ref<this>,
+    db: Ref<Database>,
+    ..._check: GroupingCheck<HasGroup, Sel, Grp>
+  ): Promise<O[]> throws DatabaseError | IoError | RowError {
+    const w = selectSqlForDb(this.parts);
+    return await __executeWriter<O>(db, w);
+  }
+
+  async executeTakeFirst(
+    this: Ref<this>,
+    db: Ref<Database>,
+    ..._check: GroupingCheck<HasGroup, Sel, Grp>
+  ): Promise<O | null> throws DatabaseError | IoError | RowError {
+    const w = selectSqlForDb(this.parts);
+    let rows = await __executeWriter<O>(db, w);
+    let first = rows.splice(0, 1);
+    return first.pop();
+  }
+
+  async executeTakeFirstOrThrow(
+    this: Ref<this>,
+    db: Ref<Database>,
+    ..._check: GroupingCheck<HasGroup, Sel, Grp>
+  ): Promise<O> throws DatabaseError | IoError | RowError {
+    const w = selectSqlForDb(this.parts);
+    let rows = await __executeWriter<O>(db, w);
+    let first = rows.splice(0, 1);
+    const row = first.pop();
+    if (row === null) throw new RowError("query returned no rows");
+    return row;
+  }
 }
 
-export class InsertQueryBuilder<DB, T extends keyof DB> {
+export class InsertQueryBuilder<DB, T extends keyof DB, O = {}> {
   parts: Parts;
   constructor(parts: Parts) {
     this.parts = parts;
@@ -1000,7 +2167,7 @@ export class InsertQueryBuilder<DB, T extends keyof DB> {
   values(
     this: Ref<this>,
     row: Partial<DB[T]>,
-  ): InsertQueryBuilder<DB, T> throws TypeError {
+  ): InsertQueryBuilder<DB, T, O> throws TypeError {
     let parts = this.parts.clone();
     let names: string[] = [];
     let values: QueryValue[] = [];
@@ -1017,44 +2184,79 @@ export class InsertQueryBuilder<DB, T extends keyof DB> {
           parts.names.join(", "),
       );
     parts.rows.push(values);
-    return new InsertQueryBuilder<DB, T>(parts);
+    return new InsertQueryBuilder<DB, T, O>(parts);
   }
 
-  compile(this: Ref<this>): CompiledQuery<{}> throws TypeError {
-    if (this.parts.rows.length === 0)
-      throw new TypeError("an insert needs a row; add one with values()");
-    let w = new Writer(this.parts.dialect);
-    w.text("insert into " + quoted(this.parts.table));
-    if (this.parts.names.length === 0) w.text(" default values");
-    else {
-      w.text(
-        " (" + this.parts.names.map((n) => quoted(n)).join(", ") + ") values ",
-      );
-      let first = true;
-      for (const row of this.parts.rows) {
-        w.text(first ? "(" : ", (");
-        first = false;
-        let next = false;
-        for (const v of row) {
-          if (next) w.text(", ");
-          next = true;
-          w.value(v.clone());
-        }
-        w.text(")");
-      }
-    }
-    return new CompiledQuery<{}>(w.sql, w.parameters);
+  // Adds an ON CONFLICT clause (doNothing, doUpdateSet, or doUpdateSetExcluded).
+  onConflict(
+    this: Ref<this>,
+    build: (oc: OnConflictBuilder<DB, T>) => OnConflictClause,
+  ): InsertQueryBuilder<DB, T, O> {
+    const clause = build(new OnConflictBuilder<DB, T>());
+    let parts = this.parts.clone();
+    parts.onConflict = clause.spec.clone();
+    return new InsertQueryBuilder<DB, T, O>(parts);
+  }
+
+  // Returns the named columns from each inserted row.
+  returning<C extends keyof DB[T]>(
+    this: Ref<this>,
+    columns: C[],
+  ): InsertQueryBuilder<DB, T, O & RowSelection<DB[T], C>> {
+    let parts = this.parts.clone();
+    for (const c of columns) parts.returning.push(c);
+    return new InsertQueryBuilder<DB, T, O & RowSelection<DB[T], C>>(parts);
+  }
+
+  // Returns every column of each inserted row.
+  returningAll(this: Ref<this>): InsertQueryBuilder<DB, T, O & DB[T]> {
+    let parts = this.parts.clone();
+    parts.returning.push("*");
+    return new InsertQueryBuilder<DB, T, O & DB[T]>(parts);
+  }
+
+  compile(this: Ref<this>): CompiledQuery<O> throws TypeError {
+    const w = insertSql(this.parts);
+    return new CompiledQuery<O>(w.sql, w.parameters);
+  }
+
+  async execute(
+    this: Ref<this>,
+    db: Ref<Database>,
+  ): Promise<O[]> throws TypeError | DatabaseError | IoError | RowError {
+    let dbParts = this.parts.clone();
+    dbParts.dialect = "sqlite";
+    const w = insertSql(dbParts);
+    return await __executeWriter<O>(db, w);
+  }
+
+  async executeTakeFirst(
+    this: Ref<this>,
+    db: Ref<Database>,
+  ): Promise<O | null> throws TypeError | DatabaseError | IoError | RowError {
+    let rows = await this.execute(db);
+    let first = rows.splice(0, 1);
+    return first.pop();
+  }
+
+  async executeTakeFirstOrThrow(
+    this: Ref<this>,
+    db: Ref<Database>,
+  ): Promise<O> throws TypeError | DatabaseError | IoError | RowError {
+    const row = await this.executeTakeFirst(db);
+    if (row === null) throw new RowError("query returned no rows");
+    return row;
   }
 }
 
-export class UpdateQueryBuilder<DB, T extends keyof DB> {
+export class UpdateQueryBuilder<DB, T extends keyof DB, O = {}> {
   parts: Parts;
   constructor(parts: Parts) {
     this.parts = parts;
   }
 
   // The columns to change, from the fields `values` has.
-  set(this: Ref<this>, values: Partial<DB[T]>): UpdateQueryBuilder<DB, T> {
+  set(this: Ref<this>, values: Partial<DB[T]>): UpdateQueryBuilder<DB, T, O> {
     let parts = this.parts.clone();
     for (const [k, v] of Object.entries(values)) {
       if (v === undefined) continue;
@@ -1062,7 +2264,7 @@ export class UpdateQueryBuilder<DB, T extends keyof DB> {
       parts.names.push(k);
       parts.assigned.push(value);
     }
-    return new UpdateQueryBuilder<DB, T>(parts);
+    return new UpdateQueryBuilder<DB, T, O>(parts);
   }
 
   // One column to change, which may be set to null.
@@ -1070,12 +2272,12 @@ export class UpdateQueryBuilder<DB, T extends keyof DB> {
     this: Ref<this>,
     column: C,
     value: DB[T][C],
-  ): UpdateQueryBuilder<DB, T> {
+  ): UpdateQueryBuilder<DB, T, O> {
     let parts = this.parts.clone();
     parts.names.push(column);
     const v: QueryValue = value;
     parts.assigned.push(v);
-    return new UpdateQueryBuilder<DB, T>(parts);
+    return new UpdateQueryBuilder<DB, T, O>(parts);
   }
 
   where<C extends keyof DB[T]>(
@@ -1083,34 +2285,105 @@ export class UpdateQueryBuilder<DB, T extends keyof DB> {
     column: C,
     op: ComparisonOperator,
     value: DB[T][C],
-  ): UpdateQueryBuilder<DB, T> {
+  ): UpdateQueryBuilder<DB, T, O> {
     let parts = this.parts.clone();
     const v: QueryValue = value;
-    parts.conditions.push({ column: column, op: op, value: v });
-    return new UpdateQueryBuilder<DB, T>(parts);
+    parts.whereExpr = appendAndCond(parts.whereExpr, {
+      kind: "cmp",
+      column: column,
+      op: op,
+      value: v,
+    });
+    return new UpdateQueryBuilder<DB, T, O>(parts);
   }
 
-  compile(this: Ref<this>): CompiledQuery<{}> throws TypeError {
-    if (this.parts.names.length === 0)
-      throw new TypeError(
-        "an update needs a column to set; add one with set()",
-      );
-    let w = new Writer(this.parts.dialect);
-    w.text("update " + quoted(this.parts.table) + " set ");
-    // A null value is an element like any other, so the values are read by looping, not by index.
-    let i: usize = 0;
-    for (const v of this.parts.assigned) {
-      if (i > 0) w.text(", ");
-      w.text(quoted(this.parts.names[i]!) + " = ");
-      w.value(v.clone());
-      i++;
-    }
-    conditions(w, this.parts);
-    return new CompiledQuery<{}>(w.sql, w.parameters);
+  orWhere<C extends keyof DB[T]>(
+    this: Ref<this>,
+    column: C,
+    op: ComparisonOperator,
+    value: DB[T][C],
+  ): UpdateQueryBuilder<DB, T, O> {
+    let parts = this.parts.clone();
+    const v: QueryValue = value;
+    parts.whereExpr = appendOrCond(parts.whereExpr, {
+      kind: "cmp",
+      column: column,
+      op: op,
+      value: v,
+    });
+    return new UpdateQueryBuilder<DB, T, O>(parts);
+  }
+
+  whereOr(
+    this: Ref<this>,
+    build: (
+      eb: ConditionBuilder<Record<T, DB[T]>>,
+    ) => ConditionBuilder<Record<T, DB[T]>>,
+  ): UpdateQueryBuilder<DB, T, O> {
+    const built = build(new ConditionBuilder<Record<T, DB[T]>>());
+    if (built.items.length === 0)
+      return new UpdateQueryBuilder<DB, T, O>(this.parts.clone());
+    let parts = this.parts.clone();
+    const node: CondNode =
+      built.items.length === 1
+        ? built.items[0]!.clone()
+        : { kind: "or", items: built.items.clone() };
+    parts.whereExpr = appendAndCond(parts.whereExpr, node);
+    return new UpdateQueryBuilder<DB, T, O>(parts);
+  }
+
+  // Returns the named columns from each updated row.
+  returning<C extends keyof DB[T]>(
+    this: Ref<this>,
+    columns: C[],
+  ): UpdateQueryBuilder<DB, T, O & RowSelection<DB[T], C>> {
+    let parts = this.parts.clone();
+    for (const c of columns) parts.returning.push(c);
+    return new UpdateQueryBuilder<DB, T, O & RowSelection<DB[T], C>>(parts);
+  }
+
+  // Returns every column of each updated row.
+  returningAll(this: Ref<this>): UpdateQueryBuilder<DB, T, O & DB[T]> {
+    let parts = this.parts.clone();
+    parts.returning.push("*");
+    return new UpdateQueryBuilder<DB, T, O & DB[T]>(parts);
+  }
+
+  compile(this: Ref<this>): CompiledQuery<O> throws TypeError {
+    const w = updateSql(this.parts);
+    return new CompiledQuery<O>(w.sql, w.parameters);
+  }
+
+  async execute(
+    this: Ref<this>,
+    db: Ref<Database>,
+  ): Promise<O[]> throws TypeError | DatabaseError | IoError | RowError {
+    let dbParts = this.parts.clone();
+    dbParts.dialect = "sqlite";
+    const w = updateSql(dbParts);
+    return await __executeWriter<O>(db, w);
+  }
+
+  async executeTakeFirst(
+    this: Ref<this>,
+    db: Ref<Database>,
+  ): Promise<O | null> throws TypeError | DatabaseError | IoError | RowError {
+    let rows = await this.execute(db);
+    let first = rows.splice(0, 1);
+    return first.pop();
+  }
+
+  async executeTakeFirstOrThrow(
+    this: Ref<this>,
+    db: Ref<Database>,
+  ): Promise<O> throws TypeError | DatabaseError | IoError | RowError {
+    const row = await this.executeTakeFirst(db);
+    if (row === null) throw new RowError("query returned no rows");
+    return row;
   }
 }
 
-export class DeleteQueryBuilder<DB, T extends keyof DB> {
+export class DeleteQueryBuilder<DB, T extends keyof DB, O = {}> {
   parts: Parts;
   constructor(parts: Parts) {
     this.parts = parts;
@@ -1121,18 +2394,101 @@ export class DeleteQueryBuilder<DB, T extends keyof DB> {
     column: C,
     op: ComparisonOperator,
     value: DB[T][C],
-  ): DeleteQueryBuilder<DB, T> {
+  ): DeleteQueryBuilder<DB, T, O> {
     let parts = this.parts.clone();
     const v: QueryValue = value;
-    parts.conditions.push({ column: column, op: op, value: v });
-    return new DeleteQueryBuilder<DB, T>(parts);
+    parts.whereExpr = appendAndCond(parts.whereExpr, {
+      kind: "cmp",
+      column: column,
+      op: op,
+      value: v,
+    });
+    return new DeleteQueryBuilder<DB, T, O>(parts);
   }
 
-  compile(this: Ref<this>): CompiledQuery<{}> {
-    let w = new Writer(this.parts.dialect);
-    w.text("delete from " + quoted(this.parts.table));
-    conditions(w, this.parts);
-    return new CompiledQuery<{}>(w.sql, w.parameters);
+  orWhere<C extends keyof DB[T]>(
+    this: Ref<this>,
+    column: C,
+    op: ComparisonOperator,
+    value: DB[T][C],
+  ): DeleteQueryBuilder<DB, T, O> {
+    let parts = this.parts.clone();
+    const v: QueryValue = value;
+    parts.whereExpr = appendOrCond(parts.whereExpr, {
+      kind: "cmp",
+      column: column,
+      op: op,
+      value: v,
+    });
+    return new DeleteQueryBuilder<DB, T, O>(parts);
+  }
+
+  whereOr(
+    this: Ref<this>,
+    build: (
+      eb: ConditionBuilder<Record<T, DB[T]>>,
+    ) => ConditionBuilder<Record<T, DB[T]>>,
+  ): DeleteQueryBuilder<DB, T, O> {
+    const built = build(new ConditionBuilder<Record<T, DB[T]>>());
+    if (built.items.length === 0)
+      return new DeleteQueryBuilder<DB, T, O>(this.parts.clone());
+    let parts = this.parts.clone();
+    const node: CondNode =
+      built.items.length === 1
+        ? built.items[0]!.clone()
+        : { kind: "or", items: built.items.clone() };
+    parts.whereExpr = appendAndCond(parts.whereExpr, node);
+    return new DeleteQueryBuilder<DB, T, O>(parts);
+  }
+
+  // Returns the named columns from each deleted row.
+  returning<C extends keyof DB[T]>(
+    this: Ref<this>,
+    columns: C[],
+  ): DeleteQueryBuilder<DB, T, O & RowSelection<DB[T], C>> {
+    let parts = this.parts.clone();
+    for (const c of columns) parts.returning.push(c);
+    return new DeleteQueryBuilder<DB, T, O & RowSelection<DB[T], C>>(parts);
+  }
+
+  // Returns every column of each deleted row.
+  returningAll(this: Ref<this>): DeleteQueryBuilder<DB, T, O & DB[T]> {
+    let parts = this.parts.clone();
+    parts.returning.push("*");
+    return new DeleteQueryBuilder<DB, T, O & DB[T]>(parts);
+  }
+
+  compile(this: Ref<this>): CompiledQuery<O> {
+    const w = deleteSql(this.parts);
+    return new CompiledQuery<O>(w.sql, w.parameters);
+  }
+
+  async execute(
+    this: Ref<this>,
+    db: Ref<Database>,
+  ): Promise<O[]> throws DatabaseError | IoError | RowError {
+    let dbParts = this.parts.clone();
+    dbParts.dialect = "sqlite";
+    const w = deleteSql(dbParts);
+    return await __executeWriter<O>(db, w);
+  }
+
+  async executeTakeFirst(
+    this: Ref<this>,
+    db: Ref<Database>,
+  ): Promise<O | null> throws DatabaseError | IoError | RowError {
+    let rows = await this.execute(db);
+    let first = rows.splice(0, 1);
+    return first.pop();
+  }
+
+  async executeTakeFirstOrThrow(
+    this: Ref<this>,
+    db: Ref<Database>,
+  ): Promise<O> throws DatabaseError | IoError | RowError {
+    const row = await this.executeTakeFirst(db);
+    if (row === null) throw new RowError("query returned no rows");
+    return row;
   }
 }
 
