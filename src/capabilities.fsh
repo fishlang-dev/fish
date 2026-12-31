@@ -155,7 +155,8 @@ const MEMBERS = new Map<string, Row[]>([
   [
     "webhook",
     [
-      [["net"], "WebhookSender"],
+      [["net"], "WebhookSender PostgresWebhookStore"],
+      [["fs"], "SqliteWebhookStore"],
       [[], "verifyWebhook webhook"],
     ],
   ],
