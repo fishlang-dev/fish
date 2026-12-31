@@ -222,7 +222,7 @@ function portingHints(dir: string, name: string, src: string): string {
 test("a .ts file's migration hints are the lint's hits and the survey's other findings, each at its line", () => {
   const dir = scratch("fishc-lsp-");
   const src =
-    'export function f(n: number) {\n  var m = n;\n  if (m == 1) eval("m");\n  return JSON.stringify(m, (k, v) => v);\n}\n';
+    'export function f(n: number) {\n  var m = n;\n  if (m == 1) eval("m");\n  return JSON.parse("{}", (k, v) => v);\n}\n';
   const got = portingHints(dir, "port.ts", src).split("\n");
   for (const want of [
     "A1 fish lint 3 1",

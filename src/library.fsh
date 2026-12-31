@@ -1201,12 +1201,13 @@ export class Library<C extends Context> {
           ? wanted
           : this.typing().rec(wanted).element
         : acc;
-    const expectedReturn =
-      known !== undefined &&
-      (kindOf(this.typing(), known) === "object" ||
-        known === "string" ||
-        known === "boolean" ||
-        (name === "flatMap" && isArray(this.typing(), known)))
+    const expectedReturn = PREDICATES.has(name)
+      ? "boolean"
+      : known !== undefined &&
+          (kindOf(this.typing(), known) === "object" ||
+            known === "string" ||
+            known === "boolean" ||
+            (name === "flatMap" && isArray(this.typing(), known)))
         ? known
         : "void";
     const signature = this.ctx

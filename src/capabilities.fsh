@@ -181,7 +181,7 @@ const MEMBERS = new Map<string, Row[]>([
       ],
       [
         [],
-        "METHODS STATUS_CODES validateHeaderName validateHeaderValue IncomingMessage",
+        "METHODS STATUS_CODES validateHeaderName validateHeaderValue IncomingMessage __httpCreateState __httpBuildResponse",
       ],
     ],
   ],
