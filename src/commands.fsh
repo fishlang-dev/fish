@@ -160,6 +160,12 @@ export const COMMANDS: Command[] = [
     usage: ["fishc capabilities [<file.fsh>] [--json] [--since <report.json>]"],
   },
   {
+    name: "licenses",
+    summary:
+      "list each dependency's license and check it against [licenses] allow in fish.toml",
+    usage: ["fishc licenses [<dir>] [--json] [--check]"],
+  },
+  {
     name: "publish",
     summary: "pack a package and submit it to the registry",
     usage: [

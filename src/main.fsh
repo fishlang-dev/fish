@@ -666,6 +666,11 @@ import {
   type Output,
 } from "./checkcache.fsh";
 import { sbomOf } from "./sbom.fsh";
+import {
+  formatLicensesJson,
+  formatLicensesText,
+  licensesReport,
+} from "./licenses.fsh";
 import { loadSigningKey, signBinaryFile } from "./sign.fsh";
 import {
   buildProvenanceStatement,
@@ -13770,6 +13775,37 @@ async function main(): Promise<void> {
       fail(`fishc capabilities: ${(e as { message: string }).message}`);
     }
     process.exit(0);
+  }
+  if (command === "licenses") {
+    if (
+      positionals.length > 2 ||
+      flags.some((k) => k !== "panic" && k !== "json" && k !== "check")
+    )
+      fail(usageOf("licenses"));
+    const dir = positionals.length > 1 ? positionals[1]! : ".";
+    if (!existsSync(dir) || !statSync(dir).isDirectory())
+      fail(`fishc licenses: '${dir}' isn't a directory`);
+    let ok = true;
+    try {
+      const report = licensesReport(dir, values.check === true);
+      if (values.json === true) console.log(formatLicensesJson(report));
+      else for (const line of formatLicensesText(report)) console.log(line);
+      ok = report.ok;
+    } catch (e) {
+      if (e instanceof CompileError) {
+        const mf = findManifest(resolve(dir)) ?? join(resolve(dir), MANIFEST);
+        console.error(
+          painted(
+            e,
+            mf,
+            existsSync(mf) ? readFileSync(mf, "utf8") : "",
+          ),
+        );
+        process.exit(1);
+      }
+      fail(`fishc licenses: ${(e as { message: string }).message}`);
+    }
+    process.exit(ok ? 0 : 1);
   }
   if (command === "add" || command === "update") {
     const usage = usageOf(command!);
