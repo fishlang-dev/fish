@@ -447,6 +447,8 @@ export class BodyState {
   family: FunctionType | undefined;
   inferred: Type | undefined;
   returnSites: ReturnSite[];
+  // Where an unannotated nested function first called itself during return-type discovery.
+  selfRecursed: Span | undefined;
   // How many statements with a `finally` enclose the code being checked, and those whose `finally`
   // blocks do, innermost last.
   finalizing: usize;
@@ -558,6 +560,7 @@ export class BodyState {
     this.family = undefined;
     this.inferred = undefined;
     this.returnSites = [];
+    this.selfRecursed = undefined;
     this.finalizing = 0;
     this.finalizers = [];
     this.yields = 0;

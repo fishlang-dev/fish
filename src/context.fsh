@@ -539,6 +539,8 @@ export interface Context {
   st: Mut<ContextState>;
   /** @throws {CompileError} */
   returnOf(this: Mut<this>, instance: InstanceId, at: Ref<Span>): Type;
+  // Whether the current body's pass has already hit an unannotated direct self-call.
+  isSelfRecursed(): boolean;
   // What a call returns as the calling body sees it: in terms of the calling instance's own
   // type parameters, where it passed them.
   /** @throws {CompileError} */
