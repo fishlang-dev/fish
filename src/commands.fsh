@@ -440,11 +440,12 @@ export const COMMANDS: Command[] = [
   {
     name: "db",
     summary:
-      "write Fish types for a database's tables, the SQL migrating one set of tables to another, or plan a program's sql queries with EXPLAIN",
+      "write Fish types for a database's tables, the SQL migrating one set of tables to another, plan a program's sql queries with EXPLAIN, or apply a directory's SQL migrations",
     usage: [
       "fishc db pull <postgres-url | sqlite-file> [-o <out.fsh>]",
       "fishc db diff <from> <to> [--dialect postgres|sqlite] [-o <out.sql>]",
       "fishc db check <file.fsh> [--url <postgres url>] [--strict]",
+      "fishc db migrate <url> [--dir <dir>] [--status] [--dry-run] [--yes]",
     ],
   },
   {
