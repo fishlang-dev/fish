@@ -1,14 +1,15 @@
 import { randomBytes, sha256 } from "std:crypto";
 import { verifyJwt, jwkToPem, type Jwk, type JwtAlgorithm } from "std:auth";
 
-// An OAuth 2.0 client for the authorization code flow, as RFC 6749 has it with RFC 7636's PKCE
-// (S256) and a state value checked on the way back, plus refreshing an access token; and OpenID
-// Connect's discovery and ID tokens over it.
+// An OAuth 2.0 client for the authorization code flow (RFC 6749 with RFC 7636 PKCE),
+// client credentials grant with cached single-flight renewal, device authorization grant
+// (RFC 8628), token refresh, and OpenID Connect discovery and ID token verification.
 
 // An authorization server's endpoints, and the scopes asked for when none are given.
 export type OAuthProvider = {
-  authorizationEndpoint: string;
+  authorizationEndpoint?: string;
   tokenEndpoint: string;
+  deviceAuthorizationEndpoint?: string;
   scopes?: string[];
 };
 
@@ -17,20 +18,26 @@ export type OAuthProvider = {
 export const github: OAuthProvider = {
   authorizationEndpoint: "https://github.com/login/oauth/authorize",
   tokenEndpoint: "https://github.com/login/oauth/access_token",
+  deviceAuthorizationEndpoint: "https://github.com/login/device/code",
   scopes: ["read:user"],
 };
 export const google: OAuthProvider = {
   authorizationEndpoint: "https://accounts.google.com/o/oauth2/v2/auth",
   tokenEndpoint: "https://oauth2.googleapis.com/token",
+  deviceAuthorizationEndpoint: "https://oauth2.googleapis.com/device/code",
   scopes: ["openid", "email", "profile"],
 };
 
 // clientSecret is left out for a public client, such as a CLI, which PKCE alone protects.
+// redirectUri is only needed for the authorization code flow.
+// clientAuth defaults to "body" (client_id and client_secret in the form body); set "basic"
+// for HTTP Basic authentication when clientSecret is present.
 export type OAuthClientOptions = {
   provider: OAuthProvider;
   clientId: string;
   clientSecret?: string;
-  redirectUri: string;
+  redirectUri?: string;
+  clientAuth?: "body" | "basic";
 };
 // scopes replace the provider's; params are added to the URL as given, such as
 // { access_type: "offline", prompt: "consent" } for Google.
@@ -56,11 +63,61 @@ export type OAuthTokens = {
   idToken: string | null;
 };
 
+// Options for the OAuth 2.0 client credentials grant.
+// leewayMs sets how many milliseconds before expiresAt a cached token is proactively renewed
+// (defaults to 30_000, capped at half the token's lifetime when expires_in is short).
+export type ClientCredentialsOptions = {
+  scopes?: string[];
+  audience?: string;
+  params?: Record<string, string>;
+  leewayMs?: i64;
+  forceRefresh?: boolean;
+  signal?: AbortSignal;
+};
+
+// Options for initiating an RFC 8628 device authorization request.
+export type DeviceAuthorizationOptions = {
+  scopes?: string[];
+  params?: Record<string, string>;
+  endpoint?: string;
+  signal?: AbortSignal;
+};
+
+// The authorization server's response to a device authorization request (RFC 8628 §3.2).
+// interval is the minimum polling interval in seconds (defaults to 5 when omitted by the server).
+export type DeviceAuthorization = {
+  deviceCode: string;
+  userCode: string;
+  verificationUri: string;
+  verificationUriComplete: string | null;
+  expiresIn: i64;
+  expiresAt: i64;
+  interval: i64;
+};
+
+// Options for polling the token endpoint during a device authorization flow.
+export type PollDeviceTokenOptions = {
+  signal?: AbortSignal;
+  intervalMs?: i64;
+  slowDownStepMs?: i64;
+};
+
+// Combined options for the start-and-poll deviceAuthorize convenience method.
+export type DeviceAuthorizeOptions = {
+  scopes?: string[];
+  params?: Record<string, string>;
+  endpoint?: string;
+  signal?: AbortSignal;
+  intervalMs?: i64;
+  slowDownStepMs?: i64;
+};
+
 // Why a step of the flow failed, with a code: "state" for a callback whose state doesn't match,
 // "denied" for an error the server sent back in the callback, "callback" for one with no code,
 // "token" for a token request the server refused, with its error, "network" for one that
-// couldn't be made, "discovery" for a discovery document or JWKS that isn't usable, or "idToken"
-// for an ID token that doesn't verify.
+// couldn't be made, "discovery" for a discovery document or JWKS that isn't usable, "idToken"
+// for an ID token that doesn't verify, "device" for a device authorization request that failed,
+// "access_denied" or "expired_token" for device grant refusals, or "aborted" when cancelled.
 export class OAuthError extends Error {
   code: string;
   constructor(code: string, message: string) {
@@ -70,11 +127,85 @@ export class OAuthError extends Error {
   }
 }
 
+type __oauthTokenWithTtl = {
+  tokens: OAuthTokens;
+  ttlMs: i64 | null;
+};
+
+type __oauthCachedToken = {
+  key: string;
+  tokens: OAuthTokens;
+  ttlMs: i64 | null;
+};
+
+type __oauthFlightResult = {
+  tokens: OAuthTokens | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+};
+
+type __oauthInFlight = shared<{
+  gen: i64;
+  done: Channel<boolean>;
+  result: Lock<__oauthFlightResult[]>;
+}>;
+
+type __oauthTokenCache = {
+  gen: i64;
+  entries: __oauthCachedToken[];
+  inflight: Map<string, __oauthInFlight>;
+};
+
+type __oauthCacheStore = shared<{
+  state: Lock<__oauthTokenCache>;
+}>;
+
+// Removes an in-flight entry and closes its completion channel when the leader ends,
+// whether normally, by throwing, or by being dropped.
+class __oauthFlightGuard {
+  #store: __oauthCacheStore;
+  #key: string;
+  #gen: i64;
+  #done: Channel<boolean>;
+
+  constructor(
+    store: __oauthCacheStore,
+    key: string,
+    gen: i64,
+    done: Channel<boolean>,
+  ) {
+    this.#store = store;
+    this.#key = key;
+    this.#gen = gen;
+    this.#done = done;
+  }
+
+  [Symbol.dispose](this: Mut<this>): void {
+    const key = this.#key.clone();
+    const gen = this.#gen;
+    this.#store.state.update((c) => {
+      const running = c.inflight.get(key.clone());
+      if (running !== undefined && running.gen === gen) {
+        c.inflight.delete(key);
+      }
+    });
+    this.#done.close();
+  }
+}
+
 export class OAuthClient {
   #options: OAuthClientOptions;
+  #cache: __oauthCacheStore;
 
   constructor(options: OAuthClientOptions) {
     this.#options = options;
+    this.#cache = shared({
+      state: new Lock<__oauthTokenCache>({
+        gen: 0,
+        entries: [],
+        inflight: new Map<string, __oauthInFlight>(),
+      }),
+    });
   }
 
   // The URL to send the user to, with a fresh state and PKCE verifier to keep until they return.
@@ -88,7 +219,8 @@ export class OAuthClient {
     let query = new URLSearchParams();
     query.set("response_type", "code");
     query.set("client_id", this.#options.clientId.clone());
-    query.set("redirect_uri", this.#options.redirectUri.clone());
+    const redirectUri = this.#options.redirectUri;
+    if (redirectUri !== null) query.set("redirect_uri", redirectUri.clone());
     let scopes: string[] = [];
     if (options !== null && options.scopes !== null)
       scopes = options.scopes!.clone();
@@ -101,7 +233,7 @@ export class OAuthClient {
     const params = options?.params;
     if (params !== null)
       for (const name of Object.keys(params)) query.set(name, params[name]!);
-    const base = this.#options.provider.authorizationEndpoint;
+    const base = this.#options.provider.authorizationEndpoint ?? "";
     return {
       url: base + (base.includes("?") ? "&" : "?") + query.toString(),
       state: state,
@@ -147,9 +279,11 @@ export class OAuthClient {
     let form = new URLSearchParams();
     form.set("grant_type", "authorization_code");
     form.set("code", code);
-    form.set("redirect_uri", this.#options.redirectUri.clone());
+    const redirectUri = this.#options.redirectUri;
+    if (redirectUri !== null) form.set("redirect_uri", redirectUri.clone());
     form.set("code_verifier", pending.codeVerifier.clone());
-    return await this.__oauthToken(form);
+    const noSignal: AbortSignal | null = null;
+    return await this.__oauthToken(form, noSignal);
   }
 
   // New tokens for a refresh token. A server that sends no new refresh token keeps the old one
@@ -158,34 +292,405 @@ export class OAuthClient {
     let form = new URLSearchParams();
     form.set("grant_type", "refresh_token");
     form.set("refresh_token", refreshToken.clone());
-    let tokens = await this.__oauthToken(form);
+    const noSignal: AbortSignal | null = null;
+    let tokens = await this.__oauthToken(form, noSignal);
     if (tokens.refreshToken === null) tokens.refreshToken = refreshToken;
     return tokens;
+  }
+
+  // Service tokens via the OAuth 2.0 client credentials grant (RFC 6749 §4.4).
+  // Cached per scope/audience/params key and proactively renewed before expiry.
+  // Concurrent callers for the same cold or expiring key share a single token request.
+  async clientCredentials(
+    options?: ClientCredentialsOptions,
+  ): Promise<OAuthTokens> throws OAuthError {
+    let scopes: string[] = [];
+    if (options !== null && options.scopes !== null)
+      scopes = options.scopes!.clone();
+    else if (this.#options.provider.scopes !== null)
+      scopes = this.#options.provider.scopes!.clone();
+    const scopeStr = scopes.join(" ");
+    const audience = options?.audience;
+    const params = options?.params;
+    const key = __oauthCacheKey(scopeStr, audience, params);
+    const explicitLeeway = options?.leewayMs;
+    const forceRefresh = options?.forceRefresh ?? false;
+    const signal = options?.signal;
+
+    while (true) {
+      const now = Date.now();
+      const decision = this.#cache.state.update(
+        (
+          c,
+        ): {
+          hit: OAuthTokens | null;
+          flight: __oauthInFlight | null;
+          leads: boolean;
+        } => {
+          if (!forceRefresh) {
+            for (const entry of c.entries) {
+              if (entry.key === key) {
+                if (__oauthIsFresh(entry, now, explicitLeeway)) {
+                  return {
+                    hit: entry.tokens.clone(),
+                    flight: null,
+                    leads: false,
+                  };
+                }
+                break;
+              }
+            }
+          }
+          const running = c.inflight.get(key.clone());
+          if (running !== undefined) {
+            return { hit: null, flight: running.clone(), leads: false };
+          }
+          c.gen += 1;
+          const flight: __oauthInFlight = shared({
+            gen: c.gen,
+            done: new Channel<boolean>(1),
+            result: new Lock<__oauthFlightResult[]>([]),
+          });
+          c.inflight.set(key.clone(), flight.clone());
+          return { hit: null, flight: flight, leads: true };
+        },
+      );
+
+      if (decision.hit !== null) return decision.hit!;
+
+      const flight = decision.flight!;
+      if (decision.leads) {
+        using _guard = new __oauthFlightGuard(
+          this.#cache.clone(),
+          key.clone(),
+          flight.gen,
+          flight.done.clone(),
+        );
+        let form = new URLSearchParams();
+        form.set("grant_type", "client_credentials");
+        if (scopeStr.length > 0) form.set("scope", scopeStr.clone());
+        if (audience !== null) form.set("audience", audience!.clone());
+        if (params !== null)
+          for (const name of Object.keys(params))
+            form.set(name, params[name]!);
+        try {
+          const fetched = await this.__oauthTokenWithTtl(form, signal);
+          const kept = fetched.tokens.clone();
+          const ttlMs = fetched.ttlMs;
+          this.#cache.state.update((c) => {
+            for (let i = (c.entries.length as i64) - 1; i >= 0; i--)
+              if (c.entries[i as usize].key === key) c.entries.splice(i, 1);
+            c.entries.push({
+              key: key.clone(),
+              tokens: kept.clone(),
+              ttlMs: ttlMs,
+            });
+          });
+          flight.result.update((r) => {
+            r.push({
+              tokens: kept.clone(),
+              errorCode: null,
+              errorMessage: null,
+            });
+          });
+          return fetched.tokens;
+        } catch (e) {
+          const code = e.code.clone();
+          const msg = e.message.clone();
+          flight.result.update((r) => {
+            r.push({
+              tokens: null,
+              errorCode: code.clone(),
+              errorMessage: msg.clone(),
+            });
+          });
+          throw e;
+        }
+      }
+
+      await flight.done.receive();
+      const settled = flight.result.update(
+        (r): __oauthFlightResult | null =>
+          r.length > 0 ? r[0].clone() : null,
+      );
+      if (settled !== null) {
+        if (settled.tokens !== null) return settled.tokens!;
+        throw new OAuthError(
+          settled.errorCode ?? "token",
+          settled.errorMessage ?? "the token request failed",
+        );
+      }
+      // The leader was dropped before settling; loop to check cache or become the new leader.
+    }
+  }
+
+  // Drops all cached client credentials tokens.
+  clearTokenCache(): void {
+    this.#cache.state.update((c) => {
+      c.entries = [];
+    });
+  }
+
+  // Starts an RFC 8628 device authorization flow by requesting a device code and user code
+  // from the authorization server's device authorization endpoint.
+  async startDeviceAuthorization(
+    options?: DeviceAuthorizationOptions,
+  ): Promise<DeviceAuthorization> throws OAuthError {
+    const endpoint =
+      options?.endpoint ?? this.#options.provider.deviceAuthorizationEndpoint;
+    if (endpoint === null)
+      throw new OAuthError(
+        "device",
+        "the provider has no deviceAuthorizationEndpoint",
+      );
+    let form = new URLSearchParams();
+    let scopes: string[] = [];
+    if (options !== null && options.scopes !== null)
+      scopes = options.scopes!.clone();
+    else if (this.#options.provider.scopes !== null)
+      scopes = this.#options.provider.scopes!.clone();
+    if (scopes.length > 0) form.set("scope", scopes.join(" "));
+    const params = options?.params;
+    if (params !== null)
+      for (const name of Object.keys(params)) form.set(name, params[name]!);
+    let headers = new Headers();
+    headers.set("accept", "application/json");
+    this.__oauthApplyClientAuth(form, headers);
+    const answer = await __oauthPost(
+      endpoint.clone(),
+      headers,
+      form,
+      options?.signal,
+    );
+    return __oauthDeviceAuthorization(answer);
+  }
+
+  // Polls the token endpoint for an RFC 8628 device authorization until the user approves,
+  // denies, the code expires, or the signal aborts. Respects authorization_pending and
+  // increases the polling interval by 5 seconds (per RFC 8628 §3.5) on slow_down.
+  async pollDeviceToken(
+    device: Ref<DeviceAuthorization>,
+    options?: PollDeviceTokenOptions,
+  ): Promise<OAuthTokens> throws OAuthError {
+    const deadline = device.expiresAt;
+    let intervalMs: i64 =
+      options?.intervalMs ??
+      (device.interval > 0 ? device.interval : 5) * 1000;
+    if (intervalMs < 1) intervalMs = 1;
+    const slowDownStepMs: i64 = options?.slowDownStepMs ?? 5000;
+    const signal = options?.signal;
+
+    while (true) {
+      if (signal !== null && signal!.aborted)
+        throw new OAuthError("aborted", "device authorization was cancelled");
+      if (Date.now() >= deadline)
+        throw new OAuthError(
+          "expired_token",
+          "the device code expired before authorization completed",
+        );
+
+      let form = new URLSearchParams();
+      form.set("grant_type", "urn:ietf:params:oauth:grant-type:device_code");
+      form.set("device_code", device.deviceCode.clone());
+      let headers = new Headers();
+      headers.set("accept", "application/json");
+      this.__oauthApplyClientAuth(form, headers);
+      const url = this.#options.provider.tokenEndpoint.clone();
+      const answer = await __oauthPost(url, headers, form, signal);
+      const [status, text] = answer;
+
+      let reply: __oauthReply | null = null;
+      try {
+        reply = JSON.parse<__oauthReply>(text);
+      } catch (e) {
+        throw new OAuthError(
+          "token",
+          "the token endpoint answered " +
+            String(status) +
+            " with something that isn't a JSON object",
+        );
+      }
+      const r = reply!;
+      const err = r.error;
+      if (err !== null) {
+        const desc =
+          r.error_description !== null ? ": " + r.error_description! : "";
+        if (err === "authorization_pending") {
+          await __oauthSleep(intervalMs, deadline, signal);
+          continue;
+        }
+        if (err === "slow_down") {
+          intervalMs += slowDownStepMs;
+          await __oauthSleep(intervalMs, deadline, signal);
+          continue;
+        }
+        if (err === "access_denied")
+          throw new OAuthError(
+            "access_denied",
+            "the user denied device authorization" + desc,
+          );
+        if (err === "expired_token")
+          throw new OAuthError(
+            "expired_token",
+            "the device code expired" + desc,
+          );
+        throw new OAuthError("token", "the token endpoint refused: " + err + desc);
+      }
+      const fetched = __oauthTokensWithTtl(answer);
+      return fetched.tokens;
+    }
+  }
+
+  // Runs the full device authorization flow: starts authorization, invokes onPrompt so the
+  // CLI can display the user code and verification URI, then polls until tokens arrive.
+  async deviceAuthorize(
+    onPrompt: (device: Ref<DeviceAuthorization>) => void,
+    options?: DeviceAuthorizeOptions,
+  ): Promise<OAuthTokens> throws OAuthError {
+    const sig = options?.signal;
+    const startOpts: DeviceAuthorizationOptions = {
+      scopes: options?.scopes,
+      params: options?.params,
+      endpoint: options?.endpoint,
+      signal: sig !== null ? sig!.clone() : null,
+    };
+    const device = await this.startDeviceAuthorization(startOpts);
+    onPrompt(device);
+    const pollOpts: PollDeviceTokenOptions = {
+      signal: sig,
+      intervalMs: options?.intervalMs,
+      slowDownStepMs: options?.slowDownStepMs,
+    };
+    return await this.pollDeviceToken(device, pollOpts);
+  }
+
+  // Applies client authentication to a form request: HTTP Basic header when clientAuth is
+  // "basic" and clientSecret is set, otherwise client_id (and client_secret) in the form body.
+  __oauthApplyClientAuth(form: Mut<URLSearchParams>, headers: Mut<Headers>): void {
+    const secret = this.#options.clientSecret;
+    if (this.#options.clientAuth === "basic" && secret !== null) {
+      const creds =
+        __oauthFormEncode(this.#options.clientId) +
+        ":" +
+        __oauthFormEncode(secret);
+      const encoded = new TextEncoder().encode(creds).toBase64();
+      headers.set("authorization", "Basic " + encoded);
+    } else {
+      form.set("client_id", this.#options.clientId.clone());
+      if (secret !== null) form.set("client_secret", secret.clone());
+    }
   }
 
   // A request to the token endpoint, the client authenticating with its secret in the form, as
   // GitHub and Google both take it, or only by its ID for a public client.
   async __oauthToken(
     form: URLSearchParams,
+    signal: Ref<AbortSignal | null>,
   ): Promise<OAuthTokens> throws OAuthError {
+    const fetched = await this.__oauthTokenWithTtl(form, signal);
+    return fetched.tokens;
+  }
+
+  async __oauthTokenWithTtl(
+    form: URLSearchParams,
+    signal: Ref<AbortSignal | null>,
+  ): Promise<__oauthTokenWithTtl> throws OAuthError {
     let body = form;
-    body.set("client_id", this.#options.clientId.clone());
-    const secret = this.#options.clientSecret;
-    if (secret !== null) body.set("client_secret", secret.clone());
     let headers = new Headers();
     headers.set("accept", "application/json");
+    this.__oauthApplyClientAuth(body, headers);
     const url = this.#options.provider.tokenEndpoint.clone();
-    const text = await __oauthPost(url, headers, body);
-    return __oauthTokens(text);
+    const answer = await __oauthPost(url, headers, body, signal);
+    return __oauthTokensWithTtl(answer);
   }
+}
+
+function __oauthCacheKey(
+  scopeStr: string,
+  audience: Ref<string | null>,
+  params: Ref<Record<string, string> | null>,
+): string {
+  let parts: string[] = [scopeStr.clone(), audience !== null ? audience!.clone() : ""];
+  if (params !== null) {
+    let keys = Object.keys(params);
+    keys.sort();
+    for (const k of keys) parts.push(k + "=" + params[k]!);
+  }
+  return parts.join("\u0000");
+}
+
+function __oauthIsFresh(
+  entry: Ref<__oauthCachedToken>,
+  now: i64,
+  explicitLeeway: i64 | null,
+): boolean {
+  const expiresAt = entry.tokens.expiresAt;
+  if (expiresAt === null) return true;
+  let leeway: i64 = 30000;
+  if (explicitLeeway !== null) {
+    leeway = explicitLeeway! < 0 ? 0 : explicitLeeway!;
+  } else if (entry.ttlMs !== null && entry.ttlMs! > 0) {
+    const half = entry.ttlMs! / 2;
+    if (half < leeway) leeway = half;
+  }
+  return now + leeway < expiresAt!;
+}
+
+async function __oauthSleep(
+  ms: i64,
+  deadline: i64,
+  signal: Ref<AbortSignal | null>,
+): Promise<void> throws OAuthError {
+  if (signal !== null && signal!.aborted)
+    throw new OAuthError("aborted", "device authorization was cancelled");
+  const left = deadline - Date.now();
+  if (left <= 0)
+    throw new OAuthError(
+      "expired_token",
+      "the device code expired before authorization completed",
+    );
+  const wait = ms < left ? ms : left;
+  try {
+    if (signal !== null) await sleep(wait, signal!.clone());
+    else await sleep(wait);
+  } catch (_e) {
+    throw new OAuthError("aborted", "device authorization was cancelled");
+  }
+  if (signal !== null && signal!.aborted)
+    throw new OAuthError("aborted", "device authorization was cancelled");
+  if (Date.now() >= deadline)
+    throw new OAuthError(
+      "expired_token",
+      "the device code expired before authorization completed",
+    );
+}
+
+function __oauthFormEncode(value: string): string {
+  let p = new URLSearchParams();
+  p.set("v", value.clone());
+  return p.toString().slice(2);
 }
 
 async function __oauthPost(
   url: string,
   headers: Headers,
   body: URLSearchParams,
+  signal: Ref<AbortSignal | null>,
 ): Promise<[i64, string]> throws OAuthError {
+  if (signal !== null && signal!.aborted)
+    throw new OAuthError("aborted", "the OAuth request was cancelled");
   try {
+    if (signal !== null) {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: headers,
+        body: body,
+        signal: signal!.clone(),
+      });
+      const status = res.status;
+      const text = await res.text();
+      return [status, text];
+    }
     const res = await fetch(url, {
       method: "POST",
       headers: headers,
@@ -195,8 +700,75 @@ async function __oauthPost(
     const text = await res.text();
     return [status, text];
   } catch (e) {
+    if (signal !== null && signal!.aborted)
+      throw new OAuthError("aborted", "the OAuth request was cancelled");
     throw new OAuthError("network", "the token request failed: " + e.message);
   }
+}
+
+type __oauthDeviceReply = {
+  device_code?: string;
+  user_code?: string;
+  verification_uri?: string;
+  verification_url?: string;
+  verification_uri_complete?: string;
+  expires_in?: i64;
+  interval?: i64;
+  error?: string;
+  error_description?: string;
+};
+
+function __oauthDeviceAuthorization(
+  answer: [i64, string],
+): DeviceAuthorization throws OAuthError {
+  const [status, text] = answer;
+  let reply: __oauthDeviceReply | null = null;
+  try {
+    reply = JSON.parse<__oauthDeviceReply>(text);
+  } catch (e) {
+    throw new OAuthError(
+      "device",
+      "the device authorization endpoint answered " +
+        String(status) +
+        " with something that isn't a JSON object",
+    );
+  }
+  const r = reply!;
+  const err = r.error;
+  if (err !== null)
+    throw new OAuthError(
+      "device",
+      "the device authorization endpoint refused: " +
+        err +
+        (r.error_description !== null ? ": " + r.error_description! : ""),
+    );
+  const deviceCode = r.device_code;
+  const userCode = r.user_code;
+  const verificationUri = r.verification_uri ?? r.verification_url;
+  const expiresIn = r.expires_in;
+  if (
+    status !== 200 ||
+    deviceCode === null ||
+    userCode === null ||
+    verificationUri === null ||
+    expiresIn === null
+  )
+    throw new OAuthError(
+      "device",
+      "the device authorization endpoint answered " +
+        String(status) +
+        " without required device authorization fields",
+    );
+  const interval: i64 = r.interval !== null && r.interval! > 0 ? r.interval! : 5;
+  return {
+    deviceCode: deviceCode,
+    userCode: userCode,
+    verificationUri: verificationUri,
+    verificationUriComplete: r.verification_uri_complete,
+    expiresIn: expiresIn,
+    expiresAt: Date.now() + expiresIn * 1000,
+    interval: interval,
+  };
 }
 
 type __oauthReply = {
@@ -210,8 +782,10 @@ type __oauthReply = {
   error_description?: string;
 };
 
-// The token endpoint's answer, a JSON object, as tokens or the error it gives.
-function __oauthTokens(answer: [i64, string]): OAuthTokens throws OAuthError {
+// The token endpoint's answer, a JSON object, as tokens (with lifetime) or the error it gives.
+function __oauthTokensWithTtl(
+  answer: [i64, string],
+): __oauthTokenWithTtl throws OAuthError {
   const [status, text] = answer;
   let reply: __oauthReply | null = null;
   try {
@@ -240,13 +814,17 @@ function __oauthTokens(answer: [i64, string]): OAuthTokens throws OAuthError {
       "the token endpoint answered " + String(status) + " with no access token",
     );
   const expires = r.expires_in;
+  const ttlMs: i64 | null = expires !== null ? expires * 1000 : null;
   return {
-    accessToken: access,
-    tokenType: r.token_type ?? "bearer",
-    expiresAt: expires !== null ? Date.now() + expires * 1000 : null,
-    refreshToken: r.refresh_token,
-    scope: r.scope,
-    idToken: r.id_token,
+    tokens: {
+      accessToken: access,
+      tokenType: r.token_type ?? "bearer",
+      expiresAt: ttlMs !== null ? Date.now() + ttlMs! : null,
+      refreshToken: r.refresh_token,
+      scope: r.scope,
+      idToken: r.id_token,
+    },
+    ttlMs: ttlMs,
   };
 }
 
@@ -272,6 +850,7 @@ export type OidcProvider = {
   issuer: string;
   authorizationEndpoint: string;
   tokenEndpoint: string;
+  deviceAuthorizationEndpoint?: string;
   jwksUri: string;
   userinfoEndpoint: string | null;
   scopes?: string[];
@@ -301,6 +880,7 @@ type __oidcDocument = {
   issuer: string;
   authorization_endpoint: string;
   token_endpoint: string;
+  device_authorization_endpoint?: string;
   jwks_uri: string;
   userinfo_endpoint?: string;
 };
@@ -337,6 +917,7 @@ export async function discover(
     issuer: d.issuer,
     authorizationEndpoint: d.authorization_endpoint,
     tokenEndpoint: d.token_endpoint,
+    deviceAuthorizationEndpoint: d.device_authorization_endpoint,
     jwksUri: d.jwks_uri,
     userinfoEndpoint: d.userinfo_endpoint,
     scopes: ["openid", "email", "profile"],
