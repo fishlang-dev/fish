@@ -1130,6 +1130,7 @@ export const MATH_FLOAT: Record<string, usize> = {
   pow: 2,
   atan2: 2,
   hypot: 2,
+  fma: 3,
 };
 // Number's constants, as the literals they stand for: the safe integers adapt to the integer
 // type around them as a written literal does, and the rest are f64.

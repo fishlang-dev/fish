@@ -5640,6 +5640,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       cx.tables.printCalls.has(e) ||
       cx.tables.formatCalls.has(e) ||
       cx.tables.bitCalls.has(e) ||
+      cx.tables.floatBits.has(e) ||
       cx.tables.jsonCalls.get(e) === "stringify" ||
       cx.tables.kindTests.has(e) ||
       cx.tables.fixedArrays.has(e) ||

@@ -1044,6 +1044,27 @@ export class Numbers<H extends CodegenHost> {
     return result;
   }
 
+  // `f64.toBits(x)`, `f64.fromBits(bits)`, `f32.toBits(x)` and `f32.fromBits(bits)`: raw IEEE 754
+  // bitcasts between floats and unsigned integers of the same width.
+  floatBits(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    op: "f64ToBits" | "f64FromBits" | "f32ToBits" | "f32FromBits",
+  ): string {
+    const v = this.host.value(e.args[0]!, false);
+    const result = this.host.temp();
+    const cast =
+      op === "f64ToBits"
+        ? `bitcast double ${v} to i64`
+        : op === "f64FromBits"
+          ? `bitcast i64 ${v} to double`
+          : op === "f32ToBits"
+            ? `bitcast float ${v} to i32`
+            : `bitcast i32 ${v} to float`;
+    this.host.emit(`${result} = ${cast}`);
+    return result;
+  }
+
   // An assertion: a panic at the call when it is false, giving its message, or else
   // `assertion failed: `, its condition as written and, as power-assert shows them, the values its
   // parts had. Each part's value is kept as it runs and laid out only on failure, as is the message,

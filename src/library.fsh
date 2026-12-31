@@ -3113,6 +3113,69 @@ export class Library<C extends Context> {
     return { type, what };
   }
 
+  // `f64.toBits(x)`, `f64.fromBits(bits)`, `f32.toBits(x)` and `f32.fromBits(bits)`: raw IEEE 754
+  // bit reinterpretations between floats and unsigned integers of the same width.
+  /** @throws {CompileError} */
+  floatBits(
+    this: Mut<this>,
+    e: Ref<Call>,
+    callee: Ref<Extract<Expr, { kind: "member" }>>,
+    target: "f64" | "f32",
+  ): { type: Type; what: string } {
+    const what = `'${target}.${callee.name}'`;
+    if (e.optional || callee.optional)
+      throw catalogued(
+        "E0505",
+        "expr.alwaysThereCall",
+        [target, what],
+        e.start,
+        e.end,
+      );
+    if (e.typeArgs.length > 0)
+      throw catalogued("E0106", "expr.callNoTypeArg", [what], e.start, e.end);
+    const toBits = callee.name === "toBits";
+    const expected: "f64" | "f32" | "u64" | "u32" = toBits
+      ? target
+      : target === "f64"
+        ? "u64"
+        : "u32";
+    const result: "f64" | "f32" | "u64" | "u32" = toBits
+      ? target === "f64"
+        ? "u64"
+        : "u32"
+      : target;
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread")
+      throw catalogued(
+        "E0504",
+        toBits ? "expr.callOneNumber" : "expr.callOneInteger",
+        [what],
+        e.start,
+        e.end,
+      );
+    const arg: Ref<Expr> = e.args[0]!;
+    this.ctx.expect(arg, expected);
+    const read = this.ctx.read(arg);
+    const t = brandBase(this.typing(), read);
+    if (t !== expected && !this.ctx.adapt(arg, expected))
+      throw catalogued(
+        "E0111",
+        "expr.floatBitsType",
+        [what, this.typing().show(expected), this.typing().show(t)],
+        arg.start,
+        arg.end,
+      );
+    const kind: "f64ToBits" | "f64FromBits" | "f32ToBits" | "f32FromBits" =
+      toBits
+        ? target === "f64"
+          ? "f64ToBits"
+          : "f32ToBits"
+        : target === "f64"
+          ? "f64FromBits"
+          : "f32FromBits";
+    this.ctx.tables().floatBits.setId(e.id, kind);
+    return { type: result, what };
+  }
+
   // The global `parseInt`, `parseFloat`, `Number` and `Number.parse...` a call makes, unless a
   // name of the program's hides it.
   parserOf(
@@ -4099,7 +4162,11 @@ export class Library<C extends Context> {
       if (e.args.length !== arity)
         throw catalogued(
           "E0504",
-          arity === 1 ? "expr.callOneNumber" : "expr.callTwoNumbers",
+          arity === 1
+            ? "expr.callOneNumber"
+            : arity === 2
+              ? "expr.callTwoNumbers"
+              : "expr.callThreeNumbers",
           [what],
           e.start,
           e.end,
