@@ -4,6 +4,7 @@ import {
   CompileError,
   copyNames,
   Lines,
+  shown,
   sourceOf,
   type Fix,
   type FixKind,
@@ -35,12 +36,13 @@ import {
   type Tables,
 } from "./compilation.fsh";
 import { cachedSession } from "./mathlib.fsh";
-import { walk } from "./nodes.fsh";
+import { walk, type AnyNode } from "./nodes.fsh";
+import { suggestion } from "./suggest.fsh";
 
-// Multi-round, trial-verifying auto-fixer for Fish borrow, move, and mutability errors.
-// Candidate fixes on each diagnostic are tried in preference order (shared borrow -> mutable
-// borrow / let -> clone) against an in-memory re-check so borrows are preferred whenever the
-// callee supports them, falling back to `.clone()` only when ownership is genuinely required.
+// Multi-round, trial-verifying auto-fixer for Fish borrow, move, mutability, misspelled-name,
+// throws-clause, and missing-import errors. Candidate fixes on each diagnostic are tried against
+// an in-memory re-check before being kept; borrow fixes are preferred over `.clone()`, and a
+// `throws` clause that would make callers fail is rejected and reported rather than propagated.
 
 export type AppliedFix = {
   file: string;
@@ -48,8 +50,15 @@ export type AppliedFix = {
   kind: FixKind;
   message: string;
 };
+export type SkippedFix = {
+  file: string;
+  line: usize;
+  kind: FixKind;
+  message: string;
+};
 export type FixReport = {
   applied: AppliedFix[];
+  skipped: SkippedFix[];
   remaining: CompileError[];
   edited: Map<string, string>;
   originals: Map<string, string>;
@@ -86,6 +95,48 @@ export function isOwnershipCode(code: string): boolean {
     code === "E0214" ||
     code === "E0215"
   );
+}
+
+const DID_YOU_MEAN = /; did you mean '([^']+)'\?(?:$|;)/;
+
+function isFixableThrowsKey(key: string): boolean {
+  return (
+    key === "check.mustDeclareThrow" ||
+    key === "check.mustDeclareThrows" ||
+    key === "check.throwWrong" ||
+    key === "check.throwWrongFrom" ||
+    key === "check.raiseWrong" ||
+    key === "check.raiseWrongFrom"
+  );
+}
+
+function isSingleFixable(e: Ref<CompileError>): boolean {
+  for (const f of e.fixes) {
+    if (f.manual !== true) return true;
+  }
+  if (
+    e.start < STD_BASE &&
+    e.end < STD_BASE &&
+    e.end > e.start &&
+    DID_YOU_MEAN.test(e.message)
+  )
+    return true;
+  if (e.code === "E0602" && isFixableThrowsKey(e.key)) return true;
+  return false;
+}
+
+// Whether `fishc fix` has a candidate repair for `e` (or any error inside a grouped `e`).
+export function isFixableError(e: Ref<CompileError>): boolean {
+  if (e.errors.length > 0) {
+    for (const x of e.errors) if (isSingleFixable(x)) return true;
+    return false;
+  }
+  return isSingleFixable(e);
+}
+
+// The trailing line noting that `fishc fix` can repair `e`, or "" when it has no automatic fix.
+export function fixHint(e: Ref<CompileError>): string {
+  return isFixableError(e) ? "\n\nhelp: run 'fishc fix' to apply a fix" : "";
 }
 
 // Flattens a CompileError (or grouped CompileErrors) into individual errors carrying sources and names.
@@ -264,9 +315,7 @@ function enclosingInExpr(e: Ref<Expr>, offset: usize): SpanRange | undefined {
     );
   }
   if (e.kind === "binary") {
-    return (
-      enclosingInExpr(e.left, offset) ?? enclosingInExpr(e.right, offset)
-    );
+    return enclosingInExpr(e.left, offset) ?? enclosingInExpr(e.right, offset);
   }
   if (e.kind === "conditional") {
     return (
@@ -712,6 +761,354 @@ function borrowSafeWithoutClone(
   return true;
 }
 
+// Returns true when `trialErrors` introduces no error tags absent from `beforeErrors`.
+/** @throws {IoError} */
+function noNewErrors(
+  entry: string,
+  beforeOpen: Ref<Map<string, string>>,
+  beforeErrors: Ref<CompileError[]>,
+  trialOpen: Ref<Map<string, string>>,
+  trialErrors: Ref<CompileError[]>,
+): boolean {
+  if (trialErrors.length === 0) return true;
+  const beforeSrc = beforeOpen.get(entry) ?? readFileSync(entry, "utf8");
+  const trialSrc = trialOpen.get(entry) ?? readFileSync(entry, "utf8");
+  let beforeTags = new Set<string>();
+  for (const e of beforeErrors) beforeTags.add(errorTag(entry, beforeSrc, e));
+  for (const e of trialErrors) {
+    if (!beforeTags.has(errorTag(entry, trialSrc, e))) return false;
+  }
+  return true;
+}
+
+// Returns true when `trialErrors` introduces a new error (absent from `beforeErrors`) whose
+// span overlaps `[spanStart, spanEnd)` in `filePath` (or cannot be located in a project file).
+/** @throws {IoError} */
+function hasOverlappingNewError(
+  entry: string,
+  beforeOpen: Ref<Map<string, string>>,
+  beforeErrors: Ref<CompileError[]>,
+  trialOpen: Ref<Map<string, string>>,
+  trialErrors: Ref<CompileError[]>,
+  filePath: string,
+  spanStart: usize,
+  spanEnd: usize,
+): boolean {
+  const beforeSrc = beforeOpen.get(entry) ?? readFileSync(entry, "utf8");
+  const trialSrc = trialOpen.get(entry) ?? readFileSync(entry, "utf8");
+  let beforeTags = new Set<string>();
+  for (const e of beforeErrors) beforeTags.add(errorTag(entry, beforeSrc, e));
+  let lines = new Lines();
+  for (const e of trialErrors) {
+    if (beforeTags.has(errorTag(entry, trialSrc, e))) continue;
+    const loc = errorFileAndOffset(entry, trialSrc, e, lines);
+    if (loc === undefined) return true;
+    const eLen: usize = e.end > e.start ? e.end - e.start : 1;
+    const eStart = loc.offset;
+    const eEnd = eStart + eLen;
+    if (loc.path === filePath && eStart < spanEnd && eEnd > spanStart)
+      return true;
+  }
+  return false;
+}
+
+// Builds a misspelled-name Fix when `err.message` ends with `; did you mean '...'?` and the
+// trailing identifier of `err`'s span is close to that suggestion.
+/** @throws {IoError} */
+function misspelledCandidate(
+  entry: string,
+  entrySrc: string,
+  projectRoot: string,
+  open: Ref<Map<string, string>>,
+  err: Ref<CompileError>,
+): Fix | undefined {
+  const meant = DID_YOU_MEAN.exec(err.message);
+  if (meant === null) return undefined;
+  if (err.start >= STD_BASE || err.end >= STD_BASE || err.start >= err.end)
+    return undefined;
+  const resolved = resolveFileEdit(
+    entry,
+    entrySrc,
+    projectRoot,
+    open,
+    err.sources,
+    err.start,
+    err.end,
+    "",
+    "rename",
+  );
+  if (resolved === undefined) return undefined;
+  const current =
+    open.get(resolved.path) ?? readFileSync(resolved.path, "utf8");
+  const said = current.slice(resolved.start as i64, resolved.end as i64);
+  const name = /#?[\w$]+$/.exec(said);
+  if (name === null) return undefined;
+  const near = meant[1]!;
+  if (suggestion(name[0]!, [near]) !== near) return undefined;
+  if (err.end < name[0]!.length) return undefined;
+  const editStart = err.end - name[0]!.length;
+  return {
+    kind: "rename",
+    message: `Change '${name[0]!}' to '${near}'`,
+    edits: [{ start: editStart, end: err.end, text: near }],
+  };
+}
+
+type ThrowsHolder = {
+  start: usize;
+  end: usize;
+  after: usize;
+  returns: usize | undefined;
+  throwsEnd: usize | undefined;
+  writable: boolean;
+};
+
+function lastSpanEnd<T extends SpanRange>(xs: Ref<T[]>, from: usize): usize {
+  let end = from;
+  for (const x of xs) if (x.end > end) end = x.end;
+  return end;
+}
+
+function charBefore(text: string, at: usize): string {
+  let i = at;
+  while (i > 0 && text.slice((i as i64) - 1, i as i64).trim() === "") i--;
+  return i === 0 ? "" : text.slice((i as i64) - 1, i as i64);
+}
+
+function makeThrowsHolder(
+  start: usize,
+  end: usize,
+  afterBase: usize,
+  params: Ref<Param[]>,
+  returns: Ref<TypeNode | undefined>,
+  throwsNode: Ref<TypeNode | undefined>,
+  writable: boolean,
+): ThrowsHolder {
+  const after = lastSpanEnd(params, afterBase);
+  const hasJsdocThrows = throwsNode !== undefined && throwsNode!.start <= after;
+  const throwsEnd =
+    throwsNode !== undefined && throwsNode!.start > after
+      ? throwsNode!.end
+      : undefined;
+  return {
+    start,
+    end,
+    after,
+    returns: returns === undefined ? undefined : returns!.end,
+    throwsEnd,
+    writable: writable && !hasJsdocThrows,
+  };
+}
+
+function throwHolding(text: string, n: AnyNode): ThrowsHolder | undefined {
+  if (n.of === "stmt") {
+    const s: Ref<Stmt> = n.node;
+    if (s.kind !== "function" || s.body === undefined) return undefined;
+    return makeThrowsHolder(
+      s.start,
+      s.end,
+      lastSpanEnd(s.typeParams, s.start),
+      s.params,
+      s.returnType,
+      s.throws,
+      true,
+    );
+  }
+  if (n.of === "classMember") {
+    const m = n.node;
+    const from = lastSpanEnd(m.decorators, m.start);
+    if (m.kind === "method" && m.body !== undefined)
+      return makeThrowsHolder(
+        m.start,
+        m.end,
+        lastSpanEnd(m.typeParams, from),
+        m.params,
+        m.returnType,
+        m.throws,
+        true,
+      );
+    if ((m.kind === "get" || m.kind === "set") && m.body !== undefined)
+      return makeThrowsHolder(
+        m.start,
+        m.end,
+        from,
+        m.params,
+        m.returnType,
+        m.throws,
+        true,
+      );
+    if (m.kind === "constructor" && m.body !== undefined)
+      return makeThrowsHolder(
+        m.start,
+        m.end,
+        from,
+        m.params,
+        undefined,
+        m.throws,
+        true,
+      );
+    return undefined;
+  }
+  if (n.of === "objectProp") {
+    const p = n.node;
+    if (p.kind === "method" || p.kind === "get" || p.kind === "set")
+      return makeThrowsHolder(
+        p.start,
+        p.end,
+        p.start,
+        p.params,
+        p.returnType,
+        undefined,
+        false,
+      );
+    return undefined;
+  }
+  if (n.of !== "expr") return undefined;
+  const e = n.node;
+  if (e.kind === "function")
+    return makeThrowsHolder(
+      e.start,
+      e.end,
+      lastSpanEnd(e.typeParams, e.start),
+      e.params,
+      e.returnType,
+      undefined,
+      false,
+    );
+  if (e.kind !== "arrow") return undefined;
+  const bare =
+    e.params.length === 1 && charBefore(text, e.params[0]!.start) !== "(";
+  return makeThrowsHolder(
+    e.start,
+    e.end,
+    lastSpanEnd(e.typeParams, e.start),
+    e.params,
+    e.returnType,
+    e.throws,
+    !bare,
+  );
+}
+
+function throwHolderOf(
+  text: string,
+  program: Ref<Stmt[]>,
+  start: usize,
+  end: usize,
+): ThrowsHolder | undefined {
+  let best: ThrowsHolder | undefined = undefined;
+  walk({ of: "stmts", node: program }, (n) => {
+    const h = throwHolding(text, n);
+    if (h === undefined || h!.start > start || h!.end < end) return;
+    if (best === undefined || h!.end - h!.start < best!.end - best!.start)
+      best = h;
+  });
+  return best;
+}
+
+type ThrowsCandidate = {
+  edit: FileEdit;
+  line: usize;
+  who: string;
+  errType: string;
+  holderStart: usize;
+  holderEnd: usize;
+  message: string;
+};
+
+function whoOfThrowsError(e: Ref<CompileError>): string {
+  if (
+    (e.key === "check.mustDeclareThrow" ||
+      e.key === "check.mustDeclareThrows") &&
+    e.args.length >= 1
+  )
+    return shown(e.args[0]!, e.names);
+  if (
+    (e.key === "check.throwWrong" ||
+      e.key === "check.throwWrongFrom" ||
+      e.key === "check.raiseWrong" ||
+      e.key === "check.raiseWrongFrom") &&
+    e.args.length >= 3
+  )
+    return shown(e.args[2]!, e.names);
+  return "";
+}
+
+/** @throws {IoError} */
+function throwsCandidate(
+  entry: string,
+  entrySrc: string,
+  projectRoot: string,
+  open: Ref<Map<string, string>>,
+  err: Ref<CompileError>,
+  lines: Mut<Lines>,
+): ThrowsCandidate | undefined {
+  if (err.code !== "E0602" || !isFixableThrowsKey(err.key)) return undefined;
+  let who = "";
+  let errType = "";
+  if (
+    err.key === "check.mustDeclareThrow" ||
+    err.key === "check.mustDeclareThrows"
+  ) {
+    if (err.args.length < 2) return undefined;
+    who = shown(err.args[0]!, err.names);
+    errType = shown(err.args[1]!, err.names);
+  } else {
+    if (err.args.length < 3) return undefined;
+    errType = shown(err.args[0]!, err.names);
+    who = shown(err.args[2]!, err.names);
+  }
+  if (who === "" || errType === "") return undefined;
+  const resolved = resolveFileEdit(
+    entry,
+    entrySrc,
+    projectRoot,
+    open,
+    err.sources,
+    err.start,
+    err.end,
+    "",
+    "throws",
+  );
+  if (resolved === undefined) return undefined;
+  const text = open.get(resolved.path) ?? readFileSync(resolved.path, "utf8");
+  let program: Stmt[] = [];
+  try {
+    program = parse(text, { last: 0 });
+  } catch (_e) {
+    return undefined;
+  }
+  const h = throwHolderOf(text, program, resolved.start, resolved.end);
+  if (h === undefined || !h!.writable) return undefined;
+  let editAt: usize = 0;
+  let editText = "";
+  let message = "";
+  if (h!.throwsEnd !== undefined) {
+    editAt = h!.throwsEnd!;
+    editText = ` | ${errType}`;
+    message = `Extend 'throws' on ${who} with '${errType}'`;
+  } else if (h!.returns !== undefined) {
+    editAt = h!.returns!;
+    editText = ` throws ${errType}`;
+    message = `Add 'throws ${errType}' to ${who}`;
+  } else {
+    const close = text.indexOf(")", h!.after as i64);
+    if (close < 0) return undefined;
+    editAt = (close as usize) + 1;
+    editText = ` throws ${errType}`;
+    message = `Add 'throws ${errType}' to ${who}`;
+  }
+  const line = lines.locate(resolved.path, text, editAt).line;
+  return {
+    edit: { path: resolved.path, start: editAt, end: editAt, text: editText },
+    line,
+    who,
+    errType,
+    holderStart: h!.start,
+    holderEnd: h!.end,
+    message,
+  };
+}
+
 function stateSignature(open: Ref<Map<string, string>>): string {
   let keys: string[] = [];
   for (const k of open.keys()) keys.push(k);
@@ -812,6 +1209,8 @@ export function fixBuffers(
   seen.add(stateSignature(open));
 
   let applied: AppliedFix[] = [];
+  let skipped: SkippedFix[] = [];
+  let skippedKeys = new Set<string>();
   let stoppedImproving = false;
   for (
     let round: usize = 0;
@@ -827,21 +1226,43 @@ export function fixBuffers(
       ei++
     ) {
       const err: Ref<CompileError> = errors[ei]!;
-      if (err.fixes.length === 0) continue;
       const key = errorKey(entry, entrySrc, err, roundLines);
       const directMut = err.code === "E0206" || err.code === "E0207";
       // Lazy `.clone()` baseline for comparing equal-count callee-borrow trials against regressions.
       let cloneChecked = false;
       let cloneOpen: Map<string, string> | undefined = undefined;
       let cloneErrors: CompileError[] | undefined = undefined;
-      // Try fixes in exact preference order: borrow -> mut -> clone.
+
+      // Build non-import candidate list: ownership/rename fixes attached to the error first,
+      // followed by a misspelled-name candidate from `; did you mean '...'?`.
+      let candidates: Fix[] = [];
+      let importCandidates: Fix[] = [];
+      let hasRename = false;
+      for (const f of err.fixes) {
+        if (f.manual === true) continue;
+        let edits: TextEdit[] = [];
+        for (const ed of f.edits)
+          edits.push({ start: ed.start, end: ed.end, text: ed.text });
+        const copy: Fix = { message: f.message, edits, kind: f.kind };
+        if (f.kind === "import") {
+          importCandidates.push(copy);
+        } else {
+          if (f.kind === "rename") hasRename = true;
+          candidates.push(copy);
+        }
+      }
+      if (!hasRename) {
+        const typo = misspelledCandidate(entry, entrySrc, root, open, err);
+        if (typo !== undefined) candidates.push(typo!);
+      }
+
+      // 1. Try ownership and misspelled-name fixes in preference order.
       for (
         let fi: usize = 0;
-        fi < err.fixes.length && nextErrors === undefined;
+        fi < candidates.length && nextErrors === undefined;
         fi++
       ) {
-        const candidate: Ref<Fix> = err.fixes[fi]!;
-        if (candidate.manual === true) continue;
+        const candidate: Ref<Fix> = candidates[fi]!;
         const trial = applyFixCandidate(
           entry,
           root,
@@ -853,9 +1274,50 @@ export function fixBuffers(
         if (trial === undefined) continue;
         const sig = stateSignature(trial.next);
         if (seen.has(sig)) continue;
-        const after = checkBuffers(session, entry, manifest, trial.next, editing);
+        const after = checkBuffers(
+          session,
+          entry,
+          manifest,
+          trial.next,
+          editing,
+        );
         const targetGone = !hasErrorKey(entry, trial.next, after, key);
         if (!targetGone) continue;
+
+        if (candidate.kind === "rename") {
+          const renamedLen: usize =
+            candidate.edits.length > 0 && candidate.edits[0]!.text.length > 0
+              ? candidate.edits[0]!.text.length
+              : 1;
+          const cleanDrop =
+            after.length < errors.length &&
+            noNewErrors(entry, open, errors, trial.next, after);
+          const unblockedNext =
+            after.length === errors.length &&
+            !hasOverlappingNewError(
+              entry,
+              open,
+              errors,
+              trial.next,
+              after,
+              trial.primaryFile,
+              trial.primaryOffset,
+              trial.primaryOffset + renamedLen,
+            );
+          if (cleanDrop || unblockedNext) {
+            seen.add(sig);
+            commitMap(open, originals, trial.next);
+            applied.push({
+              file: trial.primaryFile,
+              line: trial.primaryLine,
+              kind: candidate.kind,
+              message: candidate.message,
+            });
+            nextErrors = after;
+            break;
+          }
+          continue;
+        }
 
         // If this candidate changed a callee parameter to borrow (Ref/Mut) for a move error,
         // reject it whenever the callee body itself now fails to check.
@@ -905,7 +1367,13 @@ export function fixBuffers(
                   roundLines,
                 );
                 if (ct !== undefined) {
-                  cloneErrors = checkBuffers(session, entry, manifest, ct.next, editing);
+                  cloneErrors = checkBuffers(
+                    session,
+                    entry,
+                    manifest,
+                    ct.next,
+                    editing,
+                  );
                   cloneOpen = ct.next;
                 }
                 break;
@@ -1088,6 +1556,197 @@ export function fixBuffers(
           }
         }
       }
+
+      // 2. Try adding or extending a `throws` clause; reject and report if callers fail.
+      if (
+        nextErrors === undefined &&
+        err.code === "E0602" &&
+        isFixableThrowsKey(err.key)
+      ) {
+        const tc = throwsCandidate(
+          entry,
+          entrySrc,
+          root,
+          open,
+          err,
+          roundLines,
+        );
+        if (tc !== undefined) {
+          const trialNext = applyFileEdits(open, [
+            {
+              path: tc!.edit.path.clone(),
+              start: tc!.edit.start,
+              end: tc!.edit.end,
+              text: tc!.edit.text.clone(),
+            },
+          ]);
+          if (trialNext !== undefined) {
+            const sig = stateSignature(trialNext!);
+            if (!seen.has(sig)) {
+              const after = checkBuffers(
+                session,
+                entry,
+                manifest,
+                trialNext!,
+                editing,
+              );
+              const targetGone = !hasErrorKey(entry, trialNext!, after, key);
+              const trialSrc =
+                trialNext!.get(entry) ?? readFileSync(entry, "utf8");
+              let beforeTags = new Set<string>();
+              for (const be of errors)
+                beforeTags.add(errorTag(entry, entrySrc, be));
+              const shiftedEnd = tc!.holderEnd + tc!.edit.text.length;
+              let brokenCallers: string[] = [];
+              let hasUnexpected = false;
+              let firstUnexpected: string | undefined = undefined;
+              let afterLines = new Lines();
+              for (const ae of after) {
+                if (beforeTags.has(errorTag(entry, trialSrc, ae))) continue;
+                const loc = errorFileAndOffset(entry, trialSrc, ae, afterLines);
+                const insideHolder =
+                  loc !== undefined &&
+                  loc!.path === tc!.edit.path &&
+                  loc!.offset >= tc!.holderStart &&
+                  loc!.offset <= shiftedEnd;
+                if (ae.code === "E0602" && !insideHolder) {
+                  const callerWho = whoOfThrowsError(ae);
+                  if (callerWho !== "" && !brokenCallers.includes(callerWho))
+                    brokenCallers.push(callerWho);
+                  else if (callerWho === "") hasUnexpected = true;
+                } else if (ae.code !== "E0602" || !insideHolder) {
+                  hasUnexpected = true;
+                  if (firstUnexpected === undefined)
+                    firstUnexpected = shown(ae.message, ae.names);
+                }
+              }
+              if (brokenCallers.length > 0) {
+                const skipKey = `${tc!.edit.path}:${tc!.line}:${tc!.who}:${tc!.errType}`;
+                if (!skippedKeys.has(skipKey)) {
+                  skippedKeys.add(skipKey);
+                  const whoFails =
+                    brokenCallers.length === 1
+                      ? `${brokenCallers[0]!} would fail to handle it`
+                      : `${brokenCallers[0]!} and ${brokenCallers.length - 1} more would fail to handle it`;
+                  skipped.push({
+                    file: tc!.edit.path,
+                    line: tc!.line,
+                    kind: "throws",
+                    message: `${tc!.message} skipped because ${whoFails}`,
+                  });
+                }
+              } else if (
+                targetGone &&
+                after.length < errors.length &&
+                !hasUnexpected
+              ) {
+                seen.add(sig);
+                commitMap(open, originals, trialNext!);
+                applied.push({
+                  file: tc!.edit.path,
+                  line: tc!.line,
+                  kind: "throws",
+                  message: tc!.message,
+                });
+                nextErrors = after;
+              } else if (firstUnexpected !== undefined) {
+                const skipKey = `${tc!.edit.path}:${tc!.line}:${tc!.who}:${tc!.errType}`;
+                if (!skippedKeys.has(skipKey)) {
+                  skippedKeys.add(skipKey);
+                  skipped.push({
+                    file: tc!.edit.path,
+                    line: tc!.line,
+                    kind: "throws",
+                    message: `${tc!.message} skipped: ${firstUnexpected!}`,
+                  });
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // 3. Try missing-import fixes attached to the diagnostic.
+      for (
+        let ii: usize = 0;
+        ii < importCandidates.length && nextErrors === undefined;
+        ii++
+      ) {
+        const candidate: Ref<Fix> = importCandidates[ii]!;
+        const trial = applyFixCandidate(
+          entry,
+          root,
+          open,
+          err.sources,
+          candidate,
+          roundLines,
+        );
+        if (trial === undefined) continue;
+        const sig = stateSignature(trial.next);
+        if (seen.has(sig)) continue;
+        const after = checkBuffers(
+          session,
+          entry,
+          manifest,
+          trial.next,
+          editing,
+        );
+        const targetGone = !hasErrorKey(entry, trial.next, after, key);
+        if (!targetGone) continue;
+        const cleanDrop =
+          after.length < errors.length &&
+          noNewErrors(entry, open, errors, trial.next, after);
+        let unblockedNext = false;
+        if (!cleanDrop && after.length === errors.length) {
+          const importLen: usize =
+            candidate.edits.length > 0 && candidate.edits[0]!.text.length > 0
+              ? candidate.edits[0]!.text.length
+              : 1;
+          const badImport = hasOverlappingNewError(
+            entry,
+            open,
+            errors,
+            trial.next,
+            after,
+            trial.primaryFile,
+            trial.primaryOffset,
+            trial.primaryOffset + importLen,
+          );
+          const origLoc = errorFileAndOffset(entry, entrySrc, err, roundLines);
+          let badUse = false;
+          if (origLoc !== undefined) {
+            const errLen: usize = err.end > err.start ? err.end - err.start : 1;
+            const sStart = shiftedOffset(
+              origLoc!.offset,
+              trial.edits,
+              origLoc!.path,
+            );
+            badUse = hasOverlappingNewError(
+              entry,
+              open,
+              errors,
+              trial.next,
+              after,
+              origLoc!.path,
+              sStart,
+              sStart + errLen,
+            );
+          }
+          unblockedNext = !badImport && !badUse;
+        }
+        if (cleanDrop || unblockedNext) {
+          seen.add(sig);
+          commitMap(open, originals, trial.next);
+          applied.push({
+            file: trial.primaryFile,
+            line: trial.primaryLine,
+            kind: candidate.kind,
+            message: candidate.message,
+          });
+          nextErrors = after;
+          break;
+        }
+      }
     }
     if (nextErrors === undefined) {
       stoppedImproving = true;
@@ -1178,7 +1837,7 @@ export function fixBuffers(
     const orig = originals.get(path);
     if (orig !== undefined && orig !== text) edited.set(path, text);
   }
-  return { applied, remaining: errors, edited, originals, hitLimit };
+  return { applied, skipped, remaining: errors, edited, originals, hitLimit };
 }
 
 // Formats a relative file display path for CLI output.
@@ -1338,7 +1997,8 @@ function scanForClones(
           "clone",
         );
         if (resolved === undefined) continue;
-        const cur = open.get(resolved.path) ?? readFileSync(resolved.path, "utf8");
+        const cur =
+          open.get(resolved.path) ?? readFileSync(resolved.path, "utf8");
         if (
           !CLONE_SUFFIX.test(
             cur.slice(resolved.start as i64, resolved.end as i64),
@@ -1368,7 +2028,8 @@ function scanForClones(
           "clone",
         );
         if (resolved === undefined) continue;
-        const cur = open.get(resolved.path) ?? readFileSync(resolved.path, "utf8");
+        const cur =
+          open.get(resolved.path) ?? readFileSync(resolved.path, "utf8");
         if (
           !CLONE_SUFFIX.test(
             cur.slice(resolved.start as i64, resolved.end as i64),
@@ -1502,11 +2163,9 @@ function scanForClones(
           "borrow",
         );
         if (resolved === undefined) continue;
-        const cur = open.get(resolved.path) ?? readFileSync(resolved.path, "utf8");
-        const typeText = cur.slice(
-          resolved.start as i64,
-          resolved.end as i64,
-        );
+        const cur =
+          open.get(resolved.path) ?? readFileSync(resolved.path, "utf8");
+        const typeText = cur.slice(resolved.start as i64, resolved.end as i64);
         const line = lines.locate(resolved.path, cur, resolved.start).line;
 
         if (typeText.startsWith("Mut<")) {
@@ -1755,8 +2414,10 @@ export function fixClones(
   }
   if (initialErrors.length > 0) {
     let emptyApplied: AppliedFix[] = [];
+    let emptySkipped: SkippedFix[] = [];
     return {
       applied: emptyApplied,
+      skipped: emptySkipped,
       remaining: initialErrors,
       edited: new Map<string, string>(),
       originals,
@@ -1942,8 +2603,10 @@ export function fixClones(
     if (orig !== undefined && orig !== text) edited.set(path, text);
   }
   let emptyRemaining: CompileError[] = [];
+  let emptySkipped: SkippedFix[] = [];
   return {
     applied,
+    skipped: emptySkipped,
     remaining: emptyRemaining,
     edited,
     originals,

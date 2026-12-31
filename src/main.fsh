@@ -1,9 +1,4 @@
-import {
-  spawn,
-  spawnSync,
-  which,
-  type ChildProcess,
-} from "std:child_process";
+import { spawn, spawnSync, which, type ChildProcess } from "std:child_process";
 import {
   closeSync,
   existsSync,
@@ -360,7 +355,7 @@ import {
   pageName,
   type Documented,
 } from "./docs.fsh";
-import { displayFixPath, fixClones, fixProgram } from "./fix.fsh";
+import { displayFixPath, fixClones, fixHint, fixProgram } from "./fix.fsh";
 import { benchHarnessMain, liftBenches, type Bench } from "./benches.fsh";
 import {
   checkEnvironmentMatch,
@@ -627,11 +622,7 @@ import {
 } from "./bloat.fsh";
 import { bloatWhyOf } from "./bloatwhy.fsh";
 import { LLDB_RULES, withDebugInfo } from "./debuginfo.fsh";
-import {
-  coverageReport,
-  parseMinCoverage,
-  withCoverage,
-} from "./coverage.fsh";
+import { coverageReport, parseMinCoverage, withCoverage } from "./coverage.fsh";
 import { mutantsIn, mutated } from "./mutate.fsh";
 import { jsModule, type JsModule } from "./jsgen.fsh";
 import {
@@ -757,10 +748,12 @@ function painted(
   path: string,
   program: string,
   kind = "error",
+  showFixHint = true,
 ): string {
   if (GITHUB.load()) return githubAnnotations(e, path, program, kind);
+  const fix = kind === "error" && showFixHint ? fixHint(e) : "";
   if (kind === "error" && EXPLAIN.load())
-    return `${formatError(e, path, program, kind, colourOn(), ALL_ERRORS.load(), explanationsOf(e))}${liftHints(e)}`;
+    return `${formatError(e, path, program, kind, colourOn(), ALL_ERRORS.load(), explanationsOf(e))}${liftHints(e)}${fix}`;
   const shown = formatError(
     e,
     path,
@@ -771,8 +764,8 @@ function painted(
   );
   if (kind !== "error") return shown;
   return HINTED.exchange(true)
-    ? `${shown}${liftHints(e)}`
-    : `${shown}${liftHints(e)}${explainHint(e)}`;
+    ? `${shown}${liftHints(e)}${fix}`
+    : `${shown}${liftHints(e)}${explainHint(e)}${fix}`;
 }
 
 // A help line per form an error refuses as not supported yet: the feature that lifts it and what
@@ -876,6 +869,7 @@ function daemonBuild(r: Ref<DaemonRequest>, kept: Kept | undefined): Served {
         formatError(e, r.file, textOf(r.file), "error", r.colour) +
         liftHints(e) +
         explainHint(e) +
+        fixHint(e) +
         "\n";
     else shown += `${(e as { message: string }).message}\n`;
     return { reply: { code: 1, stderr: shown, stale: false }, kept: undefined };
@@ -2713,7 +2707,10 @@ function reachablePieces(pieces: Ref<string[]>): string[] {
   let roots: string[] = [];
   for (const piece of pieces) {
     const name = itemName(piece);
-    if (name !== undefined && (piece.startsWith("define ") || piece.startsWith("@")))
+    if (
+      name !== undefined &&
+      (piece.startsWith("define ") || piece.startsWith("@"))
+    )
       byName.set(name, piece);
     if (piece.startsWith("define ") && !piece.startsWith("define internal "))
       roots.push(piece);
@@ -2742,7 +2739,11 @@ function reachablePieces(pieces: Ref<string[]>): string[] {
   let kept: string[] = [];
   for (const piece of pieces) {
     const name = itemName(piece);
-    if (name !== undefined && piece.startsWith("define internal ") && !live.has(name))
+    if (
+      name !== undefined &&
+      piece.startsWith("define internal ") &&
+      !live.has(name)
+    )
       continue;
     if (
       name !== undefined &&
@@ -4724,8 +4725,7 @@ function watchTestDeps(
   );
   let watched: string[] = [manifest];
   for (const f of kept) watched.push(f);
-  for (const [_root, files] of closures)
-    for (const f of files) watched.push(f);
+  for (const [_root, files] of closures) for (const f of files) watched.push(f);
   return { closures, files: watchedFiles(watched) };
 }
 
@@ -5471,7 +5471,14 @@ function runBenches(
     const binary = join(scratch, "benches");
     let benches: Bench[] = [];
     try {
-      benches = buildBenches(session, dir, files, binary, options.list, release);
+      benches = buildBenches(
+        session,
+        dir,
+        files,
+        binary,
+        options.list,
+        release,
+      );
     } catch (e) {
       if (e instanceof CompileError) {
         console.error(
@@ -5695,7 +5702,10 @@ function lintPaths(
       try {
         const text = readFileSync(path, "utf8");
         let ids: Ids = { last: 0 };
-        parsedForScopes.push({ path: resolve(path), program: parse(text, ids, true) });
+        parsedForScopes.push({
+          path: resolve(path),
+          program: parse(text, ids, true),
+        });
       } catch (_e) {}
     }
     lintScopes = projectInterfaceScopes(parsedForScopes);
@@ -7435,8 +7445,7 @@ function replLoad(
       for (const c of topConsts) combined.push(c.clone());
       let candidate = mergeTop(trial, combined);
       let constNames: string[] = [];
-      for (const c of topConsts)
-        for (const n of c.names) constNames.push(n);
+      for (const c of topConsts) for (const n of c.names) constNames.push(n);
       try {
         writeFileSync(
           repl.file,
@@ -8505,11 +8514,7 @@ function loadOpenapiInput(
         } catch (_io) {}
         return {
           code: 1,
-          err: painted(
-            e,
-            relative(process.cwd(), manifest!),
-            manifestSrc,
-          ),
+          err: painted(e, relative(process.cwd(), manifest!), manifestSrc),
         };
       }
     }
@@ -8566,9 +8571,11 @@ export function runOpenapiDiff(
   json: boolean,
 ): { code: i64; out: string; err: string } {
   const loadedOld = loadOpenapiInput(oldPath);
-  if ("err" in loadedOld) return { code: loadedOld.code, out: "", err: loadedOld.err };
+  if ("err" in loadedOld)
+    return { code: loadedOld.code, out: "", err: loadedOld.err };
   const loadedNew = loadOpenapiInput(newPath);
-  if ("err" in loadedNew) return { code: loadedNew.code, out: "", err: loadedNew.err };
+  if ("err" in loadedNew)
+    return { code: loadedNew.code, out: "", err: loadedNew.err };
   let warnings: string[] = [];
   for (const w of loadedOld.warnings) warnings.push(w);
   for (const w of loadedNew.warnings) warnings.push(w);
@@ -10097,7 +10104,9 @@ function buildNpm(
   }
   const platform = process.platform;
   const arch = process.arch;
-  const outDir = resolve(out ?? join(dirname(file), `${binaryNameOf(name)}-npm`));
+  const outDir = resolve(
+    out ?? join(dirname(file), `${binaryNameOf(name)}-npm`),
+  );
   const addonPath = join(outDir, prebuildRelPath(name, platform, arch));
   const dir = scratchDir("fishc-npm-");
   const entry = join(dir, "addon.fsh");
@@ -11182,25 +11191,17 @@ async function main(): Promise<void> {
                 : dbMigrating && a === "--status"
                   ? ["--status="]
                   : !linting && a === "--explain"
-                  ? ["--explain-errors"]
-                  : a === "--sign" &&
-                      (i + 1 >= (argsWithTimings.length as i64) ||
-                        argsWithTimings[(i + 1) as usize]!.startsWith("-"))
-                    ? ["--sign="]
-                    : a === "--attest" &&
+                    ? ["--explain-errors"]
+                    : a === "--sign" &&
                         (i + 1 >= (argsWithTimings.length as i64) ||
                           argsWithTimings[(i + 1) as usize]!.startsWith("-"))
-                      ? ["--attest="]
-                      : benching &&
-                          a === "--save" &&
+                      ? ["--sign="]
+                      : a === "--attest" &&
                           (i + 1 >= (argsWithTimings.length as i64) ||
-                            argsWithTimings[(i + 1) as usize]!.startsWith(
-                              "-",
-                            ) ||
-                            argsWithTimings[(i + 1) as usize]!.endsWith(".fsh"))
-                        ? ["--save="]
+                            argsWithTimings[(i + 1) as usize]!.startsWith("-"))
+                        ? ["--attest="]
                         : benching &&
-                            a === "--compare" &&
+                            a === "--save" &&
                             (i + 1 >= (argsWithTimings.length as i64) ||
                               argsWithTimings[(i + 1) as usize]!.startsWith(
                                 "-",
@@ -11208,24 +11209,34 @@ async function main(): Promise<void> {
                               argsWithTimings[(i + 1) as usize]!.endsWith(
                                 ".fsh",
                               ))
-                          ? ["--compare="]
-                          : envCmd && a.startsWith("--check=")
-                            ? ["--check", a.slice("--check=".length as i64)]
-                            : loading &&
-                                a === "--json" &&
-                                (i + 1 >= (argsWithTimings.length as i64) ||
-                                  argsWithTimings[(i + 1) as usize]!.startsWith(
-                                    "-",
-                                  ))
-                              ? ["--load-json="]
-                              : loading && a === "--json"
-                                ? ["--load-json"]
-                                : loading && a.startsWith("--json=")
-                                  ? [
-                                      "--load-json=" +
-                                        a.slice("--json=".length as i64),
-                                    ]
-                                  : [a],
+                          ? ["--save="]
+                          : benching &&
+                              a === "--compare" &&
+                              (i + 1 >= (argsWithTimings.length as i64) ||
+                                argsWithTimings[(i + 1) as usize]!.startsWith(
+                                  "-",
+                                ) ||
+                                argsWithTimings[(i + 1) as usize]!.endsWith(
+                                  ".fsh",
+                                ))
+                            ? ["--compare="]
+                            : envCmd && a.startsWith("--check=")
+                              ? ["--check", a.slice("--check=".length as i64)]
+                              : loading &&
+                                  a === "--json" &&
+                                  (i + 1 >= (argsWithTimings.length as i64) ||
+                                    argsWithTimings[
+                                      (i + 1) as usize
+                                    ]!.startsWith("-"))
+                                ? ["--load-json="]
+                                : loading && a === "--json"
+                                  ? ["--load-json"]
+                                  : loading && a.startsWith("--json=")
+                                    ? [
+                                        "--load-json=" +
+                                          a.slice("--json=".length as i64),
+                                      ]
+                                    : [a],
         ),
         allowPositionals: true,
         options: {
@@ -12184,7 +12195,7 @@ async function main(): Promise<void> {
       status: values.status !== undefined,
       dryRun: values["dry-run"] === true,
       yes: values.yes === true,
-      interactive: (process.stdout.isTTY === true),
+      interactive: process.stdout.isTTY === true,
       confirm: confirmMigrate,
     });
     if (res.stdout !== "") process.stdout.write(res.stdout);
@@ -12456,9 +12467,7 @@ async function main(): Promise<void> {
     try {
       const res = extractI18nCatalogs(target, values["dry-run"] === true);
       console.log(
-        values.json === true
-          ? formatExtractJson(res)
-          : formatExtractText(res),
+        values.json === true ? formatExtractJson(res) : formatExtractText(res),
       );
     } catch (e) {
       fail(`fishc i18n extract: ${e.message}`);
@@ -12948,14 +12957,10 @@ async function main(): Promise<void> {
     if (seedArg !== undefined) {
       const raw = seedArg!;
       if (!/^[0-9]+$/.test(raw))
-        fail(
-          `fishc port: --seed expects a non-negative integer, got '${raw}'`,
-        );
+        fail(`fishc port: --seed expects a non-negative integer, got '${raw}'`);
       const parsed = parseInt(raw, 10);
       if (parsed === null || parsed! < 0)
-        fail(
-          `fishc port: --seed expects a non-negative integer, got '${raw}'`,
-        );
+        fail(`fishc port: --seed expects a non-negative integer, got '${raw}'`);
       seed = parsed! as u64;
     }
     const dir = positionals[1]!;
@@ -13181,6 +13186,11 @@ async function main(): Promise<void> {
         );
         reportedCount++;
       }
+      for (const s of report.skipped) {
+        console.log(
+          `skipped [${s.kind}] ${displayFixPath(s.file, cwd)}:${s.line}: ${s.message}`,
+        );
+      }
       const entryText =
         report.edited.get(realpathSync(resolve(entry!))) ??
         report.originals.get(realpathSync(resolve(entry!))) ??
@@ -13191,6 +13201,8 @@ async function main(): Promise<void> {
             rem,
             displayFixPath(realpathSync(resolve(entry!)), cwd),
             entryText,
+            "error",
+            false,
           ),
         );
       }
@@ -13380,11 +13392,7 @@ async function main(): Promise<void> {
       );
     if (format !== undefined) {
       options.reporter =
-        format === "junit"
-          ? "junit"
-          : format === "json"
-            ? "json"
-            : "github";
+        format === "junit" ? "junit" : format === "json" ? "json" : "github";
       if (format === "github") GITHUB.store(true);
     }
     // Each mutant is a fresh native build of the same tests, so modes that change which tests run or
@@ -13803,7 +13811,9 @@ async function main(): Promise<void> {
     if (values.runs !== undefined) {
       const parsed = parseInt(values.runs!);
       if (parsed === null || parsed! < 1)
-        fail(`fishc bisect: '--runs ${values.runs!}' must be a positive integer`);
+        fail(
+          `fishc bisect: '--runs ${values.runs!}' must be a positive integer`,
+        );
       rules.runs = parsed! as usize;
       rules.maxRuns = rules.runs * 2 > 10 ? rules.runs * 2 : 10;
     }
@@ -14289,11 +14299,7 @@ async function main(): Promise<void> {
       if (e instanceof CompileError) {
         const mf = findManifest(resolve(dir)) ?? join(resolve(dir), MANIFEST);
         console.error(
-          painted(
-            e,
-            mf,
-            existsSync(mf) ? readFileSync(mf, "utf8") : "",
-          ),
+          painted(e, mf, existsSync(mf) ? readFileSync(mf, "utf8") : ""),
         );
         process.exit(1);
       }
@@ -14820,7 +14826,7 @@ async function main(): Promise<void> {
             );
       if (values.token !== undefined) {
         rawToken = values.token!;
-      } else if ((process.stdout.isTTY === true)) {
+      } else if (process.stdout.isTTY === true) {
         rawToken = (prompt("token: ") ?? "").trim();
       } else {
         rawToken = new TextDecoder().decode(readFileSync(0)).trim();
@@ -16392,15 +16398,17 @@ async function main(): Promise<void> {
           "fishc build: '--sign' needs an Ed25519 private key path, or FISH_SIGNING_KEY set in the environment",
         );
       const signingKey =
-        signingKeyPath !== undefined ? loadSigningKey(signingKeyPath) : undefined;
+        signingKeyPath !== undefined
+          ? loadSigningKey(signingKeyPath)
+          : undefined;
       const attestKeyPath = attestRequested
-        ? values["sign-key"] ??
+        ? (values["sign-key"] ??
           (values.sign !== undefined && values.sign !== ""
             ? values.sign!
             : undefined) ??
           process.env.FISH_SIGN_KEY ??
           process.env.FISH_SIGNING_KEY ??
-          ""
+          "")
         : undefined;
       if (
         attestRequested &&
