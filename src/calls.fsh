@@ -1915,7 +1915,44 @@ export class Calls<C extends Context> {
       const storedCallable =
         (canStoreCallable && !bounds.has(i)) ||
         (syncSite !== undefined && i === syncSite.hIdx);
-      given[i] = this.arrowArg(e.args[i]!, want, storedCallable);
+      let opened: FunctionType[] = [];
+      if (syncSite !== undefined && i === syncSite.hIdx && syncSite.catches) {
+        const argRef: Ref<Expr> = e.args[i]!;
+        const curArg =
+          this.ctx.tables().rewrites.rewritten(argRef) ?? argRef;
+        const preset = this.ctx.exprsState.expecting.get(curArg);
+        if (
+          preset !== undefined &&
+          !this.ctx.tables().typing.openThrows.has(preset!)
+        )
+          opened.push(preset!);
+        if (want !== undefined) {
+          const wt = want!.type;
+          if (
+            !this.ctx.tables().typing.openThrows.has(wt) &&
+            !opened.includes(wt)
+          )
+            opened.push(wt);
+          if (storedCallable) {
+            const dyn = this.ctx.tables().typing.callableType(wt);
+            const canonical = this.typing().callableOf.get(
+              this.typing().rec(dyn).of,
+            );
+            if (
+              canonical !== undefined &&
+              !this.ctx.tables().typing.openThrows.has(canonical!) &&
+              !opened.includes(canonical!)
+            )
+              opened.push(canonical!);
+          }
+        }
+      }
+      for (const ft of opened) this.ctx.tables().typing.openThrows.add(ft);
+      try {
+        given[i] = this.arrowArg(e.args[i]!, want, storedCallable);
+      } finally {
+        for (const ft of opened) this.ctx.tables().typing.openThrows.delete(ft);
+      }
     }
     let argTypes: Type[] = [];
     for (const t of given) argTypes.push(t!);
@@ -1927,6 +1964,7 @@ export class Calls<C extends Context> {
         syncSite.hIdx,
         syncSite.helper,
         syncSite.state,
+        syncSite.catches,
       );
       if (syncWrapped !== undefined) return syncWrapped;
     }
@@ -2218,17 +2256,25 @@ export class Calls<C extends Context> {
   }
 
   // Identifies a call to std's Router, StateRouter or serve that takes an async Response handler
-  // or middleware, returning the handler argument index, std wrapper name and optional state type.
+  // or middleware, returning the handler argument index, std wrapper name, optional state type,
+  // and whether thrown errors are converted to HTTP responses (route methods only).
   private syncRouteHandlerSite(
     this: Mut<this>,
     e: Ref<Call>,
     targetId: BodyId,
-  ): { hIdx: usize; helper: string; state: Type | undefined } | undefined {
+  ):
+    | { hIdx: usize; helper: string; state: Type | undefined; catches: boolean }
+    | undefined {
     const body = this.ctx.view().arenas.bodyOf(targetId);
     if (body.start < STD_BASE || e.start >= STD_BASE) return undefined;
     if (body.owner === undefined) {
       if (body.name !== "serve" || e.args.length !== 2) return undefined;
-      return { hIdx: 1, helper: "router sync handler", state: undefined };
+      return {
+        hIdx: 1,
+        helper: "router sync handler",
+        state: undefined,
+        catches: false,
+      };
     }
     if (e.callee.kind !== "member") return undefined;
     const owner = body.owner!;
@@ -2244,6 +2290,7 @@ export class Calls<C extends Context> {
             ? "router sync state handler"
             : "router sync handler",
         state,
+        catches: true,
       };
     if (m === "route" && e.args.length === 3)
       return {
@@ -2253,6 +2300,7 @@ export class Calls<C extends Context> {
             ? "router sync state handler"
             : "router sync handler",
         state,
+        catches: true,
       };
     if (m === "notFound" && e.args.length === 1)
       return {
@@ -2262,6 +2310,7 @@ export class Calls<C extends Context> {
             ? "router sync state handler"
             : "router sync handler",
         state,
+        catches: false,
       };
     if (m === "use" && e.args.length === 1)
       return {
@@ -2271,12 +2320,14 @@ export class Calls<C extends Context> {
             ? "router sync state middleware"
             : "router sync middleware",
         state,
+        catches: false,
       };
     return undefined;
   }
 
   // Wraps a synchronous handler or middleware returning Response at a call to Router, StateRouter
-  // or serve into an async one via std's helper, keeping Router's and serve's methods single-compiled.
+  // or serve into an async one via std's helper (or a try/catch pipe arrow when a route handler
+  // can throw), keeping Router's and serve's methods single-compiled.
   /** @throws {CompileError} */
   private syncRouteHandler(
     this: Mut<this>,
@@ -2286,6 +2337,7 @@ export class Calls<C extends Context> {
     hIdx: usize,
     helper: string,
     state: Type | undefined,
+    catches: boolean,
   ): { type: Type; what: string } | undefined {
     if (hIdx >= argTypes.length) return undefined;
     const responseClass = this.ctx.classes().get("Response");
@@ -2295,50 +2347,83 @@ export class Calls<C extends Context> {
     const gr = recOf(this.typing(), givenType);
     let ret: Type | undefined = undefined;
     let throws: Type | undefined = undefined;
+    let paramCount: usize = 0;
     if (gr?.kind === "closure" || gr?.kind === "function") {
       ret = gr.returns;
       throws = gr.throws;
+      paramCount = gr.params.length;
     } else if (gr?.kind === "dyn" && this.typing().callableOf.has(gr.of)) {
       const sig = this.typing().rec(this.typing().callableOf.get(gr.of)!);
       ret = sig.returns;
       throws = sig.throws;
+      paramCount = sig.params.length;
     }
-    if (ret !== responseType || throws !== undefined) return undefined;
-    if (!this.ctx.byName().has(helper)) return undefined;
+    const promiseResponse =
+      ret !== undefined &&
+      this.typing().promiseElement(ret!) === responseType;
+    const throwingRoute =
+      catches &&
+      throws !== undefined &&
+      (ret === responseType || ret === "never" || promiseResponse);
+    if (!throwingRoute && (ret !== responseType || throws !== undefined))
+      return undefined;
+    if (!throwingRoute && !this.ctx.byName().has(helper)) return undefined;
     const origArg: Ref<Expr> = e.args[hIdx]!;
     const currentArg =
       this.ctx.tables().rewrites.rewritten(origArg) ?? origArg;
     const at: Span = { start: origArg.start, end: origArg.end };
-    const tb = this.ctx.tables();
-    let typeArgs: TypeNode[] = [];
-    if (state !== undefined) {
-      const slot: TypeNode = {
+    let wrappedArg: Expr;
+    if (throwingRoute) {
+      let returnsVoid = false;
+      let isAsync = false;
+      if (gr?.kind === "closure") {
+        const cb = this.ctx.closureBody(givenType as ClosureType);
+        const inst = this.ctx.view().arenas.instanceOf(cb);
+        returnsVoid = inst.returns === "void";
+        isAsync = this.ctx.view().arenas.bodyOf(inst.body).async === true;
+      }
+      const noValue = returnsVoid || (promiseResponse && !isAsync);
+      wrappedArg = this.interop().wrapThrowingSyncRoute(
+        currentArg,
+        paramCount,
+        state,
+        promiseResponse && !noValue,
+        noValue,
+        at,
+      );
+    } else {
+      const tb = this.ctx.tables();
+      let typeArgs: TypeNode[] = [];
+      if (state !== undefined) {
+        const slot: TypeNode = {
+          id: nextId(tb.ids),
+          kind: "ref",
+          name: "fsh_state",
+          args: [],
+          start: at.start,
+          end: at.end,
+        };
+        tb.presetTypes.set(cloneTypeNode(slot), state!);
+        typeArgs.push(slot);
+      }
+      wrappedArg = {
         id: nextId(tb.ids),
-        kind: "ref",
-        name: "fsh_state",
-        args: [],
+        kind: "call",
+        callee: {
+          id: nextId(tb.ids),
+          kind: "ident",
+          name: helper,
+          start: at.start,
+          end: at.end,
+        },
+        typeArgs,
+        args: [cloneExpr(currentArg)],
+        optional: false,
         start: at.start,
         end: at.end,
       };
-      tb.presetTypes.set(cloneTypeNode(slot), state!);
-      typeArgs.push(slot);
     }
-    const wrapCall: Expr = {
-      id: nextId(tb.ids),
-      kind: "call",
-      callee: {
-        id: nextId(tb.ids),
-        kind: "ident",
-        name: helper,
-        start: at.start,
-        end: at.end,
-      },
-      typeArgs,
-      args: [cloneExpr(currentArg)],
-      optional: false,
-      start: at.start,
-      end: at.end,
-    };
+    const tb = this.ctx.tables();
     let newArgs: Expr[] = [];
     let onceIds: usize[] = [];
     for (let j: usize = 0; j < e.args.length; j++) {
@@ -2347,7 +2432,7 @@ export class Calls<C extends Context> {
       onceIds.push(cur.id);
       newArgs.push(cloneExpr(cur));
     }
-    newArgs[hIdx] = wrapCall;
+    newArgs[hIdx] = wrappedArg;
     const made = tb.rewrites.replace(e, withArgs(e, newArgs));
     for (const id of onceIds) this.ctx.exprsState.once.add(id);
     if (made.kind === "call") return this.calleeFound(made, targetId);

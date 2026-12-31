@@ -3478,51 +3478,75 @@ export class Interop<C extends Context> {
     };
   }
 
-  // Whether a non-async route handler arrow may throw directly or via a call to a throwing function
-  // outside nested functions and try-catch blocks.
-  private arrowMayThrow(
-    handler: Ref<Extract<Expr, { kind: "arrow" }>>,
-  ): boolean {
-    const root = handler.id;
-    let found = false;
-    walkWhile({ of: "expr", node: handler }, (n) => {
-      if (found) return false;
+  // Wraps an already-checked synchronous route handler that can throw in an async pipe arrow
+  // with try/catch forwarding thrown values to `router caught`, matching `routeArgs`.
+  /** @throws {CompileError} */
+  wrapThrowingSyncRoute(
+    this: Mut<this>,
+    handler: Ref<Expr>,
+    paramCount: usize,
+    state: Type | undefined,
+    awaits: boolean,
+    returnsVoid: boolean,
+    at: Ref<Span>,
+  ): Expr {
+    const usesReq = paramCount >= 1;
+    const usesState = state !== undefined && paramCount >= 2;
+    const head = `${usesReq ? "req" : "_req"}${state === undefined ? "" : usesState ? ", state" : ", _state"}`;
+    let passed: string[] = [];
+    if (usesReq) passed.push("req");
+    if (usesState) passed.push("state");
+    const call = `${awaits ? "await " : ""}%(${passed.join(", ")})`;
+    const body = returnsVoid ? `${call}; return fsh_empty();` : `return ${call};`;
+    const text = `fsh_handler |> (async (${head}) => { try { ${body} } catch (fsh_error) { return fsh_caught(fsh_error); } })`;
+    const tb = this.ctx.tables();
+    const parsed = respanExpr(parseExpression(text, tb.ids), at);
+    let names: Expr[] = [];
+    let caught: Pattern[] = [];
+    walk({ of: "expr", node: parsed }, (n) => {
       if (
         n.of === "expr" &&
-        (n.node.kind === "arrow" ||
-          n.node.kind === "function" ||
-          n.node.kind === "class") &&
-        n.node.id !== root
+        n.node.kind === "ident" &&
+        n.node.name.startsWith("fsh_")
       )
-        return false;
-      if (
-        n.of === "stmt" &&
-        (n.node.kind === "function" || n.node.kind === "class")
+        names.push(cloneExpr(n.node));
+      else if (
+        n.of === "pattern" &&
+        n.node.kind === "ident" &&
+        n.node.name.startsWith("fsh_")
       )
-        return false;
-      if (n.of === "stmt" && n.node.kind === "try" && n.node.handler !== undefined)
-        return false;
-      if (n.of === "stmt" && n.node.kind === "throw") {
-        found = true;
-        return false;
-      }
-      if (
-        n.of === "expr" &&
-        n.node.kind === "call" &&
-        n.node.callee.kind === "ident"
-      ) {
-        const id = this.ctx.byName().get(n.node.callee.name);
-        if (
-          id !== undefined &&
-          this.ctx.view().arenas.bodyOf(id).throws !== undefined
-        ) {
-          found = true;
-          return false;
-        }
-      }
-      return true;
+        caught.push(clonePattern(n.node));
     });
-    return found;
+    let rewrites = new Rewrites();
+    for (const name of names) {
+      if (name.kind !== "ident") continue;
+      if (name.name === "fsh_handler")
+        rewrites.replace(name, cloneExpr(handler));
+      else
+        rewrites.replace(name, {
+          ...name,
+          name: `router ${name.name.slice(4)}`,
+        });
+    }
+    for (const p of caught)
+      if (p.kind === "ident")
+        rewrites.replacePattern(p, { ...p, name: `router ${p.name.slice(4)}` });
+    const wrapped = rebuiltExpr(parsed, rewrites);
+    const request = this.ctx
+      .view()
+      .arenas.classOf(this.ctx.classes().get("Request")!).type;
+    if (wrapped.kind === "pipe" && wrapped.body.kind === "arrow") {
+      this.ctx
+        .tables()
+        .presetParams.set(cloneParam(wrapped.body.params[0]!), request);
+      if (state !== undefined)
+        this.ctx
+          .tables()
+          .presetParams.set(cloneParam(wrapped.body.params[1]!), state!);
+      this.ctx.tables().madeArrows.addId(wrapped.body.id);
+      return { ...wrapped, value: cloneExpr(handler) };
+    }
+    return wrapped;
   }
 
   // What a route's handler says, for an arrow written in place or a function named there, or
@@ -3545,8 +3569,7 @@ export class Interop<C extends Context> {
         handler.params,
         returns,
         handler.async,
-        handler.throws !== undefined ||
-          (!handler.async && this.arrowMayThrow(handler)),
+        handler.throws !== undefined,
         undefined,
         skip,
         state,
@@ -5834,10 +5857,58 @@ export class Interop<C extends Context> {
         return false;
     const types = this.signatureTypes(id);
     if (types === undefined) return true;
+    const body = this.ctx.view().arenas.bodyOf(id);
+    const routerRoute =
+      body.start >= STD_BASE &&
+      body.owner !== undefined &&
+      this.typing().rec(body.owner!).name === "Router" &&
+      e.callee.kind === "member" &&
+      e.callee.name === "route" &&
+      e.args.length === 3;
     for (let i: usize = 0; i < e.args.length; i++) {
       const t = i < types.length - 1 ? i : types.length - 1;
-      if (!this.passes(e.args[i]!, given[i], types[t]!)) return false;
+      if (!this.passes(e.args[i]!, given[i], types[t]!)) {
+        if (
+          !(
+            routerRoute &&
+            i === 2 &&
+            given[i] !== undefined &&
+            this.syncRouterHandlerFits(given[i]!)
+          )
+        )
+          return false;
+      }
     }
+    return true;
+  }
+
+  // Whether `given` is a synchronous handler returning Response (or never when throwing) that
+  // can be wrapped for Router.route(method, path, handler).
+  private syncRouterHandlerFits(this: Mut<this>, given: Type): boolean {
+    const responseClass = this.ctx.classes().get("Response");
+    const requestClass = this.ctx.classes().get("Request");
+    if (responseClass === undefined || requestClass === undefined) return false;
+    const responseType = this.ctx.view().arenas.classOf(responseClass!).type;
+    const requestType = this.ctx.view().arenas.classOf(requestClass!).type;
+    const gr = recOf(this.typing(), given);
+    let ret: Type | undefined = undefined;
+    let params: Type[] | undefined = undefined;
+    if (gr?.kind === "closure" || gr?.kind === "function") {
+      ret = gr.returns;
+      params = gr.params.slice();
+    } else if (gr?.kind === "dyn" && this.typing().callableOf.has(gr.of)) {
+      const sig = this.typing().rec(this.typing().callableOf.get(gr.of)!);
+      ret = sig.returns;
+      params = sig.params.slice();
+    }
+    if (ret === undefined || params === undefined) return false;
+    if (ret !== responseType && ret !== "never") return false;
+    if (params.length > 1) return false;
+    if (
+      params.length === 1 &&
+      !this.ctx.tables().typing.fits(requestType, params[0]!)
+    )
+      return false;
     return true;
   }
 

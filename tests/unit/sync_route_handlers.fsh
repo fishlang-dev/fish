@@ -114,6 +114,15 @@ function namedNotFound(req: Request): Response {
   return new Response("missing:" + req.path, { status: 404 });
 }
 
+function buildSubRouter(prefix: string): Router {
+  let sub = new Router();
+  const captured = prefix + "!";
+  sub.get("/from-helper", () => new Response(captured.clone()));
+  const localRouteFn = (req: Request) => new Response("route-local:" + req.path);
+  sub.route("get", "/route-local", localRouteFn);
+  return sub;
+}
+
 async function main(): Promise<void> {
   let inner = new Router();
   inner.get("/proxy", () => new Response("proxied"));
@@ -130,6 +139,7 @@ async function main(): Promise<void> {
   app.patch("/local", localFn);
   app.all("/explicit", (): Response => new Response("explicit"));
   app.route("get", "/custom", () => new Response(greeting + "world"));
+  app.route("/sub", buildSubRouter("helper"));
   app.get("/users/:id", (req) => new Response("user:" + req.params.id));
   app.get("/posts/:year/:slug", (req) => new Response(req.params.year + "/" + req.params.slug));
   app.get("/proxy", async (req) => {
@@ -161,6 +171,10 @@ async function main(): Promise<void> {
   console.log(r10.status, await r10.text());
   const r11 = await client.get("/nowhere");
   console.log(r11.status, await r11.text());
+  const r12 = await client.get("/sub/from-helper");
+  console.log(r12.status, await r12.text());
+  const r13 = await client.get("/sub/route-local");
+  console.log(r13.status, await r13.text());
 }
 `;
     runs(
@@ -178,6 +192,8 @@ async function main(): Promise<void> {
         "200 2026/fish",
         "200 proxied",
         "404 missing:/nowhere",
+        "200 helper!",
+        "200 route-local:/sub/route-local",
         "",
       ].join("\n"),
     );
@@ -208,6 +224,12 @@ function mustHaveKey(req: Ref<Request>): void throws NotFound {
   if (!req.headers.has("x-key")) throw new NotFound("nokey");
 }
 
+class Validator {
+  validate(req: Ref<Request>): void throws NotFound {
+    if (!req.headers.has("x-valid")) throw new NotFound("method");
+  }
+}
+
 function blockMw(_req: Request, _next: (req: Request) => Promise<Response>): Response {
   return new Response("blocked-fn", { status: 403 });
 }
@@ -228,6 +250,23 @@ async function main(): Promise<void> {
     mustHaveKey(req);
     return new Response("allowed");
   });
+  app.get("/boom-catch", () => {
+    try {
+      boomFn();
+    } catch (_e) {
+      throw new NotFound("rethrow");
+    }
+    return new Response("unreachable");
+  });
+  app.get("/boom-method", (req) => {
+    const v = new Validator();
+    v.validate(req);
+    return new Response("valid");
+  });
+  app.get("/boom-ctor", () => {
+    const u = new URL("not a valid url");
+    return new Response(u.href);
+  });
   app.notFound(() => new Response("nope", { status: 404 }));
 
   const c1 = testClient(app);
@@ -237,6 +276,12 @@ async function main(): Promise<void> {
   console.log(b2.status, await b2.text());
   const b3 = await c1.get("/boom-call");
   console.log(b3.status, await b3.text());
+  const b4 = await c1.get("/boom-catch");
+  console.log(b4.status, await b4.text());
+  const b5 = await c1.get("/boom-method");
+  console.log(b5.status, await b5.text());
+  const b6 = await c1.get("/boom-ctor");
+  console.log(b6.status, await b6.text());
   const nf = await c1.get("/missing");
   console.log(nf.status, await nf.text());
 
@@ -279,6 +324,9 @@ async function main(): Promise<void> {
         "404 nf:arrow",
         "404 nf:fn",
         "404 nf:nokey",
+        "404 nf:rethrow",
+        "404 nf:method",
+        '500 {"error":"Internal Server Error"}',
         "404 nope",
         "403 blocked-arrow",
         "403 blocked-fn",
