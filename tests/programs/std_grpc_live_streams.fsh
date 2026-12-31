@@ -639,3 +639,180 @@ async function main(): Promise<void> throws GrpcError | IoError | AbortError {
   stop.abort();
   await srv;
 }
+// case: grpc_oversized_message_and_early_break
+// expect: oversized code: 8
+// expect: oversized server saw reset: true
+// expect: early break got: 2
+// expect: early break server saw cancel: true
+// expect: after break unary: ok-after-break
+import { message, service, GrpcContext, GrpcError, GrpcServer } from "std:grpc";
+
+@message
+class GuardReq {
+  label: string = "";
+}
+
+@message
+class GuardReply {
+  text: string = "";
+}
+
+@service("guard.Service")
+interface GuardService {
+  ping(req: GuardReq): Promise<GuardReply>;
+  stream(req: GuardReq, ctx: GrpcContext): AsyncGenerator<GuardReply>;
+}
+
+class GuardServiceImpl {
+  cancelled: shared<{ n: Atomic<i64> }>;
+
+  constructor(cancelled: shared<{ n: Atomic<i64> }>) {
+    this.cancelled = cancelled;
+  }
+
+  async ping(req: GuardReq): Promise<GuardReply> {
+    let r = new GuardReply();
+    r.text = req.label;
+    return r;
+  }
+
+  async *stream(req: GuardReq, ctx: GrpcContext): AsyncGenerator<GuardReply> {
+    for (let i: i64 = 0; i < 50; i++) {
+      if (ctx.cancelled) {
+        this.cancelled.n.add(1);
+        return;
+      }
+      let r = new GuardReply();
+      r.text = req.label + "-" + String(i);
+      yield r;
+      try {
+        await sleep(25, ctx.signal.clone());
+      } catch (_e) {
+        this.cancelled.n.add(1);
+        return;
+      }
+    }
+  }
+}
+
+async function runOversizedServer(
+  portOut: shared<{ port: Atomic<i64>; sawReset: Atomic<i64> }>,
+  stop: AbortSignal,
+): Promise<void> throws IoError {
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  portOut.port.store(listener.port);
+  try {
+    const conn = await listener.accept(stop.clone());
+    let buffer: u8[] = [];
+    await Http2.more(conn, buffer, 24, stop);
+    buffer = buffer.splice(24);
+    const emptySettings: i64[] = [];
+    await conn.write(Http2.settings(emptySettings), stop.clone());
+    let gotReqEnd = false;
+    while (!gotReqEnd && !stop.aborted) {
+      await Http2.more(conn, buffer, 9, stop);
+      const len = Http2.frameLength(buffer);
+      await Http2.more(conn, buffer, 9 + len, stop);
+      const f = Http2.take(buffer);
+      if (f.kind === 4 && (f.flags & 1) === 0) {
+        const empty: u8[] = [];
+        await conn.write(Http2.frame(4, 1, 0, empty), stop.clone());
+      } else if (
+        (f.kind === 1 || f.kind === 0) &&
+        f.id === 1 &&
+        (f.flags & 1) !== 0
+      ) {
+        gotReqEnd = true;
+      }
+    }
+    // Send response HEADERS followed by a DATA frame whose 5-byte gRPC prefix declares a 32 MiB message.
+    let hblock: u8[] = [];
+    Http2.putStatus(hblock, 200);
+    Http2.putField(hblock, "content-type", "application/grpc");
+    await conn.write(Http2.headers(1, hblock, false, 16384), stop.clone());
+    const badPrefix: u8[] = [0, 2, 0, 0, 0, 1, 2];
+    await conn.write(Http2.frame(0, 0, 1, badPrefix), stop.clone());
+    // Wait for client's RST_STREAM(CANCEL) on stream 1.
+    while (!stop.aborted) {
+      await Http2.more(conn, buffer, 9, stop);
+      const len = Http2.frameLength(buffer);
+      await Http2.more(conn, buffer, 9 + len, stop);
+      const f = Http2.take(buffer);
+      if (f.kind === 3 && f.id === 1) {
+        portOut.sawReset.store(1);
+        break;
+      }
+    }
+    conn.shutdown("both");
+  } catch (_e) {}
+}
+
+async function main(): Promise<void> throws GrpcError | IoError | AbortError {
+  // 1. Oversized 5-byte gRPC length prefix is rejected immediately with RESOURCE_EXHAUSTED (8).
+  const badState = shared({ port: new Atomic(0), sawReset: new Atomic(0) });
+  const badStop = new AbortController();
+  const badTask = spawn(runOversizedServer(badState.clone(), badStop.signal));
+  while (badState.port.load() === 0) await sleep(1);
+  const badClient = new GuardServiceClient(
+    "http://127.0.0.1:" + String(badState.port.load()),
+  );
+  let badCode: i64 = 0;
+  const badReq = new GuardReq();
+  try {
+    for await (const _r of badClient.stream(badReq)) {
+    }
+  } catch (e) {
+    if (e instanceof GrpcError) badCode = e.code;
+  }
+  for (let i = 0; i < 100 && badState.sawReset.load() === 0; i++)
+    await sleep(5);
+  console.log("oversized code:", badCode);
+  console.log("oversized server saw reset:", badState.sawReset.load() === 1);
+  badClient.close();
+  badStop.abort();
+  await badTask;
+
+  // 2. Early `break` out of `for await` cancels the stream via RST_STREAM without breaking the connection.
+  const probe = shared({ n: new Atomic(0) });
+  const server = new GrpcServer();
+  server.add(guardServiceService(new GuardServiceImpl(probe.clone())));
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  const stop = new AbortController();
+  const srv = spawn(
+    serve(
+      {
+        port: 0,
+        hostname: "127.0.0.1",
+        signal: stop.signal,
+        onListen: (info: ServeInfo) => {
+          seen.port.store(info.port);
+        },
+      },
+      server.handler(),
+    ),
+  );
+  while (found.port.load() === 0) await sleep(1);
+  const client = new GuardServiceClient(
+    "http://127.0.0.1:" + String(found.port.load()),
+  );
+  let sReq = new GuardReq();
+  sReq.label = "early";
+  let got: i64 = 0;
+  for await (const _r of client.stream(sReq)) {
+    got += 1;
+    if (got === 2) break;
+  }
+  console.log("early break got:", got);
+  for (let i = 0; i < 100 && probe.n.load() === 0; i++) await sleep(10);
+  console.log("early break server saw cancel:", probe.n.load() >= 1);
+
+  let pReq = new GuardReq();
+  pReq.label = "ok-after-break";
+  const pReply = await client.ping(pReq);
+  console.log("after break unary:", pReply.text);
+
+  client.close();
+  stop.abort();
+  await srv;
+}

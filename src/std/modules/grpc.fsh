@@ -1397,6 +1397,7 @@ export class GrpcContext {
 const __GRPC_H2_INIT_STREAM_WIN: i64 = 65535;
 const __GRPC_H2_CONN_WIN_TARGET: i64 = 1048576;
 const __GRPC_H2_WIN_UPDATE_THRESHOLD: i64 = 32768;
+const __GRPC_H2_MAX_MESSAGE_BYTES: i64 = 16777216;
 
 type __GrpcH2Windows = {
   sizes: Map<i64, i64>;
@@ -1706,6 +1707,10 @@ async function __grpcH2Reader(conn: __GrpcH2Conn): Promise<void> {
       failReason = "protocol error: expected CONTINUATION frame";
       break;
     }
+    if (continuing === 0 && f.kind === 9) {
+      failReason = "protocol error: unexpected CONTINUATION frame";
+      break;
+    }
     if (__grpcH2Fault(f.kind, f.flags, f.id, length) !== 0 || f.kind === 5) {
       failReason = "protocol error: invalid HTTP/2 frame";
       break;
@@ -1732,11 +1737,21 @@ async function __grpcH2Reader(conn: __GrpcH2Conn): Promise<void> {
       if (initial === -2) break;
       if (initial >= 0) {
         const delta = initial - conn.initialWindow.exchange(initial);
-        conn.windows.update((w) => {
+        const winOverflow = conn.windows.update((w): boolean => {
           for (const k of w.sizes.keys()) {
-            if (k !== 0) w.sizes.set(k, w.sizes.get(k)! + delta);
+            if (k !== 0) {
+              const next = w.sizes.get(k)! + delta;
+              if (next > 2147483647) return true;
+              w.sizes.set(k, next);
+            }
           }
+          return false;
         });
+        if (winOverflow) {
+          failReason =
+            "flow control error: SETTINGS_INITIAL_WINDOW_SIZE overflow";
+          break;
+        }
         if (delta > 0) __grpcH2WakeAllWindows(conn);
       }
       const ackPayload: u8[] = [];
@@ -1925,58 +1940,64 @@ async function __grpcH2Reader(conn: __GrpcH2Conn): Promise<void> {
         return found !== null ? found.clone() : null;
       });
       if (st !== null) {
-        const hasBytes = piece.length > 0;
-        const pushed = st.queue.update(
-          (q): { wake: boolean; flowErr: boolean } => {
-            if (q.closed) return { wake: false, flowErr: false };
-            q.recvRoom -= length;
-            if (q.recvRoom < 0) {
-              q.closed = true;
-              return { wake: false, flowErr: true };
-            }
-            if (hasBytes || length > 0) {
-              q.events.push({
-                kind: 2,
-                status: 0,
-                headers: new Headers(),
-                data: piece,
-                frameLen: length,
-                error: "",
-                code: 0,
-              });
-            }
-            return { wake: hasBytes || length > 0, flowErr: false };
-          },
-        );
-        if (pushed.flowErr) {
+        if (st.headersReceived.load() === 0) {
           conn.streams.update((m) => {
             m.delete(sid);
           });
           __grpcH2ForgetWindow(conn, sid);
-          __grpcH2Enqueue(conn, Http2.reset(sid, 3));
+          __grpcH2Enqueue(conn, Http2.reset(sid, 1));
           __grpcH2FailStream(
             st,
             GrpcStatus.INTERNAL,
-            "server exceeded HTTP/2 stream flow-control window",
+            "protocol error: DATA frame arrived before response headers",
           );
           __grpcH2MaybeDrainClose(conn);
-        } else if (ends) {
-          conn.streams.update((m) => {
-            m.delete(sid);
-          });
-          __grpcH2ForgetWindow(conn, sid);
-          if (st.headersReceived.load() === 0) {
+        } else {
+          const hasBytes = piece.length > 0;
+          const pushed = st.queue.update(
+            (q): { wake: boolean; flowErr: boolean } => {
+              if (q.closed) return { wake: false, flowErr: false };
+              q.recvRoom -= length;
+              if (q.recvRoom < 0) {
+                q.closed = true;
+                return { wake: false, flowErr: true };
+              }
+              if (hasBytes || length > 0) {
+                q.events.push({
+                  kind: 2,
+                  status: 0,
+                  headers: new Headers(),
+                  data: piece,
+                  frameLen: length,
+                  error: "",
+                  code: 0,
+                });
+              }
+              return { wake: hasBytes || length > 0, flowErr: false };
+            },
+          );
+          if (pushed.flowErr) {
+            conn.streams.update((m) => {
+              m.delete(sid);
+            });
+            __grpcH2ForgetWindow(conn, sid);
+            __grpcH2Enqueue(conn, Http2.reset(sid, 3));
             __grpcH2FailStream(
               st,
               GrpcStatus.INTERNAL,
-              "HTTP/2 stream ended before response headers",
+              "server exceeded HTTP/2 stream flow-control window",
             );
-          } else {
+            __grpcH2MaybeDrainClose(conn);
+          } else if (ends) {
+            conn.streams.update((m) => {
+              m.delete(sid);
+            });
+            __grpcH2ForgetWindow(conn, sid);
             __grpcH2FinishStream(st);
+            __grpcH2MaybeDrainClose(conn);
+          } else if (pushed.wake) {
+            st.wake.trySend(true);
           }
-          __grpcH2MaybeDrainClose(conn);
-        } else if (pushed.wake) {
-          st.wake.trySend(true);
         }
       }
     }
@@ -2198,6 +2219,7 @@ function __grpcH2OpenStream(
     const id = conn.nextStreamId.add(2);
     if (id > 2147483645) {
       conn.goaway.store(1);
+      if (m.size === 0) conn.readStopper.abort();
       return null;
     }
     const st = __grpcH2NewStream(id);
@@ -2563,6 +2585,25 @@ async function* grpcServerStream(
               options.onHeaders(resMeta);
           } else if (ev.kind === 2) {
             for (const b of ev.data) pending.push(b);
+            // Validate the 5-byte gRPC frame prefix before issuing any WINDOW_UPDATE
+            // so an oversized length prefix is rejected immediately without buffering.
+            if (pending.length >= 5) {
+              if (pending[0] !== 0)
+                throw new GrpcError(
+                  12,
+                  "compressed gRPC messages aren't supported",
+                );
+              const declared =
+                ((pending[1] as i64) << 24) |
+                ((pending[2] as i64) << 16) |
+                ((pending[3] as i64) << 8) |
+                (pending[4] as i64);
+              if (declared > __GRPC_H2_MAX_MESSAGE_BYTES)
+                throw new GrpcError(
+                  GrpcStatus.RESOURCE_EXHAUSTED,
+                  "gRPC message exceeds maximum size",
+                );
+            }
             // Replenish per-stream receive window as data is consumed by this stream.
             if (ev.frameLen > 0) {
               const grant = st.queue.update((q): i64 => {
@@ -2586,10 +2627,17 @@ async function* grpcServerStream(
                   12,
                   "compressed gRPC messages aren't supported",
                 );
-              const n = (((pending[1] as i64) << 24) |
+              const msgLen =
+                ((pending[1] as i64) << 24) |
                 ((pending[2] as i64) << 16) |
                 ((pending[3] as i64) << 8) |
-                (pending[4] as i64)) as usize;
+                (pending[4] as i64);
+              if (msgLen > __GRPC_H2_MAX_MESSAGE_BYTES)
+                throw new GrpcError(
+                  GrpcStatus.RESOURCE_EXHAUSTED,
+                  "gRPC message exceeds maximum size",
+                );
+              const n = msgLen as usize;
               if (pending.length < 5 + n) break;
               const msg = pending.slice(5, (5 + n) as i64);
               pending = pending.splice((5 + n) as i64);
