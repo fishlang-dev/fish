@@ -2147,7 +2147,6 @@ export class Conversions<H extends Slots> {
     return out;
   }
 
-  // Two numbers of different kinds, equal by value: integers exactly, as i128, and through f64
   private extendInt(
     this: Mut<this>,
     v: string,

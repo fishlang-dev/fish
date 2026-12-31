@@ -335,16 +335,49 @@ test("arithmetic, assignment, and int-vs-float comparisons remain refused", () =
 
 test("JS backend compares mixed integer types (number vs BigInt) by exact value", () => {
   const src = `
+function matchUnionNull(x: i32 | null): string {
+  const five: u64 = 5;
+  switch (x) {
+    case null:
+      return "null";
+    case five:
+      return "five";
+    default:
+      return "other";
+  }
+}
+
+function matchMixedUnion(x: i32 | u64): string {
+  const five32: i32 = 5 as i32;
+  const six64: u64 = 6;
+  switch (x) {
+    case five32:
+      return "five";
+    case six64:
+      return "six";
+    default:
+      return "other";
+  }
+}
+
 function main(): void {
   const a: i64 = 5;
   const b: u64 = 5 as u64;
   const neg: i64 = -1;
   const umax: u64 = 18446744073709551615;
   const opt: u64 | null = 5 as u64;
+  const u1: i32 | u64 = 5 as i32;
+  const u2: i32 | u64 = 5 as u64;
   const r1 = a === b && b === a && !(a !== b);
   const r2 = !(neg === umax) && neg !== umax && neg < umax && umax > neg;
   const r3 = opt === a && a === opt;
-  console.log(r1, r2, r3);
+  const r4 = u1 === b && b === u1 && u1 === u2 && u2 === u1;
+  const r5 =
+    matchUnionNull(5 as i32) === "five" &&
+    matchUnionNull(null) === "null" &&
+    matchMixedUnion(5 as u64) === "five" &&
+    matchMixedUnion(6 as i32) === "six";
+  console.log(r1, r2, r3, r4, r5);
 }
 `;
   let js = "";
@@ -370,7 +403,7 @@ function main(): void {
     const run = spawnSync("node", [script]);
     same(text(run.stderr), "", "js stderr");
     assert(run.status === 0, `node exited with ${run.status ?? -1}`);
-    same(text(run.stdout).trim(), "true true true", "js output");
+    same(text(run.stdout).trim(), "true true true true true", "js output");
   } catch (e) {
     assert(false, e.message);
   } finally {
