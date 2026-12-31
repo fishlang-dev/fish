@@ -12847,7 +12847,7 @@ async function main(): Promise<void> {
         if (why.length > 0) process.exit(1);
       }
     } else {
-      const report = survey(file!, exclude);
+      const report = survey(file!, exclude, true);
       console.log(
         format === "json"
           ? indented(JSON.stringify(report))

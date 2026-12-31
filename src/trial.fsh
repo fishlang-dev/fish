@@ -4,8 +4,9 @@ import { analyze } from "./analysis.fsh";
 import { newSession } from "./compilation.fsh";
 import { CompileError, locate } from "./diag.fsh";
 import { MEMORY } from "./modules.fsh";
-import { parse, type Declarator, type Stmt } from "./parser.fsh";
-import { sources } from "./survey.fsh";
+import { parse, type Declarator, type Expr, type Stmt } from "./parser.fsh";
+import { ROUTE_METHODS } from "./routes.fsh";
+import { sources } from "./sources.fsh";
 
 // `fishc survey --try`: each function and class of a TypeScript project put through Fish's own
 // checker. A file is checked alone; its first error is pinned on the top-level statement holding
@@ -41,6 +42,25 @@ export type Trial = {
   untriedBy: Refusal[];
   tried: Tried[];
 };
+// Summary of a trial run attached to `fishc survey`: how many functions, classes, route handlers
+// and top-level statements compiled, whether files were sampled, and the top blocking refusals.
+export type CompileShare = {
+  files: usize;
+  totalFiles: usize;
+  sampled: boolean;
+  unparsed: usize;
+  units: usize;
+  compiled: usize;
+  refused: usize;
+  untried: usize;
+  share: f64;
+  refusals: Refusal[];
+};
+
+// Above this many targeted files, `fishc survey` samples evenly across sorted paths so the
+// compile share stays fast on large projects.
+export const TRIAL_SAMPLE_LIMIT: usize = 10;
+const COMPILE_REFUSAL_LIMIT: usize = 5;
 
 type Cause = {
   refusal: string;
@@ -70,6 +90,11 @@ const MISSING =
 export function trial(dir: string): Trial {
   let paths = sources(dir);
   paths.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return trialPaths(dir, paths);
+}
+
+// Runs the trial on an explicit sorted list of absolute file paths under `dir`.
+export function trialPaths(dir: string, paths: Ref<string[]>): Trial {
   let tried: Tried[] = [];
   let unparsed: usize = 0;
   for (const path of paths)
@@ -92,6 +117,55 @@ export function trial(dir: string): Trial {
     refusals: tally(tried, "refused"),
     untriedBy: tally(tried, "untried"),
     tried,
+  };
+}
+
+// Picks up to `limit` paths evenly across a sorted list so sampling is deterministic and covers
+// the whole directory tree.
+function samplePaths(paths: Ref<string[]>, limit: usize): string[] {
+  if (limit === 0 || paths.length <= limit) return paths.clone();
+  let picked: string[] = [];
+  for (let i: usize = 0; i < limit; i++) {
+    const idx = Math.floor(
+      (((i * paths.length) as f64) / (limit as f64)),
+    ) as usize;
+    picked.push(paths[idx]!);
+  }
+  return picked;
+}
+
+// Computes the compile-share summary for `fishc survey` from `paths` (already sorted and targeted),
+// deterministically sampling when `paths.length > maxFiles`.
+export function compileShare(
+  dir: string,
+  paths: Ref<string[]>,
+  maxFiles: usize = TRIAL_SAMPLE_LIMIT,
+): CompileShare {
+  const sampled = maxFiles > 0 && paths.length > maxFiles;
+  const chosen = samplePaths(paths, maxFiles);
+  const t = trialPaths(dir, chosen);
+  const triedCount = t.compiled + t.refused;
+  const share =
+    triedCount === 0
+      ? 0
+      : Math.floor(((t.compiled * 1000) as f64) / (triedCount as f64)) / 10;
+  let topRefusals: Refusal[] = [];
+  const cap =
+    t.refusals.length < COMPILE_REFUSAL_LIMIT
+      ? t.refusals.length
+      : COMPILE_REFUSAL_LIMIT;
+  for (let i: usize = 0; i < cap; i++) topRefusals.push(t.refusals[i]!.clone());
+  return {
+    files: chosen.length,
+    totalFiles: paths.length,
+    sampled,
+    unparsed: t.unparsed,
+    units: t.functions,
+    compiled: t.compiled,
+    refused: t.refused,
+    untried: t.untried,
+    share,
+    refusals: topRefusals,
   };
 }
 
@@ -130,7 +204,10 @@ function tryFile(path: string, file: string, out: Mut<Tried[]>): boolean {
     }
     let cause: Cause = { ...failed.cause };
     const specifier = parts[hit]!.specifier;
-    if (failed.code === "E0901" && specifier !== undefined)
+    if (
+      (failed.code === "E0901" || failed.code === "E0902") &&
+      specifier !== undefined
+    )
       cause = {
         refusal:
           specifier.startsWith(".") || specifier.startsWith("/")
@@ -196,6 +273,21 @@ function failure(
             message: had.message,
             untried: had.untried,
             through: missing[1]!,
+          },
+        };
+    }
+    if (e.end > e.start && e.end <= text.length) {
+      const span = text.slice(e.start as i64, e.end as i64);
+      const had = causes.get(span);
+      if (had !== undefined)
+        return {
+          at: e.start,
+          code: e.code,
+          cause: {
+            refusal: had.refusal,
+            message: had.message,
+            untried: had.untried,
+            through: span,
           },
         };
     }
@@ -287,15 +379,65 @@ function declaredBy(st: Ref<Stmt>): string[] {
   }
 }
 
-// The name a function with a body, a class, or a const bound to a function is counted under.
+// The label for a top-level route registration call such as `app.get("/health", ...)` or
+// `router.post("/items", handler)`, or undefined for other expressions.
+function routeLabel(e: Ref<Expr>): string | undefined {
+  if (e.kind !== "call" || e.callee.kind !== "member") return undefined;
+  const method = e.callee.name;
+  if (!ROUTE_METHODS.has(method) && method !== "del") return undefined;
+  let pathLiteral: string | undefined = undefined;
+  let hasPath = false;
+  if (e.args.length > 0) {
+    const first: Ref<Expr> = e.args[0]!;
+    if (first.kind === "string") {
+      pathLiteral = first.value;
+      if (
+        first.value.startsWith("/") ||
+        first.value.startsWith("*") ||
+        e.args.length >= 2
+      )
+        hasPath = true;
+    } else if (
+      first.kind === "template" &&
+      first.exprs.length === 0 &&
+      e.args.length >= 2
+    ) {
+      hasPath = true;
+    }
+  }
+  const hasHandler = e.args.some(
+    (a) => a.kind === "arrow" || a.kind === "function",
+  );
+  if (!hasPath && !hasHandler) return undefined;
+  const verb = method === "del" ? "DELETE" : method.toUpperCase();
+  if (pathLiteral !== undefined) return `${verb} ${pathLiteral!}`;
+  return `${verb} route`;
+}
+
+// A concise label for a top-level expression statement.
+function exprLabel(e: Ref<Expr>): string {
+  const route = routeLabel(e);
+  if (route !== undefined) return route;
+  if (e.kind === "call") {
+    const callee: Ref<Expr> = e.callee;
+    if (callee.kind === "ident") return callee.name;
+    if (callee.kind === "member" && callee.object.kind === "ident")
+      return `${callee.object.name}.${callee.name}`;
+  }
+  return "statement";
+}
+
+// The name a function with a body, a class, a const bound to a function, a route handler, or a
+// top-level executable statement is counted under.
 function countedAs(st: Ref<Stmt>): string | undefined {
   switch (st.kind) {
     case "export":
       return countedAs(st.body);
     case "exportDefault":
-      return st.declaration !== undefined
-        ? countedAs(st.declaration!)
-        : undefined;
+      if (st.declaration !== undefined) return countedAs(st.declaration!);
+      return st.value !== undefined ? "default" : undefined;
+    case "exportAssign":
+      return "export =";
     case "function":
       return st.body !== undefined
         ? st.name !== ""
@@ -313,6 +455,23 @@ function countedAs(st: Ref<Stmt>): string | undefined {
         ? d.target.name
         : undefined;
     }
+    case "expr":
+      if (st.expr.kind === "string") return undefined;
+      return exprLabel(st.expr);
+    case "if":
+    case "while":
+    case "doWhile":
+    case "switch":
+    case "for":
+    case "forIn":
+    case "forOf":
+    case "try":
+    case "throw":
+    case "block":
+    case "labeled":
+    case "comptime":
+    case "unsafe":
+      return st.kind;
     default:
       return undefined;
   }

@@ -706,7 +706,11 @@ test("the JSON lists every rule, with zero counts", () => {
   const run = cli(["survey", sample(), "--json"]);
   try {
     const r = JSON.parse<Report>(run.out);
-    same(JSON.stringify(r), JSON.stringify(survey(sample())), "the report");
+    same(
+      JSON.stringify(r),
+      JSON.stringify(survey(sample(), [], r.compile !== undefined)),
+      "the report",
+    );
     assert(
       r.rules.length + r.waiting.length === 62,
       `${r.rules.length + r.waiting.length} rules`,
