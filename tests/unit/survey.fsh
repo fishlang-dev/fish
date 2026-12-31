@@ -1078,18 +1078,17 @@ test("the ranking waits on what replaces each package a file imports, or on the 
     "the packages",
   );
   const r = ranked([dir], undefined, planOf(join(dir, "plan.md")));
-  same(`${r.curve.start.files}`, "2", "files portable at the start");
+  same(`${r.curve.start.files}`, "3", "files portable at the start");
   list(
     r.curve.steps.map((s) => `${planShown(s)} ${s.rules.join(",")}`),
     [
-      "Typed CLI arguments: 4 false packages",
       "package @acme/rpc: null packages",
       "package left-pad: null packages",
     ],
     "the steps",
   );
   same(
-    `${r.curve.steps[2]!.gained.files} ${r.curve.steps[2]!.portable.share}`,
+    `${r.curve.steps[1]!.gained.files} ${r.curve.steps[1]!.portable.share}`,
     "1 100",
     "the last step",
   );
@@ -1716,13 +1715,13 @@ test("dependencies are sorted into std, planned, native, pure and not installed"
       "@scope/plain: pure",
       "hoisted: pure",
       "missing: unknown",
-      "chokidar: planned",
+      "chokidar: std",
     ]),
     "the groups",
   );
   same(
     countsOf(d),
-    "std 1, planned 1, native 5, pure 3, unknown 1",
+    "std 2, planned 0, native 5, pure 3, unknown 1",
     "the counts",
   );
   let watcher = "none";
@@ -1731,7 +1730,7 @@ test("dependencies are sorted into std, planned, native, pure and not installed"
     const e: Ref<{ name: string; planned: boolean } | undefined> = x.equivalent;
     watcher = `${x.dev} ${x.kind} ${e !== undefined ? `${e.name} ${e.planned}` : "none"}`;
   }
-  same(watcher, "true unknown File watching true", "chokidar");
+  same(watcher, "true unknown std:fs/promises's watch false", "chokidar");
   const r = survey(app);
   same(
     JSON.stringify(r.dependencies),
