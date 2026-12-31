@@ -108,7 +108,10 @@ test("surveyHtml produces a self-contained HTML5 report with grade, ranked files
   assert(html.includes("<code>express</code>"), "express listed");
   assert(html.includes("serve and Router"), "express std equivalent");
   assert(html.includes("<code>commander</code>"), "commander listed");
-  assert(html.includes("Typed CLI arguments"), "commander planned equivalent");
+  assert(
+    html.includes("std:util") && html.includes("parseArgs"),
+    "commander std equivalent",
+  );
   assert(html.includes("<code>tiny-util</code>"), "tiny-util listed");
   assert(html.includes("<code>node:tls</code>"), "node:tls builtin listed");
 
