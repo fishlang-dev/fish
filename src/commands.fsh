@@ -396,6 +396,14 @@ export const COMMANDS: Command[] = [
     ],
   },
   {
+    name: "env",
+    summary:
+      "list environment variables named by loadEnv<T>() types and process.env reads, or check .env.example",
+    usage: [
+      "fishc env <file.fsh> [--format text|json|dotenv] [--json] [--out <path> | -o <path>] [--check [<path>]]",
+    ],
+  },
+  {
     name: "load",
     summary:
       "load-test with virtual users, ramping stages and checks, as k6 runs a scenario",

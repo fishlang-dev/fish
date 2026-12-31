@@ -337,6 +337,12 @@ import {
   formatExtractText,
 } from "./i18n.fsh";
 import {
+  checkEnvFile,
+  envReport,
+  formatEnvReport,
+  resolveEnvFormat,
+} from "./envref.fsh";
+import {
   commandNamed,
   completionScript,
   flagSuggestion,
@@ -9542,6 +9548,55 @@ function evalFile(
   return process.exit(0);
 }
 
+// `fishc env`: settings reference from `loadEnv<T>()` types and `process.env` reads, as text, JSON
+// or `.env.example`, or checking that an existing file is up to date.
+function envFile(
+  file: string,
+  format: string | undefined,
+  json: boolean,
+  out: string | undefined,
+  check: boolean,
+  checkPath: string | undefined,
+  session: BuildSession,
+): never {
+  if (!file.endsWith(".fsh")) fail(`fishc env: '${file}' isn't a .fsh file`);
+  if (!existsSync(file)) fail(`fishc env: '${file}' doesn't exist`);
+  const target = check ? (checkPath ?? out ?? ".env.example") : out;
+  const resolved = resolveEnvFormat(format, json, target, check);
+  if (resolved.error !== undefined) fail(`fishc env: ${resolved.error!}`);
+  let src = "";
+  try {
+    src = readFileSync(file, "utf8");
+    let compilation = newCompilation(session);
+    const loaded = load(compilation, resolve(file), src);
+    const report = envReport(loaded, process.cwd());
+    const text = formatEnvReport(report, resolved.format!);
+    if (check) {
+      const res = checkEnvFile(target!, text);
+      if (!res.ok) {
+        if (res.missing) {
+          console.error(
+            `fishc env: '${res.path}' does not exist; run 'fishc env ${file} --format ${resolved.format!} --out ${res.path}' to create it`,
+          );
+        } else {
+          console.error(`fishc env: '${res.path}' is out of date`);
+          const diff = unifiedDiff(res.path, res.actual, res.expected);
+          if (diff !== "") console.error(diff);
+        }
+        process.exit(1);
+      }
+      process.exit(0);
+    }
+    if (out === undefined) process.stdout.write(text);
+    else writeFileSync(out!, text);
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, src));
+    else console.error(`fishc env: ${(e as { message: string }).message}`);
+    process.exit(1);
+  }
+  return process.exit(0);
+}
+
 // `fishc unused`: the files, exports and dependencies of the package around `dir` that none of its
 // entry points reach, as text or JSON.
 /** @throws {IoError} */
@@ -11075,6 +11130,7 @@ async function main(): Promise<void> {
   // lint's --explain names a rule while build's takes no value, and one options table serves both.
   const linting = given.find((a) => !a.startsWith("-")) === "lint";
   const benching = given.find((a) => !a.startsWith("-")) === "bench";
+  const envCmd = given.find((a) => !a.startsWith("-")) === "env";
   // db migrate's --status is a boolean flag while durable list's takes a status name.
   const dbMigrating =
     given.length >= 2 && given[0] === "db" && given[1] === "migrate";
@@ -11128,7 +11184,9 @@ async function main(): Promise<void> {
                                 ".fsh",
                               ))
                           ? ["--compare="]
-                          : [a],
+                          : envCmd && a.startsWith("--check=")
+                            ? ["--check", a.slice("--check=".length as i64)]
+                            : [a],
         ),
         allowPositionals: true,
         options: {
@@ -12177,6 +12235,30 @@ async function main(): Promise<void> {
     )
       fail(usageOf("eval"));
     evalFile(named!, values.format ?? "json", values.out, sessionFor());
+  }
+  if (command === "env") {
+    if (
+      positionals.length < 2 ||
+      positionals.length > (values.check === true ? 3 : 2) ||
+      flags.some(
+        (k) =>
+          k !== "panic" &&
+          k !== "format" &&
+          k !== "json" &&
+          k !== "out" &&
+          k !== "check",
+      )
+    )
+      fail(usageOf("env"));
+    envFile(
+      named!,
+      values.format,
+      values.json === true,
+      values.out,
+      values.check === true,
+      positionals.length === 3 ? positionals[2] : undefined,
+      sessionFor(),
+    );
   }
   if (command === "expand") {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic"))
