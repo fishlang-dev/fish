@@ -5365,7 +5365,14 @@ export class Expressions<C extends Context> implements Union<C> {
         start: e.start,
         end: e.end,
       });
-      if (reason !== undefined && reason !== "")
+      if (reason !== undefined && reason !== "") {
+        const mismatch = this.coercion().objectLiteralMismatch(
+          e,
+          type,
+          to,
+          message,
+        );
+        if (mismatch !== undefined) throw mismatch;
         throw catalogued(
           "E0101",
           "expr.because",
@@ -5373,6 +5380,7 @@ export class Expressions<C extends Context> implements Union<C> {
           e.start,
           e.end,
         );
+      }
       this.excess(e, to);
       return;
     }
@@ -5433,8 +5441,16 @@ export class Expressions<C extends Context> implements Union<C> {
     if (
       !this.ctx.tables().typing.fits(type, to) &&
       !this.coercion().builds(e, type, to)
-    )
+    ) {
+      const mismatch = this.coercion().objectLiteralMismatch(
+        e,
+        type,
+        to,
+        message,
+      );
+      if (mismatch !== undefined) throw mismatch;
       throw new CompileError("E0101", message, e.start, e.end);
+    }
     // An instance's concrete class may give a field its bound declares with a getter, which
     // copying field by field can't read, so that copy is rejected in the instance.
     // A generic body's own type parameter is laid out by no type yet.
@@ -5527,16 +5543,24 @@ export class Expressions<C extends Context> implements Union<C> {
     try {
       intoUnion<C, Expressions<C>>(e, type, to, message, this);
     } catch (err) {
+      if (!(err instanceof CompileError) || err.code !== "E0101") throw err;
       // A literal that could have lent to a member holding references fails for want of a tag.
-      if (!lending || !(err instanceof CompileError) || err.code !== "E0101")
-        throw err;
-      throw catalogued(
-        "E0101",
-        "expr.unionMemberChoice",
-        [this.typing().show(to)],
-        e.start,
-        e.end,
+      if (lending)
+        throw catalogued(
+          "E0101",
+          "expr.unionMemberChoice",
+          [this.typing().show(to)],
+          e.start,
+          e.end,
+        );
+      const mismatch = this.coercion().objectLiteralMismatch(
+        e,
+        type,
+        to,
+        message,
       );
+      if (mismatch !== undefined) throw mismatch;
+      throw err;
     }
   }
 

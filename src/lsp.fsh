@@ -643,6 +643,7 @@ function diagnostic(
       ? undefined
       : (implementQuick(lines, path, text, e.sources, uri, e) ??
         matchQuick(lines, path, text, e.sources, uri, e) ??
+        renameQuick(lines, path, text, e.sources, uri, e) ??
         quickFix(lines, text, d));
     if (fix !== undefined) d.data = fix;
     return withRelated(d, related);
@@ -739,6 +740,29 @@ function matchQuick(
 ): Quick | undefined {
   for (const f of e.fixes) {
     if (f.kind !== "match" || f.edits.length !== 1) continue;
+    const ed: Ref<TextEdit> = f.edits[0]!;
+    const at = located(lines, path, text, sources, ed.start, ed.end);
+    if (at === undefined || at.uri !== uri) continue;
+    return {
+      title: f.message,
+      edit: { range: at.range, newText: ed.text },
+    };
+  }
+  return undefined;
+}
+
+// Converts a single-edit rename Fix on a diagnostic (such as a misspelled object literal field)
+// into an LSP Quick fix.
+function renameQuick(
+  lines: Mut<Lines>,
+  path: string,
+  text: string,
+  sources: Ref<Source[]>,
+  uri: string,
+  e: Ref<CompileError>,
+): Quick | undefined {
+  for (const f of e.fixes) {
+    if (f.kind !== "rename" || f.edits.length !== 1) continue;
     const ed: Ref<TextEdit> = f.edits[0]!;
     const at = located(lines, path, text, sources, ed.start, ed.end);
     if (at === undefined || at.uri !== uri) continue;
