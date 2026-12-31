@@ -7,6 +7,7 @@ import {
   type ObjectProp,
   type Pattern,
   type Span,
+  type Stmt,
   type TypeNode,
 } from "./parser.fsh";
 import { made } from "./match.fsh";
@@ -38,11 +39,17 @@ import {
   BUFFER_ENCODINGS,
   BUFFER_REFUSED,
   BUFFER_STATICS,
+  JSON_OMIT_NAME,
   JSON_VALUE_NAME,
   STD_BASE,
 } from "./std.fsh";
 import { nextId, NodeMap, respanExpr } from "./nodes.fsh";
-import { cloneExpr, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
+import {
+  cloneExpr,
+  cloneStmt,
+  cloneTypeNode,
+  idOfExpr,
+} from "./rebuild.fsh";
 import { simdTypeNamed } from "./typing.fsh";
 import {
   FIXED_METHODS,
@@ -3647,8 +3654,9 @@ export class Library<C extends Context> {
     return { type: "boolean", what: "'JSON.isRawJSON'" };
   }
 
-  // `JSON.stringify(x, keys?, indent?)`: x written as JSON text, which its type decides, keeping
-  // only the keys a list names, in its order, and indented by a number of spaces or a string.
+  // `JSON.stringify(x, replacer?, indent?)`: x written as JSON text, which its type decides,
+  // keeping only the keys a list names, in its order, or transforming each value top down through
+  // a replacer function, and indented by a number of spaces or a string.
   /** @throws {CompileError} */
   stringify(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
     if (e.typeArgs.length > 0)
@@ -3669,6 +3677,11 @@ export class Library<C extends Context> {
         e.args[3]!.start,
         e.args[3]!.end,
       );
+    if (e.args.length > 1) {
+      const list: Ref<Expr> = e.args[1]!;
+      if (list.kind === "arrow" || list.kind === "function")
+        return this.stringifyReplaced(e);
+    }
     const read = this.ctx.read(e.args[0]!);
     this.interop().jsonable(
       read,
@@ -3677,13 +3690,15 @@ export class Library<C extends Context> {
     );
     if (e.args.length > 1) {
       const list: Ref<Expr> = e.args[1]!;
-      if (list.kind === "arrow" || list.kind === "function")
-        throw unsupported("unsupported.jsonStringifyReplacerFunctions", list);
       const keys = this.ctx.tables().typing.arrayType("string");
       if (!writtenEmpty(list, this.ctx.locals())) this.ctx.expect(list, keys);
       const t = this.ctx.read(list);
-      if (t !== "null")
+      if (t !== "null") {
+        const lr = recOf(this.typing(), t);
+        if (lr !== undefined && (lr.kind === "function" || lr.kind === "closure"))
+          return this.stringifyReplaced(e);
         this.ctx.coerceAs(list, t, keys, "expr.jsonStringifyKeys", []);
+      }
     }
     if (e.args.length > 2) {
       const indent: Ref<Expr> = e.args[2]!;
@@ -3705,6 +3720,382 @@ export class Library<C extends Context> {
     }
     this.ctx.tables().jsonCalls.set(cloneExpr(e), "stringify");
     return { type: "string", what: "'JSON.stringify'" };
+  }
+
+  // `JSON.stringify(x, replacer, indent?)`: x serialized to JSON text, walked top down by std's
+  // replacer helper over `Json` values, and formatted with any indent argument.
+  /** @throws {CompileError} */
+  private stringifyReplaced(
+    this: Mut<this>,
+    e: Ref<Call>,
+  ): { type: Type; what: string } {
+    const at = { start: e.start, end: e.end };
+    const named: TypeNode = {
+      id: nextId(this.ctx.tables().ids),
+      kind: "ref",
+      name: JSON_VALUE_NAME,
+      args: [],
+      ...at,
+    };
+    const omitNode: TypeNode = {
+      id: nextId(this.ctx.tables().ids),
+      kind: "ref",
+      name: JSON_OMIT_NAME,
+      args: [],
+      ...at,
+    };
+    const json = this.ctx.resolveType(named);
+    const omit = this.ctx.resolveType(omitNode);
+    const replaced = this.ctx.tables().typing.unionType([json, omit]);
+    let replacer =
+      e.args[1]!.kind === "arrow" || e.args[1]!.kind === "function"
+        ? this.rewriteReplacerUndefined(e.args[1]!)
+        : cloneExpr(e.args[1]!);
+    const fn = this.ctx
+      .tables()
+      .typing.functionType(["key", "value"], ["string", json], replaced);
+    this.ctx.expect(replacer, fn);
+    const stringified: Expr = {
+      id: nextId(this.ctx.tables().ids),
+      kind: "call",
+      callee: cloneExpr(e.callee),
+      args: [cloneExpr(e.args[0]!)],
+      typeArgs: [],
+      optional: false,
+      ...at,
+    };
+    let helper = "json stringify replace";
+    let args: Expr[] = [stringified, replacer];
+    if (e.args.length > 2) {
+      const indent: Ref<Expr> = e.args[2]!;
+      const t = this.ctx.read(indent);
+      const r = typeof t === "string" ? undefined : this.typing().rec(t);
+      const literal =
+        r !== undefined &&
+        r.kind === "literal" &&
+        r.owner === undefined &&
+        typeof r.value !== "boolean";
+      if (t !== "null" && t !== "string" && !isNumeric(t) && !literal)
+        throw catalogued(
+          "E0509",
+          "expr.jsonStringifyIndent",
+          [this.typing().show(t)],
+          indent.start,
+          indent.end,
+        );
+      if (
+        t === "string" ||
+        (r !== undefined && r.kind === "literal" && typeof r.value === "string")
+      ) {
+        helper = "json stringify replace gap";
+        args.push(cloneExpr(indent));
+      } else if (t !== "null") {
+        helper = "json stringify replace spaces";
+        const spaces: Expr =
+          t === "f64"
+            ? cloneExpr(indent)
+            : {
+                id: nextId(this.ctx.tables().ids),
+                kind: "as",
+                expr: cloneExpr(indent),
+                type: {
+                  id: nextId(this.ctx.tables().ids),
+                  kind: "ref",
+                  name: "f64",
+                  args: [],
+                  start: indent.start,
+                  end: indent.end,
+                },
+                start: indent.start,
+                end: indent.end,
+              };
+        args.push(spaces);
+      }
+    }
+    const by = this.interop().stdHelper("'JSON.stringify'", helper, args, e);
+    const made = this.ctx.tables().rewrites.replace(e, by);
+    return this.receivers().callMade(made);
+  }
+
+  // Rewrites `undefined` (and bare `return;`) in return positions of an inline `JSON.stringify`
+  // replacer to the omit sentinel, so returning `undefined` is distinct from returning `null`.
+  private rewriteReplacerUndefined(this: Mut<this>, fn: Ref<Expr>): Expr {
+    if (fn.kind !== "arrow" && fn.kind !== "function") return cloneExpr(fn);
+    for (const p of fn.params)
+      if (p.pattern.kind === "ident" && p.pattern.name === "undefined")
+        return cloneExpr(fn);
+    let copy = cloneExpr(fn);
+    if (fn.kind === "arrow" && copy.kind === "arrow") {
+      const span = { start: fn.start, end: fn.end };
+      if (Array.isArray(fn.body)) {
+        const res = this.rewriteReplacerStmts(fn.body);
+        copy.body = res.stmts;
+        copy.returnType = this.widenReplacerReturn(
+          res.changed,
+          fn.returnType,
+          span,
+        );
+      } else {
+        const res = this.rewriteReplacerExpr(fn.body);
+        copy.body = res.expr;
+        copy.returnType = this.widenReplacerReturn(
+          res.changed,
+          fn.returnType,
+          span,
+        );
+      }
+      return copy;
+    }
+    if (fn.kind === "function" && copy.kind === "function") {
+      const res = this.rewriteReplacerStmts(fn.body);
+      copy.body = res.stmts;
+      copy.returnType = this.widenReplacerReturn(res.changed, fn.returnType, {
+        start: fn.start,
+        end: fn.end,
+      });
+    }
+    return copy;
+  }
+
+  private widenReplacerReturn(
+    this: Mut<this>,
+    changed: boolean,
+    rt: Ref<TypeNode | undefined>,
+    at: Span,
+  ): TypeNode | undefined {
+    if (rt === undefined) {
+      return {
+        id: nextId(this.ctx.tables().ids),
+        kind: "union",
+        types: [
+          {
+            id: nextId(this.ctx.tables().ids),
+            kind: "ref",
+            name: JSON_VALUE_NAME,
+            args: [],
+            start: at.start,
+            end: at.end,
+          },
+          {
+            id: nextId(this.ctx.tables().ids),
+            kind: "ref",
+            name: JSON_OMIT_NAME,
+            args: [],
+            start: at.start,
+            end: at.end,
+          },
+        ],
+        start: at.start,
+        end: at.end,
+      };
+    }
+    if (!changed || !this.replacerWidensReturn(rt)) return cloneTypeNode(rt);
+    return {
+      id: nextId(this.ctx.tables().ids),
+      kind: "union",
+      types: [
+        cloneTypeNode(rt),
+        {
+          id: nextId(this.ctx.tables().ids),
+          kind: "ref",
+          name: JSON_OMIT_NAME,
+          args: [],
+          start: rt.start,
+          end: rt.end,
+        },
+      ],
+      start: rt.start,
+      end: rt.end,
+    };
+  }
+
+  private replacerWidensReturn(t: Ref<TypeNode>): boolean {
+    if (t.kind === "ref")
+      return (
+        t.name === "undefined" ||
+        t.name === "Json" ||
+        t.name === JSON_VALUE_NAME
+      );
+    if (t.kind === "union")
+      return t.types.some((m) => this.replacerWidensReturn(m));
+    return false;
+  }
+
+  private rewriteReplacerExpr(
+    this: Mut<this>,
+    expr: Ref<Expr>,
+  ): { expr: Expr; changed: boolean } {
+    if (
+      expr.kind === "ident" &&
+      expr.name === "undefined" &&
+      !this.ctx.locals().has(expr)
+    ) {
+      return {
+        expr: this.interop().stdHelper(
+          "'JSON.stringify'",
+          "json omitted",
+          [],
+          expr,
+        ),
+        changed: true,
+      };
+    }
+    if (expr.kind === "conditional") {
+      const t = this.rewriteReplacerExpr(expr.then);
+      const f = this.rewriteReplacerExpr(expr.else);
+      if (!t.changed && !f.changed)
+        return { expr: cloneExpr(expr), changed: false };
+      let copy = cloneExpr(expr);
+      if (copy.kind === "conditional") {
+        copy.then = t.expr;
+        copy.else = f.expr;
+      }
+      return { expr: copy, changed: true };
+    }
+    if (expr.kind === "match") {
+      let anyChanged = false;
+      let copy = cloneExpr(expr);
+      if (copy.kind === "match") {
+        for (let i: usize = 0; i < expr.arms.length; i++) {
+          const armBody: Ref<Expr | Extract<Stmt, { kind: "block" }>> =
+            expr.arms[i]!.body;
+          if (armBody.kind === "block") {
+            const res = this.rewriteReplacerStmts(armBody.body);
+            if (res.changed) {
+              anyChanged = true;
+              copy.arms[i]!.body = {
+                id: armBody.id,
+                kind: "block",
+                body: res.stmts,
+                start: armBody.start,
+                end: armBody.end,
+              };
+            }
+          } else {
+            const res = this.rewriteReplacerExpr(armBody);
+            if (res.changed) {
+              anyChanged = true;
+              copy.arms[i]!.body = res.expr;
+            }
+          }
+        }
+      }
+      return { expr: copy, changed: anyChanged };
+    }
+    return { expr: cloneExpr(expr), changed: false };
+  }
+
+  private rewriteReplacerStmt(
+    this: Mut<this>,
+    s: Ref<Stmt>,
+  ): { stmt: Stmt; changed: boolean } {
+    let copy = cloneStmt(s);
+    if (s.kind === "return" && copy.kind === "return") {
+      if (s.value === undefined) {
+        copy.value = this.interop().stdHelper(
+          "'JSON.stringify'",
+          "json omitted",
+          [],
+          { start: copy.start, end: copy.end },
+        );
+        return { stmt: copy, changed: true };
+      }
+      const res = this.rewriteReplacerExpr(s.value);
+      if (res.changed) copy.value = res.expr;
+      return { stmt: copy, changed: res.changed };
+    }
+    if (s.kind === "block" && copy.kind === "block") {
+      const res = this.rewriteReplacerStmts(s.body);
+      if (res.changed) copy.body = res.stmts;
+      return { stmt: copy, changed: res.changed };
+    }
+    if (s.kind === "while" && copy.kind === "while") {
+      const res = this.rewriteReplacerStmts(s.body);
+      if (res.changed) copy.body = res.stmts;
+      return { stmt: copy, changed: res.changed };
+    }
+    if (s.kind === "doWhile" && copy.kind === "doWhile") {
+      const res = this.rewriteReplacerStmts(s.body);
+      if (res.changed) copy.body = res.stmts;
+      return { stmt: copy, changed: res.changed };
+    }
+    if (s.kind === "for" && copy.kind === "for") {
+      const res = this.rewriteReplacerStmts(s.body);
+      if (res.changed) copy.body = res.stmts;
+      return { stmt: copy, changed: res.changed };
+    }
+    if (
+      (s.kind === "forIn" || s.kind === "forOf") &&
+      (copy.kind === "forIn" || copy.kind === "forOf")
+    ) {
+      const res = this.rewriteReplacerStmts(s.body);
+      if (res.changed) copy.body = res.stmts;
+      return { stmt: copy, changed: res.changed };
+    }
+    if (s.kind === "if" && copy.kind === "if") {
+      const t = this.rewriteReplacerStmts(s.then);
+      if (t.changed) copy.then = t.stmts;
+      let changed = t.changed;
+      if (s.else !== undefined) {
+        const f = this.rewriteReplacerStmts(s.else);
+        if (f.changed) {
+          copy.else = f.stmts;
+          changed = true;
+        }
+      }
+      return { stmt: copy, changed };
+    }
+    if (s.kind === "labeled" && copy.kind === "labeled") {
+      const res = this.rewriteReplacerStmt(s.body);
+      if (res.changed) copy.body = res.stmt;
+      return { stmt: copy, changed: res.changed };
+    }
+    if (s.kind === "switch" && copy.kind === "switch") {
+      let changed = false;
+      for (let i: usize = 0; i < s.cases.length; i++) {
+        const res = this.rewriteReplacerStmts(s.cases[i]!.body);
+        if (res.changed) {
+          copy.cases[i]!.body = res.stmts;
+          changed = true;
+        }
+      }
+      return { stmt: copy, changed };
+    }
+    if (s.kind === "try" && copy.kind === "try") {
+      const b = this.rewriteReplacerStmts(s.block);
+      if (b.changed) copy.block = b.stmts;
+      let changed = b.changed;
+      if (s.handler !== undefined) {
+        const h = this.rewriteReplacerStmts(s.handler);
+        if (h.changed) {
+          copy.handler = h.stmts;
+          changed = true;
+        }
+      }
+      if (s.finalizer !== undefined) {
+        const f = this.rewriteReplacerStmts(s.finalizer);
+        if (f.changed) {
+          copy.finalizer = f.stmts;
+          changed = true;
+        }
+      }
+      return { stmt: copy, changed };
+    }
+    return { stmt: copy, changed: false };
+  }
+
+  private rewriteReplacerStmts(
+    this: Mut<this>,
+    stmts: Ref<Stmt[]>,
+  ): { stmts: Stmt[]; changed: boolean } {
+    let out: Stmt[] = [];
+    let changed = false;
+    for (const s of stmts) {
+      const res = this.rewriteReplacerStmt(s);
+      if (res.changed) changed = true;
+      out.push(res.stmt);
+    }
+    return { stmts: out, changed };
   }
 
   // `JSON.parse<T>(s)`: s read as a T, throwing a JsonError when it isn't one.

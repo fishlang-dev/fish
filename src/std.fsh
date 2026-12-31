@@ -211,6 +211,8 @@ const JSON_VALUE = readText("src/std/json-value.fsh");
 const JSON_NAME = readText("src/std/json-name.fsh");
 // The name untyped `JSON.parse` reads into.
 export const JSON_VALUE_NAME = "json value";
+// The sentinel a `JSON.stringify` replacer uses for `undefined`.
+export const JSON_OMIT_NAME = "json omit";
 
 // The encoders and decoders on bytes, in a program that calls one of them or btoa or atob.
 const BYTES = readText("src/std/bytes.fsh");
@@ -1907,7 +1909,11 @@ function renameOf(
 ): string | undefined {
   if (
     renaming.kind === "json" &&
-    (kind === "function" || kind === "ident") &&
+    (kind === "function" ||
+      kind === "ident" ||
+      kind === "class" ||
+      kind === "typeAlias" ||
+      kind === "ref") &&
     name.startsWith("__json")
   )
     return spaced(name);
@@ -1962,7 +1968,11 @@ function renamed(statements: Mut<Stmt[]>, renaming: Ref<Renaming>): void {
         if (name !== undefined) rewrites.replaceStmt(s, { ...s, name });
       } else if (s.kind === "typeAlias") {
         const name = renameOf(renaming, s.kind, s.name);
-        if (name !== undefined && renaming.kind === "json")
+        if (
+          name !== undefined &&
+          renaming.kind === "json" &&
+          s.name === "JsonValue"
+        )
           rewrites.replaceStmt(s, { ...s, name, shown: "Json" });
         else if (name !== undefined) rewrites.replaceStmt(s, { ...s, name });
       }
