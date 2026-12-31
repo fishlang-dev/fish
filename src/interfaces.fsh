@@ -5,11 +5,15 @@ import { message } from "./messages.fsh";
 import type { Span } from "./parser.fsh";
 import { openParam } from "./typefns.fsh";
 import {
+  copyField,
+  copyMethod,
   TypeMap,
   TypeSet,
   type ClassType,
+  type Field,
   type FunctionType,
   type InterfaceType,
+  type Method,
   type Type,
   type Typing,
 } from "./typing.fsh";
@@ -741,4 +745,93 @@ function text(typing: Mut<Typing>, t: Type): boolean {
   if (r?.kind !== "union") return typing.widenLet(t) === "string";
   for (const m of r.members) if (typing.widenLet(m) !== "string") return false;
   return true;
+}
+
+// A field a class still needs to satisfy an interface. `hasSetter` is true when the class already
+// defines a setter for the property (so a getter should be generated rather than a field).
+export type MissingField = {
+  field: Field;
+  hasSetter: boolean;
+};
+
+// All fields, methods and static methods a class still lacks for an interface, using the same
+// satisfaction rules as `unsatisfied`.
+export type MissingMembers = {
+  fields: MissingField[];
+  methods: Method[];
+  statics: Method[];
+};
+
+function cloneMissingMethod(
+  m: Ref<Method>,
+  params: Type[],
+  returns: Type,
+  throws: Type | undefined,
+): Method {
+  let out = copyMethod(m);
+  out.params = params;
+  out.returns = returns;
+  out.throws = throws;
+  return out;
+}
+
+// Collects every field, instance method and static method that class `type` does not yet declare
+// for `trait`, with `this` in static signatures substituted to `type`.
+/** @throws {CompileError} */
+export function missingMembers(
+  type: ClassType,
+  trait: InterfaceType,
+  members: Mut<Members>,
+): MissingMembers {
+  const c = members.classIdOf(type);
+  const wanted = members.typingView().rec(trait);
+  let fields: MissingField[] = [];
+  let methods: Method[] = [];
+  let statics: Method[] = [];
+
+  for (const f of wanted.fields) {
+    const own = members.typingView().field(type, f.name);
+    const arenas = members.arenas();
+    const getter =
+      own === undefined
+        ? accessorId(arenas, arenas.classOf(c), "getters", f.name)
+        : undefined;
+    const hasSetter =
+      accessorId(arenas, arenas.classOf(c), "setters", f.name) !== undefined;
+    if (own !== undefined || getter !== undefined) continue;
+    const hasMethod = methodFor(arenas, c, f.name) !== undefined;
+    if (hasMethod) continue;
+    if (f.optional !== undefined && !hasSetter) continue;
+    fields.push({ field: copyField(f), hasSetter });
+  }
+
+  for (const m of wanted.methods) {
+    if (m.omittable === true || m.name.includes(" overload ")) continue;
+    const arenas = members.arenas();
+    if (methodFor(arenas, c, m.name) !== undefined) continue;
+    if (
+      members.typingView().field(type, m.name) !== undefined ||
+      accessorId(arenas, arenas.classOf(c), "getters", m.name) !== undefined ||
+      accessorId(arenas, arenas.classOf(c), "setters", m.name) !== undefined
+    )
+      continue;
+    methods.push(cloneMissingMethod(m, [...m.params], m.returns, m.throws));
+  }
+
+  if (wanted.statics !== undefined && wanted.self !== undefined) {
+    let swap = new TypeMap<Type, Type>();
+    swap.set(wanted.self!, type);
+    for (const m of wanted.statics!) {
+      const arenas = members.arenas();
+      if (inheritedId(arenas, arenas.classOf(c), "statics", m.name) !== undefined)
+        continue;
+      const params = m.params.map((p) => members.replaced(p, swap));
+      const returns = members.replaced(m.returns, swap);
+      const throws =
+        m.throws !== undefined ? members.replaced(m.throws, swap) : undefined;
+      statics.push(cloneMissingMethod(m, params, returns, throws));
+    }
+  }
+
+  return { fields, methods, statics };
 }

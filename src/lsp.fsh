@@ -33,6 +33,7 @@ import {
   type TsAnalysis,
 } from "./lsp_ts_hints.fsh";
 import { throwFixes } from "./throwfix.fsh";
+import { implementEdit } from "./implfix.fsh";
 import { textIn, unchanged, type Kept } from "./incremental.fsh";
 import { Importable, offered } from "./completion.fsh";
 import {
@@ -92,6 +93,7 @@ import {
   sourceOf,
   written,
   type BorrowEvent,
+  type ImplementStub,
   type Source,
   type TextEdit,
 } from "./diag.fsh";
@@ -630,7 +632,10 @@ function diagnostic(
       source: "fish",
       message: said(e, e.names),
     };
-    const fix = anywhere ? undefined : quickFix(lines, text, d);
+    const fix = anywhere
+      ? undefined
+      : (implementQuick(lines, path, text, e.sources, uri, e) ??
+        quickFix(lines, text, d));
     if (fix !== undefined) d.data = fix;
     return withRelated(d, related);
   }
@@ -678,6 +683,41 @@ function fixQuick(
     };
   }
   return undefined;
+}
+
+function implementQuick(
+  lines: Mut<Lines>,
+  path: string,
+  text: string,
+  sources: Ref<Source[]>,
+  uri: string,
+  e: Ref<CompileError>,
+): Quick | undefined {
+  if (e.implementStub === undefined) return undefined;
+  const stub: Ref<ImplementStub> = e.implementStub!;
+  const classAt = located(
+    lines,
+    path,
+    text,
+    sources,
+    stub.classStart,
+    stub.classEnd,
+  );
+  if (classAt === undefined || classAt.uri !== uri) return undefined;
+  const classStart = offsetOf(text, classAt.range.start);
+  const classEnd = offsetOf(text, classAt.range.end);
+  const made = implementEdit(text, classStart, classEnd, stub, e.names);
+  if (made === undefined) return undefined;
+  return {
+    title: made!.title,
+    edit: {
+      range: {
+        start: position(lines, path, text, made!.start),
+        end: position(lines, path, text, made!.end),
+      },
+      newText: made!.text,
+    },
+  };
 }
 
 // The quick fix of a diagnostic of the document `text`: an unused name renamed to start with `_`,
