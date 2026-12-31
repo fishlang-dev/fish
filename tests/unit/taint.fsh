@@ -59,6 +59,7 @@ const PLAIN = new Map<string, string[]>([
     ],
   ],
   ["services", ["image"]],
+  ["git", ["dir", "fromRef", "message", "path", "paths", "ref", "toRef"]],
   [
     "Bun",
     [

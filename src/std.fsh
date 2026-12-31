@@ -934,6 +934,8 @@ export const STD_MODULES: Record<string, string> = {
   // Throwaway Postgres, Redis and other containers started for a test's scope, torn down when
   // dropped or when the process is gone, imported as std:services.
   services: readText("src/std/modules/services.fsh"),
+  // Thin, typed wrapper over the local git CLI using NUL-delimited machine formats, imported as std:git.
+  git: readText("src/std/modules/git.fsh"),
   // proxyTo(target, options), a handler forwarding requests to one or more services, and
   // shadowTo(router, url, report), imported as std:proxy.
   proxy:
@@ -1096,6 +1098,7 @@ export const STD_ONLY = new Set<string>([
   "mysql",
   "db",
   "services",
+  "git",
   "peg",
   "ffi",
   "email",

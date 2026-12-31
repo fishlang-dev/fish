@@ -387,6 +387,11 @@ function equivalents(): Map<string, Equivalent> {
   );
   add(
     m,
+    ["simple-git", "isomorphic-git"],
+    IN_STD("std:git's GitRepo and openRepo"),
+  );
+  add(
+    m,
     ["node-cron", "cron"],
     IN_STD("schedule, with five-field cron expressions"),
   );
