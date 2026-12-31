@@ -3683,7 +3683,12 @@ class JsEmitter {
             typing.declaredOrder(s.written) ?? typing.declaredOrder(t);
           if (order !== undefined)
             as.sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name));
-          return `["obj", [${this.objectFields(fields, as)}]]`;
+          const strict =
+            r.strict === true ||
+            (spelled !== undefined &&
+              spelled.kind === "object" &&
+              spelled.strict === true);
+          return `["obj", [${this.objectFields(fields, as)}]${strict ? ", true" : ""}]`;
         }
         const required = r.required;
         let as = new Map<string, Type>();
@@ -3752,9 +3757,14 @@ class JsEmitter {
             `[${JSON.stringify(f.name)}, ${this.shape(f.type, f.type)}, ${flags}, ${JSON.stringify(f.prop!)}${fallback}]`,
           );
         }
+        const strict = r.strict === true;
         if (via !== "") {
           const ctor = held !== "" ? held : ", void 0";
-          return `["cls", [${parts.join(", ")}]${ctor}, false${via}]`;
+          return `["cls", [${parts.join(", ")}]${ctor}, false${via}${strict ? ", true" : ""}]`;
+        }
+        if (strict) {
+          const ctor = held !== "" ? held : ", void 0";
+          return `["cls", [${parts.join(", ")}]${ctor}, false, void 0, true]`;
         }
         return `["cls", [${parts.join(", ")}]${held}]`;
       }

@@ -1638,13 +1638,16 @@ export class Rendering<H extends CodegenHost> {
   ): string {
     const c = this.host.tables.typing.rec(t);
     let fields: JsonField[] = [];
-    if (c.kind === "class")
+    let strict = false;
+    if (c.kind === "class") {
+      strict = c.strict === true;
       fields = this.host.jsonFields(
         t as ClassType,
         true,
         true,
       );
-    else {
+    } else {
+      if (c.kind === "object" && c.strict === true) strict = true;
       const written = this.host.tables.typing.fieldsAsWritten(
         t as ObjectType,
       );
@@ -1656,7 +1659,13 @@ export class Rendering<H extends CodegenHost> {
           omit: written[i]!.optional !== undefined,
         });
     }
-    return this.readObject(r, t, fields);
+    return this.readObject(
+      r,
+      t,
+      fields,
+      strict,
+      this.host.tables.versionedTypes.has(t),
+    );
   }
 
   // Reads a `@version(n)` object or class: peeks `"__v"` (defaulting to 1 if absent), rejects
@@ -2175,14 +2184,16 @@ export class Rendering<H extends CodegenHost> {
     return right;
   }
 
-  // An object's fields by key, in any order, unknown keys passed over and a repeated key's
-  // last value kept, as JavaScript reads them; a missing field is an error unless it may be
-  // empty. A failure drops the fields read so far.
+  // An object's fields by key, in any order, unknown keys passed over (or refused when `@json.strict`)
+  // and a repeated key's last value kept, as JavaScript reads them; a missing field is an error
+  // unless it may be empty. A failure drops the fields read so far.
   readObject(
     this: Mut<this>,
     r: string,
     t: Exclude<Type, string>,
     fields: Ref<JsonField[]>,
+    strict = false,
+    allowVersionTag = false,
   ) {
     const slots = fields.map((f) => {
       const lower2 = this.host.tables.typing.lower(f.type);
@@ -2302,13 +2313,49 @@ export class Rendering<H extends CodegenHost> {
       this.host.emit(`br label %${head}`);
       this.host.startBlock(skip);
     }
-    this.host.emit(`call void @fsh_rt_str_release(ptr ${key})`);
-    const skipped = this.host.temp();
-    this.host.emit(`${skipped} = call i32 @fsh_rt_json_skip(ptr ${r})`);
-    this.jsonGuard(skipped, "i32", undo);
-    this.host.emit(`br label %${next}`);
-    this.host.startBlock(next);
-    this.host.emit(`br label %${head}`);
+    if (strict) {
+      if (allowVersionTag) {
+        const [isVer, verSame, verSkip, badKey] = [
+          this.host.temp(),
+          this.host.temp(),
+          this.host.label(),
+          this.host.label(),
+        ];
+        const verKey = this.host.cString("__v");
+        this.host.emit(
+          `${isVer} = call i32 @fsh_rt_json_same(ptr ${key}, ptr ${verKey}, i64 3)`,
+        );
+        this.host.emit(`${verSame} = icmp ne i32 ${isVer}, 0`);
+        this.host.emit(`br i1 ${verSame}, label %${verSkip}, label %${badKey}`);
+        this.host.startBlock(verSkip);
+        this.host.emit(`call void @fsh_rt_str_release(ptr ${key})`);
+        const skippedVer = this.host.temp();
+        this.host.emit(`${skippedVer} = call i32 @fsh_rt_json_skip(ptr ${r})`);
+        this.jsonGuard(skippedVer, "i32", undo);
+        this.host.emit(`br label %${head}`);
+        this.host.startBlock(badKey);
+      }
+      let allowed: string[] = [];
+      for (const f of slots) if (f.skip !== true) allowed.push(f.name);
+      const ignored = this.host.temp();
+      const namesPtr = this.host.cString(allowed.join("\0"));
+      this.host.emit(
+        `${ignored} = call i32 @fsh_rt_json_unexpected(ptr ${r}, ptr ${key}, ptr ${namesPtr}, i64 ${allowed.length})`,
+      );
+      this.host.emit(`call void @fsh_rt_str_release(ptr ${key})`);
+      undo(this.host);
+      this.host.emit("ret i1 false");
+      this.host.startBlock(next);
+      this.host.emit(`br label %${head}`);
+    } else {
+      this.host.emit(`call void @fsh_rt_str_release(ptr ${key})`);
+      const skipped = this.host.temp();
+      this.host.emit(`${skipped} = call i32 @fsh_rt_json_skip(ptr ${r})`);
+      this.jsonGuard(skipped, "i32", undo);
+      this.host.emit(`br label %${next}`);
+      this.host.startBlock(next);
+      this.host.emit(`br label %${head}`);
+    }
     this.host.startBlock(done);
     let agg = "undef";
     for (const f of slots) {
@@ -3053,7 +3100,7 @@ function readsAsWritten(
   else if (r.kind === "class")
     parts = r.generic !== undefined ? r.generic.args.slice() : [];
   else if (r.kind === "object" && r.match !== true) {
-    if (r.version !== undefined) return true;
+    if (r.version !== undefined || r.strict === true) return true;
     const fields = typing.fieldsAsWritten(t as ObjectType);
     if (fields.some((f) => f.optional !== undefined)) return true;
     parts = fields.map((f) => f.type);

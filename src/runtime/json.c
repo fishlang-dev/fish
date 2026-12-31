@@ -225,6 +225,98 @@ int32_t fsh_rt_json_missing(fsh_json_in *r, const char *name) {
   return fsh_json_error(r, message);
 }
 
+static unsigned char fsh_json_ascii_lower(unsigned char c) {
+  return (c >= 'A' && c <= 'Z') ? (unsigned char)(c + ('a' - 'A')) : c;
+}
+
+static int64_t fsh_json_edit_distance(
+    const char *a, int64_t an, const char *b, int64_t bn, int64_t limit) {
+  int64_t diff = an > bn ? an - bn : bn - an;
+  if (diff > limit) return limit + 1;
+  if (an == bn) {
+    int same_ci = 1;
+    for (int64_t i = 0; i < an; i++) {
+      if (fsh_json_ascii_lower((unsigned char)a[i]) !=
+          fsh_json_ascii_lower((unsigned char)b[i])) {
+        same_ci = 0;
+        break;
+      }
+    }
+    if (same_ci) return 1;
+  }
+  if (bn > 128) return limit + 1;
+  int64_t prev2[129];
+  int64_t prev[129];
+  int64_t curr[129];
+  for (int64_t j = 0; j <= bn; j++) {
+    prev[j] = j;
+    prev2[j] = 0;
+  }
+  for (int64_t i = 1; i <= an; i++) {
+    curr[0] = i;
+    int64_t row_min = i;
+    for (int64_t j = 1; j <= bn; j++) {
+      int64_t cost = (a[i - 1] == b[j - 1]) ? 0 : 1;
+      int64_t d = prev[j] + 1;
+      if (curr[j - 1] + 1 < d) d = curr[j - 1] + 1;
+      if (prev[j - 1] + cost < d) d = prev[j - 1] + cost;
+      if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) {
+        if (prev2[j - 2] + 1 < d) d = prev2[j - 2] + 1;
+      }
+      curr[j] = d;
+      if (d < row_min) row_min = d;
+    }
+    if (row_min > limit) return limit + 1;
+    for (int64_t j = 0; j <= bn; j++) {
+      prev2[j] = prev[j];
+      prev[j] = curr[j];
+    }
+  }
+  return prev[bn];
+}
+
+int32_t fsh_rt_json_unexpected(
+    fsh_json_in *r, fsh_str *key, const char *names, int64_t count) {
+  if (r->quiet) return 0;
+  FSH_OPEN(key);
+  const char *best = NULL;
+  int64_t best_dist = 3;
+  const char *p = names;
+  for (int64_t i = 0; i < count; i++) {
+    int64_t n = (int64_t)strlen(p);
+    int64_t max_len = key->length > n ? key->length : n;
+    int64_t limit = max_len <= 1 ? 0 : (max_len <= 3 ? 1 : 2);
+    if (limit > 0 && best_dist - 1 < limit) limit = best_dist - 1;
+    if (limit > 0 || (key->length == 1 && n == 1)) {
+      int64_t check_limit = limit > 0 ? limit : 1;
+      int64_t d = fsh_json_edit_distance(key->bytes, key->length, p, n, check_limit);
+      if (max_len == 1 && fsh_json_ascii_lower((unsigned char)key->bytes[0]) !=
+                              fsh_json_ascii_lower((unsigned char)p[0]))
+        d = check_limit + 1;
+      if (d <= check_limit && d < best_dist) {
+        best_dist = d;
+        best = p;
+      }
+    }
+    p += n + 1;
+  }
+  int64_t extra = best ? (int64_t)strlen(best) + 24 : 0;
+  int64_t size = key->length + r->path_length + extra + 32;
+  char *message = fsh_json_message(size);
+  if (best) {
+    snprintf(message, (size_t)size,
+             "unexpected field '%.*s' at %.*s; did you mean '%s'?",
+             (int)key->length, key->bytes,
+             (int)r->path_length, r->path, best);
+  } else {
+    snprintf(message, (size_t)size,
+             "unexpected field '%.*s' at %.*s",
+             (int)key->length, key->bytes,
+             (int)r->path_length, r->path);
+  }
+  return fsh_json_error(r, message);
+}
+
 // Sixteen bytes at a time where the target has vectors (NEON on ARM64, SSE2 on x86-64), with a
 // bit per byte to find the first that matters; a byte at a time on the rest and at the tail.
 #if defined(__aarch64__) || defined(__arm64__)

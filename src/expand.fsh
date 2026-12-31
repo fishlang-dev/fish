@@ -231,6 +231,7 @@ function withJsonDecorators(
 function marked(compilation: Mut<Compilation>, statements: Mut<Stmt[]>) {
   let rewrites = new Rewrites();
   const json = parseExpression("derive(Json)", compilation.ids);
+  const jsonStrict = parseExpression("json.strict", compilation.ids);
   const copies = parseExpression("derive(Copy)", compilation.ids);
   const c = parseExpression("c", compilation.ids);
   walk({ of: "stmts", node: statements }, (n) => {
@@ -240,6 +241,7 @@ function marked(compilation: Mut<Compilation>, statements: Mut<Stmt[]>) {
       return;
     let marks: Expr[] = [];
     if (d.derives!.includes("Json")) marks.push(cloneExpr(json));
+    if (d.derives!.includes("JsonStrict")) marks.push(cloneExpr(jsonStrict));
     if (d.derives!.includes("Copy")) marks.push(cloneExpr(copies));
     if (d.derives!.includes("C")) marks.push(cloneExpr(c));
     if (marks.length === 0) return;

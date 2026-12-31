@@ -75,6 +75,7 @@ import {
   cloneStmts,
   cloneTypeMember,
   cloneTypeNode,
+  cloneTypeParam,
   rebuiltStmts,
 } from "./rebuild.fsh";
 import { unquoteStmt } from "./unquote.fsh";
@@ -938,7 +939,10 @@ function derivedFrom(
     return versionedType(compilation, d, exported, pending);
   if (callee.kind === "ident" && callee.name === "binary")
     return binaryField(compilation, d, exported, pending);
-  if (jsonAttribute(callee) !== undefined)
+  const jsonAttr = jsonAttribute(callee);
+  if (jsonAttr === "strict")
+    return jsonStrict(compilation, d, exported, pending);
+  if (jsonAttr !== undefined)
     return jsonField(compilation, d, exported, pending);
   const derivable = d.kind === "class" || d.kind === "enum";
   if (pending.where !== "own" || !derivable)
@@ -1525,7 +1529,7 @@ function versionedType(
   ];
 }
 
-// Which of `json.rename`, `json.skip` and `json.default` a decorator's callee is, if any.
+// Which of `json.rename`, `json.skip`, `json.default` and `json.strict` a decorator's callee is, if any.
 function jsonAttribute(callee: Ref<Expr>): string | undefined {
   if (
     callee.kind !== "member" ||
@@ -1533,9 +1537,124 @@ function jsonAttribute(callee: Ref<Expr>): string | undefined {
     callee.object.name !== "json"
   )
     return undefined;
-  return ["rename", "skip", "default"].includes(callee.name)
+  return ["rename", "skip", "default", "strict"].includes(callee.name)
     ? callee.name
     : undefined;
+}
+
+// `@json.strict` on a type alias, data-only interface, or `@derive(Json)` class: refuses unknown
+// fields during JSON and form parsing and emits `"additionalProperties": false` in schemas.
+/** @throws {CompileError} */
+function jsonStrict(
+  compilation: Mut<Compilation>,
+  d: Ref<Stmt>,
+  exported: boolean,
+  pending: Ref<Pending>,
+): Stmt[] {
+  const at: Ref<Expr> = pending.decorator;
+  if (
+    pending.where !== "own" ||
+    (d.kind !== "typeAlias" && d.kind !== "interface" && d.kind !== "class")
+  )
+    throw new CompileError(
+      "E1104",
+      "'@json.strict' applies to a type, interface, or class declaration",
+      at.start,
+      at.end,
+    );
+  if (at.kind === "call")
+    throw new CompileError(
+      "E1104",
+      "'@json.strict' takes no arguments",
+      at.start,
+      at.end,
+    );
+  let decl: Stmt;
+  if (d.kind === "class") {
+    const hasJson =
+      (d.derives !== undefined && d.derives.includes("Json")) ||
+      d.decorators.some((x) => derivesJson(x));
+    if (!hasJson)
+      throw new CompileError(
+        "E1104",
+        "'@json.strict' on a class requires '@derive(Json)'",
+        at.start,
+        at.end,
+      );
+    if (d.derives !== undefined && d.derives.includes("JsonStrict"))
+      throw new CompileError(
+        "E1104",
+        `duplicate '@json.strict' decorator on '${d.name ?? "class"}'`,
+        at.start,
+        at.end,
+      );
+    decl = {
+      ...d,
+      id: nextId(compilation.ids),
+      decorators: withoutLast(d.decorators),
+      derives: derivesWith(d.derives, ["JsonStrict"]),
+    };
+  } else if (d.kind === "interface") {
+    if (
+      d.extends.length > 0 ||
+      d.members.some((m) => m.kind !== "property" || typeof m.name !== "string")
+    )
+      throw new CompileError(
+        "E1104",
+        "'@json.strict' on an interface requires a data-only interface with property fields",
+        at.start,
+        at.end,
+      );
+    if (compilation.strictJsonTypes.has(d.start))
+      throw new CompileError(
+        "E1104",
+        `duplicate '@json.strict' decorator on '${d.name}'`,
+        at.start,
+        at.end,
+      );
+    compilation.strictJsonTypes.add(d.start);
+    const members: TypeMember[] = d.members.map((m) => cloneTypeMember(m));
+    const rest: Expr[] =
+      d.decorators !== undefined ? withoutLast(d.decorators) : [];
+    decl = {
+      id: nextId(compilation.ids),
+      kind: "typeAlias",
+      name: d.name,
+      typeParams: d.typeParams.map((tp) => cloneTypeParam(tp)),
+      type: {
+        id: nextId(compilation.ids),
+        kind: "object",
+        members,
+        start: d.start,
+        end: d.end,
+      },
+      decorators: rest.length > 0 ? rest : undefined,
+      start: d.start,
+      end: d.end,
+    };
+  } else {
+    if (compilation.strictJsonTypes.has(d.start))
+      throw new CompileError(
+        "E1104",
+        `duplicate '@json.strict' decorator on '${d.name}'`,
+        at.start,
+        at.end,
+      );
+    compilation.strictJsonTypes.add(d.start);
+    const rest: Expr[] =
+      d.decorators !== undefined ? withoutLast(d.decorators) : [];
+    decl = {
+      ...d,
+      id: nextId(compilation.ids),
+      decorators: rest.length > 0 ? rest : undefined,
+    };
+  }
+  if (!exported) return [decl];
+  const start = decl.start;
+  const end = decl.end;
+  return [
+    { id: nextId(compilation.ids), kind: "export", body: decl, start, end },
+  ];
 }
 
 // `@json.rename("key")`, `@json.skip` and `@json.default(value)` on a field of a class deriving

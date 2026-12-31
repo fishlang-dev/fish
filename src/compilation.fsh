@@ -226,6 +226,7 @@ export type Compilation = {
   rust: RustTables;
   enumInits: [usize, usize, string][];
   versionSpecs: Map<usize, VersionSpec>;
+  strictJsonTypes: Set<usize>;
   fileNames?: Map<usize, Map<string, string>>;
   generated: Generated;
   looked: string[];
@@ -442,6 +443,7 @@ export function newCompilation(session: Session): Compilation {
     },
     enumInits: [],
     versionSpecs: new Map<usize, VersionSpec>(),
+    strictJsonTypes: new Set<usize>(),
     generated: new Generated(),
     looked: [],
   };
@@ -505,6 +507,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
       name,
     ]),
     versionSpecs: new Map<usize, VersionSpec>(),
+    strictJsonTypes: new Set<usize>(),
     fileNames,
     generated: c.generated.copy(),
     looked: [...c.looked],
@@ -620,6 +623,7 @@ export type Tables = {
   names: Names;
   enumInits: Compilation["enumInits"];
   versionSpecs: Map<usize, VersionSpec>;
+  strictJsonTypes: Set<usize>;
   versionedTypes: TypeMap<Type, VersionInfo>;
   fileNames?: Compilation["fileNames"];
   published?: Compilation["published"];
@@ -1106,6 +1110,7 @@ export function newTables({
   names,
   enumInits,
   versionSpecs,
+  strictJsonTypes,
   fileNames,
   published,
   editionWarnings,
@@ -1136,6 +1141,7 @@ export function newTables({
     names,
     enumInits,
     versionSpecs,
+    strictJsonTypes,
     versionedTypes: new TypeMap<Type, VersionInfo>(),
     fileNames,
     published,

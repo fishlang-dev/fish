@@ -160,6 +160,7 @@ export type ObjectRecord = {
   rest?: Type;
   shape?: ObjectType;
   version?: string;
+  strict?: true;
 };
 export type ObjectType = Brand<usize, "object">;
 
@@ -197,6 +198,7 @@ export type ClassRecord = {
   hash?: true;
   raw?: true;
   date?: true;
+  strict?: true;
   json?: JsonAttributes[];
 };
 // A field's JSON key when renamed, whether JSON leaves it out, the JSON text a missing constant
@@ -8423,6 +8425,7 @@ export class Typing {
     declared = false,
     frozen = false,
     version?: string,
+    strict = false,
   ): ObjectType {
     const sorted = fields.toSorted((a, b) =>
       a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
@@ -8435,10 +8438,11 @@ export class Typing {
       )
       .join(",");
     const baseKey = frozen ? `frozen ${body}` : body;
+    const strictKey = strict ? `strict ${baseKey}` : baseKey;
     const key =
       version !== undefined
-        ? `version ${JSON.stringify(version)} ${baseKey}`
-        : baseKey;
+        ? `version ${JSON.stringify(version)} ${strictKey}`
+        : strictKey;
     let t = this.interned.get(key);
     if (t === undefined) {
       // Its fields are its own, so no other type holds one of them.
@@ -8448,6 +8452,7 @@ export class Typing {
       };
       if (frozen) rec.readonly = true;
       if (version !== undefined) rec.version = version;
+      if (strict) rec.strict = true;
       t = this.made<ObjectType>(rec, key, true);
       this.interned.set(key, t);
     }
@@ -8487,6 +8492,24 @@ export class Typing {
       this.orderLocked.has(t),
       r.readonly === true,
       version,
+      r.strict === true,
+    );
+  }
+
+  // An object type marked `@json.strict`, distinct from non-strict objects of the same shape,
+  // preserving its declared field order, readonly flag, and version while lowering to the plain shape.
+  strictObject(this: Mut<this>, t: ObjectType): ObjectType {
+    const r = this.rec(t);
+    const ordered = this.inDeclaredOrder(
+      t,
+      r.fields.map((f) => ({ ...f })),
+    );
+    return this.objectType(
+      ordered,
+      this.orderLocked.has(t),
+      r.readonly === true,
+      r.version,
+      true,
     );
   }
 
@@ -9998,10 +10021,13 @@ export class Typing {
         ];
       return `${this.readonlyTuple(t as ObjectType) ? "readonly " : ""}[${[...elems, ...restPart].join(", ")}]`;
     }
-    const prefix =
+    const verPrefix =
       this.describing.get() && r.version !== undefined
         ? `@version(${r.version}) `
         : "";
+    const strictPrefix =
+      this.describing.get() && r.strict === true ? `@json.strict ` : "";
+    const prefix = `${verPrefix}${strictPrefix}`;
     if (r.fields.length === 0)
       return `${prefix}${r.readonly === true ? "Readonly<{}>" : "{}"}`;
     const name = (n: string) => (plainName(n) ? n : JSON.stringify(n));

@@ -176,6 +176,7 @@ function objectSchema(
   typing: Ref<Typing>,
   fields: Ref<Field[]>,
   components: Mut<Map<string, string>>,
+  strict = false,
 ): string {
   let props: { name: string; schema: string; optional: boolean }[] = [];
   for (const f of fields) {
@@ -194,7 +195,7 @@ function objectSchema(
     properties.push(member(p.name, p.schema));
     if (!p.optional) required.push(JSON.stringify(p.name));
   }
-  return `{"type":"object","properties":{${properties.join(",")}}${required.length > 0 ? `,"required":[${required.join(",")}]` : ""}}`;
+  return `{"type":"object","properties":{${properties.join(",")}}${required.length > 0 ? `,"required":[${required.join(",")}]` : ""}${strict ? `,"additionalProperties":false` : ""}}`;
 }
 
 // The JSON Schema of the text JSON.stringify writes for a `t`. A class, and a type that holds
@@ -279,6 +280,7 @@ function shapeOf(
         typing,
         classFields(typing, t as ClassType),
         components,
+        r.strict === true,
       );
     case "recursive": {
       // What it stands for is kept under a name of its own, or else under the alias's.
@@ -314,7 +316,8 @@ function shapeOf(
     }
     case "object": {
       const fields = typing.fieldsAsWritten(t as ObjectType);
-      if (r.tuple !== true) return objectSchema(typing, fields, components);
+      if (r.tuple !== true)
+        return objectSchema(typing, fields, components, r.strict === true);
       const required = r.required;
       const rest = typing.restAsWritten(t as ObjectType);
       const elements = tupleElements(fields.clone());

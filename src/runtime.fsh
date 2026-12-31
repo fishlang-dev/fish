@@ -393,6 +393,7 @@ export const RUNTIME = [
   "declare i32 @fsh_rt_json_won(ptr, ptr, ptr)",
   "declare i32 @fsh_rt_json_expected(ptr, ptr)",
   "declare i32 @fsh_rt_json_missing(ptr, ptr)",
+  "declare i32 @fsh_rt_json_unexpected(ptr, ptr, ptr, i64)",
   "declare i32 @fsh_rt_json_unlike(ptr, ptr)",
   "declare i32 @fsh_rt_json_peek(ptr)",
   "declare i64 @fsh_rt_json_peek_version(ptr)",
