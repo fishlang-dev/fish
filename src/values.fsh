@@ -4928,13 +4928,13 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     const tk = kindOf(this.typing(), to);
     const wants = tk === "ref" ? (to as RefType) : this.typing().optionRef(to);
-    if (wants !== undefined && this.typing().rec(wants).mutable)
+    if (wants !== undefined && this.typing().refMutable(wants))
       this.expecting().lendsShared(e);
     if (
       (e.kind === "ident" || e.kind === "member") &&
       (this.typing().isUnknown(to) ||
         (wants !== undefined &&
-          this.typing().isUnknown(this.typing().rec(wants).to)))
+          this.typing().isUnknown(this.typing().refTo(wants))))
     ) {
       const held = this.ctx.lentUnknown(e, wants !== undefined);
       const low = this.ctx.tables().typing.lower(type);
@@ -4951,7 +4951,7 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     // Lent as a whole, an Option of a `Mut` is the slot it is in, as declared.
     if (wants !== undefined && this.ctx.exprsState.readShared.has(e.id)) {
-      const slot = this.typing().rec(wants).to;
+      const slot = this.typing().refTo(wants);
       if (
         slot !== type &&
         this.ctx.tables().typing.optionRef(slot) !== undefined &&
@@ -5001,7 +5001,7 @@ export class Expressions<C extends Context> implements Union<C> {
       isRefType(this.typing(), to) &&
       !isRefType(this.typing(), type)
     ) {
-      const target = this.typing().rec(to).to;
+      const target = this.typing().refTo(to as RefType);
       if (
         this.ctx.tables().typing.lower(type) !==
           this.ctx.tables().typing.lower(target) &&

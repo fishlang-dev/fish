@@ -72,9 +72,9 @@ export class IdSet {
       slots = 16;
       while (this.count * 4 > slots * 3) slots *= 2;
     }
-    let words = new Array<u32>(slots).fill(0);
+    let words = new Array<u32>(slots + this.count).fill(0);
     for (let i: usize = 0; i < this.count; i++)
-      words.push(this.words[old + i]!);
+      words[slots + i] = this.words[old + i]!;
     this.words = words;
     if (slots > 0)
       for (let place: usize = 1; place <= this.count; place++)
@@ -86,9 +86,44 @@ export class IdSet {
     const place = this.find(id);
     if (place === 0) return 0;
     const slots = this.words.length - this.count;
+    if (slots === 0) {
+      this.words.splice((place - 1) as i64, 1);
+      this.count--;
+      return place;
+    }
+    if (place === this.count) {
+      this.words.pop();
+      this.count--;
+      if (this.count <= UNINDEXED) {
+        this.index(slots);
+        return place;
+      }
+      const mask = slots - 1;
+      let at = slotOf(id, slots);
+      while ((this.words[at]! as usize) !== place) at = (at + 1) & mask;
+      let hole = at;
+      let cur = (hole + 1) & mask;
+      while (true) {
+        const p = this.words[cur]! as usize;
+        if (p === 0) break;
+        const home = slotOf(this.words[slots + p - 1]! as usize, slots);
+        if (((hole + slots - home) & mask) < ((cur + slots - home) & mask)) {
+          this.words[hole] = p as u32;
+          hole = cur;
+        }
+        cur = (cur + 1) & mask;
+      }
+      this.words[hole] = 0;
+      return place;
+    }
     this.words.splice((slots + place - 1) as i64, 1);
     this.count--;
-    this.index(slots);
+    if (this.count <= UNINDEXED) {
+      this.index(slots);
+      return place;
+    }
+    for (let i: usize = 0; i < slots; i++) this.words[i] = 0;
+    for (let p: usize = 1; p <= this.count; p++) this.enter(p, slots);
     return place;
   }
 

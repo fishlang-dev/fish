@@ -3792,15 +3792,23 @@ export class GenericClasses<H extends GenericClassesHost> {
     typing: Ref<Typing>,
     t: Type,
     seen: Mut<TypeSet<Type>>,
+    memo: Mut<TypeMap<Type, usize>>,
     depth: usize,
   ): usize {
     if (depth > 64 || typeof t === "string" || seen.has(t)) return depth;
-    const r = typing.rec(t);
+    const cached = memo.get(t);
+    if (cached !== undefined) return depth + cached;
+    const r = typing.recRef(t);
     seen.add(t);
     let best = depth;
+    let hitCycle = false;
     const check = (u: Type) => {
       if (best > 64) return;
-      const d = this.argumentDepth(typing, u, seen, depth + 1);
+      if (typeof u !== "string" && seen.has(u)) {
+        hitCycle = true;
+        return;
+      }
+      const d = this.argumentDepth(typing, u, seen, memo, depth + 1);
       if (d > best) best = d;
     };
     switch (r.kind) {
@@ -3859,6 +3867,7 @@ export class GenericClasses<H extends GenericClassesHost> {
         break;
     }
     seen.delete(t);
+    if (!hitCycle && best <= 64) memo.set(t, best - depth);
     return best;
   }
 
@@ -3913,6 +3922,7 @@ export class GenericClasses<H extends GenericClassesHost> {
             this.host.tables.typing,
             a,
             new TypeSet<Type>(),
+            new TypeMap<Type, usize>(),
             0,
           ) > 64,
       )

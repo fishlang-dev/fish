@@ -817,7 +817,7 @@ export class Coercion<C extends Context> {
         e.end,
       );
     const unlocked = this.typing().rec(to).mutable
-      ? this.ctx.tables().typing.unlocks(type, this.typing().rec(to).to)
+      ? this.ctx.tables().typing.unlocks(type, this.typing().refTo(to))
       : undefined;
     if (unlocked !== undefined)
       throw catalogued(
