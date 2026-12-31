@@ -13,6 +13,7 @@
 // expect: amqp-buffer-full: full
 // expect: amqp-buffered-flushed: abuf-1,abuf-2
 // expect: amqp-close-fast: true
+// expect: amqp-delete-queue-not-replayed: true
 // expect: mqtt-states: connected,disconnected,reconnecting,reconnected,closed
 // expect: mqtt-reconnect-clean: false
 // expect: mqtt-sub-replayed: sensors/temp:1
@@ -21,6 +22,7 @@
 // expect: mqtt-buffer-full: full
 // expect: mqtt-buffered-flushed: mbuf-1,mbuf-2
 // expect: mqtt-close-fast: true
+// expect: mqtt-empty-clientid-nonempty: true
 import * as nats from "std:nats";
 import * as amqp from "std:amqp";
 import * as mqtt from "std:mqtt";
@@ -418,6 +420,10 @@ async function serveAmqpConn(
         const [pat, _] = amqpReadShort(p, n2);
         st.topo.update((xs) => xs.push("b:" + q + ":" + ex + ":" + pat));
         await conn.write(amqpMethod(ch, 50, 21, []));
+      } else if (cid === 50 && mid === 40) {
+        let ok: u8[] = [];
+        amqpPut32(ok, 0);
+        await conn.write(amqpMethod(ch, 50, 41, ok));
       } else if (cid === 60 && mid === 10) {
         const count = amqpGet16(p, 8);
         st.topo.update((xs) => xs.push("qos:" + String(count)));
@@ -493,6 +499,7 @@ async function startMockAmqp(
 
 type MqttMockState = {
   cleanFlags: Lock<boolean[]>;
+  clientIds: Lock<string[]>;
   subs: Lock<string[]>;
   pubs: Lock<string[]>;
   dropOnTopic: string;
@@ -573,7 +580,15 @@ async function serveMqttConn(
         const protoLen = ((b[0] as i64) << 8) | (b[1] as i64);
         const connectFlags = b[(2 + protoLen + 1) as usize] as i64;
         const clean = (connectFlags & 2) !== 0;
+        const cidOff = 2 + protoLen + 4;
+        const cidLen =
+          ((b[cidOff as usize] as i64) << 8) |
+          (b[(cidOff + 1) as usize] as i64);
+        const cid = new TextDecoder().decode(
+          b.slice(cidOff + 2, cidOff + 2 + cidLen),
+        );
         st.cleanFlags.update((xs) => xs.push(clean));
+        st.clientIds.update((xs) => xs.push(cid));
         await conn.write(mqttPacket(2, 0, [0 as u8, 0 as u8]));
       } else if (kind === 8) {
         const pid = ((b[0] as i64) << 8) | (b[1] as i64);
@@ -650,6 +665,7 @@ async function startMockMqtt(
   const port = listener.port;
   const st = shared<MqttMockState>({
     cleanFlags: new Lock<boolean[]>([]),
+    clientIds: new Lock<string[]>([]),
     subs: new Lock<string[]>([]),
     pubs: new Lock<string[]>([]),
     dropOnTopic: dropOnTopic,
@@ -1026,6 +1042,41 @@ async function testAmqp(): Promise<void> throws
   await connClose.close();
   const elapsed = Date.now() - t0;
   console.log("amqp-close-fast:", elapsed < 1500);
+
+  // 5. deleteQueue clears queue and consumer from replay topology on reconnect.
+  const srvD1 = await startMockAmqp("ctrl.drop", 1);
+  const srvD2 = await startMockAmqp("never", 0);
+  const recD = new Channel<boolean>(1);
+  const recDRef = recD.clone();
+  const connDel = await amqp.connect(
+    "amqp://guest:guest@127.0.0.1:" + String(srvD1.port) + "/",
+    {
+      servers: [
+        "amqp://guest:guest@127.0.0.1:" + String(srvD1.port) + "/",
+        "amqp://guest:guest@127.0.0.1:" + String(srvD2.port) + "/",
+      ],
+      reconnect: true,
+      reconnectDelayMs: 30,
+      onStateChange: move (
+        state: amqp.ConnectionState,
+        _info: amqp.ConnectionStateInfo,
+      ) => {
+        if (state === "reconnected") recDRef.trySend(true);
+      },
+    },
+  );
+  const chDel = await connDel.createChannel();
+  await chDel.assertQueue("tempq");
+  await chDel.assertQueue("keepq");
+  await chDel.deleteQueue("tempq");
+  await chDel.publish("", "ctrl.drop", "x");
+  await recD.receive();
+  const topoDel = srvD2.state.topo.update((xs) => xs.join(" "));
+  console.log(
+    "amqp-delete-queue-not-replayed:",
+    !topoDel.includes("tempq") && topoDel.includes("q:keepq"),
+  );
+  await connDel.close();
 }
 
 async function testMqtt(): Promise<void> throws
@@ -1202,6 +1253,38 @@ async function testMqtt(): Promise<void> throws
   await cClose.close();
   const elapsed = Date.now() - t0;
   console.log("mqtt-close-fast:", elapsed < 1500);
+
+  // 5. Empty clientId with reconnect enabled generates a non-empty ClientId for cleanSession=0.
+  const srvE1 = await startMockMqtt("ctrl/drop", 1);
+  const srvE2 = await startMockMqtt("never", 0);
+  const recE = new Channel<boolean>(1);
+  const recERef = recE.clone();
+  const cEmpty = await mqtt.connectAsync(
+    "mqtt://127.0.0.1:" + String(srvE1.port),
+    {
+      clientId: "",
+      keepalive: 0,
+      servers: [
+        "mqtt://127.0.0.1:" + String(srvE1.port),
+        "mqtt://127.0.0.1:" + String(srvE2.port),
+      ],
+      reconnect: true,
+      reconnectDelayMs: 30,
+      onStateChange: move (
+        state: mqtt.ConnectionState,
+        _info: mqtt.ConnectionStateInfo,
+      ) => {
+        if (state === "reconnected") recERef.trySend(true);
+      },
+    },
+  );
+  await cEmpty.publishAsync("ctrl/drop", "x");
+  await recE.receive();
+  const reconCid = srvE2.state.clientIds.update((xs) =>
+    xs.length > 0 ? xs[0].clone() : "",
+  );
+  console.log("mqtt-empty-clientid-nonempty:", reconCid.length > 0);
+  await cEmpty.endAsync();
 }
 
 async function main(): Promise<void> throws

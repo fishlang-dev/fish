@@ -1196,59 +1196,85 @@ async function reading(
           ? state.reconnect.maxDelayMs
           : delay * 2;
       if (state.lifecycle.update((l): boolean => l.closing)) break;
+      let dialedStream: TcpStream | null = null;
+      let shouldBreak = false;
       try {
         const auth = state.reconnect.auth.clone();
         const dialed = await dialNats(target, auth);
-        const _permit = await writer.gate.acquire();
-        writer.stream.update((s) => {
-          s[0] = dialed.stream.clone();
-        });
-        state.maxPayload.store(dialed.maxPayload);
-        const replay = replaySubsText(state);
-        if (replay.length > 0) {
-          await dialed.stream.write(new TextEncoder().encode(replay));
-        }
-        const queued = state.lifecycle.update((l): BufferedPublish[] => {
-          l.connected = true;
-          return l.buffer.splice(0);
-        });
-        let flushErr = "";
-        for (const item of queued) {
-          if (flushErr.length > 0) {
-            item.done.trySend(flushErr.clone());
-            item.done.close();
-            continue;
-          }
-          try {
-            await dialed.stream.write(item.bytes.clone());
-            item.done.trySend("");
-            item.done.close();
-          } catch (we) {
-            flushErr = we.message;
-            item.done.trySend(flushErr.clone());
-            item.done.close();
-          }
-        }
-        if (flushErr.length > 0) {
-          state.lifecycle.update((l) => {
-            l.connected = false;
-          });
+        dialedStream = dialed.stream.clone();
+        if (state.lifecycle.update((l): boolean => l.closing)) {
           dialed.stream.shutdown("both");
-          failure = flushErr;
-          continue;
+          shouldBreak = true;
+        } else {
+          let flushErr = "";
+          let closedMidRestore = false;
+          {
+            const _permit = await writer.gate.acquire();
+            writer.stream.update((s) => {
+              s[0] = dialed.stream.clone();
+            });
+            state.maxPayload.store(dialed.maxPayload);
+            const replay = replaySubsText(state);
+            if (replay.length > 0) {
+              await dialed.stream.write(new TextEncoder().encode(replay));
+            }
+            const res = state.lifecycle.update(
+              (l): { closing: boolean; queued: BufferedPublish[] } => {
+                if (l.closing) return { closing: true, queued: [] };
+                l.connected = true;
+                return { closing: false, queued: l.buffer.splice(0) };
+              },
+            );
+            if (res.closing) {
+              dialed.stream.shutdown("both");
+              closedMidRestore = true;
+            } else {
+              for (const item of res.queued) {
+                if (flushErr.length > 0) {
+                  item.done.trySend(flushErr.clone());
+                  item.done.close();
+                  continue;
+                }
+                try {
+                  await dialed.stream.write(item.bytes.clone());
+                  item.done.trySend("");
+                  item.done.close();
+                } catch (we) {
+                  flushErr = we.message;
+                  item.done.trySend(flushErr.clone());
+                  item.done.close();
+                }
+              }
+              if (flushErr.length > 0) {
+                state.lifecycle.update((l) => {
+                  l.connected = false;
+                });
+                dialed.stream.shutdown("both");
+              }
+            }
+          }
+          if (closedMidRestore) {
+            shouldBreak = true;
+          } else if (flushErr.length > 0) {
+            failure = flushErr;
+            continue;
+          } else {
+            curStream = dialed.stream;
+            curBuffer.bytes = dialed.buffer.bytes;
+            curBuffer.at = dialed.buffer.at;
+            reconnected = true;
+            notifyState(state, "reconnected", {
+              server: serverLabel(target),
+              attempt: attempt,
+            });
+            shouldBreak = true;
+          }
         }
-        curStream = dialed.stream;
-        curBuffer.bytes = dialed.buffer.bytes;
-        curBuffer.at = dialed.buffer.at;
-        reconnected = true;
-        notifyState(state, "reconnected", {
-          server: serverLabel(target),
-          attempt: attempt,
-        });
-        break;
       } catch (de) {
+        if (dialedStream !== null) dialedStream.shutdown("both");
         failure = de.message;
       }
+      if (shouldBreak) break;
     }
     if (!reconnected) break;
   }

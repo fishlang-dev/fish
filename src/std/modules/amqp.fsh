@@ -1497,83 +1497,116 @@ async function reading(
           ? state.reconnect.maxDelayMs
           : delay * 2;
       if (state.lifecycle.update((l): boolean => l.closing)) break;
+      let dialedStream: TcpStream | null = null;
+      let shouldBreak = false;
       try {
         const dialed = await dialAmqp(cfg);
         const newStream = dialed.stream;
+        dialedStream = newStream.clone();
         let newFrames = dialed.frames;
         const newFrameMax = dialed.frameMax;
         let nextEarly: Frame[] = [];
-        const _writeTurn = await state.writing.acquire();
-        state.epoch.add(1);
-        state.frameMax.store(newFrameMax);
-        state.stream.update((s) => {
-          s[0] = newStream.clone();
-        });
-        const channelsToRestore = state.routes.update((rs): Route[] => {
-          let copy: Route[] = [];
-          for (const r of rs) if (r.id > 0) copy.push(r.clone());
-          return copy;
-        });
-        for (const r of channelsToRestore) {
-          await replayChannel(newStream, newFrames, newFrameMax, r, nextEarly);
-        }
-        const queued = state.lifecycle.update((l): BufferedPublish[] => {
-          l.connected = true;
-          return l.buffer.splice(0);
-        });
-        let flushErr = "";
-        for (const item of queued) {
-          if (flushErr.length > 0) {
-            item.done.trySend(flushErr.clone());
-            item.done.close();
-            continue;
-          }
-          const open = state.routes.update((rs) =>
-            rs.some((r) => r.serial === item.serial),
-          );
-          if (!open) {
-            item.done.trySend("the AMQP channel is closed");
-            item.done.close();
-            continue;
-          }
-          try {
-            const bytes = buildPublishFrames(
-              item.channelId,
-              newFrameMax,
-              item.exchange,
-              item.routingKey,
-              item.content.clone(),
-              item.options,
-            );
-            await newStream.write(bytes);
-            item.done.trySend("");
-            item.done.close();
-          } catch (we) {
-            flushErr = we.message;
-            item.done.trySend(flushErr.clone());
-            item.done.close();
-          }
-        }
-        if (flushErr.length > 0) {
-          state.lifecycle.update((l) => {
-            l.connected = false;
-          });
+        if (state.lifecycle.update((l): boolean => l.closing)) {
           newStream.shutdown("both");
-          text = flushErr;
-          continue;
+          shouldBreak = true;
+        } else {
+          let flushErr = "";
+          let closedMidRestore = false;
+          {
+            const _writeTurn = await state.writing.acquire();
+            state.epoch.add(1);
+            state.frameMax.store(newFrameMax);
+            state.stream.update((s) => {
+              s[0] = newStream.clone();
+            });
+            const channelsToRestore = state.routes.update((rs): Route[] => {
+              let copy: Route[] = [];
+              for (const r of rs) if (r.id > 0) copy.push(r.clone());
+              return copy;
+            });
+            for (const r of channelsToRestore) {
+              while (r.replies.tryReceive() !== null) {}
+              await replayChannel(
+                newStream,
+                newFrames,
+                newFrameMax,
+                r,
+                nextEarly,
+              );
+            }
+            const res = state.lifecycle.update(
+              (l): { closing: boolean; queued: BufferedPublish[] } => {
+                if (l.closing) return { closing: true, queued: [] };
+                l.connected = true;
+                return { closing: false, queued: l.buffer.splice(0) };
+              },
+            );
+            if (res.closing) {
+              newStream.shutdown("both");
+              closedMidRestore = true;
+            } else {
+              for (const item of res.queued) {
+                if (flushErr.length > 0) {
+                  item.done.trySend(flushErr.clone());
+                  item.done.close();
+                  continue;
+                }
+                const open = state.routes.update((rs) =>
+                  rs.some((r) => r.serial === item.serial),
+                );
+                if (!open) {
+                  item.done.trySend("the AMQP channel is closed");
+                  item.done.close();
+                  continue;
+                }
+                try {
+                  const bytes = buildPublishFrames(
+                    item.channelId,
+                    newFrameMax,
+                    item.exchange,
+                    item.routingKey,
+                    item.content.clone(),
+                    item.options,
+                  );
+                  await newStream.write(bytes);
+                  item.done.trySend("");
+                  item.done.close();
+                } catch (we) {
+                  flushErr = we.message;
+                  item.done.trySend(flushErr.clone());
+                  item.done.close();
+                }
+              }
+              if (flushErr.length > 0) {
+                state.lifecycle.update((l) => {
+                  l.connected = false;
+                });
+                newStream.shutdown("both");
+              }
+            }
+          }
+          if (closedMidRestore) {
+            shouldBreak = true;
+          } else if (flushErr.length > 0) {
+            text = flushErr;
+            continue;
+          } else {
+            stream = newStream;
+            f = newFrames;
+            earlyFrames = nextEarly;
+            reconnected = true;
+            notifyState(state, "reconnected", {
+              server: serverLabel(cfg),
+              attempt: attempt,
+            });
+            shouldBreak = true;
+          }
         }
-        stream = newStream;
-        f = newFrames;
-        earlyFrames = nextEarly;
-        reconnected = true;
-        notifyState(state, "reconnected", {
-          server: serverLabel(cfg),
-          attempt: attempt,
-        });
-        break;
       } catch (de) {
+        if (dialedStream !== null) dialedStream.shutdown("both");
         text = de.message;
       }
+      if (shouldBreak) break;
     }
     if (!reconnected) break;
   }
@@ -2163,6 +2196,7 @@ export class AmqpChannel {
       let keptB: BindingDecl[] = [];
       for (const b of t.bindings) if (b.queue !== queue) keptB.push(b.clone());
       t.bindings = keptB;
+      if (t.consumer !== null && t.consumer.queue === queue) t.consumer = null;
     });
     return count;
   }
@@ -2395,10 +2429,16 @@ export class AmqpChannel {
         exclusive: exclusive,
       };
     });
-    while (true) {
-      const m = await this.deliveries.receive();
-      if (m === null) return;
-      yield m;
+    try {
+      while (true) {
+        const m = await this.deliveries.receive();
+        if (m === null) return;
+        yield m;
+      }
+    } finally {
+      this.topology.inner.update((t) => {
+        t.consumer = null;
+      });
     }
   }
 

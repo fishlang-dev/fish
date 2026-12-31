@@ -851,7 +851,13 @@ export async function connectAsync(
         options.maxReconnectDelayMs !== undefined ||
         options.disconnectedPublish !== undefined ||
         options.maxBufferedPublishes !== undefined));
-  const clientId = options.clientId ?? "fish_" + randomBytes(4).toHex();
+  const givenClientId = options.clientId;
+  const needsNonEmptyId = reconnectEnabled || options.clean === false;
+  const clientId =
+    givenClientId !== undefined &&
+    (givenClientId.length > 0 || !needsNonEmptyId)
+      ? givenClientId
+      : "fish_" + randomBytes(4).toHex();
   const spec: ConnectSpec = {
     version: version,
     keepalive: keepalive,
@@ -1179,111 +1185,150 @@ async function reading(
           ? state.reconnect.maxDelayMs
           : delay * 2;
       if (state.lifecycle.update((l): boolean => l.closing)) break;
+      let dialedStream: TcpStream | null = null;
+      let shouldBreak = false;
       try {
         // Reconnect with cleanSession = false so the broker preserves session state and redelivers
         // unacknowledged QoS 1/2 messages, and also replay active subscriptions.
         const spec = state.reconnect.spec.clone();
         const dialed = await dialMqtt(to, spec, false);
         const newStream = dialed.stream;
+        dialedStream = newStream.clone();
         const newWs = dialed.ws;
         let newInto = dialed.into;
-        const _permit = await link.gate.acquire();
-        link.conn.update((c) => {
-          c[0] = { stream: newStream.clone(), ws: newWs };
-        });
-        const subsSnap = state.subs.update((subs): SubEntry[] => {
-          let copy: SubEntry[] = [];
-          for (const s of subs) copy.push(s.clone());
-          return copy;
-        });
-        if (subsSnap.length > 0) {
-          const id = (state.next.add(1) % 65535) + 1;
-          let body: u8[] = [((id >> 8) & 255) as u8, (id & 255) as u8];
-          if (state.version === 5) body.push(0);
-          for (const s of subsSnap) {
-            putString(body, s.topic);
-            body.push(s.qos as u8);
-          }
-          await sendRaw(newStream, newWs, packet(SUBSCRIBE, 2, body));
-          await readUntilAck(newInto, link, state, SUBACK, id, incoming);
-        }
-        const queued = state.lifecycle.update((l): BufferedPublish[] => {
-          l.connected = true;
-          return l.buffer.splice(0);
-        });
-        let flushErr = "";
-        for (const item of queued) {
-          if (flushErr.length > 0) {
-            item.done.trySend(flushErr.clone());
-            item.done.close();
-            continue;
-          }
-          try {
-            let body: u8[] = [];
-            putString(body, item.topic);
-            const id = item.qos > 0 ? (state.next.add(1) % 65535) + 1 : 0;
-            if (item.qos > 0) {
-              body.push(((id >> 8) & 255) as u8);
-              body.push((id & 255) as u8);
-            }
-            if (state.version === 5) body.push(0);
-            for (const b of item.payload) body.push(b);
-            const bytes = packet(
-              PUBLISH,
-              (item.qos << 1) | (item.retain ? 1 : 0),
-              body,
-            );
-            await sendRaw(newStream, newWs, bytes);
-            if (item.qos > 0) {
-              const ack = await readUntilAck(
+        if (state.lifecycle.update((l): boolean => l.closing)) {
+          newStream.shutdown("both");
+          shouldBreak = true;
+        } else {
+          let flushErr = "";
+          let closedMidRestore = false;
+          const tempLink: Link = shared({
+            gate: new Semaphore(1),
+            conn: new Lock<LinkConn[]>([
+              { stream: newStream.clone(), ws: newWs },
+            ]),
+          });
+          {
+            const _permit = await link.gate.acquire();
+            link.conn.update((c) => {
+              c[0] = { stream: newStream.clone(), ws: newWs };
+            });
+            const subsSnap = state.subs.update((subs): SubEntry[] => {
+              let copy: SubEntry[] = [];
+              for (const s of subs) copy.push(s.clone());
+              return copy;
+            });
+            if (subsSnap.length > 0) {
+              const id = (state.next.add(1) % 65535) + 1;
+              let body: u8[] = [((id >> 8) & 255) as u8, (id & 255) as u8];
+              if (state.version === 5) body.push(0);
+              for (const s of subsSnap) {
+                putString(body, s.topic);
+                body.push(s.qos as u8);
+              }
+              await sendRaw(newStream, newWs, packet(SUBSCRIBE, 2, body));
+              await readUntilAck(
                 newInto,
-                link,
+                tempLink,
                 state,
-                PUBACK,
+                SUBACK,
                 id,
                 incoming,
               );
-              const code = ack.codes.length > 0 ? ack.codes[0] : 0;
-              if (code >= 0x80) {
-                item.done.trySend(
-                  "the broker refused the message to '" +
-                    item.topic +
-                    "' with reason code " +
-                    String(code),
-                );
-                item.done.close();
-                continue;
+            }
+            const res = state.lifecycle.update(
+              (l): { closing: boolean; queued: BufferedPublish[] } => {
+                if (l.closing) return { closing: true, queued: [] };
+                l.connected = true;
+                return { closing: false, queued: l.buffer.splice(0) };
+              },
+            );
+            if (res.closing) {
+              newStream.shutdown("both");
+              closedMidRestore = true;
+            } else {
+              for (const item of res.queued) {
+                if (flushErr.length > 0) {
+                  item.done.trySend(flushErr.clone());
+                  item.done.close();
+                  continue;
+                }
+                try {
+                  let body: u8[] = [];
+                  putString(body, item.topic);
+                  const id = item.qos > 0 ? (state.next.add(1) % 65535) + 1 : 0;
+                  if (item.qos > 0) {
+                    body.push(((id >> 8) & 255) as u8);
+                    body.push((id & 255) as u8);
+                  }
+                  if (state.version === 5) body.push(0);
+                  for (const b of item.payload) body.push(b);
+                  const bytes = packet(
+                    PUBLISH,
+                    (item.qos << 1) | (item.retain ? 1 : 0),
+                    body,
+                  );
+                  await sendRaw(newStream, newWs, bytes);
+                  if (item.qos > 0) {
+                    const ack = await readUntilAck(
+                      newInto,
+                      tempLink,
+                      state,
+                      PUBACK,
+                      id,
+                      incoming,
+                    );
+                    const code = ack.codes.length > 0 ? ack.codes[0] : 0;
+                    if (code >= 0x80) {
+                      item.done.trySend(
+                        "the broker refused the message to '" +
+                          item.topic +
+                          "' with reason code " +
+                          String(code),
+                      );
+                      item.done.close();
+                      continue;
+                    }
+                  }
+                  item.done.trySend("");
+                  item.done.close();
+                } catch (we) {
+                  flushErr = we.message;
+                  item.done.trySend(flushErr.clone());
+                  item.done.close();
+                }
+              }
+              if (flushErr.length > 0) {
+                state.lifecycle.update((l) => {
+                  l.connected = false;
+                });
+                newStream.shutdown("both");
               }
             }
-            item.done.trySend("");
-            item.done.close();
-          } catch (we) {
-            flushErr = we.message;
-            item.done.trySend(flushErr.clone());
-            item.done.close();
+          }
+          if (closedMidRestore) {
+            shouldBreak = true;
+          } else if (flushErr.length > 0) {
+            failure = flushErr;
+            continue;
+          } else {
+            curInto.stream = newInto.stream;
+            curInto.ws = newInto.ws;
+            curInto.raw = newInto.raw;
+            curInto.data = newInto.data;
+            reconnected = true;
+            notifyState(state, "reconnected", {
+              server: serverLabel(to),
+              attempt: attempt,
+            });
+            shouldBreak = true;
           }
         }
-        if (flushErr.length > 0) {
-          state.lifecycle.update((l) => {
-            l.connected = false;
-          });
-          newStream.shutdown("both");
-          failure = flushErr;
-          continue;
-        }
-        curInto.stream = newInto.stream;
-        curInto.ws = newInto.ws;
-        curInto.raw = newInto.raw;
-        curInto.data = newInto.data;
-        reconnected = true;
-        notifyState(state, "reconnected", {
-          server: serverLabel(to),
-          attempt: attempt,
-        });
-        break;
       } catch (de) {
+        if (dialedStream !== null) dialedStream.shutdown("both");
         failure = de.message;
       }
+      if (shouldBreak) break;
     }
     if (!reconnected) break;
   }
