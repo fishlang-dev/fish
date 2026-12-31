@@ -54,6 +54,16 @@ type __traceTarget = {
 // 3 while they are printed and 4 while they are kept for takeSpans, so a span site in a program that
 // doesn't trace costs one load.
 const __traceMode = new Atomic(0);
+// Sampler kind from OTEL_TRACES_SAMPLER or configureTracing:
+// 0 parentbased_always_on (default), 1 always_on, 2 always_off, 3 traceidratio,
+// 4 parentbased_always_off, 5 parentbased_traceidratio.
+const __traceSamplerKind = new Atomic(0);
+// Threshold in [0, 2^53] for traceidratio and parentbased_traceidratio, compared against the low
+// 53 bits of the trace ID so the decision is deterministic across services.
+const __TRACE_RATIO_MASK: i64 = 9007199254740991;
+const __TRACE_RATIO_SCALE: i64 = 9007199254740992;
+const __TRACE_RATIO_SCALE_F: f64 = 9007199254740992.0;
+const __traceSamplerThreshold = new Atomic(9007199254740992);
 // The delay is the OpenTelemetry batch processor's default, five seconds.
 const __traceHeld = new Lock<__traceSettings>({
   endpoint: "",
@@ -283,6 +293,53 @@ function __traceTargetOf(endpoint: string): __traceTarget | null {
   return { host: host, port: port, authority: authority, path: base };
 }
 
+function __traceSamplerKindOf(name: string): i64 {
+  const s = name.trim().toLowerCase();
+  if (s.length === 0 || s === "parentbased_always_on") return 0;
+  if (s === "always_on") return 1;
+  if (s === "always_off") return 2;
+  if (s === "traceidratio") return 3;
+  if (s === "parentbased_always_off") return 4;
+  if (s === "parentbased_traceidratio") return 5;
+  console.error(
+    "tracing: unknown OTEL_TRACES_SAMPLER '" +
+      name +
+      "'; using parentbased_always_on",
+  );
+  return 0;
+}
+
+function __traceSamplerThresholdOf(arg: f64 | null, envArg: string): i64 {
+  let ratio: f64 = 1.0;
+  if (arg !== null) {
+    ratio = arg!;
+  } else {
+    const raw = envArg.trim();
+    if (raw.length > 0) {
+      const parsed = Number(raw);
+      if (parsed === null) return __TRACE_RATIO_SCALE;
+      ratio = parsed!;
+    }
+  }
+  if (ratio !== ratio) return __TRACE_RATIO_SCALE;
+  if (ratio <= 0.0) return 0;
+  if (ratio >= 1.0) return __TRACE_RATIO_SCALE;
+  return Math.floor(ratio * __TRACE_RATIO_SCALE_F) as i64;
+}
+
+// Decides whether a span is sampled (1) or dropped (0), following the active sampler.
+function __traceSample(lo: i64, hasParent: boolean, parentFlags: i64): i64 {
+  const kind = __traceSamplerKind.load();
+  if (hasParent && (kind === 0 || kind === 4 || kind === 5))
+    return parentFlags & 1;
+  if (kind === 0 || kind === 1) return 1;
+  if (kind === 2 || kind === 4) return 0;
+  const threshold = __traceSamplerThreshold.load();
+  if (threshold <= 0) return 0;
+  if (threshold >= __TRACE_RATIO_SCALE) return 1;
+  return (lo & __TRACE_RATIO_MASK) < threshold ? 1 : 0;
+}
+
 // Takes the settings, tracing on when they name an endpoint spans can be posted to, or the console
 // exporter, as OTEL_TRACES_EXPORTER does: "console" prints spans, "none" turns tracing off,
 // "memory" keeps them for std:trace's takeSpans, and anything else is "otlp". The first read of the environment gives way to a configureTracing that
@@ -292,6 +349,9 @@ function __traceApply(
   service: string,
   delay: i64,
   exporter: string,
+  sampler: string,
+  samplerArg: f64 | null,
+  envSamplerArg: string,
   first: boolean,
 ): void {
   const otlp =
@@ -307,6 +367,8 @@ function __traceApply(
   const logs = __traceEnv("OTEL_LOGS_EXPORTER") !== "none";
   const metrics = __traceEnv("OTEL_METRICS_EXPORTER") !== "none";
   const every = Http1.digits(__traceEnv("OTEL_METRIC_EXPORT_INTERVAL"));
+  const samplerKind = __traceSamplerKindOf(sampler);
+  const samplerThreshold = __traceSamplerThresholdOf(samplerArg, envSamplerArg);
   __traceHeld.update((s) => {
     if (first && __traceMode.load() !== 0) return;
     if (s.started === 0) s.started = __traceNow();
@@ -316,6 +378,8 @@ function __traceApply(
     s.endpoint = usable && otlp ? endpoint : "";
     s.service = service;
     if (delay >= 0) s.delay = delay;
+    __traceSamplerKind.store(samplerKind);
+    __traceSamplerThreshold.store(samplerThreshold);
     __traceMode.store(
       exporter === "console"
         ? 3
@@ -333,12 +397,17 @@ function __traceConfigure(
   service: string | null,
   delay: i64 | null,
   exporter: string | null,
+  sampler: string | null,
+  samplerArg: f64 | null,
 ): void {
   __traceApply(
     endpoint ?? __traceEnv("OTEL_EXPORTER_OTLP_ENDPOINT"),
     service ?? __traceEnv("OTEL_SERVICE_NAME"),
     delay ?? -1,
     exporter ?? __traceEnv("OTEL_TRACES_EXPORTER"),
+    sampler ?? __traceEnv("OTEL_TRACES_SAMPLER"),
+    samplerArg,
+    __traceEnv("OTEL_TRACES_SAMPLER_ARG"),
     false,
   );
 }
@@ -352,13 +421,18 @@ function __traceOn(): boolean {
     __traceEnv("OTEL_SERVICE_NAME"),
     -1,
     __traceEnv("OTEL_TRACES_EXPORTER"),
+    __traceEnv("OTEL_TRACES_SAMPLER"),
+    null,
+    __traceEnv("OTEL_TRACES_SAMPLER_ARG"),
     true,
   );
   return __traceMode.load() >= 2;
 }
 
 // Begins a span under a parent context, a new trace when that names no span, and makes it the
-// current one.
+// current one. When sampling drops the span, it skips timestamping and keeps no name or
+// attributes, while still entering the trace context so child spans and outgoing traceparent
+// headers keep the trace ID and unsampled flag consistent.
 function __traceBegin(
   name: string,
   kind: i64,
@@ -368,22 +442,26 @@ function __traceBegin(
   const root = parent[2] === 0;
   // An id of 0 stands for no span.
   const id = fresh[2] === 0 ? 1 : fresh[2];
+  const hi = root ? fresh[0] : parent[0];
+  const lo = root ? fresh[1] : parent[1];
+  const flags = __traceSample(lo, !root, parent[3]);
+  const sampled = (flags & 1) !== 0;
   const record: __traceRecord = {
-    name: name,
-    hi: root ? fresh[0] : parent[0],
-    lo: root ? fresh[1] : parent[1],
+    name: sampled ? name : "",
+    hi: hi,
+    lo: lo,
     id: id,
     parent: parent[2],
-    flags: root ? 1 : parent[3],
+    flags: flags,
     kind: kind,
-    start: __traceNow(),
+    start: sampled ? __traceNow() : 0,
     end: 0,
     attributes: [],
     events: [],
     status: 0,
     message: "",
   };
-  __traceEnter([record.hi, record.lo, record.id, record.flags]);
+  __traceEnter([hi, lo, id, flags]);
   return record;
 }
 
@@ -523,8 +601,10 @@ function __traceRequest(req: Ref<Request>): __traceRecord {
   const given = req.headers.get("traceparent");
   const remote = given !== null ? __traceParent(given) : null;
   let record = __traceBegin(req.method, 2, remote ?? [0, 0, 0, 0]);
-  record.attributes.push({ key: "http.request.method", value: req.method });
-  record.attributes.push({ key: "url.path", value: req.path });
+  if ((record.flags & 1) !== 0) {
+    record.attributes.push({ key: "http.request.method", value: req.method });
+    record.attributes.push({ key: "url.path", value: req.path });
+  }
   return record;
 }
 
@@ -532,6 +612,7 @@ function __traceRequest(req: Ref<Request>): __traceRecord {
 function __traceServed(open: Mut<__traceRecord[]>, status: i64): void {
   const record = open.pop();
   if (record === null) return;
+  if ((record.flags & 1) === 0) return;
   let done = record;
   done.attributes.push({ key: "http.response.status_code", value: status });
   __traceFinish(done);
@@ -679,6 +760,7 @@ async function __tracePost(
 // std:metrics' families as they stand. A batch that can't be delivered is dropped: a collector
 // that is down mustn't make the program hold what it sends.
 async function __traceSend(): Promise<void> {
+  if (__traceMode.load() === 4) return;
   const batch = __traceHeld.update((s) => {
     s.armed = false;
     return {
