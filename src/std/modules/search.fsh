@@ -17,10 +17,41 @@ export type SearchOptions = {
 };
 
 // limit: the most hits returned, best first; 0 or less returns every match. all: a document must
-// hold every term of the query rather than any.
-export type QueryOptions = { limit?: i64; all?: boolean };
+// hold every term of the query rather than any. fuzzy: true chooses edit distance from word length
+// (<4 exact, 4..7 distance 1, >=8 distance 2); a positive number sets the maximum edit distance;
+// false or 0 requires exact matches. maxFuzzyTerms: maximum fuzzy candidate terms expanded per
+// query term (default 64).
+export type QueryOptions = {
+  limit?: i64;
+  all?: boolean;
+  fuzzy?: boolean | i64;
+  maxFuzzyTerms?: i64;
+};
 
 export type SearchHit = { id: string; score: f64 };
+
+// A matched word's slice [start, end) within a text or snippet, using string indices suitable for
+// text.slice(start, end).
+export type MatchRange = { start: i64; end: i64 };
+
+// Options for finding match ranges and extracting excerpts around matched terms.
+export type ExcerptOptions = {
+  tokenizer?: "standard" | "whitespace" | "ngram";
+  ngram?: i64;
+  stopWords?: string[];
+  fuzzy?: boolean | i64;
+  maxLength?: i64;
+  ellipsis?: string;
+};
+
+// An excerpt of a document around its matched terms, with the ranges of matched words inside text.
+export type Snippet = { text: string; matches: MatchRange[] };
+
+// Options for rendering HTML-highlighted text.
+export type HighlightOptions = {
+  tag?: string;
+  className?: string;
+};
 
 // Lucene's English stop words.
 export const ENGLISH_STOP_WORDS: string[] = [
@@ -134,6 +165,111 @@ function ranked(hits: SearchHit[], limit: i64): SearchHit[] {
           : 0,
   );
   if (limit > 0) while ((out.length as i64) > limit) out.pop();
+  return out;
+}
+
+const DEFAULT_MAX_FUZZY_TERMS: i64 = 64;
+
+type FuzzyTerm = { term: string; dist: i64 };
+
+// Damerau-Levenshtein (optimal string alignment) edit distance between two strings, stopping early
+// and returning maxDist + 1 whenever no alignment can fit within maxDist.
+export function editDistance(a: string, b: string, maxDist: i64 = 2): i64 {
+  if (a === b) return 0;
+  if (maxDist <= 0) return 1;
+  const ac = Array.from(a);
+  const bc = Array.from(b);
+  return editDistanceChars(ac, bc, maxDist);
+}
+
+function editDistanceChars(
+  a: Ref<string[]>,
+  b: Ref<string[]>,
+  maxDist: i64,
+): i64 {
+  const m = a.length as i64;
+  const n = b.length as i64;
+  const diff = m > n ? m - n : n - m;
+  if (diff > maxDist) return maxDist + 1;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  const cap = maxDist + 1;
+  let prev2: i64[] = [];
+  let prev: i64[] = [];
+  let curr: i64[] = [];
+  for (let j: i64 = 0; j <= n; j++) {
+    prev2.push(cap);
+    prev.push(j);
+    curr.push(0);
+  }
+  for (let i: i64 = 1; i <= m; i++) {
+    curr[0] = i;
+    let rowMin = i;
+    const ai = a[(i - 1) as usize].clone();
+    for (let j: i64 = 1; j <= n; j++) {
+      const bj = b[(j - 1) as usize].clone();
+      const cost: i64 = ai === bj ? 0 : 1;
+      let best = prev[j as usize] + 1;
+      const ins = curr[(j - 1) as usize] + 1;
+      if (ins < best) best = ins;
+      const sub = prev[(j - 1) as usize] + cost;
+      if (sub < best) best = sub;
+      if (
+        i > 1 &&
+        j > 1 &&
+        ai === b[(j - 2) as usize] &&
+        a[(i - 2) as usize] === bj
+      ) {
+        const trans = prev2[(j - 2) as usize] + 1;
+        if (trans < best) best = trans;
+      }
+      curr[j as usize] = best;
+      if (best < rowMin) rowMin = best;
+    }
+    if (rowMin > maxDist) return cap;
+    const tmp = prev2;
+    prev2 = prev;
+    prev = curr;
+    curr = tmp;
+  }
+  return prev[n as usize] <= maxDist ? prev[n as usize] : cap;
+}
+
+// Maximum edit distance allowed for a term of termLen characters under fuzzy.
+function maxEditsFor(termLen: i64, fuzzy: Ref<boolean | i64 | null>): i64 {
+  if (fuzzy === null) return 0;
+  if (typeof fuzzy === "boolean") {
+    if (!fuzzy) return 0;
+    if (termLen < 4) return 0;
+    if (termLen < 8) return 1;
+    return 2;
+  }
+  return fuzzy > 0 ? fuzzy : 0;
+}
+
+// Multiplicative score penalty for a fuzzy match at edit distance dist >= 1.
+function fuzzyPenalty(dist: i64): f64 {
+  let p = 1.0;
+  for (let i: i64 = 0; i < dist; i++) p *= 0.5;
+  return p;
+}
+
+// Order fuzzy candidates by smallest edit distance first, then lexicographically, keeping at most
+// limit entries.
+function capFuzzyTerms(terms: FuzzyTerm[], limit: i64): FuzzyTerm[] {
+  let out = terms;
+  out.sort((x, y) =>
+    x.dist !== y.dist
+      ? x.dist < y.dist
+        ? -1
+        : 1
+      : x.term < y.term
+        ? -1
+        : x.term > y.term
+          ? 1
+          : 0,
+  );
+  if (limit >= 0) while ((out.length as i64) > limit) out.pop();
   return out;
 }
 
@@ -260,22 +396,94 @@ export class SearchIndex {
   ): SearchHit[] {
     const wanted = uniqueTerms(this.tokenize(query));
     const all = options.all ?? false;
+    const maxFuzzy = options.maxFuzzyTerms ?? DEFAULT_MAX_FUZZY_TERMS;
     const docs = this.#numbers.size as f64;
     const avg = docs > 0.0 ? (this.#total as f64) / docs : 0.0;
     let scores = new Map<usize, f64>();
     let matched = new Map<usize, i64>();
     for (const t of wanted) {
       const slot = this.#slots.get(t);
-      const df = slot === undefined ? 0 : this.#lists[slot].length;
-      if (slot === undefined || df === 0) {
+      const exactDf =
+        slot === undefined ? 0 : (this.#lists[slot].length as i64);
+      const qChars = Array.from(t);
+      const maxEdits = maxEditsFor(qChars.length as i64, options.fuzzy);
+      let termExact = new Map<usize, f64>();
+      let minExact = 0.0;
+      let hasExact = false;
+      if (slot !== undefined && exactDf > 0) {
+        const idf = idfOf(docs, exactDf);
+        for (const p of this.#lists[slot]) {
+          const s = this.__bm25(idf, p.tf, this.#lengths[p.doc], avg);
+          termExact.set(p.doc, s);
+          if (!hasExact || s < minExact) {
+            minExact = s;
+            hasExact = true;
+          }
+        }
+      }
+      let termFuzzyScore = new Map<usize, f64>();
+      let termFuzzyDist = new Map<usize, i64>();
+      if (maxEdits > 0 && maxFuzzy > 0) {
+        let candidates: FuzzyTerm[] = [];
+        for (const [cand, cSlot] of this.#slots) {
+          if (cand === t || this.#lists[cSlot].length === 0) continue;
+          const cChars = Array.from(cand);
+          const d = editDistanceChars(qChars, cChars, maxEdits);
+          if (d >= 1 && d <= maxEdits) {
+            candidates.push({ term: cand.clone(), dist: d });
+          }
+        }
+        const chosen = capFuzzyTerms(candidates, maxFuzzy);
+        for (const ft of chosen) {
+          const cSlot = this.#slots.get(ft.term);
+          if (cSlot === undefined) continue;
+          const candDf = this.#lists[cSlot].length as i64;
+          if (candDf === 0) continue;
+          const effDf = exactDf > candDf ? exactDf : candDf;
+          const idf = idfOf(docs, effDf);
+          const penalty = fuzzyPenalty(ft.dist);
+          for (const p of this.#lists[cSlot]) {
+            if (termExact.has(p.doc)) continue;
+            const s =
+              this.__bm25(idf, p.tf, this.#lengths[p.doc], avg) * penalty;
+            const prevDist = termFuzzyDist.get(p.doc);
+            const prevScore = termFuzzyScore.get(p.doc) ?? 0.0;
+            if (
+              prevDist === undefined ||
+              ft.dist < prevDist ||
+              (ft.dist === prevDist && s > prevScore)
+            ) {
+              termFuzzyDist.set(p.doc, ft.dist);
+              termFuzzyScore.set(p.doc, s);
+            }
+          }
+        }
+        if (hasExact && termFuzzyScore.size > 0) {
+          let maxFuzzyScore = 0.0;
+          for (const [_, s] of termFuzzyScore) {
+            if (s > maxFuzzyScore) maxFuzzyScore = s;
+          }
+          if (maxFuzzyScore >= minExact && maxFuzzyScore > 0.0) {
+            const scale = (minExact * 0.9) / maxFuzzyScore;
+            let scaled = new Map<usize, f64>();
+            for (const [doc, s] of termFuzzyScore) {
+              scaled.set(doc, s * scale);
+            }
+            termFuzzyScore = scaled;
+          }
+        }
+      }
+      if (termExact.size === 0 && termFuzzyScore.size === 0) {
         if (all) return [];
         continue;
       }
-      const idf = idfOf(docs, df as i64);
-      for (const p of this.#lists[slot]) {
-        const s = this.__bm25(idf, p.tf, this.#lengths[p.doc], avg);
-        scores.set(p.doc, (scores.get(p.doc) ?? 0.0) + s);
-        matched.set(p.doc, (matched.get(p.doc) ?? 0) + 1);
+      for (const [doc, s] of termExact) {
+        scores.set(doc, (scores.get(doc) ?? 0.0) + s);
+        matched.set(doc, (matched.get(doc) ?? 0) + 1);
+      }
+      for (const [doc, s] of termFuzzyScore) {
+        scores.set(doc, (scores.get(doc) ?? 0.0) + s);
+        matched.set(doc, (matched.get(doc) ?? 0) + 1);
       }
     }
     let hits: SearchHit[] = [];
@@ -374,7 +582,12 @@ export class KvSearchIndex {
     id: string,
     text: string,
   ): void throws IoError {
-    if (!this.#built(tx)) tx.put(this.#prefix + "m", this.#settings);
+    if (!this.#built(tx)) {
+      tx.put(this.#prefix + "m", this.#settings);
+      tx.put(this.#prefix + "vf", "1");
+    } else {
+      this.#ensureVocab(tx);
+    }
     this.remove(tx, id);
     let counts = new Map<string, i64>();
     let length: i64 = 0;
@@ -385,6 +598,9 @@ export class KvSearchIndex {
     let record = `${length}${SEP}`;
     for (const [t, tf] of counts) {
       tx.put(this.#term(t) + id, `${tf} ${length}`);
+      const vk = this.#vocab(t);
+      const prevDf = parseInt(stored(tx, vk)) ?? 0;
+      tx.put(vk, String(prevDf + 1));
       record += part(t);
     }
     tx.put(this.#doc(id), record);
@@ -396,10 +612,16 @@ export class KvSearchIndex {
   remove(this: Ref<this>, tx: Mut<KvTx>, id: string): boolean throws IoError {
     const record = stored(tx, this.#doc(id));
     if (record === "") return false;
+    this.#ensureVocab(tx);
     const cut = record.indexOf(SEP);
     const length = parseInt(record.slice(0, cut)) ?? 0;
-    for (const t of unpack(record.slice(cut + 1)))
+    for (const t of unpack(record.slice(cut + 1))) {
       tx.delete(this.#term(t) + id);
+      const vk = this.#vocab(t);
+      const prevDf = parseInt(stored(tx, vk)) ?? 0;
+      if (prevDf <= 1) tx.delete(vk);
+      else tx.put(vk, String(prevDf - 1));
+    }
     tx.delete(this.#doc(id));
     const n = this.#counts(tx);
     tx.put(this.#prefix + "n", `${n[0] - 1} ${n[1] - length}`);
@@ -416,6 +638,7 @@ export class KvSearchIndex {
     this.#built(tx);
     const wanted = uniqueTerms(this.tokenize(query));
     const all = options.all ?? false;
+    const maxFuzzy = options.maxFuzzyTerms ?? DEFAULT_MAX_FUZZY_TERMS;
     const n = this.#counts(tx);
     const docs = n[0] as f64;
     const avg = docs > 0.0 ? (n[1] as f64) / docs : 0.0;
@@ -424,23 +647,133 @@ export class KvSearchIndex {
     for (const t of wanted) {
       const prefix = this.#term(t);
       const postings = tx.range({ prefix: prefix.clone() });
-      if (postings.length === 0) {
+      const exactDf = postings.length as i64;
+      const qChars = Array.from(t);
+      const maxEdits = maxEditsFor(qChars.length as i64, options.fuzzy);
+      let termExact = new Map<string, f64>();
+      let minExact = 0.0;
+      let hasExact = false;
+      if (exactDf > 0) {
+        const idf = idfOf(docs, exactDf);
+        for (const p of postings) {
+          const key = p.key.clone();
+          const value = p.value.clone();
+          if (typeof key !== "string" || typeof value !== "string") continue;
+          const id = key.slice(prefix.length as i64);
+          const fields = value.split(" ");
+          const s = this.#shape.__bm25(
+            idf,
+            parseInt(fields[0]) ?? 0,
+            parseInt(fields[1]) ?? 0,
+            avg,
+          );
+          termExact.set(id.clone(), s);
+          if (!hasExact || s < minExact) {
+            minExact = s;
+            hasExact = true;
+          }
+        }
+      }
+      let termFuzzyScore = new Map<string, f64>();
+      let termFuzzyDist = new Map<string, i64>();
+      if (maxEdits > 0 && maxFuzzy > 0) {
+        let candidates: FuzzyTerm[] = [];
+        if (tx.has(this.#prefix + "vf")) {
+          const vocabPrefix = this.#prefix + "v" + SEP;
+          const vocabEntries = tx.range({ prefix: vocabPrefix.clone() });
+          let byDistCount = new Map<i64, i64>();
+          for (const entry of vocabEntries) {
+            if ((byDistCount.get(1) ?? 0) >= maxFuzzy) break;
+            const key = entry.key.clone();
+            if (typeof key !== "string") continue;
+            const cand = key.slice(vocabPrefix.length as i64);
+            if (cand === t) continue;
+            const cChars = Array.from(cand);
+            const d = editDistanceChars(qChars, cChars, maxEdits);
+            if (d >= 1 && d <= maxEdits) {
+              const seenForDist = byDistCount.get(d) ?? 0;
+              if (seenForDist < maxFuzzy) {
+                byDistCount.set(d, seenForDist + 1);
+                candidates.push({ term: cand, dist: d });
+              }
+            }
+          }
+        } else if (n[1] > 0) {
+          const termPrefix = this.#prefix + "t" + SEP;
+          const allPostings = tx.range({ prefix: termPrefix.clone() });
+          let seen = new Set<string>();
+          for (const entry of allPostings) {
+            const key = entry.key.clone();
+            if (typeof key !== "string") continue;
+            const cand = unpackLeadingPart(key.slice(termPrefix.length as i64));
+            if (cand === "" || cand === t || seen.has(cand)) continue;
+            seen.add(cand.clone());
+            const cChars = Array.from(cand);
+            const d = editDistanceChars(qChars, cChars, maxEdits);
+            if (d >= 1 && d <= maxEdits) {
+              candidates.push({ term: cand, dist: d });
+            }
+          }
+        }
+        const chosen = capFuzzyTerms(candidates, maxFuzzy);
+        for (const ft of chosen) {
+          const cPrefix = this.#term(ft.term);
+          const cPostings = tx.range({ prefix: cPrefix.clone() });
+          const candDf = cPostings.length as i64;
+          if (candDf === 0) continue;
+          const effDf = exactDf > candDf ? exactDf : candDf;
+          const idf = idfOf(docs, effDf);
+          const penalty = fuzzyPenalty(ft.dist);
+          for (const p of cPostings) {
+            const key = p.key.clone();
+            const value = p.value.clone();
+            if (typeof key !== "string" || typeof value !== "string") continue;
+            const id = key.slice(cPrefix.length as i64);
+            if (termExact.has(id)) continue;
+            const fields = value.split(" ");
+            const s =
+              this.#shape.__bm25(
+                idf,
+                parseInt(fields[0]) ?? 0,
+                parseInt(fields[1]) ?? 0,
+                avg,
+              ) * penalty;
+            const prevDist = termFuzzyDist.get(id);
+            const prevScore = termFuzzyScore.get(id) ?? 0.0;
+            if (
+              prevDist === undefined ||
+              ft.dist < prevDist ||
+              (ft.dist === prevDist && s > prevScore)
+            ) {
+              termFuzzyDist.set(id.clone(), ft.dist);
+              termFuzzyScore.set(id.clone(), s);
+            }
+          }
+        }
+        if (hasExact && termFuzzyScore.size > 0) {
+          let maxFuzzyScore = 0.0;
+          for (const [_, s] of termFuzzyScore) {
+            if (s > maxFuzzyScore) maxFuzzyScore = s;
+          }
+          if (maxFuzzyScore >= minExact && maxFuzzyScore > 0.0) {
+            const scale = (minExact * 0.9) / maxFuzzyScore;
+            let scaled = new Map<string, f64>();
+            for (const [id, s] of termFuzzyScore) {
+              scaled.set(id.clone(), s * scale);
+            }
+            termFuzzyScore = scaled;
+          }
+        }
+      }
+      if (termExact.size === 0 && termFuzzyScore.size === 0) {
         if (all) return [];
         continue;
       }
-      const idf = idfOf(docs, postings.length as i64);
-      for (const p of postings) {
-        const key = p.key.clone();
-        const value = p.value.clone();
-        if (typeof key !== "string" || typeof value !== "string") continue;
-        const id = key.slice(prefix.length as i64);
-        const fields = value.split(" ");
-        const s = this.#shape.__bm25(
-          idf,
-          parseInt(fields[0]) ?? 0,
-          parseInt(fields[1]) ?? 0,
-          avg,
-        );
+      for (const [id, s] of termExact) {
+        scores.set(id.clone(), (scores.get(id) ?? 0.0) + s);
+        matched.set(id.clone(), (matched.get(id) ?? 0) + 1);
+      }
+      for (const [id, s] of termFuzzyScore) {
         scores.set(id.clone(), (scores.get(id) ?? 0.0) + s);
         matched.set(id.clone(), (matched.get(id) ?? 0) + 1);
       }
@@ -478,4 +811,301 @@ export class KvSearchIndex {
   #term(this: Ref<this>, t: string): string {
     return this.#prefix + "t" + SEP + part(t);
   }
+
+  // Vocabulary entry holding a live term's document frequency.
+  #vocab(this: Ref<this>, t: string): string {
+    return this.#prefix + "v" + SEP + t;
+  }
+
+  // Backfills vocabulary counts once for a pre-existing index that has no vf marker yet.
+  #ensureVocab(this: Ref<this>, tx: Mut<KvTx>): void throws IoError {
+    if (tx.has(this.#prefix + "vf")) return;
+    const termPrefix = this.#prefix + "t" + SEP;
+    let df = new Map<string, i64>();
+    for (const entry of tx.range({ prefix: termPrefix.clone() })) {
+      const key = entry.key.clone();
+      if (typeof key !== "string") continue;
+      const term = unpackLeadingPart(key.slice(termPrefix.length as i64));
+      if (term === "") continue;
+      df.set(term.clone(), (df.get(term) ?? 0) + 1);
+    }
+    for (const [term, count] of df) {
+      tx.put(this.#vocab(term), String(count));
+    }
+    tx.put(this.#prefix + "vf", "1");
+  }
+}
+
+// Reads the first length-prefixed part from a posting key suffix "<len><SEP><term><SEP><id>".
+function unpackLeadingPart(rest: string): string {
+  const j = rest.indexOf(SEP);
+  if (j < 0) return "";
+  const n = parseInt(rest.slice(0, j)) ?? 0;
+  return rest.slice(j + 1, j + 1 + n);
+}
+
+type WordSpan = { norm: string; start: i64; end: i64 };
+
+function wordSpans(
+  text: string,
+  kind: string,
+  stop: Ref<Set<string>>,
+): WordSpan[] {
+  let out: WordSpan[] = [];
+  if (kind === "whitespace") {
+    for (const m of text.matchAll(/\S+/gu)) {
+      const w = m[0].clone();
+      if (stop.has(w)) continue;
+      const start = m.index as i64;
+      out.push({ norm: w, start, end: start + (m[0].length as i64) });
+    }
+  } else {
+    for (const m of text.matchAll(/[\p{L}\p{M}\p{N}]+/gu)) {
+      const w = m[0].toLowerCase();
+      if (stop.has(w)) continue;
+      const start = m.index as i64;
+      out.push({ norm: w, start, end: start + (m[0].length as i64) });
+    }
+  }
+  return out;
+}
+
+function wordMatchesTerm(
+  word: string,
+  kind: string,
+  ngram: i64,
+  queryTerm: string,
+  qChars: Ref<string[]>,
+  maxEdits: i64,
+): boolean {
+  if (kind !== "ngram") {
+    if (word === queryTerm) return true;
+    if (maxEdits <= 0) return false;
+    const wChars = Array.from(word);
+    return editDistanceChars(qChars, wChars, maxEdits) <= maxEdits;
+  }
+  const wChars = Array.from(word);
+  if ((wChars.length as i64) <= ngram) {
+    if (word === queryTerm) return true;
+    if (maxEdits <= 0) return false;
+    return editDistanceChars(qChars, wChars, maxEdits) <= maxEdits;
+  }
+  for (let i: i64 = 0; i + ngram <= (wChars.length as i64); i++) {
+    const gram = wChars.slice(i, i + ngram).join("");
+    if (gram === queryTerm) return true;
+    if (maxEdits > 0) {
+      const gChars = Array.from(gram);
+      if (editDistanceChars(qChars, gChars, maxEdits) <= maxEdits) return true;
+    }
+  }
+  return false;
+}
+
+// The [start, end) ranges in text of every word matching query, in order. Supports exact and fuzzy
+// matching according to options.
+export function matchRanges(
+  text: string,
+  query: string,
+  options: ExcerptOptions = {},
+): MatchRange[] {
+  const kind = options.tokenizer ?? "standard";
+  const n = options.ngram ?? 3;
+  assert(
+    n >= 1,
+    `an ngram tokenizer needs grams of at least 1 character, not ${n}`,
+  );
+  let stop = new Set<string>();
+  const given = options.stopWords;
+  if (given !== null) for (const w of given) stop.add(w.clone());
+  const wanted = uniqueTerms(terms(query, kind, n, stop));
+  if (wanted.length === 0) return [];
+  let qCharList: string[][] = [];
+  let qEdits: i64[] = [];
+  for (const qt of wanted) {
+    const chars = Array.from(qt);
+    qEdits.push(maxEditsFor(chars.length as i64, options.fuzzy));
+    qCharList.push(chars);
+  }
+  const spans = wordSpans(text, kind, stop);
+  let ranges: MatchRange[] = [];
+  for (const span of spans) {
+    let hit = false;
+    for (let i: usize = 0; i < wanted.length; i++) {
+      if (
+        wordMatchesTerm(span.norm, kind, n, wanted[i], qCharList[i], qEdits[i])
+      ) {
+        hit = true;
+        break;
+      }
+    }
+    if (hit) ranges.push({ start: span.start, end: span.end });
+  }
+  return ranges;
+}
+
+function isSpaceChar(ch: string): boolean {
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r";
+}
+
+// Extracts an excerpt of text centered around the densest cluster of matched words, along with the
+// exact [start, end) ranges of those matched words within the returned snippet text.
+export function excerpt(
+  text: string,
+  query: string,
+  options: ExcerptOptions = {},
+): Snippet {
+  const len = text.length as i64;
+  const maxLen = options.maxLength ?? 160;
+  const ellipsis = options.ellipsis ?? "...";
+  const allMatches = matchRanges(text, query, options);
+  if (maxLen <= 0 || len <= maxLen) {
+    return { text: text.clone(), matches: allMatches };
+  }
+  let winStart: i64 = 0;
+  let winEnd: i64 = maxLen;
+  if (allMatches.length === 0) {
+    const half = maxLen / 2;
+    let cut = winEnd;
+    while (cut > half && !isSpaceChar(text.slice(cut - 1, cut))) cut -= 1;
+    if (cut > half) {
+      while (cut > 0 && isSpaceChar(text.slice(cut - 1, cut))) cut -= 1;
+      if (cut > 0) winEnd = cut;
+    }
+  } else {
+    let bestI: usize = 0;
+    let bestJ: usize = 0;
+    let bestCount: i64 = 0;
+    for (let i: usize = 0; i < allMatches.length; i++) {
+      let j: usize = i;
+      while (
+        j + 1 < allMatches.length &&
+        allMatches[j + 1].end - allMatches[i].start <= maxLen
+      ) {
+        j += 1;
+      }
+      const count = (j - i + 1) as i64;
+      if (count > bestCount) {
+        bestCount = count;
+        bestI = i;
+        bestJ = j;
+      }
+    }
+    const clusterStart = allMatches[bestI].start;
+    const clusterEnd = allMatches[bestJ].end;
+    const clusterLen = clusterEnd - clusterStart;
+    if (clusterLen >= maxLen) {
+      winStart = clusterStart;
+      winEnd = bestI === bestJ ? clusterEnd : clusterStart + maxLen;
+    } else {
+      const pad = (maxLen - clusterLen) / 2;
+      winStart = clusterStart - pad;
+      winEnd = winStart + maxLen;
+      if (winStart < 0) {
+        winStart = 0;
+        winEnd = maxLen;
+      }
+      if (winEnd > len) {
+        winEnd = len;
+        winStart = len - maxLen;
+        if (winStart < 0) winStart = 0;
+      }
+      // Snap start forward to a word boundary when trimming the beginning.
+      if (winStart > 0 && winStart < clusterStart) {
+        let s = winStart;
+        while (s < clusterStart && !isSpaceChar(text.slice(s, s + 1))) s += 1;
+        while (s < clusterStart && isSpaceChar(text.slice(s, s + 1))) s += 1;
+        if (s <= clusterStart) winStart = s;
+      }
+      // Snap end backward to a word boundary when trimming the end.
+      if (winEnd < len && winEnd > clusterEnd) {
+        let e = winEnd;
+        while (e > clusterEnd && !isSpaceChar(text.slice(e - 1, e))) e -= 1;
+        while (e > clusterEnd && isSpaceChar(text.slice(e - 1, e))) e -= 1;
+        if (e >= clusterEnd) winEnd = e;
+      }
+    }
+  }
+  const lead = winStart > 0 ? ellipsis.clone() : "";
+  const trail = winEnd < len ? ellipsis.clone() : "";
+  const snipText = lead + text.slice(winStart, winEnd) + trail;
+  const offset = (lead.length as i64) - winStart;
+  let outMatches: MatchRange[] = [];
+  for (const m of allMatches) {
+    if (m.start >= winStart && m.end <= winEnd) {
+      outMatches.push({ start: m.start + offset, end: m.end + offset });
+    }
+  }
+  return { text: snipText, matches: outMatches };
+}
+
+function escapeHtml(s: string): string {
+  return s
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+// Renders text as HTML with each matched range wrapped in <mark>...</mark> (or options.tag).
+// Every character of text (both outside and inside highlight tags) is HTML-escaped to prevent XSS.
+export function highlightHtml(
+  text: string,
+  matches: Ref<MatchRange[]>,
+  options: HighlightOptions = {},
+): string {
+  const tag = options.tag ?? "mark";
+  assert(
+    /^[a-zA-Z][a-zA-Z0-9-]*$/.test(tag),
+    `highlight tag must be a valid HTML tag name, not ${tag}`,
+  );
+  const cls = options.className;
+  const openTag =
+    cls !== null && cls.length > 0
+      ? `<${tag} class="${escapeHtml(cls)}">`
+      : `<${tag}>`;
+  const closeTag = `</${tag}>`;
+  const len = text.length as i64;
+  if (matches.length === 0) return escapeHtml(text);
+  let sorted: MatchRange[] = [];
+  for (const r of matches) {
+    const s = r.start < 0 ? 0 : r.start;
+    const e = r.end > len ? len : r.end;
+    if (s >= e) continue;
+    sorted.push({ start: s, end: e });
+  }
+  if (sorted.length === 0) return escapeHtml(text);
+  sorted.sort((a, b) =>
+    a.start !== b.start
+      ? a.start < b.start
+        ? -1
+        : 1
+      : a.end < b.end
+        ? -1
+        : a.end > b.end
+          ? 1
+          : 0,
+  );
+  let merged: MatchRange[] = [];
+  for (const r of sorted) {
+    if (merged.length === 0) {
+      merged.push({ start: r.start, end: r.end });
+    } else {
+      const last = merged.length - 1;
+      if (r.start <= merged[last].end) {
+        if (r.end > merged[last].end) merged[last].end = r.end;
+      } else {
+        merged.push({ start: r.start, end: r.end });
+      }
+    }
+  }
+  let out = "";
+  let pos: i64 = 0;
+  for (const r of merged) {
+    if (r.start > pos) out += escapeHtml(text.slice(pos, r.start));
+    out += openTag + escapeHtml(text.slice(r.start, r.end)) + closeTag;
+    pos = r.end;
+  }
+  if (pos < len) out += escapeHtml(text.slice(pos, len));
+  return out;
 }
