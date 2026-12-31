@@ -4,7 +4,10 @@ import { spawn, type ChildProcess } from "std:child_process";
 import { dirname, join, relative } from "std:path";
 import type { Reporter } from "./coverage.fsh";
 import {
+  colorizeFailureOutput,
+  enrichFailureOutput,
   githubStepSummary,
+  shouldColorOutput,
   testReport,
   writeGithubStepSummary,
   type ReportFormat,
@@ -2273,6 +2276,7 @@ async function runTestsCore(
   // Skips a test chose for itself, which `--fail-on-skip` counts, apart from those written in source.
   let ownSkips = 0;
   const reporting = options.reporter !== undefined;
+  const color = !reporting && shouldColorOutput();
   let records: TestRecord[] = [];
   let todo = 0;
   let flaky = 0;
@@ -2376,6 +2380,8 @@ async function runTestsCore(
           : fails > 0 && fails < per
             ? `: failed ${fails} of ${per} runs`
             : ` (${per} runs)`;
+      const enrichedFirst =
+        fails > 0 ? enrichFailureOutput(first, cwd) : first;
       if (reporting) {
         let ms: f64 = 0;
         for (let k = shown; k < shown + per; k++) ms += took[k] ?? 0;
@@ -2393,14 +2399,18 @@ async function runTestsCore(
           status,
           line: test.line,
           ms,
-          output: fails > 0 ? first : undefined,
+          output: fails > 0 ? enrichedFirst : undefined,
           reason:
             why ??
             (status === "flaky" ? `failed ${fails} of ${per} runs` : undefined),
         });
       } else if (options.quiet !== true) {
+        const plainBody =
+          enrichedFirst === "" || enrichedFirst.endsWith("\n")
+            ? enrichedFirst
+            : `${enrichedFirst}\n`;
         const body =
-          first === "" || first.endsWith("\n") ? first : `${first}\n`;
+          fails > 0 ? colorizeFailureOutput(plainBody, color) : plainBody;
         const reproduce =
           fails > 0 && failSeed !== undefined
             ? `reproduce: ${simReproduceCommand(failSeed!, test.name)}\n`
@@ -2441,15 +2451,21 @@ async function runTestsCore(
         !options.showOutput || ms === undefined
           ? ""
           : ` (${Math.round(ms) as i64} ms)`;
-      const body = !o.passed
-        ? o.output === "" || o.output.endsWith("\n")
-          ? o.output
-          : `${o.output}\n`
+      const enrichedOutput = !o.passed
+        ? enrichFailureOutput(o.output, cwd)
+        : o.output;
+      const plainBody = !o.passed
+        ? enrichedOutput === "" || enrichedOutput.endsWith("\n")
+          ? enrichedOutput
+          : `${enrichedOutput}\n`
         : !options.showOutput || o.output === ""
           ? ""
           : o.output.endsWith("\n")
             ? o.output
             : `${o.output}\n`;
+      const body = !o.passed
+        ? colorizeFailureOutput(plainBody, color)
+        : plainBody;
       const reproduce =
         !o.passed && c.seed !== undefined
           ? `reproduce: ${simReproduceCommand(c.seed!, test.name)}\n`
@@ -2469,7 +2485,7 @@ async function runTestsCore(
           line: test.line,
           ms,
           seed: c.seed,
-          output: o.passed ? undefined : o.output,
+          output: o.passed ? undefined : enrichedOutput,
           reason: why,
         });
       else if (options.quiet !== true)
