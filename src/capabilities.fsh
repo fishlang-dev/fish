@@ -68,7 +68,7 @@ type Row = [Capability[], string];
 const MODULES: Row[] = [
   [
     ["fs"],
-    "fs fs/promises bun:sqlite tar zip sim kv mmap migrations cassette test",
+    "fs fs/promises bun:sqlite tar zip sim kv mmap migrations cassette test flags",
   ],
   [["fs", "net"], "site sqlite"],
   [["spawn"], "child_process services worker"],

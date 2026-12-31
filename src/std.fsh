@@ -565,6 +565,7 @@ const PUNYCODE_MOD =
 
 const BUN_PASSWORD_RAW = readText("src/std/modules/bun-password.fsh");
 const LLM = readText("src/std/modules/llm.fsh");
+const FLAGS = readText("src/std/modules/flags.fsh");
 const BUN_PASSWORD_MARKER = 'from "std:crypto";';
 const BUN_PASSWORD_AT = BUN_PASSWORD_RAW.indexOf(BUN_PASSWORD_MARKER);
 const BUN_PASSWORD =
@@ -830,6 +831,8 @@ export const STD_MODULES: Record<string, string> = {
   log: readText("src/std/modules/log.fsh"),
   // Typed configuration from the environment and a .env file, imported as std:env.
   env: readText("src/std/modules/env.fsh"),
+  // Local feature flags with user targeting, SHA-256 percentage rollouts and live reload, imported as std:flags.
+  flags: FLAGS,
   // Prometheus counters, gauges and histograms, imported as std:metrics, over METRICS's state.
   metrics: readText("src/std/modules/metrics.fsh"),
   trace: readText("src/std/modules/trace.fsh"),
@@ -1026,6 +1029,7 @@ export const STD_ONLY = new Set<string>([
   "s3",
   "log",
   "env",
+  "flags",
   "metrics",
   "durable",
   "mcu",
