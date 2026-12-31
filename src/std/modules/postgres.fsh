@@ -8,13 +8,18 @@ import {
   type MigrationError,
 } from "std:migrations";
 import {
+  __claimToken,
+  __clampListLimit,
   __jobSettings,
+  __jobState,
   __queueSettings,
   __retryDelay,
   __LEASE_LAPSED,
+  type __RawJobRow,
   type DeadJob,
   type EnqueueOptions,
   type Job,
+  type JobSummary,
   type QueueOptions,
   type QueueSettings,
 } from "std:jobs";
@@ -1707,17 +1712,17 @@ export class Transaction {
 const ENDED = "the transaction has ended; begin another with Pool.begin";
 
 const PG_SCHEMA =
-  "CREATE TABLE IF NOT EXISTS fish_jobs (id BIGSERIAL PRIMARY KEY, queue TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'ready', attempts BIGINT NOT NULL DEFAULT 0, max_attempts BIGINT NOT NULL, run_at TIMESTAMPTZ NOT NULL, last_error TEXT);\nCREATE INDEX IF NOT EXISTS fish_jobs_due ON fish_jobs (queue, run_at) WHERE state = 'ready'";
+  "CREATE TABLE IF NOT EXISTS fish_jobs (id BIGSERIAL PRIMARY KEY, queue TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'ready', attempts BIGINT NOT NULL DEFAULT 0, max_attempts BIGINT NOT NULL, run_at TIMESTAMPTZ NOT NULL, claim TEXT, last_error TEXT);\nALTER TABLE fish_jobs ADD COLUMN IF NOT EXISTS claim TEXT;\nCREATE INDEX IF NOT EXISTS fish_jobs_due ON fish_jobs (queue, run_at) WHERE state = 'ready'";
 
 const PG_LAPSED =
-  "UPDATE fish_jobs SET state = 'dead', last_error = '" +
+  "UPDATE fish_jobs SET state = 'dead', claim = NULL, last_error = '" +
   __LEASE_LAPSED +
   "' WHERE queue = $1 AND state = 'ready' AND attempts >= max_attempts AND run_at <= now()";
 
 // The claim: one statement, so it commits alone, and SKIP LOCKED lets workers racing for the
 // oldest job each take a different one rather than wait on each other.
 const PG_CLAIM =
-  "UPDATE fish_jobs SET attempts = attempts + 1, run_at = now() + make_interval(secs => $2::bigint / 1000.0) WHERE id = (SELECT id FROM fish_jobs WHERE queue = $1 AND state = 'ready' AND attempts < max_attempts AND run_at <= now() ORDER BY run_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, queue, payload, attempts, max_attempts AS \"maxAttempts\"";
+  "UPDATE fish_jobs SET attempts = attempts + 1, run_at = now() + make_interval(secs => $2::bigint / 1000.0), claim = $3 WHERE id = (SELECT id FROM fish_jobs WHERE queue = $1 AND state = 'ready' AND attempts < max_attempts AND run_at <= now() ORDER BY run_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, queue, payload, attempts, max_attempts AS \"maxAttempts\"";
 
 // A queue of jobs in the Postgres table fish_jobs. Workers on any number of pools and machines
 // may claim from it at once; each due job goes to one of them.
@@ -1739,6 +1744,11 @@ export class PostgresQueue {
     const s = __queueSettings(options);
     await pool.exec(PG_SCHEMA);
     return new PostgresQueue(pool, s);
+  }
+
+  // Another handle on the same pool and queue settings.
+  clone(this: Ref<this>): PostgresQueue {
+    return new PostgresQueue(this.pool.clone(), this.options.clone());
   }
 
   // Adds a job to queue and gives its id.
@@ -1764,7 +1774,11 @@ export class PostgresQueue {
   ): Promise<Job | null> throws
     PostgresError | RowError | IoError | AbortError {
     await this.pool.execute(PG_LAPSED, [queue.clone()]);
-    return await this.pool.queryOne<Job>(PG_CLAIM, [queue, this.options.lease]);
+    return await this.pool.queryOne<Job>(PG_CLAIM, [
+      queue,
+      this.options.lease,
+      __claimToken(),
+    ]);
   }
 
   // Ends a job that ran. False when its lease ran out and another worker claimed it again.
@@ -1788,14 +1802,14 @@ export class PostgresQueue {
   ): Promise<boolean> throws PostgresError | IoError | AbortError {
     if (job.attempts >= job.maxAttempts) {
       const buried = await this.pool.execute(
-        "UPDATE fish_jobs SET state = 'dead', last_error = $3 WHERE id = $1 AND attempts = $2 AND state = 'ready'",
+        "UPDATE fish_jobs SET state = 'dead', claim = NULL, last_error = $3 WHERE id = $1 AND attempts = $2 AND state = 'ready'",
         [job.id, job.attempts, error],
       );
       return buried > 0;
     }
     const delay = __retryDelay(this.options.backoff, job.attempts);
     const rescheduled = await this.pool.execute(
-      "UPDATE fish_jobs SET run_at = now() + make_interval(secs => $3::bigint / 1000.0), last_error = $4 WHERE id = $1 AND attempts = $2 AND state = 'ready'",
+      "UPDATE fish_jobs SET run_at = now() + make_interval(secs => $3::bigint / 1000.0), claim = NULL, last_error = $4 WHERE id = $1 AND attempts = $2 AND state = 'ready'",
       [job.id, job.attempts, delay, error],
     );
     return rescheduled > 0;
@@ -1812,17 +1826,80 @@ export class PostgresQueue {
     );
   }
 
-  // Puts a dead letter back in its queue, due now with its attempts reset. False when id names
-  // no dead job.
+  // Puts a dead letter (including a lapsed last-attempt lease) back in its queue, due now with
+  // its attempts reset. When queue is given, refuses to retry a job in another queue.
   async retry(
     this: Ref<this>,
     id: i64,
+    queue?: string,
   ): Promise<boolean> throws PostgresError | IoError | AbortError {
+    if (queue !== undefined && queue.length > 0) {
+      const revived = await this.pool.execute(
+        "UPDATE fish_jobs SET state = 'ready', attempts = 0, run_at = now(), claim = NULL, last_error = NULL WHERE id = $1 AND queue = $2 AND (state = 'dead' OR (state = 'ready' AND attempts >= max_attempts AND run_at <= now()))",
+        [id, queue],
+      );
+      return revived > 0;
+    }
     const revived = await this.pool.execute(
-      "UPDATE fish_jobs SET state = 'ready', attempts = 0, run_at = now(), last_error = NULL WHERE id = $1 AND state = 'dead'",
+      "UPDATE fish_jobs SET state = 'ready', attempts = 0, run_at = now(), claim = NULL, last_error = NULL WHERE id = $1 AND (state = 'dead' OR (state = 'ready' AND attempts >= max_attempts AND run_at <= now()))",
       [id],
     );
     return revived > 0;
+  }
+
+  // Lists waiting, running, and dead jobs (optionally filtered to one queue), oldest first,
+  // bounded by limit (default 200, max 1000).
+  async listJobs(
+    this: Ref<this>,
+    queue?: string,
+    limit?: i64,
+  ): Promise<JobSummary[] | Error> {
+    try {
+      const cap = __clampListLimit(limit);
+      const baseSql =
+        "SELECT id, queue, payload, CASE WHEN state = 'dead' OR (state = 'ready' AND attempts >= max_attempts AND run_at <= now()) THEN 'dead' WHEN state = 'ready' AND claim IS NOT NULL AND run_at > now() THEN 'running' ELSE 'waiting' END AS state, attempts, max_attempts AS \"maxAttempts\", (EXTRACT(EPOCH FROM run_at) * 1000)::bigint AS \"runAt\", coalesce(last_error, '') AS \"lastError\" FROM fish_jobs";
+      let rows: __RawJobRow[] = [];
+      if (queue !== undefined && queue.length > 0) {
+        rows = await this.pool.query<__RawJobRow>(
+          baseSql + " WHERE queue = $1 ORDER BY id LIMIT $2",
+          [queue, cap],
+        );
+      } else {
+        rows = await this.pool.query<__RawJobRow>(
+          baseSql + " ORDER BY id LIMIT $1",
+          [cap],
+        );
+      }
+      let out: JobSummary[] = [];
+      for (const r of rows) {
+        out.push({
+          id: r.id,
+          queue: r.queue.clone(),
+          payload: r.payload.clone(),
+          state: __jobState(r.state),
+          attempts: r.attempts,
+          maxAttempts: r.maxAttempts,
+          runAt: r.runAt,
+          lastError: r.lastError.clone(),
+        });
+      }
+      return out;
+    } catch (e) {
+      return new Error(e.message);
+    }
+  }
+
+  // Retries a dead job by id through this queue's own retry method, optionally scoped to queue.
+  async retryJob(
+    this: Ref<this>,
+    id: i64,
+    queue?: string,
+  ): Promise<boolean | Error> {
+    try {
+      return await this.retry(id, queue);
+    } catch (e) {
+      return new Error(e.message);
+    }
   }
 }
 
