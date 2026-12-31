@@ -40,8 +40,9 @@ export type Message = {
   properties: MessageProperties;
 };
 
-// What publish and sendToQueue set on a message: its properties, and persistent for deliveryMode 2,
-// so a durable queue keeps it across a restart.
+// What publish and sendToQueue set on a message: its properties, persistent for deliveryMode 2,
+// so a durable queue keeps it across a restart, and mandatory to ask the broker to return
+// unroutable messages instead of dropping them.
 export type PublishOptions = {
   contentType?: string;
   contentEncoding?: string;
@@ -56,6 +57,24 @@ export type PublishOptions = {
   type?: string;
   userId?: string;
   appId?: string;
+  mandatory?: boolean;
+};
+
+// A mandatory message the broker returned because no queue matched its routing key.
+export type ReturnedMessage = {
+  replyCode: i64;
+  replyText: string;
+  exchange: string;
+  routingKey: string;
+  properties: MessageProperties;
+  content: u8[];
+};
+
+// Options for a confirm-mode channel: maxOutstanding limits unconfirmed publishes in flight, and
+// onReturn receives mandatory messages the broker could not route to any queue.
+export type ConfirmChannelOptions = {
+  maxOutstanding?: i64;
+  onReturn?: (message: ReturnedMessage) => void;
 };
 export type AssertQueueOptions = {
   durable?: boolean;
@@ -108,8 +127,49 @@ function newTurn(): Turn {
   });
 }
 
+// The outcome of one confirmed publish or waitForConfirms call: ok when acked, or a code and
+// message when nacked or the channel or connection closed.
+type ConfirmResult = {
+  ok: boolean;
+  code: i64;
+  text: string;
+};
+
+// One in-flight publish waiting for basic.ack or basic.nack from the broker.
+type PendingConfirm = {
+  tag: i64;
+  done: Channel<ConfirmResult>;
+  slot: shared<{ permit: Permit }> | null;
+};
+
+// One waitForConfirms() caller waiting until every tag up to target has settled.
+type ConfirmWaiter = {
+  target: i64;
+  done: Channel<ConfirmResult>;
+  failed: boolean;
+  failCode: i64;
+  failText: string;
+};
+
+// Per-channel publisher-confirm state, shared between the channel handle and the connection reader.
+type ConfirmInner = {
+  nextTag: i64;
+  pending: PendingConfirm[];
+  waiters: ConfirmWaiter[];
+  closed: boolean;
+  closeCode: i64;
+  closeText: string;
+  returnHandlers: ((message: ReturnedMessage) => void)[];
+  returnedQueue: ReturnedMessage[];
+};
+
+type ConfirmBox = shared<{
+  inner: Lock<ConfirmInner>;
+  credits: shared<{ sem: Semaphore }> | null;
+}>;
+
 // A channel's queues, which the connection's reader fills: replies to its methods and deliveries
-// to its consumer.
+// to its consumer, plus confirm state when the channel is in publisher-confirm mode.
 // serial tells a channel from a later one given its number.
 type Route = {
   id: i64;
@@ -117,6 +177,7 @@ type Route = {
   replies: Channel<Reply>;
   deliveries: Channel<Message>;
   turn: Turn;
+  confirm: ConfirmBox | null;
 };
 
 // What a connection's handles share: its channels' routes, the turn to write a frame, the
@@ -566,6 +627,8 @@ function readProperties(a: Mut<Args>): MessageProperties throws IoError {
 type Pending = {
   kind: i64;
   fields: MessageFields;
+  replyCode: i64;
+  replyText: string;
   size: i64;
   properties: MessageProperties;
   body: u8[];
@@ -597,6 +660,214 @@ function takeRoutes(state: Ref<shared<Shared>>, id: i64): Route[] {
   });
 }
 
+// Settles matching pending confirms on a broker basic.ack or basic.nack, releasing their
+// backpressure slots and waking any waitForConfirms() callers whose target tags are all done.
+function settleConfirms(
+  confirm: Ref<ConfirmBox>,
+  deliveryTag: i64,
+  multiple: boolean,
+  acked: boolean,
+): void {
+  const settled = confirm.inner.update(
+    (
+      s,
+    ): {
+      items: [Channel<ConfirmResult>, ConfirmResult][];
+      waiters: [Channel<ConfirmResult>, ConfirmResult][];
+    } => {
+      let items: [Channel<ConfirmResult>, ConfirmResult][] = [];
+      let kept: PendingConfirm[] = [];
+      let nackedTags: i64[] = [];
+      for (const p of s.pending) {
+        const matches = multiple
+          ? deliveryTag === 0 || p.tag <= deliveryTag
+          : p.tag === deliveryTag;
+        if (matches) {
+          if (acked) {
+            items.push([p.done.clone(), { ok: true, code: 0, text: "" }]);
+          } else {
+            nackedTags.push(p.tag);
+            items.push([
+              p.done.clone(),
+              {
+                ok: false,
+                code: 0,
+                text: "the AMQP broker nacked delivery tag " + String(p.tag),
+              },
+            ]);
+          }
+        } else {
+          kept.push(p.clone());
+        }
+      }
+      s.pending = kept;
+      let waiters: [Channel<ConfirmResult>, ConfirmResult][] = [];
+      let keptWaiters: ConfirmWaiter[] = [];
+      for (const w of s.waiters) {
+        let next = w.clone();
+        if (!acked && !next.failed) {
+          for (const nt of nackedTags) {
+            if (nt <= next.target) {
+              next.failed = true;
+              next.failCode = 0;
+              next.failText =
+                "the AMQP broker nacked delivery tag " + String(nt);
+              break;
+            }
+          }
+        }
+        let stillPending = false;
+        for (const p of s.pending) {
+          if (p.tag <= next.target) {
+            stillPending = true;
+            break;
+          }
+        }
+        if (!stillPending) {
+          if (next.failed) {
+            waiters.push([
+              next.done.clone(),
+              { ok: false, code: next.failCode, text: next.failText },
+            ]);
+          } else {
+            waiters.push([next.done.clone(), { ok: true, code: 0, text: "" }]);
+          }
+        } else {
+          keptWaiters.push(next);
+        }
+      }
+      s.waiters = keptWaiters;
+      return { items: items, waiters: waiters };
+    },
+  );
+  for (const [ch, res] of settled.items) {
+    ch.trySend(res.clone());
+    ch.close();
+  }
+  for (const [ch, res] of settled.waiters) {
+    ch.trySend(res.clone());
+    ch.close();
+  }
+}
+
+// Removes one pending confirm after a local write error so its slot is freed and waitForConfirms
+// does not hang waiting for a frame the broker never received.
+function failPendingTag(
+  confirm: Ref<ConfirmBox>,
+  tag: i64,
+  code: i64,
+  text: string,
+): void {
+  const waiters = confirm.inner.update(
+    (s): [Channel<ConfirmResult>, ConfirmResult][] => {
+      let kept: PendingConfirm[] = [];
+      for (const p of s.pending) {
+        if (p.tag !== tag) kept.push(p.clone());
+      }
+      s.pending = kept;
+      let ready: [Channel<ConfirmResult>, ConfirmResult][] = [];
+      let keptWaiters: ConfirmWaiter[] = [];
+      for (const w of s.waiters) {
+        let next = w.clone();
+        if (tag <= next.target && !next.failed) {
+          next.failed = true;
+          next.failCode = code;
+          next.failText = text.clone();
+        }
+        let stillPending = false;
+        for (const p of s.pending) {
+          if (p.tag <= next.target) {
+            stillPending = true;
+            break;
+          }
+        }
+        if (!stillPending) {
+          ready.push([
+            next.done.clone(),
+            next.failed
+              ? { ok: false, code: next.failCode, text: next.failText }
+              : { ok: true, code: 0, text: "" },
+          ]);
+        } else {
+          keptWaiters.push(next);
+        }
+      }
+      s.waiters = keptWaiters;
+      return ready;
+    },
+  );
+  for (const [ch, res] of waiters) {
+    ch.trySend(res.clone());
+    ch.close();
+  }
+}
+
+// Rejects every in-flight publish and waitForConfirms waiter when the channel or connection closes.
+function closeConfirm(confirm: Ref<ConfirmBox>, code: i64, text: string): void {
+  const reason = text.length > 0 ? text.clone() : "the AMQP channel was closed";
+  const dropped = confirm.inner.update(
+    (
+      s,
+    ): {
+      pending: Channel<ConfirmResult>[];
+      waiters: Channel<ConfirmResult>[];
+    } => {
+      if (!s.closed) {
+        s.closed = true;
+        s.closeCode = code;
+        s.closeText = reason.clone();
+      }
+      let pending: Channel<ConfirmResult>[] = [];
+      for (const p of s.pending) pending.push(p.done.clone());
+      s.pending = [];
+      let waiters: Channel<ConfirmResult>[] = [];
+      for (const w of s.waiters) waiters.push(w.done.clone());
+      s.waiters = [];
+      return { pending: pending, waiters: waiters };
+    },
+  );
+  const res: ConfirmResult = { ok: false, code: code, text: reason };
+  for (const ch of dropped.pending) {
+    ch.trySend(res.clone());
+    ch.close();
+  }
+  for (const ch of dropped.waiters) {
+    ch.trySend(res.clone());
+    ch.close();
+  }
+}
+
+// Checks whether a confirm channel is already closed, throwing its AmqpError if so.
+function checkConfirmOpen(confirm: Ref<ConfirmBox>): void throws AmqpError {
+  const st = confirm.inner.update(
+    (s): { closed: boolean; code: i64; text: string } => ({
+      closed: s.closed,
+      code: s.closeCode,
+      text: s.closeText.clone(),
+    }),
+  );
+  if (st.closed) throw new AmqpError(st.text, st.code);
+}
+
+// Delivers a basic.return message to registered onReturn handlers, or queues it until one is added.
+function deliverReturn(
+  confirm: Ref<ConfirmBox>,
+  returned: ReturnedMessage,
+): void {
+  const handlers = confirm.inner.update(
+    (s): ((message: ReturnedMessage) => void)[] => {
+      if (s.returnHandlers.length === 0) {
+        s.returnedQueue.push(returned.clone());
+        return [];
+      }
+      let fns: ((message: ReturnedMessage) => void)[] = [];
+      for (const fn of s.returnHandlers) fns.push(fn.clone());
+      return fns;
+    },
+  );
+  for (const fn of handlers) fn(returned.clone());
+}
+
 // Ends routes, telling a method waiting on each why when the server closed it.
 async function closeRoutes(
   routes: Ref<Route[]>,
@@ -604,6 +875,7 @@ async function closeRoutes(
   text: string,
 ): Promise<void> {
   for (const r of routes) {
+    if (r.confirm !== null) closeConfirm(r.confirm, code, text);
     if (code !== 0)
       await r.replies.send({
         classId: 0,
@@ -658,10 +930,12 @@ async function reading(
             routingKey: "",
             consumerTag: "",
           };
+          let replyCode: i64 = 0;
+          let replyText = "";
           if (methodId === 60) fields.consumerTag = a.short();
           if (methodId === 50) {
-            a.u16();
-            a.short();
+            replyCode = a.u16();
+            replyText = a.short();
           } else {
             fields.deliveryTag = a.u64();
             fields.redelivered = a.u8() !== 0;
@@ -671,11 +945,24 @@ async function reading(
           pending.set(fr.channel, {
             kind: methodId,
             fields: fields,
+            replyCode: replyCode,
+            replyText: replyText,
             size: 0,
             properties: {},
             body: [],
             headed: false,
           });
+          continue;
+        }
+        if (classId === 60 && (methodId === 80 || methodId === 120)) {
+          const deliveryTag = a.u64();
+          const flags = a.u8();
+          const multiple = (flags & 1) !== 0;
+          const acked = methodId === 80;
+          for (const r of routesOf(state, fr.channel)) {
+            if (r.confirm !== null)
+              settleConfirms(r.confirm, deliveryTag, multiple, acked);
+          }
           continue;
         }
         if (fr.channel === 0 && classId === 10 && methodId === 50) {
@@ -729,13 +1016,26 @@ async function reading(
         continue;
       }
       pending.delete(fr.channel);
+      // A mandatory message the server returned because no queue matched its routing key.
+      if (message.kind === 50) {
+        const returned: ReturnedMessage = {
+          replyCode: message.replyCode,
+          replyText: message.replyText,
+          exchange: message.fields.exchange,
+          routingKey: message.fields.routingKey,
+          properties: message.properties,
+          content: message.body,
+        };
+        for (const r of routesOf(state, fr.channel)) {
+          if (r.confirm !== null) deliverReturn(r.confirm, returned.clone());
+        }
+        continue;
+      }
       const whole: Message = {
         content: message.body,
         fields: message.fields,
         properties: message.properties,
       };
-      // A message the server returned, unroutable, is dropped: publish doesn't ask for returns.
-      if (message.kind === 50) continue;
       const id = fr.channel;
       for (const r of routesOf(state, id)) {
         if (message.kind === 60) await r.deliveries.send(whole.clone());
@@ -901,6 +1201,7 @@ export async function connect(
     replies: new Channel<Reply>(16),
     deliveries: new Channel<Message>(1),
     turn: newTurn(),
+    confirm: null,
   };
   const routes: Route[] = [zero];
   const state = shared<Shared>({
@@ -914,6 +1215,8 @@ export async function connect(
   return new Connection(stream, state);
 }
 
+export type AmqpConnection = Connection;
+
 // A connection to a broker, carrying channels. Clones share it.
 export class Connection {
   private stream: TcpStream;
@@ -924,9 +1227,9 @@ export class Connection {
     this.state = state;
   }
 
-  // A new channel, numbered by the lowest number free.
-  async createChannel(
+  private async openChannel(
     this: Ref<this>,
+    confirm: ConfirmBox | null,
   ): Promise<AmqpChannel> throws AmqpError | IoError | AbortError {
     const replies = new Channel<Reply>(16);
     const deliveries = new Channel<Message>(256);
@@ -938,6 +1241,7 @@ export class Connection {
       replies: replies.clone(),
       deliveries: deliveries.clone(),
       turn: turn.clone(),
+      confirm: confirm?.clone() ?? null,
     };
     const id = this.state.routes.update((rs) => {
       let n: i64 = 1;
@@ -955,6 +1259,7 @@ export class Connection {
         throw new AmqpError(ended[0].text, ended[0].code);
       throw new IoError("the AMQP connection is closed");
     }
+    const isConfirm = confirm !== null;
     let ch = new AmqpChannel(
       id,
       serial,
@@ -963,14 +1268,63 @@ export class Connection {
       replies,
       deliveries,
       turn,
+      confirm,
     );
     const kept = new Channel<boolean>(1);
     using _hold = new Hold(kept.clone());
     spawn(abandoned(ch.clone(), kept.clone()));
     let none: u8[] = [0];
     await ch.call(20, 10, none, 11);
+    if (isConfirm) {
+      let selectArgs: u8[] = [0];
+      await ch.call(85, 10, selectArgs, 11);
+    }
     kept.trySend(true);
     return ch;
+  }
+
+  // A new channel, numbered by the lowest number free.
+  async createChannel(
+    this: Ref<this>,
+  ): Promise<AmqpChannel> throws AmqpError | IoError | AbortError {
+    return await this.openChannel(null);
+  }
+
+  // A new channel in publisher-confirm mode (confirm.select), where publish and sendToQueue
+  // settle once the broker sends basic.ack or throw AmqpError on basic.nack or close.
+  async createConfirmChannel(
+    this: Ref<this>,
+    options: ConfirmChannelOptions = {},
+  ): Promise<AmqpConfirmChannel> throws
+    AmqpError | IoError | AbortError | TypeError {
+    let credits: shared<{ sem: Semaphore }> | null = null;
+    if (options.maxOutstanding !== undefined) {
+      if (options.maxOutstanding <= 0)
+        throw new TypeError("maxOutstanding must be a positive integer");
+      credits = shared<{ sem: Semaphore }>({
+        sem: new Semaphore(options.maxOutstanding),
+      });
+    }
+    let handlers: ((message: ReturnedMessage) => void)[] = [];
+    if (options.onReturn !== undefined) handlers.push(options.onReturn);
+    const confirm: ConfirmBox = shared<{
+      inner: Lock<ConfirmInner>;
+      credits: shared<{ sem: Semaphore }> | null;
+    }>({
+      inner: new Lock<ConfirmInner>({
+        nextTag: 1,
+        pending: [],
+        waiters: [],
+        closed: false,
+        closeCode: 0,
+        closeText: "",
+        returnHandlers: handlers,
+        returnedQueue: [],
+      }),
+      credits: credits,
+    });
+    const ch = await this.openChannel(confirm.clone());
+    return new AmqpConfirmChannel(ch, confirm);
   }
 
   // Closes the connection, its channels with it.
@@ -979,6 +1333,90 @@ export class Connection {
   ): Promise<void> throws AmqpError | IoError | AbortError {
     await spawn(quit(this.stream.clone(), this.state.clone()));
   }
+}
+
+// Registers a delivery tag and writes a confirmed publish's frames as one task, so cancelling the
+// caller mid-write cannot leave the broker's sequence numbers out of step with ConfirmInner.
+async function publishedConfirmed(
+  stream: TcpStream,
+  state: shared<Shared>,
+  serial: i64,
+  confirm: ConfirmBox,
+  out: u8[],
+  done: Channel<ConfirmResult>,
+  slot: shared<{ permit: Permit }> | null,
+  _gate: Permit,
+): Promise<void> throws AmqpError {
+  let held = slot;
+  const reg = confirm.inner.update(
+    (s): { tag: i64; closed: boolean; code: i64; text: string } => {
+      if (s.closed)
+        return {
+          tag: 0,
+          closed: true,
+          code: s.closeCode,
+          text: s.closeText.clone(),
+        };
+      const next = s.nextTag;
+      s.nextTag += 1;
+      s.pending.push({
+        tag: next,
+        done: done.clone(),
+        slot: held?.clone() ?? null,
+      });
+      return { tag: next, closed: false, code: 0, text: "" };
+    },
+  );
+  if (reg.closed) throw new AmqpError(reg.text, reg.code);
+  held = null;
+  try {
+    await sendOn(stream, state, serial, out);
+  } catch (e) {
+    const failText = e.message;
+    failPendingTag(confirm, reg.tag, 0, failText);
+    const closedNow = confirm.inner.update(
+      (s): { closed: boolean; code: i64; text: string } => ({
+        closed: s.closed,
+        code: s.closeCode,
+        text: s.closeText.clone(),
+      }),
+    );
+    if (closedNow.closed) throw new AmqpError(closedNow.text, closedNow.code);
+    throw new AmqpError(failText, 0);
+  }
+}
+
+// Encodes a basic.publish method frame, its content header, and body frames split by frameMax.
+function buildPublishFrames(
+  channelId: i64,
+  frameMax: i64,
+  exchange: string,
+  routingKey: string,
+  content: string | u8[],
+  options: Ref<PublishOptions>,
+): u8[] throws TypeError {
+  const body: u8[] =
+    typeof content === "string" ? new TextEncoder().encode(content) : content;
+  let args: u8[] = [0, 0];
+  putShort(args, exchange);
+  putShort(args, routingKey);
+  args.push(options.mandatory === true ? 1 : 0);
+  let out = method(channelId, 60, 40, args);
+  let header: u8[] = [];
+  put16(header, 60);
+  put16(header, 0);
+  put64(header, body.length as i64);
+  for (const b of properties(options)) header.push(b);
+  for (const b of frame(2, channelId, header)) out.push(b);
+  const most = frameMax - 8;
+  let at: i64 = 0;
+  while (at < (body.length as i64)) {
+    const end =
+      at + most < (body.length as i64) ? at + most : (body.length as i64);
+    for (const b of frame(3, channelId, body.slice(at, end))) out.push(b);
+    at = end;
+  }
+  return out;
 }
 
 // A channel, as amqplib's: queues and exchanges declared, messages published, consumed and
@@ -994,6 +1432,7 @@ export class AmqpChannel {
   private replies: Channel<Reply>;
   private deliveries: Channel<Message>;
   private turn: Turn;
+  private confirm: ConfirmBox | null;
 
   constructor(
     id: i64,
@@ -1003,6 +1442,7 @@ export class AmqpChannel {
     replies: Channel<Reply>,
     deliveries: Channel<Message>,
     turn: Turn,
+    confirm: ConfirmBox | null = null,
   ) {
     this.id = id;
     this.serial = serial;
@@ -1011,6 +1451,7 @@ export class AmqpChannel {
     this.replies = replies;
     this.deliveries = deliveries;
     this.turn = turn;
+    this.confirm = confirm;
   }
 
   private async write(
@@ -1027,6 +1468,7 @@ export class AmqpChannel {
       replies: this.replies.clone(),
       deliveries: this.deliveries.clone(),
       turn: this.turn.clone(),
+      confirm: this.confirm?.clone() ?? null,
     };
   }
 
@@ -1160,30 +1602,62 @@ export class AmqpChannel {
     content: string | u8[],
     options: PublishOptions = {},
   ): Promise<void> throws IoError | AbortError | TypeError {
-    const body: u8[] =
-      typeof content === "string" ? new TextEncoder().encode(content) : content;
-    let args: u8[] = [0, 0];
-    putShort(args, exchange);
-    putShort(args, routingKey);
-    args.push(0);
-    let out = method(this.id, 60, 40, args);
-    let header: u8[] = [];
-    put16(header, 60);
-    put16(header, 0);
-    put64(header, body.length as i64);
-    for (const b of properties(options)) header.push(b);
-    for (const b of frame(2, this.id, header)) out.push(b);
-    const most = this.state.frameMax - 8;
-    let at: i64 = 0;
-    while (at < (body.length as i64)) {
-      const end =
-        at + most < (body.length as i64) ? at + most : (body.length as i64);
-      for (const b of frame(3, this.id, body.slice(at, end))) out.push(b);
-      at = end;
-    }
+    const out = buildPublishFrames(
+      this.id,
+      this.state.frameMax,
+      exchange,
+      routingKey,
+      content,
+      options,
+    );
     const turn = this.turn.clone();
     const _turn = await turn.gate.acquire();
     await this.write(out);
+  }
+
+  // Publishes a message on a confirm-mode channel, assigning the next delivery tag in wire order
+  // and awaiting the broker's basic.ack or throwing AmqpError on basic.nack or close.
+  async publishConfirmed(
+    this: Ref<this>,
+    confirm: Ref<ConfirmBox>,
+    exchange: string,
+    routingKey: string,
+    content: string | u8[],
+    options: PublishOptions = {},
+  ): Promise<void> throws AmqpError | IoError | AbortError | TypeError {
+    const out = buildPublishFrames(
+      this.id,
+      this.state.frameMax,
+      exchange,
+      routingKey,
+      content,
+      options,
+    );
+    checkConfirmOpen(confirm);
+    let slot: shared<{ permit: Permit }> | null = null;
+    const credits = confirm.credits?.clone() ?? null;
+    if (credits !== null) {
+      const permit = await credits.sem.acquire();
+      slot = shared<{ permit: Permit }>({ permit: permit });
+    }
+    const done = new Channel<ConfirmResult>(1);
+    const turn = this.turn.clone();
+    const gate = await turn.gate.acquire();
+    await spawn(
+      publishedConfirmed(
+        this.stream.clone(),
+        this.state.clone(),
+        this.serial,
+        confirm.clone(),
+        out,
+        done.clone(),
+        slot,
+        gate,
+      ),
+    );
+    const res = await done.receive();
+    if (res === null) throw new AmqpError("the AMQP channel was closed", 0);
+    if (!res.ok) throw new AmqpError(res.text, res.code);
   }
 
   // Publishes to the queue named, through the default exchange.
@@ -1286,5 +1760,172 @@ export class AmqpChannel {
     this: Ref<this>,
   ): Promise<void> throws AmqpError | IoError | AbortError {
     await spawn(closed(this.stream.clone(), this.state.clone(), this.route()));
+  }
+}
+
+// A channel in publisher-confirm mode, as amqplib's ConfirmChannel: every publish and sendToQueue
+// waits for the broker's basic.ack, throws AmqpError on basic.nack or channel/connection close,
+// enforces an optional maxOutstanding backpressure limit, and delivers basic.return frames to
+// registered onReturn handlers.
+export class AmqpConfirmChannel {
+  readonly id: i64;
+  private channel: AmqpChannel;
+  private confirm: ConfirmBox;
+
+  constructor(channel: AmqpChannel, confirm: ConfirmBox) {
+    this.id = channel.id;
+    this.channel = channel;
+    this.confirm = confirm;
+  }
+
+  // Registers a handler for mandatory messages returned by the broker via basic.return.
+  onReturn(this: Ref<this>, handler: (message: ReturnedMessage) => void): void {
+    const queued = this.confirm.inner.update((s): ReturnedMessage[] => {
+      s.returnHandlers.push(handler.clone());
+      return s.returnedQueue.splice(0);
+    });
+    for (const m of queued) handler(m.clone());
+  }
+
+  // Waits until every publish currently in flight on this channel has been confirmed by the broker,
+  // throwing AmqpError if any of them was nacked or the channel or connection closed.
+  async waitForConfirms(this: Ref<this>): Promise<void> throws AmqpError {
+    const done = new Channel<ConfirmResult>(1);
+    const state = this.confirm.inner.update(
+      (s): { immediate: boolean; ok: boolean; code: i64; text: string } => {
+        if (s.closed)
+          return {
+            immediate: true,
+            ok: false,
+            code: s.closeCode,
+            text: s.closeText.clone(),
+          };
+        if (s.pending.length === 0)
+          return { immediate: true, ok: true, code: 0, text: "" };
+        const target = s.pending[s.pending.length - 1].tag;
+        s.waiters.push({
+          target: target,
+          done: done.clone(),
+          failed: false,
+          failCode: 0,
+          failText: "",
+        });
+        return { immediate: false, ok: true, code: 0, text: "" };
+      },
+    );
+    if (state.immediate) {
+      if (!state.ok) throw new AmqpError(state.text, state.code);
+      return;
+    }
+    const res = await done.receive();
+    if (res === null) throw new AmqpError("the AMQP channel was closed", 0);
+    if (!res.ok) throw new AmqpError(res.text, res.code);
+  }
+
+  async assertQueue(
+    this: Ref<this>,
+    queue: string,
+    options: AssertQueueOptions = {},
+  ): Promise<AssertQueueReply> throws
+    AmqpError | IoError | AbortError | TypeError {
+    return await this.channel.assertQueue(queue, options);
+  }
+
+  async deleteQueue(
+    this: Ref<this>,
+    queue: string,
+  ): Promise<i64> throws AmqpError | IoError | AbortError | TypeError {
+    return await this.channel.deleteQueue(queue);
+  }
+
+  async assertExchange(
+    this: Ref<this>,
+    exchange: string,
+    type: string,
+    options: AssertExchangeOptions = {},
+  ): Promise<void> throws AmqpError | IoError | AbortError | TypeError {
+    await this.channel.assertExchange(exchange, type, options);
+  }
+
+  async bindQueue(
+    this: Ref<this>,
+    queue: string,
+    source: string,
+    pattern: string,
+  ): Promise<void> throws AmqpError | IoError | AbortError | TypeError {
+    await this.channel.bindQueue(queue, source, pattern);
+  }
+
+  async prefetch(
+    this: Ref<this>,
+    count: i64,
+  ): Promise<void> throws AmqpError | IoError | AbortError {
+    await this.channel.prefetch(count);
+  }
+
+  async publish(
+    this: Ref<this>,
+    exchange: string,
+    routingKey: string,
+    content: string | u8[],
+    options: PublishOptions = {},
+  ): Promise<void> throws AmqpError | IoError | AbortError | TypeError {
+    await this.channel.publishConfirmed(
+      this.confirm,
+      exchange,
+      routingKey,
+      content,
+      options,
+    );
+  }
+
+  async sendToQueue(
+    this: Ref<this>,
+    queue: string,
+    content: string | u8[],
+    options: PublishOptions = {},
+  ): Promise<void> throws AmqpError | IoError | AbortError | TypeError {
+    await this.publish("", queue, content, options);
+  }
+
+  async *consume(
+    this: Ref<this>,
+    queue: string,
+    options: ConsumeOptions = {},
+  ): AsyncGenerator<Message> throws
+    AmqpError | IoError | AbortError | TypeError {
+    for await (const m of this.channel.consume(queue, options)) yield m;
+  }
+
+  async get(
+    this: Ref<this>,
+    queue: string,
+    options: GetOptions = {},
+  ): Promise<Message | null> throws
+    AmqpError | IoError | AbortError | TypeError {
+    return await this.channel.get(queue, options);
+  }
+
+  async ack(
+    this: Ref<this>,
+    message: Ref<Message>,
+    allUpTo: boolean = false,
+  ): Promise<void> throws IoError | AbortError {
+    await this.channel.ack(message, allUpTo);
+  }
+
+  async nack(
+    this: Ref<this>,
+    message: Ref<Message>,
+    allUpTo: boolean = false,
+    requeue: boolean = true,
+  ): Promise<void> throws IoError | AbortError {
+    await this.channel.nack(message, allUpTo, requeue);
+  }
+
+  async close(
+    this: Ref<this>,
+  ): Promise<void> throws AmqpError | IoError | AbortError {
+    await this.channel.close();
   }
 }
