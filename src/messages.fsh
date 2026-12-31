@@ -1162,6 +1162,7 @@ export const ENGLISH: Record<string, string> = {
   "expr.parseTomlArgs": "'parseToml<T>(text)' takes the TOML text to read",
   "expr.parseTomlTypeArg":
     "'parseToml' takes the type to read as its type argument, as in parseToml<Config>(text)",
+  "expr.toTomlArgs": "'toToml(value)' takes one value to write",
   "expr.partitionPointArgs":
     "'partitionPoint' takes a function telling whether an element comes before the point, like '(x) => x < 10'",
   "expr.pathString": "a path is a 'string', not '{0}'",
@@ -4374,6 +4375,11 @@ export const ENGLISH: Record<string, string> = {
     "'parseToml<T>(text)' reads arrays and Maps of values that are never missing, as TOML has no null",
   "tomlread.noReads":
     "'readText' reads only files fish.toml lists, and this package lists none; add them under [comptime], as in reads = [\"{0}\"]",
+  "tomlwrite.holdsItself": "'toToml(value)' writes no type that holds itself",
+  "tomlwrite.mapKeys":
+    "'toToml(value)' writes Maps keyed by string, as a table's keys are",
+  "tomlwrite.unsupported":
+    "'toToml(value)' cannot write a value of type '{0}'",
   "loadenv.fieldForm":
     "{0} reads fields with their types written, like 'PORT: u16'",
   "loadenv.fieldTypes":

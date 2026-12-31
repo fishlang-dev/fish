@@ -72,6 +72,21 @@ export class TomlDoc {
     throw mismatch(at, "true or false", held);
   }
 
+  date(at: Ref<TomlStep[]>, optional: boolean): Date | null throws TomlError {
+    const v = this.present(at, optional);
+    if (v === null) return null;
+    const held: Ref<TomlValue> = v!.value;
+    if (held instanceof TomlDatetime) {
+      const norm = held.text
+        .replace(" ", "T")
+        .replace("t", "T")
+        .replace("z", "Z");
+      const ms = Date.parse(norm);
+      if (ms !== undefined) return new Date(ms!);
+    }
+    throw mismatch(at, "a date-time", held);
+  }
+
   // A table read by `read`, given the table's path.
   table<X>(
     at: Ref<TomlStep[]>,
@@ -157,5 +172,86 @@ function __parseToml<R>(
 // T read from TOML text. The checker rewrites each call, so this body never runs.
 export function parseToml<T>(text: string): T throws TomlError {
   assert(false, "parseToml<T>(text) is rewritten while compiling");
+  while (true) {}
+}
+
+// Builder used by the checker's rewrite of toToml(value) so call sites never need TomlOut in scope.
+export class TomlBuilder {
+  none(): TomlOut {
+    return { kind: "null" };
+  }
+
+  bool(value: boolean): TomlOut {
+    return { kind: "bool", value };
+  }
+
+  integer(value: i64): TomlOut {
+    return { kind: "number", text: String(value), float: false };
+  }
+
+  float(value: f64): TomlOut {
+    return { kind: "number", text: tomlFloatText(value), float: true };
+  }
+
+  text(value: string): TomlOut {
+    return { kind: "string", value };
+  }
+
+  date(value: Ref<Date>): TomlOut {
+    return { kind: "datetime", text: value.toISOString() };
+  }
+
+  datetime(text: string): TomlOut {
+    return { kind: "datetime", text };
+  }
+
+  list(items: TomlOut[]): TomlOut {
+    return { kind: "list", items };
+  }
+
+  entry(key: string, value: TomlOut): TomlOutEntry {
+    return { key, value };
+  }
+
+  table(entries: TomlOutEntry[]): TomlOut {
+    return { kind: "table", entries };
+  }
+
+  each<X>(items: Ref<X[]>, build: (x: Ref<X>) => TomlOut): TomlOut {
+    let out: TomlOut[] = [];
+    for (const x of items) out.push(build(x));
+    return { kind: "list", items: out };
+  }
+
+  entries<X>(
+    map: Ref<Map<string, X>>,
+    build: (x: Ref<X>) => TomlOut,
+  ): TomlOut {
+    let out: TomlOutEntry[] = [];
+    for (const [k, x] of map.entries()) out.push({ key: k, value: build(x) });
+    return { kind: "table", entries: out };
+  }
+
+  set<X>(items: Ref<Set<X>>, build: (x: Ref<X>) => TomlOut): TomlOut {
+    let out: TomlOut[] = [];
+    for (const x of items) out.push(build(x));
+    return { kind: "list", items: out };
+  }
+}
+
+// What toToml(value) is rewritten to: the value converted into a TomlOut tree and formatted by the
+// shared TOML 1.0 writer.
+function __toToml<T>(
+  value: Ref<T>,
+  build: (w: Ref<TomlBuilder>, v: Ref<T>) => TomlOut,
+): string throws TomlError {
+  const w = new TomlBuilder();
+  const data = build(w, value);
+  return writeToml(data);
+}
+
+// A value written as TOML 1.0 text. The checker rewrites each call, so this body never runs.
+export function toToml<T>(value: Ref<T>): string throws TomlError {
+  assert(false, "toToml(value) is rewritten while compiling");
   while (true) {}
 }
