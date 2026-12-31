@@ -263,6 +263,12 @@ export class Pty {
         offset += n;
         continue;
       }
+      if (n === 0) {
+        let err = new IoError("EIO: i/o error, write");
+        err.code = "EIO";
+        err.syscall = "write";
+        throw err;
+      }
       if (n === -1) {
         const woken = await this.#state.writeWake.receive();
         if (woken === null) {

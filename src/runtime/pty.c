@@ -140,6 +140,7 @@ static void fsh_pty_set_err(char *err_buf, int64_t err_cap, const char *syscall,
 }
 
 static char **fsh_pty_unpack_strings(const char *buf, int64_t len, int64_t count, const char *prefix) {
+  if (count < 0) return NULL;
   int64_t extra = prefix ? 1 : 0;
   char **list = fsh_xcalloc((size_t)(count + extra + 1), sizeof(char *));
   if (prefix) list[0] = (char *)prefix;
@@ -291,12 +292,12 @@ int64_t fsh_rt_pty_open(
     return 0;
   }
 
-  // Snapshot PATH before fork so the child never calls getenv after fork.
+  // Hold fsh_env_hold across getenv and fork so another thread cannot mutate environ mid-fork.
   fsh_env_hold();
   const char *env_path = getenv("PATH");
   char *search_path = strdup(env_path ? env_path : "/usr/bin:/bin");
-  fsh_env_release();
   if (!search_path) {
+    fsh_env_release();
     close(report[0]);
     close(report[1]);
     close(master);
@@ -309,6 +310,7 @@ int64_t fsh_rt_pty_open(
   pid_t child = fork();
   if (child < 0) {
     int err = errno;
+    fsh_env_release();
     free(search_path);
     close(report[0]);
     close(report[1]);
@@ -366,6 +368,7 @@ int64_t fsh_rt_pty_open(
     _exit(127);
   }
 
+  fsh_env_release();
   free(search_path);
   free(c_argv);
   free(c_envp);
@@ -407,32 +410,47 @@ int64_t fsh_rt_pty_read(int64_t handle, uint8_t *buf, int64_t cap) {
   if (!handle || !buf || cap <= 0) return 0;
   fsh_pty *pty = (fsh_pty *)(intptr_t)handle;
 
+  // Hold pty->lock across the non-blocking read and reactor arming so fsh_rt_pty_close cannot
+  // close and reuse master_fd between read() and fsh_io_wait_cb().
   pthread_mutex_lock(&pty->lock);
   int fd = pty->master_fd;
-  pthread_mutex_unlock(&pty->lock);
-  if (fd < 0) return 0;
+  if (fd < 0) {
+    pthread_mutex_unlock(&pty->lock);
+    return 0;
+  }
 
+  int64_t result = 0;
   for (;;) {
     ssize_t n = read(fd, buf, (size_t)cap);
-    if (n > 0) return (int64_t)n;
-    if (n == 0) return 0;
+    if (n > 0) {
+      result = (int64_t)n;
+      break;
+    }
+    if (n == 0) {
+      result = 0;
+      break;
+    }
     if (errno == EINTR) continue;
     // Linux (and occasionally macOS) reports EIO on the master once all slave descriptors close.
-    if (errno == EIO) return 0;
-    if (errno == EAGAIN || errno == EWOULDBLOCK) {
-      pthread_mutex_lock(&pty->lock);
-      int still = pty->master_fd;
-      if (still >= 0 && still == fd) {
-        fsh_pty_retain(pty);
-        pthread_mutex_unlock(&pty->lock);
-        if (!fsh_io_wait_cb(fd, 0, fsh_pty_on_io, pty)) fsh_pty_release(pty);
-        return -1;
-      }
-      pthread_mutex_unlock(&pty->lock);
-      return 0;
+    if (errno == EIO) {
+      result = 0;
+      break;
     }
-    return -(1000 + (int64_t)errno);
+    if (errno == EAGAIN || errno == EWOULDBLOCK) {
+      if (fsh_ended || fsh_poller < 0) {
+        result = 0;
+        break;
+      }
+      fsh_pty_retain(pty);
+      if (!fsh_io_wait_cb(fd, 0, fsh_pty_on_io, pty)) fsh_pty_release(pty);
+      result = -1;
+      break;
+    }
+    result = -(1000 + (int64_t)errno);
+    break;
   }
+  pthread_mutex_unlock(&pty->lock);
+  return result;
 }
 
 int64_t fsh_rt_pty_write(int64_t handle, const uint8_t *data, int64_t len) {
@@ -440,41 +458,41 @@ int64_t fsh_rt_pty_write(int64_t handle, const uint8_t *data, int64_t len) {
   if (!data) return -(1000 + EINVAL);
   fsh_pty *pty = (fsh_pty *)(intptr_t)handle;
 
-  pthread_mutex_lock(&pty->lock);
-  int fd = pty->master_fd;
-  pthread_mutex_unlock(&pty->lock);
-  if (fd < 0) return -(1000 + EBADF);
-
   sigset_t pipe_only, before, pending;
   sigemptyset(&pipe_only);
   sigaddset(&pipe_only, SIGPIPE);
   pthread_sigmask(SIG_BLOCK, &pipe_only, &before);
 
+  // Hold pty->lock across the non-blocking write and reactor arming so fsh_rt_pty_close cannot
+  // close and reuse master_fd between write() and fsh_io_wait_cb().
+  pthread_mutex_lock(&pty->lock);
+  int fd = pty->master_fd;
   int64_t result = 0;
-  for (;;) {
-    ssize_t n = write(fd, data, (size_t)len);
-    if (n >= 0) {
-      result = (int64_t)n;
-      break;
-    }
-    if (errno == EINTR) continue;
-    if (errno == EAGAIN || errno == EWOULDBLOCK) {
-      pthread_mutex_lock(&pty->lock);
-      int still = pty->master_fd;
-      if (still >= 0 && still == fd) {
+  if (fd < 0) {
+    result = -(1000 + EBADF);
+  } else {
+    for (;;) {
+      ssize_t n = write(fd, data, (size_t)len);
+      if (n >= 0) {
+        result = (int64_t)n;
+        break;
+      }
+      if (errno == EINTR) continue;
+      if (errno == EAGAIN || errno == EWOULDBLOCK) {
+        if (fsh_ended || fsh_poller < 0) {
+          result = -(1000 + EBADF);
+          break;
+        }
         fsh_pty_retain(pty);
-        pthread_mutex_unlock(&pty->lock);
         if (!fsh_io_wait_cb(fd, 1, fsh_pty_on_io, pty)) fsh_pty_release(pty);
         result = -1;
-      } else {
-        pthread_mutex_unlock(&pty->lock);
-        result = -(1000 + EBADF);
+        break;
       }
+      result = -(1000 + (int64_t)errno);
       break;
     }
-    result = -(1000 + (int64_t)errno);
-    break;
   }
+  pthread_mutex_unlock(&pty->lock);
 
   sigpending(&pending);
   if (sigismember(&pending, SIGPIPE)) {

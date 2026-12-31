@@ -165,7 +165,7 @@ static void fsh_io_wait(int fd, int32_t writing, fsh_task *task) {
 // Registers a one-shot readiness callback on fd for the given direction. Returns 1 if newly added
 // (the callback will be invoked once when ready, on forget, or on reactor shutdown), or 0 if
 // already registered or if the reactor is not running.
-static int32_t fsh_io_wait_cb(int fd, int32_t writing, fsh_io_cb cb, void *ctx) {
+__attribute__((unused)) static int32_t fsh_io_wait_cb(int fd, int32_t writing, fsh_io_cb cb, void *ctx) {
   if (fsh_ended || fsh_poller < 0 || fd < 0 || !cb) return 0;
   pthread_mutex_t *lock = fsh_io_lock_of(fd);
   pthread_mutex_lock(lock);
