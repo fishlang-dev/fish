@@ -1612,12 +1612,12 @@ function testFilePair(
 
       const tsOutPath = join(dir, `ts_${i}.jsonl`);
       const fishOutPath = join(dir, `fish_${i}.jsonl`);
-      const tsLines = existsSync(tsOutPath)
+      const tsLines: string[] = existsSync(tsOutPath)
         ? readFileSync(tsOutPath, "utf8")
             .split("\n")
             .filter((l) => l.length > 0)
         : [];
-      const fishLines = existsSync(fishOutPath)
+      const fishLines: string[] = existsSync(fishOutPath)
         ? readFileSync(fishOutPath, "utf8")
             .split("\n")
             .filter((l) => l.length > 0)

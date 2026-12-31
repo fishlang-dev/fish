@@ -1236,7 +1236,8 @@ function objectPropKey(prop: Ref<ObjectProp>, src: string): string {
 }
 
 function unwrapObjectExpr(expr: Ref<Expr>): Ref<Expr> | undefined {
-  if (expr.kind === "object") return expr;
+  const same: Ref<Expr> = expr;
+  if (expr.kind === "object") return same;
   if (expr.kind === "as") return unwrapObjectExpr(expr.expr);
   if (expr.kind === "satisfies") return unwrapObjectExpr(expr.expr);
   return undefined;

@@ -1117,18 +1117,21 @@ function autoAccessor(
       m.init !== undefined
         ? cloneExpr(m.init)
         : { id: nextId(tables.ids), kind: "null", ...span };
+    const lockTypeArgs: TypeNode[] =
+      valueType !== undefined ? [cloneTypeNode(valueType)] : [];
+    const lockCallee: Expr = {
+      id: nextId(tables.ids),
+      kind: "ident",
+      name: "Lock",
+      ...span,
+    };
     const backingInit: Expr = isReadonly
       ? rawInit
       : {
           id: nextId(tables.ids),
           kind: "new",
-          callee: {
-            id: nextId(tables.ids),
-            kind: "ident",
-            name: "Lock",
-            ...span,
-          },
-          typeArgs: valueType !== undefined ? [cloneTypeNode(valueType)] : [],
+          callee: lockCallee,
+          typeArgs: lockTypeArgs,
           args: [rawInit],
           ...span,
         };

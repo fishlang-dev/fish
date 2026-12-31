@@ -1794,6 +1794,7 @@ export class Calls<C extends Context> {
       e.args,
       argTypes.slice(),
       e,
+      undefined,
     );
     this.ctx.args(e.args, argTypes, instance, e);
     this.ctx.calls().set(e, instance);
@@ -3461,6 +3462,7 @@ export class Calls<C extends Context> {
       e.args,
       argTypes.slice(),
       e,
+      undefined,
     );
     this.ctx.calls().set(e, instance);
     this.receivers().storesCallbacks(e.args, argTypes, instance);

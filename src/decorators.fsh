@@ -25,6 +25,7 @@ import type {
   Span,
   Stmt,
   TypeNode,
+  TypeParam,
 } from "./parser.fsh";
 import {
   cloneClassMember,
@@ -107,12 +108,13 @@ function findLinkedDecl(
   program: Ref<Stmt[]>,
   name: string,
 ): Ref<Stmt> | undefined {
-  for (const s of program) {
-    const d = declOfStmt(s);
-    if (d.kind === "function" && d.name === name) return d;
+  for (let i: usize = 0; i < program.length; i++) {
+    const d = declOfStmt(program[i]!);
+    if (d.kind === "function" && d.name === name) return declOfStmt(program[i]!);
     if (d.kind === "let") {
       for (const x of d.declarations) {
-        if (x.target.kind === "ident" && x.target.name === name) return d;
+        if (x.target.kind === "ident" && x.target.name === name)
+          return declOfStmt(program[i]!);
       }
     }
     if (
@@ -121,7 +123,7 @@ function findLinkedDecl(
       (d.kind === "typeAlias" && d.name === name) ||
       (d.kind === "interface" && d.name === name)
     )
-      return d;
+      return declOfStmt(program[i]!);
   }
   return undefined;
 }
@@ -1087,8 +1089,10 @@ function applyMethodDecorator(
   const isStatic = m.modifiers.includes("static");
   const isPrivate =
     m.modifiers.includes("private") || mName.startsWith("#");
+  const ctxKind: "method" | "getter" | "setter" | "field" | "class" =
+    m.kind === "get" ? "getter" : m.kind === "set" ? "setter" : "method";
   const ctx: Tc39Context = {
-    kind: m.kind === "get" ? "getter" : m.kind === "set" ? "setter" : "method",
+    kind: ctxKind,
     name: mName,
     isStatic,
     isPrivate,
@@ -1149,6 +1153,10 @@ function applyMethodDecorator(
   if (m.modifiers.includes("async")) helperMods.push("async");
 
   const noDecs: Expr[] = [];
+  let helperTypeParams: TypeParam[] = [];
+  if (m.kind === "method") {
+    for (const tp of m.typeParams) helperTypeParams.push({ ...tp });
+  }
   const helper: ClassMember = {
     id: nextId(compilation.ids),
     kind: "method" as const,
@@ -1157,7 +1165,7 @@ function applyMethodDecorator(
     name: helperName,
     optional: false,
     generator: m.kind === "method" ? m.generator : false,
-    typeParams: m.kind === "method" ? m.typeParams.map((tp) => ({ ...tp })) : [],
+    typeParams: helperTypeParams,
     params: m.params.map((p): Param => {
       const emptyDecs: Expr[] = [];
       return {

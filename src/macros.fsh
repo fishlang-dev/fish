@@ -180,7 +180,7 @@ export function expandMacros(
     // Every decorator of this round, by where it is written: the one linked, and its arguments,
     // each one a macro takes as a value computed while compiling, as a constant checked with
     // the macros.
-    let prepared = new NodeMap<Expr, Prepared>();
+    let prepared = new Map<usize, Prepared>();
     let constants: Stmt[] = [];
     let linked = new Set<usize>();
     let hasMacro = false;
@@ -233,7 +233,7 @@ export function expandMacros(
             );
           }
         }
-        prepared.set(d.decorator, {
+        prepared.set(d.decorator.id, {
           linked: t.decorator,
           args,
           builtin: isBuiltin,
@@ -312,7 +312,7 @@ export function expandMacros(
             ? prevDecl.members.map((em) => em.name)
             : [];
         const pending = pendingOf(prevDecl);
-        const ready = prepared.get(pending.decorator);
+        const ready = prepared.get(pending.decorator.id);
         if (ready === undefined) break;
         let out: Stmt[] = [];
         if (ready.builtin)
@@ -700,7 +700,7 @@ function applyBuiltins(
   loaded: Mut<Loaded>,
   sites: Ref<Site[]>,
 ) {
-  let prepared = new NodeMap<Expr, Prepared>();
+  let prepared = new Map<usize, Prepared>();
   for (const site of sites) {
     let own = placed(
       declOf(loaded.modules[site.module]!.statements[site.index]!),
@@ -708,7 +708,7 @@ function applyBuiltins(
     own.reverse();
     while (own.length > 0) {
       const d = own.pop()!;
-      prepared.set(cloneExpr(d.decorator), {
+      prepared.set(d.decorator.id, {
         linked: d.decorator,
         args: [],
         builtin: true,
@@ -729,7 +729,7 @@ function applyBuiltins(
       const s: Ref<Stmt> =
         loaded.modules[site.module]!.statements[site.index + (at as usize)]!;
       const pending = pendingOf(declOf(s));
-      if (!prepared.has(pending.decorator)) break;
+      if (!prepared.has(pending.decorator.id)) break;
       let out = derived(
         compilation,
         declOf(s),
@@ -755,11 +755,11 @@ function nextPrepared(
   statements: Ref<Stmt[]>,
   from: usize,
   count: usize,
-  prepared: Ref<NodeMap<Expr, Prepared>>,
+  prepared: Ref<Map<usize, Prepared>>,
 ): i64 {
   for (let i = from; i < from + count && i < statements.length; i++) {
     for (const p of placed(declOf(statements[i]!)))
-      if (prepared.has(p.decorator)) return (i - from) as i64;
+      if (prepared.has(p.decorator.id)) return (i - from) as i64;
   }
   return -1;
 }
@@ -800,7 +800,7 @@ function applyBuiltinsAndTc39(
   compilation: Mut<Compilation>,
   loaded: Mut<Loaded>,
   sites: Ref<Site[]>,
-  prepared: Ref<NodeMap<Expr, Prepared>>,
+  prepared: Ref<Map<usize, Prepared>>,
 ): void {
   for (let k = sites.length; k > 0; k--) {
     const site: Ref<Site> = sites[k - 1]!;
@@ -816,7 +816,7 @@ function applyBuiltinsAndTc39(
       const s: Ref<Stmt> =
         loaded.modules[site.module]!.statements[site.index + (at as usize)]!;
       const pending = pendingOf(declOf(s));
-      const ready = prepared.get(pending.decorator);
+      const ready = prepared.get(pending.decorator.id);
       if (ready === undefined) break;
       let out: Stmt[] = ready.builtin
         ? derived(
@@ -1484,7 +1484,7 @@ function versionedType(
         at.end,
       );
     const members: TypeMember[] = d.members.map((m) => cloneTypeMember(m));
-    const rest =
+    const rest: Expr[] =
       d.decorators !== undefined ? withoutLast(d.decorators) : [];
     decl = {
       id: nextId(compilation.ids),
@@ -1503,7 +1503,7 @@ function versionedType(
       end: d.end,
     };
   } else if (d.kind === "typeAlias") {
-    const rest =
+    const rest: Expr[] =
       d.decorators !== undefined ? withoutLast(d.decorators) : [];
     decl = {
       ...d,
