@@ -317,7 +317,7 @@ export function spawnSync(
 }
 
 // Bun.spawn's options this subset takes: stdio gives all three streams at once, in place of stdin,
-// stdout and stderr, and detached starts the child in a process group of its own.
+// stdout and stderr, and detached or processGroup starts the child in a process group of its own.
 export type BunSpawnOptions = {
   cwd?: string;
   env?: { [name: string]: string };
@@ -326,6 +326,7 @@ export type BunSpawnOptions = {
   stderr?: SpawnStdio;
   stdio?: [SpawnStdio, SpawnStdio, SpawnStdio];
   detached?: boolean;
+  processGroup?: boolean;
 };
 
 // How a child is doing, and the channels its exit code and output come through. The first of
@@ -335,6 +336,7 @@ export type BunSpawnOptions = {
 // pending what was written to it and not yet sent; writing keeps one send at a time, and failed is
 // the errno one ended with, until a caller is told.
 class ChildState {
+  readonly ownGroup: boolean;
   readonly handle: i64;
   readonly claimed: Atomic<boolean> = new Atomic(false);
   readonly status: Atomic<i64> = new Atomic(-1);
@@ -348,9 +350,10 @@ class ChildState {
   readonly pending: Lock<u8[]> = new Lock<u8[]>([]);
   readonly writing: Semaphore = new Semaphore(1);
   readonly failed: Atomic<i64> = new Atomic(0);
-  constructor(handle: i64, input: i64) {
+  constructor(handle: i64, input: i64, ownGroup: boolean = false) {
     this.handle = handle;
     this.input = new Atomic(input);
+    this.ownGroup = ownGroup;
   }
   [Symbol.dispose](): void {
     const fd = this.input.exchange(-1);
@@ -494,6 +497,10 @@ export class Subprocess {
     return this.#state.killed.load();
   }
 
+  get ownGroup(): boolean {
+    return this.#state.ownGroup;
+  }
+
   // What the child wrote, for new Response(child.stdout).text(); nothing when it wasn't piped.
   get stdout(): Dyn<AsyncGenerator<string>> {
     return childText(this.#state.clone(), false);
@@ -578,7 +585,8 @@ function spawning(
           options.stderr ?? "inherit",
         )
       : spawnPlan(cmd, options, stdio[0], stdio[1], stdio[2]);
-  const group: i64 = options.detached === true ? 1024 : 0;
+  const ownGroup = options.processGroup === true || options.detached === true;
+  const group: i64 = ownGroup ? 1024 : 0;
   const [pid, handle, _signo, _out, _err] = processSpawn(
     file,
     cmd,
@@ -589,7 +597,7 @@ function spawning(
   );
   const piped = stdio === null ? options.stdin === "pipe" : stdio[0] === "pipe";
   const fd: i64 = piped ? unsafe { fsh_rt_spawn_stdin(handle) } : -1;
-  const state = shared(new ChildState(handle, fd));
+  const state = shared(new ChildState(handle, fd, ownGroup));
   return new Subprocess(pid, state);
 }
 

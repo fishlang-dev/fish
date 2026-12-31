@@ -203,6 +203,14 @@ void fsh_rt_spawn_release(int64_t handle) {
   if (pid > 0 && waitpid(pid, NULL, WNOHANG) == 0) fsh_reap_add(pid);
 }
 
+// Sends a signal to an entire process group (pgid > 0, never 0 or negative which would target
+// this process's own group or all processes). Gives 0, or the errno that refused it (EINVAL for
+// non-positive pgid, ESRCH when no process remains in the group).
+int64_t fsh_rt_child_kill_group(int64_t pgid, int64_t sig) {
+  if (pgid <= 0) return EINVAL;
+  return kill(-(pid_t)pgid, (int)sig) == 0 ? 0 : errno;
+}
+
 // The write end of a started child's stdin pipe, taken from its handle so fsh_rt_spawn_finish
 // neither writes to nor closes it: the caller writes while the child runs, and closes it. -1 when
 // stdin wasn't piped.
