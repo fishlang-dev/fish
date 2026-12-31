@@ -42,6 +42,8 @@ const PLAIN = new Map<string, string[]>([
     ],
   ],
   ["migrations", ["dir"]],
+  ["query", ["cursor"]],
+  ["session", ["id", "name", "secret", "signed", "table", "value", "values"]],
   [
     "cli",
     [
