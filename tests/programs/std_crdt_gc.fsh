@@ -407,3 +407,125 @@ function main(): void throws CrdtError | JsonError {
     v1Map.tombstoneCount(),
   );
 }
+
+// case: crdt_gc_text_clock_barrier_and_root_insert
+// expect: barrier: StaleSyncError StaleSyncError pxwk
+// expect: root: StaleSyncError StaleSyncError llo llo
+// Compaction enforces the Lamport clock floor so an undelivered lower-clock op cannot bypass a
+// dropped tombstone barrier (avoiding pxwbk vs pxwkb divergence) and an offline peer inserting
+// at root (after = 0@"") is rejected with StaleSyncError.
+import { CrdtError, minSeen, StaleSyncError, Text } from "std:crdt";
+
+function main(): void throws CrdtError | StaleSyncError {
+  // --- 1. Clock-barrier scenario (pxwk + undelivered lower-clock op 'b') ---
+  let a = new Text("a");
+  a.insert(0, "p"); // 1@a
+  let c = Text.from("c", a.state());
+
+  a.insert(1, "x"); // 2@a
+  a.insert(2, "w"); // 3@a
+  // c receives "pxw" (up to 3@a) before going offline and inserting 'b' at 4@c after 'w'.
+  c.applyChecked(a.changesChecked(c.seen()));
+  c.insert(3, "b"); // 4@c, after = 3@a
+
+  // a continues with 't' (4@a) and 'k' (5@a), syncs to b, b deletes 't' (6@b) and compacts.
+  a.insert(3, "t"); // 4@a
+  a.insert(4, "k"); // 5@a
+  let b = Text.from("b", a.state());
+  b.delete(3, 1); // 6@b deletes 't'
+  a.mergeChecked(b);
+
+  // One-way sync: c observes a & b's ops BEFORE compaction (so c.seen() >= {a:5, b:6}),
+  // while c still holds undelivered 4@c ('b').
+  c.apply(b.changes(c.seen()));
+
+  // Now b compacts with horizon {a:5, b:6}, dropping tombstone 't' and re-parenting 'k' (5@a).
+  const h = minSeen([a.seen(), b.seen()]);
+  b.gc(h);
+
+  let barrierApplyErr = "";
+  try {
+    b.applyChecked(c.changes(b.seen()));
+  } catch (e) {
+    barrierApplyErr = e.name;
+  }
+
+  let barrierMergeErr = "";
+  try {
+    b.mergeChecked(c);
+  } catch (e) {
+    barrierMergeErr = e.name;
+  }
+  console.log("barrier:", barrierApplyErr, barrierMergeErr, b.toString());
+
+  // --- 2. Offline peer root-insert (after = 0@"") ---
+  let t1 = new Text("a");
+  t1.insert(0, "hello"); // 1..5@a
+  t1.delete(0, 2); // 6..7@a
+  t1.compact(); // floor = 7
+
+  let offline = new Text("c");
+  offline.insert(0, "Z"); // 1@c, after = 0@""
+
+  let rootApplyErr = "";
+  try {
+    t1.applyChecked(offline.changes(t1.seen()));
+  } catch (e) {
+    rootApplyErr = e.name;
+  }
+
+  let rootMergeErr = "";
+  try {
+    t1.mergeChecked(offline);
+  } catch (e) {
+    rootMergeErr = e.name;
+  }
+
+  const beforeUnchecked = t1.toString();
+  t1.apply(offline.changes(t1.seen()));
+  console.log(
+    "root:",
+    rootApplyErr,
+    rootMergeErr,
+    beforeUnchecked,
+    t1.toString(),
+  );
+}
+
+// case: crdt_gc_lww_map_unseen_offline_replica_no_resurrect
+// expect: StaleSyncError StaleSyncError false false
+// An offline unseen replica writing a key at a lower Lamport clock (2@a) cannot resurrect a key
+// deleted at 4@b and compacted by replica b; applyChecked and mergeChecked throw StaleSyncError
+// and unchecked apply does not resurrect the key.
+import { LWWMap } from "std:crdt";
+
+function main() {
+  let a = new LWWMap<string>("a");
+  a.set("other", "v1"); // 1@a
+  a.set("k", "v2"); // 2@a
+
+  let b = new LWWMap<string>("b");
+  b.set("x", "1"); // 1@b
+  b.set("y", "2"); // 2@b
+  b.set("k", "v1"); // 3@b
+  b.delete("k"); // 4@b
+  b.gc(b.seen()); // #gcHorizon = { b: 4 }, #gcClock = 0
+
+  let applyErr = "";
+  try {
+    b.applyChecked(a.changes(b.seen()));
+  } catch (e) {
+    applyErr = e.name;
+  }
+
+  let mergeErr = "";
+  try {
+    b.mergeChecked(a);
+  } catch (e) {
+    mergeErr = e.name;
+  }
+
+  const hasAfterChecked = b.has("k");
+  b.apply(a.changes(b.seen()));
+  console.log(applyErr, mergeErr, hasAfterChecked, b.has("k"));
+}

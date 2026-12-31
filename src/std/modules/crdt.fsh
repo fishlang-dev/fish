@@ -93,6 +93,14 @@ function horizonHasFloor(clock: i64, clocks: Ref<Map<string, i64>>): boolean {
   return false;
 }
 
+function horizonMaxClock(clock: i64, clocks: Ref<Map<string, i64>>): i64 {
+  let maxClock = clock;
+  for (const [_r, c] of clocks) {
+    if (c > maxClock) maxClock = c;
+  }
+  return maxClock;
+}
+
 function horizonSnapshot(clock: i64, clocks: Ref<Map<string, i64>>): GcHorizon {
   return { clock, clocks: sortedClocks(clocks) };
 }
@@ -498,9 +506,10 @@ export class LWWMap<V> {
   }
 
   // Takes each key whose write in other is later than this one's.
-  // Never resurrects keys whose stamps predate this replica's GC horizon.
+  // Never resurrects keys whose stamps are at or below this replica's GC horizon clock floor.
   merge(this: Mut<this>, other: Ref<LWWMap<V>>): void {
     const wasEmpty = this.#seen.size === 0;
+    const localFloor = horizonMaxClock(this.#gcClock, this.#gcHorizon);
     if (other.#clock > this.#clock) this.#clock = other.#clock;
     for (const [r, c] of other.#seen) {
       if (c > (this.#seen.get(r) ?? 0)) this.#seen.set(r.clone(), c);
@@ -514,7 +523,8 @@ export class LWWMap<V> {
       if (
         !wasEmpty &&
         mine === undefined &&
-        stampCoveredByHorizon(stamp, this.#gcClock, this.#gcHorizon)
+        localFloor > 0 &&
+        stamp.clock <= localFloor
       ) {
         continue;
       }
@@ -533,7 +543,7 @@ export class LWWMap<V> {
   }
 
   // Merges other into this map, throwing StaleSyncError if either replica lags behind the
-  // other's GC horizon instead of risking stale resurrection or divergence.
+  // other's GC horizon or carries an unseen live key at or below the compacted clock floor.
   mergeChecked(
     this: Mut<this>,
     other: Ref<LWWMap<V>>,
@@ -547,6 +557,34 @@ export class LWWMap<V> {
       throw new StaleSyncError(
         "local state predates peer GC horizon; full snapshot resync required",
       );
+    }
+    const localFloor = horizonMaxClock(this.#gcClock, this.#gcHorizon);
+    if (this.#seen.size > 0 && localFloor > 0) {
+      for (const [k, stamp] of other.#stamps) {
+        if (
+          other.#values.has(k) &&
+          !this.#stamps.has(k) &&
+          stamp.clock <= localFloor
+        ) {
+          throw new StaleSyncError(
+            `incoming key '${k}' predates local GC horizon floor ${localFloor}; full snapshot resync required`,
+          );
+        }
+      }
+    }
+    const otherFloor = horizonMaxClock(other.#gcClock, other.#gcHorizon);
+    if (other.#seen.size > 0 && otherFloor > 0) {
+      for (const [k, stamp] of this.#stamps) {
+        if (
+          this.#values.has(k) &&
+          !other.#stamps.has(k) &&
+          stamp.clock <= otherFloor
+        ) {
+          throw new StaleSyncError(
+            `local key '${k}' predates peer GC horizon floor ${otherFloor}; full snapshot resync required`,
+          );
+        }
+      }
     }
     this.merge(other);
   }
@@ -632,6 +670,7 @@ export class LWWMap<V> {
   // Applies a delta (or full state), returning true if any key changed.
   apply(this: Mut<this>, delta: Ref<LWWMapState<V>>): boolean {
     const wasEmpty = this.#seen.size === 0;
+    const localFloor = horizonMaxClock(this.#gcClock, this.#gcHorizon);
     let changed = false;
     if (delta.clock > this.#clock) this.#clock = delta.clock;
     for (const e of delta.entries) {
@@ -642,7 +681,8 @@ export class LWWMap<V> {
       if (
         !wasEmpty &&
         mine === undefined &&
-        stampCoveredByHorizon(e.stamp, this.#gcClock, this.#gcHorizon)
+        localFloor > 0 &&
+        e.stamp.clock <= localFloor
       ) {
         continue;
       }
@@ -679,8 +719,8 @@ export class LWWMap<V> {
     return changed;
   }
 
-  // Applies a delta, throwing StaleSyncError without mutating if the delta predates this map's
-  // GC horizon or this non-empty map predates the delta's GC horizon.
+  // Applies a delta, throwing StaleSyncError without mutating if an unseen entry is at or below
+  // this map's GC horizon clock floor or this non-empty map predates the delta's GC horizon.
   applyChecked(
     this: Mut<this>,
     delta: Ref<LWWMapState<V>>,
@@ -694,17 +734,12 @@ export class LWWMap<V> {
         "local state predates incoming GC horizon; full snapshot resync required",
       );
     }
-    if (
-      this.#seen.size > 0 &&
-      horizonHasFloor(this.#gcClock, this.#gcHorizon)
-    ) {
+    const localFloor = horizonMaxClock(this.#gcClock, this.#gcHorizon);
+    if (this.#seen.size > 0 && localFloor > 0) {
       for (const e of delta.entries) {
-        if (
-          !this.#stamps.has(e.key) &&
-          stampCoveredByHorizon(e.stamp, this.#gcClock, this.#gcHorizon)
-        ) {
+        if (!this.#stamps.has(e.key) && e.stamp.clock <= localFloor) {
           throw new StaleSyncError(
-            `incoming entry '${e.key}' predates GC horizon; full snapshot resync required`,
+            `incoming entry '${e.key}' predates GC horizon floor ${localFloor}; full snapshot resync required`,
           );
         }
       }
@@ -997,6 +1032,7 @@ export class Text {
   // document order, so each comes after the character it was typed after.
   merge(this: Mut<this>, other: Ref<Text>): void {
     const wasEmpty = this.#seen.size === 0;
+    const localFloor = horizonMaxClock(this.#gcClock, this.#gcHorizon);
     if (other.#clock > this.#clock) this.#clock = other.#clock;
     for (const [r, c] of other.#seen) {
       if (c > (this.#seen.get(r) ?? 0)) this.#seen.set(r.clone(), c);
@@ -1005,10 +1041,7 @@ export class Text {
       this.#recordSeen(item.id);
       if (item.deletedAt !== null) this.#recordSeen(item.deletedAt!);
       if (!this.#ids.has(key(item.id))) {
-        if (
-          !wasEmpty &&
-          stampCoveredByHorizon(item.id, this.#gcClock, this.#gcHorizon)
-        ) {
+        if (!wasEmpty && localFloor > 0 && item.id.clock <= localFloor) {
           continue;
         }
         this.#integrate(item.clone());
@@ -1021,7 +1054,8 @@ export class Text {
       if (
         !wasEmpty &&
         !this.#ids.has(key(d.id)) &&
-        stampCoveredByHorizon(d.id, this.#gcClock, this.#gcHorizon)
+        localFloor > 0 &&
+        d.id.clock <= localFloor
       ) {
         if (d.deletedAt !== null) this.#recordSeen(d.deletedAt!);
         continue;
@@ -1033,7 +1067,7 @@ export class Text {
   }
 
   // Merges other into this text, throwing StaleSyncError if either replica lags behind the
-  // other's GC horizon instead of risking stale resurrection or corrupted RGA order.
+  // other's GC horizon or carries an unseen live item at or below the compacted clock floor.
   mergeChecked(this: Mut<this>, other: Ref<Text>): void throws StaleSyncError {
     if (this.isStale(other.seen())) {
       throw new StaleSyncError(
@@ -1044,6 +1078,52 @@ export class Text {
       throw new StaleSyncError(
         "local state predates peer GC horizon; full snapshot resync required",
       );
+    }
+    const localFloor = horizonMaxClock(this.#gcClock, this.#gcHorizon);
+    if (this.#seen.size > 0 && localFloor > 0) {
+      for (const item of other.#items) {
+        if (item.deleted) continue;
+        const k = key(item.id);
+        if (!this.#ids.has(k)) {
+          if (item.id.clock <= localFloor) {
+            throw new StaleSyncError(
+              `incoming item '${k}' predates local GC horizon floor ${localFloor}; full snapshot resync required`,
+            );
+          }
+          if (
+            item.after.clock !== 0 &&
+            !this.#ids.has(key(item.after)) &&
+            item.after.clock <= localFloor
+          ) {
+            throw new StaleSyncError(
+              `incoming item '${k}' references compacted parent '${key(item.after)}'; full snapshot resync required`,
+            );
+          }
+        }
+      }
+    }
+    const otherFloor = horizonMaxClock(other.#gcClock, other.#gcHorizon);
+    if (other.#seen.size > 0 && otherFloor > 0) {
+      for (const item of this.#items) {
+        if (item.deleted) continue;
+        const k = key(item.id);
+        if (!other.#ids.has(k)) {
+          if (item.id.clock <= otherFloor) {
+            throw new StaleSyncError(
+              `local item '${k}' predates peer GC horizon floor ${otherFloor}; full snapshot resync required`,
+            );
+          }
+          if (
+            item.after.clock !== 0 &&
+            !other.#ids.has(key(item.after)) &&
+            item.after.clock <= otherFloor
+          ) {
+            throw new StaleSyncError(
+              `local item '${k}' references compacted parent '${key(item.after)}'; full snapshot resync required`,
+            );
+          }
+        }
+      }
     }
     this.merge(other);
   }
@@ -1131,6 +1211,7 @@ export class Text {
   // Applies a delta, returning true if any character was inserted or newly deleted.
   apply(this: Mut<this>, delta: Ref<TextDelta>): boolean {
     const wasEmpty = this.#seen.size === 0;
+    const localFloor = horizonMaxClock(this.#gcClock, this.#gcHorizon);
     let changed = false;
     if (delta.clock > this.#clock) this.#clock = delta.clock;
     for (const item of delta.items) {
@@ -1142,10 +1223,7 @@ export class Text {
         this.#recordSeen(ds);
       }
       if (!this.#ids.has(key(item.id))) {
-        if (
-          !wasEmpty &&
-          stampCoveredByHorizon(item.id, this.#gcClock, this.#gcHorizon)
-        ) {
+        if (!wasEmpty && localFloor > 0 && item.id.clock <= localFloor) {
           continue;
         }
         this.#integrate(item.clone());
@@ -1159,7 +1237,8 @@ export class Text {
       if (
         !wasEmpty &&
         !this.#ids.has(key(d.id)) &&
-        stampCoveredByHorizon(d.id, this.#gcClock, this.#gcHorizon)
+        localFloor > 0 &&
+        d.id.clock <= localFloor
       ) {
         if (d.deletedAt !== null) {
           const ds: Ref<Stamp> = d.deletedAt!;
@@ -1182,9 +1261,9 @@ export class Text {
     return changed;
   }
 
-  // Applies a delta, throwing StaleSyncError without mutating if the delta predates this text's
-  // GC horizon, references a compacted parent tombstone, or this non-empty text predates the
-  // delta's GC horizon.
+  // Applies a delta, throwing StaleSyncError without mutating if an unseen item is at or below
+  // this text's GC horizon clock floor, references a compacted parent tombstone, or this
+  // non-empty text predates the delta's GC horizon.
   applyChecked(
     this: Mut<this>,
     delta: Ref<TextDelta>,
@@ -1198,17 +1277,15 @@ export class Text {
         "local state predates incoming GC horizon; full snapshot resync required",
       );
     }
-    if (
-      this.#seen.size > 0 &&
-      horizonHasFloor(this.#gcClock, this.#gcHorizon)
-    ) {
+    const localFloor = horizonMaxClock(this.#gcClock, this.#gcHorizon);
+    if (this.#seen.size > 0 && localFloor > 0) {
       let incomingIds = new Set<string>();
       for (const item of delta.items) {
         const k = key(item.id);
         if (!this.#ids.has(k)) {
-          if (stampCoveredByHorizon(item.id, this.#gcClock, this.#gcHorizon)) {
+          if (item.id.clock <= localFloor) {
             throw new StaleSyncError(
-              `incoming item '${k}' predates GC horizon; full snapshot resync required`,
+              `incoming item '${k}' predates GC horizon floor ${localFloor}; full snapshot resync required`,
             );
           }
           if (item.after.clock !== 0) {
@@ -1216,7 +1293,7 @@ export class Text {
             if (
               !this.#ids.has(ak) &&
               !incomingIds.has(ak) &&
-              stampCoveredByHorizon(item.after, this.#gcClock, this.#gcHorizon)
+              item.after.clock <= localFloor
             ) {
               throw new StaleSyncError(
                 `incoming item '${k}' references compacted parent '${ak}'; full snapshot resync required`,
