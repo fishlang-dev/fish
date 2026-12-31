@@ -2,7 +2,7 @@
 import { existsSync } from "std:fs";
 import { Database } from "std:sqlite";
 
-export const DURABLE_SCHEMA_VERSION: i64 = 1;
+export const DURABLE_SCHEMA_VERSION: i64 = 2;
 
 export const VALID_STATUSES: string[] = [
   "pending",
@@ -36,6 +36,33 @@ export type StepRecord = {
   finishedAt: i64 | null;
 };
 
+export type TimerRecord = {
+  step: i64;
+  wakeAt: i64;
+  status: string;
+  createdAt: i64;
+  firedAt: i64 | null;
+};
+
+export type EventWaitRecord = {
+  step: i64;
+  name: string;
+  deadline: i64 | null;
+  status: string;
+  createdAt: i64;
+  resolvedAt: i64 | null;
+};
+
+export type EventRecord = {
+  id: i64;
+  name: string;
+  payload: string;
+  status: string;
+  step: i64 | null;
+  createdAt: i64;
+  deliveredAt: i64 | null;
+};
+
 export type ListResult = {
   schemaVersion: i64;
   database: string;
@@ -47,6 +74,9 @@ export type ShowResult = {
   database: string;
   workflow: WorkflowSummary;
   steps: StepRecord[];
+  timers: TimerRecord[];
+  eventWaits: EventWaitRecord[];
+  events: EventRecord[];
 };
 
 export type RetryResult = {
@@ -70,6 +100,9 @@ type OpenedJournal = {
   schemaVersion: i64;
   hasRunsTable: boolean;
   hasRichSteps: boolean;
+  hasTimersTable: boolean;
+  hasEventWaitsTable: boolean;
+  hasEventsTable: boolean;
 };
 
 const CREATE_META_SQL =
@@ -77,6 +110,18 @@ const CREATE_META_SQL =
 
 const CREATE_RUNS_SQL =
   "CREATE TABLE IF NOT EXISTS durable_runs (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'running', created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0, finished_at INTEGER, last_error TEXT, cancel_reason TEXT)";
+
+const CREATE_TIMERS_SQL =
+  "CREATE TABLE IF NOT EXISTS durable_timers (run TEXT NOT NULL, step INTEGER NOT NULL, wake_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'waiting', created_at INTEGER NOT NULL DEFAULT 0, fired_at INTEGER, PRIMARY KEY (run, step))";
+
+const CREATE_EVENT_WAITS_SQL =
+  "CREATE TABLE IF NOT EXISTS durable_event_waits (run TEXT NOT NULL, step INTEGER NOT NULL, name TEXT NOT NULL, deadline INTEGER, status TEXT NOT NULL DEFAULT 'waiting', created_at INTEGER NOT NULL DEFAULT 0, resolved_at INTEGER, PRIMARY KEY (run, step))";
+
+const CREATE_EVENTS_SQL =
+  "CREATE TABLE IF NOT EXISTS durable_events (id INTEGER PRIMARY KEY AUTOINCREMENT, run TEXT NOT NULL, name TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', step INTEGER, created_at INTEGER NOT NULL DEFAULT 0, delivered_at INTEGER)";
+
+const CREATE_EVENTS_INDEX_SQL =
+  "CREATE INDEX IF NOT EXISTS idx_durable_events_run_name_status ON durable_events (run, name, status, id)";
 
 function parseVersionText(raw: Ref<string>): i64 throws Error {
   if (!/^\d+$/.test(raw))
@@ -122,8 +167,7 @@ async function readVersion(db: Ref<Database>): Promise<i64> throws Error {
     const pragmaRow = await db.queryOne<{ user_version: i64 }>(
       "PRAGMA user_version",
     );
-    const pragmaVersion: i64 =
-      pragmaRow !== null ? pragmaRow.user_version : 0;
+    const pragmaVersion: i64 = pragmaRow !== null ? pragmaRow.user_version : 0;
     let metaVersion: i64 = 0;
     if (await tableExists(db, "durable_meta")) {
       const vRow = await db.queryOne<{ value: string }>(
@@ -137,10 +181,16 @@ async function readVersion(db: Ref<Database>): Promise<i64> throws Error {
   }
 }
 
-async function upgradeLegacyJournal(db: Ref<Database>): Promise<void> throws Error {
+async function upgradeLegacyJournal(
+  db: Ref<Database>,
+): Promise<void> throws Error {
   try {
     await db.run(CREATE_META_SQL);
     await db.run(CREATE_RUNS_SQL);
+    await db.run(CREATE_TIMERS_SQL);
+    await db.run(CREATE_EVENT_WAITS_SQL);
+    await db.run(CREATE_EVENTS_SQL);
+    await db.run(CREATE_EVENTS_INDEX_SQL);
     const have = await stepColumnSet(db);
     if (!have.has("name"))
       await db.run(
@@ -183,8 +233,7 @@ async function openJournal(
 ): Promise<OpenedJournal> throws Error {
   const pathCopy = dbPath.clone();
   const exists = await spawnBlocking(() => existsSync(pathCopy));
-  if (!exists)
-    throw new Error(`durable journal '${dbPath}' does not exist`);
+  if (!exists) throw new Error(`durable journal '${dbPath}' does not exist`);
   let db: Database;
   try {
     db = await Database.open(dbPath, { readonly });
@@ -207,13 +256,16 @@ async function openJournal(
         `'${dbPath}' does not contain a std:durable journal (no durable_runs or durable_steps table)`,
       );
     }
-    if (!readonly && (version === 0 || !hasRuns)) {
+    if (!readonly && (version < DURABLE_SCHEMA_VERSION || !hasRuns)) {
       await upgradeLegacyJournal(db);
       return {
         db,
         schemaVersion: DURABLE_SCHEMA_VERSION,
         hasRunsTable: true,
         hasRichSteps: true,
+        hasTimersTable: true,
+        hasEventWaitsTable: true,
+        hasEventsTable: true,
       };
     }
     let hasRichSteps = false;
@@ -221,11 +273,17 @@ async function openJournal(
       const cols = await stepColumnSet(db);
       hasRichSteps = cols.has("status") && cols.has("attempts");
     }
+    const hasTimersTable = await tableExists(db, "durable_timers");
+    const hasEventWaitsTable = await tableExists(db, "durable_event_waits");
+    const hasEventsTable = await tableExists(db, "durable_events");
     return {
       db,
       schemaVersion: version,
       hasRunsTable: hasRuns,
       hasRichSteps,
+      hasTimersTable,
+      hasEventWaitsTable,
+      hasEventsTable,
     };
   } catch (e) {
     await db.close();
@@ -233,7 +291,9 @@ async function openJournal(
   }
 }
 
-function checkStatusFilter(statusFilter: string | undefined): void throws Error {
+function checkStatusFilter(
+  statusFilter: string | undefined,
+): void throws Error {
   if (statusFilter === undefined) return;
   if (!VALID_STATUSES.includes(statusFilter!))
     throw new Error(
@@ -418,12 +478,87 @@ export async function showWorkflow(
         }
       }
     }
+    let timers: TimerRecord[] = [];
+    if (opened.hasTimersTable) {
+      const timerRows = await opened.db.query<{
+        step: i64;
+        wake_at: i64;
+        status: string;
+        created_at: i64;
+        fired_at: i64 | null;
+      }>(
+        "SELECT step, wake_at, status, created_at, fired_at FROM durable_timers WHERE run = ? ORDER BY step",
+        [id.clone()],
+      );
+      for (const t of timerRows) {
+        timers.push({
+          step: t.step,
+          wakeAt: t.wake_at,
+          status: t.status.clone(),
+          createdAt: t.created_at,
+          firedAt: t.fired_at,
+        });
+      }
+    }
+    let eventWaits: EventWaitRecord[] = [];
+    if (opened.hasEventWaitsTable) {
+      const waitRows = await opened.db.query<{
+        step: i64;
+        name: string;
+        deadline: i64 | null;
+        status: string;
+        created_at: i64;
+        resolved_at: i64 | null;
+      }>(
+        "SELECT step, name, deadline, status, created_at, resolved_at FROM durable_event_waits WHERE run = ? ORDER BY step",
+        [id.clone()],
+      );
+      for (const ew of waitRows) {
+        eventWaits.push({
+          step: ew.step,
+          name: ew.name.clone(),
+          deadline: ew.deadline,
+          status: ew.status.clone(),
+          createdAt: ew.created_at,
+          resolvedAt: ew.resolved_at,
+        });
+      }
+    }
+    let events: EventRecord[] = [];
+    if (opened.hasEventsTable) {
+      const eventRows = await opened.db.query<{
+        id: i64;
+        name: string;
+        payload: string;
+        status: string;
+        step: i64 | null;
+        created_at: i64;
+        delivered_at: i64 | null;
+      }>(
+        "SELECT id, name, payload, status, step, created_at, delivered_at FROM durable_events WHERE run = ? ORDER BY id",
+        [id.clone()],
+      );
+      for (const ev of eventRows) {
+        events.push({
+          id: ev.id,
+          name: ev.name.clone(),
+          payload: ev.payload.clone(),
+          status: ev.status.clone(),
+          step: ev.step,
+          createdAt: ev.created_at,
+          deliveredAt: ev.delivered_at,
+        });
+      }
+    }
     await opened.db.close();
     return {
       schemaVersion: opened.schemaVersion,
       database: dbPath,
       workflow,
       steps,
+      timers,
+      eventWaits,
+      events,
     };
   } catch (e) {
     await opened.db.close();
@@ -599,6 +734,37 @@ export function formatShowText(result: Ref<ShowResult>): string {
       );
       if (s.status !== "failed") lines.push(`    result: ${s.value}`);
       if (s.error !== null) lines.push(`    error: ${s.error}`);
+    }
+  }
+  if (result.timers.length > 0) {
+    lines.push("");
+    lines.push(`timers (${result.timers.length}):`);
+    for (const t of result.timers) {
+      lines.push(
+        `  #${t.step} [${t.status}] wakeAt: ${formatTimestamp(t.wakeAt)} (created: ${formatTimestamp(t.createdAt)}, fired: ${formatTimestamp(t.firedAt)})`,
+      );
+    }
+  }
+  if (result.eventWaits.length > 0) {
+    lines.push("");
+    lines.push(`event waits (${result.eventWaits.length}):`);
+    for (const ew of result.eventWaits) {
+      const deadlineText =
+        ew.deadline !== null ? formatTimestamp(ew.deadline) : "none";
+      lines.push(
+        `  #${ew.step} [${ew.status}] ${ew.name} (deadline: ${deadlineText}, created: ${formatTimestamp(ew.createdAt)}, resolved: ${formatTimestamp(ew.resolvedAt)})`,
+      );
+    }
+  }
+  if (result.events.length > 0) {
+    lines.push("");
+    lines.push(`events (${result.events.length}):`);
+    for (const ev of result.events) {
+      const stepText = ev.step !== null ? `#${ev.step}` : "-";
+      lines.push(
+        `  #${ev.id} [${ev.status}] ${ev.name} (step: ${stepText}, created: ${formatTimestamp(ev.createdAt)}, delivered: ${formatTimestamp(ev.deliveredAt)})`,
+      );
+      lines.push(`    payload: ${ev.payload}`);
     }
   }
   return lines.join("\n");

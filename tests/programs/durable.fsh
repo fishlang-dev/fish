@@ -35,6 +35,31 @@ class Memory {
   async unfinished(): Promise<string[]> {
     return [];
   }
+  async scheduleTimer(_run: string, _step: i64, wakeAt: i64): Promise<i64> {
+    return wakeAt;
+  }
+  async completeTimer(_run: string, _step: i64): Promise<void> {}
+  async sendEvent(
+    _run: string,
+    _name: string,
+    _payload: string,
+  ): Promise<void> {}
+  async registerWait(
+    _run: string,
+    _step: i64,
+    _name: string,
+    deadline: i64 | null,
+  ): Promise<i64 | null> {
+    return deadline;
+  }
+  async pollEvent(
+    _run: string,
+    _step: i64,
+    _name: string,
+  ): Promise<string | null> {
+    return null;
+  }
+  async timeoutWait(_run: string, _step: i64): Promise<void> {}
 }
 
 async function charge(amount: i64): Promise<i64> {
@@ -59,7 +84,9 @@ async function main(): Promise<void> {
   console.log(first);
   // A run a crash stopped after its charge: its arguments and the charge come back from the
   // record, so only the email runs.
-  const stopped: Kept = shared({ steps: new Lock<string[]>(["{\"amount\":5,\"to\":\"bob\"}", "500"]) });
+  const stopped: Kept = shared({
+    steps: new Lock<string[]>(['{"amount":5,"to":"bob"}', "500"]),
+  });
   const resumed = await order(new Durable(new Memory(stopped), "o-2"), 0, "");
   console.log(resumed);
 }
@@ -159,7 +186,10 @@ async function work(): Promise<void> {
 }
 
 @durable
-async function flow(run: Durable, who: string | null): Promise<string | null> throws string {
+async function flow(
+  run: Durable,
+  who: string | null,
+): Promise<string | null> throws string {
   const hit: string | null = await nobody();
   const r: Row = await row();
   const l: (i64 | null)[] = await list();
@@ -169,7 +199,17 @@ async function flow(run: Durable, who: string | null): Promise<string | null> th
   await work();
   let last: string | null = "start";
   last = await nobody();
-  console.log(hit, JSON.stringify(r), JSON.stringify(l), JSON.stringify(none), JSON.stringify(s), gone === undefined, last, "for", who);
+  console.log(
+    hit,
+    JSON.stringify(r),
+    JSON.stringify(l),
+    JSON.stringify(none),
+    JSON.stringify(s),
+    gone === undefined,
+    last,
+    "for",
+    who,
+  );
   if (l.length > 0) throw "stop";
   return await nobody();
 }
@@ -208,13 +248,40 @@ function shown(x: f64 | null): string {
 async function flow(run: Durable, limit: f64): Promise<void> throws string {
   const nan: f64 = await give(0.0 / 0.0);
   const zero: f64 = await give(-0.0);
-  const list: (f64 | null)[] = await give<(f64 | null)[]>([1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0, 0.5, null]);
-  const point: Point = await give<Point>({ at: { x: 0.0 / 0.0 }, low: -1.0 / 0.0 });
-  const mixed: (f64 | string)[] = await give<(f64 | string)[]>([0.0 / 0.0, "2e999"]);
+  const list: (f64 | null)[] = await give<(f64 | null)[]>([
+    1.0 / 0.0,
+    -1.0 / 0.0,
+    0.0 / 0.0,
+    0.5,
+    null,
+  ]);
+  const point: Point = await give<Point>({
+    at: { x: 0.0 / 0.0 },
+    low: -1.0 / 0.0,
+  });
+  const mixed: (f64 | string)[] = await give<(f64 | string)[]>([
+    0.0 / 0.0,
+    "2e999",
+  ]);
   const big: f64 = await give(1e300);
   const [a, b] = [mixed[0], mixed[1]];
-  const both = (typeof a === "string" ? "text" : String(a)) + ',"' + (typeof b === "string" ? b : "number") + '"';
-  console.log(nan, 1.0 / zero < 0.0, "[" + list.map(shown).join(",") + "]", shown(point.at.x), point.low, "[" + both + "]", nan, big, "for", limit);
+  const both =
+    (typeof a === "string" ? "text" : String(a)) +
+    ',"' +
+    (typeof b === "string" ? b : "number") +
+    '"';
+  console.log(
+    nan,
+    1.0 / zero < 0.0,
+    "[" + list.map(shown).join(",") + "]",
+    shown(point.at.x),
+    point.low,
+    "[" + both + "]",
+    nan,
+    big,
+    "for",
+    limit,
+  );
   throw "stop";
 }
 
@@ -242,7 +309,12 @@ async function main(): Promise<void> throws SqliteError {
   } catch (e) {
     console.log(e.message);
   }
-  console.log(JSON.stringify(0.0 / 0.0), JSON.stringify(1.0 / 0.0), JSON.stringify(-0.0), read);
+  console.log(
+    JSON.stringify(0.0 / 0.0),
+    JSON.stringify(1.0 / 0.0),
+    JSON.stringify(-0.0),
+    read,
+  );
   await store.record("old", 0, "null");
   try {
     await older(new Durable(store.clone(), "old"));
