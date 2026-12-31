@@ -710,14 +710,16 @@ function settleConfirms(
       let reportedToWaiter = false;
       for (const w of s.waiters) {
         let next = w.clone();
-        if (!acked && !next.failed) {
+        if (!acked) {
           for (const nt of nackedTags) {
             if (nt <= next.target) {
-              next.failed = true;
-              next.failCode = 0;
-              next.failText =
-                "the AMQP broker nacked delivery tag " + String(nt);
               reportedToWaiter = true;
+              if (!next.failed) {
+                next.failed = true;
+                next.failCode = 0;
+                next.failText =
+                  "the AMQP broker nacked delivery tag " + String(nt);
+              }
               break;
             }
           }

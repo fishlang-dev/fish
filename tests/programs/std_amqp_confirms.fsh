@@ -5,6 +5,7 @@
 // expect: nack-prior-wait: AmqpError 0 the AMQP broker nacked delivery tag 6
 // expect: nack-prior-clear: ok
 // expect: nack-multi: 2 2
+// expect: nack-two-seq: 2 ok
 // expect: backpressure: max=2 ok=4
 // expect: invalid-max: maxOutstanding must be a positive integer
 // expect: returned: 312 NO_ROUTE events unroutable application/json ret-1 orphan payload
@@ -166,12 +167,27 @@ async function delayedAck(
   } catch (_e) {}
 }
 
+async function delayedTwoNacks(
+  conn: TcpStream,
+  channel: i64,
+  firstTag: i64,
+  secondTag: i64,
+  delayMs: i64,
+): Promise<void> {
+  await sleep(delayMs);
+  try {
+    await conn.write(nackFrame(channel, firstTag, false));
+    await conn.write(nackFrame(channel, secondTag, false));
+  } catch (_e) {}
+}
+
 async function serving(conn: TcpStream, box: shared<BrokerBox>): Promise<void> {
   let buffer: u8[] = [];
   let publishing = new Map<i64, PendingMsg>();
   let tags = new Map<i64, i64>();
   let multiBatch = new Map<i64, i64>();
   let nackBatch = new Map<i64, i64>();
+  let nackSeq = new Map<i64, i64[]>();
   let closeBatch = new Map<i64, i64>();
   let dropBatch = new Map<i64, i64>();
   let bpInFlight = shared<{ count: Atomic<i64> }>({ count: new Atomic(0) });
@@ -229,6 +245,19 @@ async function serving(conn: TcpStream, box: shared<BrokerBox>): Promise<void> {
           if (seen === 2) {
             nackBatch.set(channel, 0);
             await conn.write(nackFrame(channel, tag, true));
+          }
+        } else if (msg.key === "nack-two-seq") {
+          let held = nackSeq.get(channel) ?? [];
+          held.push(tag);
+          if (held.length === 2) {
+            const firstTag = held[0];
+            const secondTag = held[1];
+            nackSeq.delete(channel);
+            spawn(
+              delayedTwoNacks(conn.clone(), channel, firstTag, secondTag, 30),
+            );
+          } else {
+            nackSeq.set(channel, held);
           }
         } else if (msg.key === "bp") {
           const live = bpInFlight.count.add(1) + 1;
@@ -302,6 +331,7 @@ async function serving(conn: TcpStream, box: shared<BrokerBox>): Promise<void> {
         tags.delete(channel);
         multiBatch.delete(channel);
         nackBatch.delete(channel);
+        nackSeq.delete(channel);
         closeBatch.delete(channel);
         dropBatch.delete(channel);
         let ok: u8[] = [];
@@ -465,6 +495,25 @@ async function main(): Promise<void> throws
     "nack-multi:",
     nackedCount,
     nackedCount === 2 && wNackRes.includes("nacked") ? 2 : 0,
+  );
+
+  // 5b. Two separate basic.nack frames in one waitForConfirms() batch do not poison a subsequent clean batch
+  const s1 = spawn(pubOk(ch.clone(), "", "nack-two-seq", "p1"));
+  const s2 = spawn(pubOk(ch.clone(), "", "nack-two-seq", "p2"));
+  await sleep(10);
+  const wSeq = spawn(waitOk(ch.clone()));
+  const sr1 = await s1.join();
+  const sr2 = await s2.join();
+  const wSeqRes = await wSeq.join();
+  let seqNacks: i64 = 0;
+  if (sr1.includes("nacked")) seqNacks += 1;
+  if (sr2.includes("nacked")) seqNacks += 1;
+  await ch.publish("", "single", "clean-after-two-nacks");
+  const cleanAfter = await waitOk(ch.clone());
+  console.log(
+    "nack-two-seq:",
+    seqNacks === 2 && wSeqRes.includes("nacked") ? 2 : 0,
+    cleanAfter,
   );
 
   // 6. maxOutstanding backpressure enforcement
