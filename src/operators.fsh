@@ -96,7 +96,8 @@ function needsParensBeforeAs(e: Ref<Expr>): boolean {
     e.kind === "sequence" ||
     e.kind === "arrow" ||
     e.kind === "function" ||
-    e.kind === "yield"
+    e.kind === "yield" ||
+    e.kind === "pipe"
   );
 }
 
