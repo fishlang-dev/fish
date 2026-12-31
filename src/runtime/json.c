@@ -1619,18 +1619,7 @@ const char *fsh_rt_os_arch(void) {
 #endif
 }
 
-// The CPUs this process may run on, at least one.
-int64_t fsh_rt_os_parallelism(void) {
-#ifdef __linux__
-  cpu_set_t set;
-  if (sched_getaffinity(0, sizeof set, &set) == 0) {
-    int n = CPU_COUNT(&set);
-    if (n > 0) return n;
-  }
-#endif
-  long n = sysconf(_SC_NPROCESSORS_ONLN);
-  return n > 0 ? n : 1;
-}
+// os.availableParallelism() is implemented alongside fsh_worker_count in src/runtime/start.c.
 
 #if defined(__APPLE__) || defined(__linux__)
 #include <sys/utsname.h>
