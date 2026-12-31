@@ -848,6 +848,7 @@ export class Receivers<C extends Context> {
       );
     }
     for (let i: usize = 0; i < e.args.length; i++) {
+      this.ctx.expect(e.args[i]!, found.params[i]!);
       const type = this.ctx.value(e.args[i]!);
       this.ctx.coerceAs(
         e.args[i]!,
