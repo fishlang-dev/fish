@@ -172,14 +172,20 @@ function quoted(name: string): string {
     .join(".");
 }
 
-function conditions(w: Mut<Writer>, parts: Ref<Parts>): void {
+function conditionsBody(w: Mut<Writer>, parts: Ref<Parts>): void {
   let first = true;
   for (const c of parts.conditions) {
-    w.text(first ? " where " : " and ");
+    if (!first) w.text(" and ");
     first = false;
     w.text(quoted(c.column) + " " + c.op + " ");
     w.value(c.value.clone());
   }
+}
+
+function conditions(w: Mut<Writer>, parts: Ref<Parts>): void {
+  if (parts.conditions.length === 0) return;
+  w.text(" where ");
+  conditionsBody(w, parts);
 }
 
 function selectSql(
@@ -215,10 +221,17 @@ function selectSql(
         " = " +
         quoted(j.right),
     );
-  conditions(w, parts);
-  if (cursorValues !== null) {
-    w.text(parts.conditions.length === 0 ? " where " : " and ");
+  if (cursorValues === null) {
+    conditions(w, parts);
+  } else if (parts.conditions.length === 0) {
+    w.text(" where ");
     writeKeysetAfter(w, parts.orders, cursorValues);
+  } else {
+    w.text(" where (");
+    conditionsBody(w, parts);
+    w.text(") and (");
+    writeKeysetAfter(w, parts.orders, cursorValues);
+    w.text(")");
   }
   let firstOrder = true;
   for (const o of parts.orders) {
@@ -306,26 +319,30 @@ function __bareColumnName(col: string): string {
   return dot < 0 ? col : col.slice(dot + 1);
 }
 
-// Encodes one QueryValue as a tagged JSON string so null, boolean, i64, f64, string and u8[]
+type CursorKey =
+  | { kind: "n" }
+  | { kind: "b"; value: boolean }
+  | { kind: "i"; value: i64 }
+  | { kind: "f"; value: f64 }
+  | { kind: "s"; value: string }
+  | { kind: "u"; value: u8[] };
+
+function __isFinite(n: f64): boolean {
+  return n - n === 0.0;
+}
+
+// Encodes one CursorKey as a tagged JSON string so null, boolean, i64, f64, string and u8[]
 // round-trip without losing type or 64-bit integer precision.
-function __encodeCursorValue(v: Ref<QueryValue>): string {
-  if (v === null) return '["n"]';
-  if (typeof v === "boolean") return v ? '["b",true]' : '["b",false]';
-  if (typeof v === "string") return '["s",' + JSON.stringify(v) + "]";
-  if (Array.isArray(v))
-    return '["u",' + JSON.stringify(__b64url(v)) + "]";
-  if (typeof v === "number") {
-    const n: f64 = v as f64;
-    if (
-      n >= -9007199254740991.0 &&
-      n <= 9007199254740991.0 &&
-      Math.floor(n) === n
-    ) {
-      return '["i",' + JSON.stringify(String(n as i64)) + "]";
-    }
-    return '["f",' + String(n) + "]";
-  }
-  return '["i",' + JSON.stringify(String(v as i64)) + "]";
+function __encodeCursorKey(k: Ref<CursorKey>): string throws CursorError {
+  if (k.kind === "n") return '["n"]';
+  if (k.kind === "b") return k.value ? '["b",true]' : '["b",false]';
+  if (k.kind === "s") return '["s",' + JSON.stringify(k.value) + "]";
+  if (k.kind === "u") return '["u",' + JSON.stringify(__b64url(k.value)) + "]";
+  if (k.kind === "i") return '["i",' + JSON.stringify(String(k.value)) + "]";
+  const n = k.value;
+  if (!__isFinite(n))
+    throw new CursorError("query", "a cursor key cannot be NaN or Infinity");
+  return '["f",' + String(n) + "]";
 }
 
 function __decodeCursorValue(item: Ref<Json>): QueryValue throws CursorError {
@@ -363,6 +380,8 @@ function __decodeCursorValue(item: Ref<Json>): QueryValue throws CursorError {
   if (tag === "f") {
     if (typeof val !== "number")
       throw new CursorError("malformed", "the cursor's float key is malformed");
+    if (!__isFinite(val))
+      throw new CursorError("malformed", "the cursor's float key must be finite");
     return val;
   }
   if (tag === "u") {
@@ -377,23 +396,147 @@ function __decodeCursorValue(item: Ref<Json>): QueryValue throws CursorError {
   throw new CursorError("malformed", "the cursor has an unknown key tag '" + tag + "'");
 }
 
-function __jsonToQueryValue(v: Ref<Json>): QueryValue throws CursorError {
-  if (v === null) return null;
-  if (typeof v === "boolean") return v;
-  if (typeof v === "string") return v;
-  if (typeof v === "number") {
-    if (
-      v >= -9007199254740991.0 &&
-      v <= 9007199254740991.0 &&
-      Math.floor(v) === v
-    ) {
-      return v as i64;
-    }
-    return v;
+function __skipJsonWs(text: string, pos: i64): i64 {
+  const len = text.length as i64;
+  let i = pos;
+  while (i < len) {
+    const c = text[i as usize];
+    if (c === " " || c === "\t" || c === "\r" || c === "\n") i += 1;
+    else break;
   }
-  if (Array.isArray(v)) {
+  return i;
+}
+
+function __scanJsonString(text: string, pos: i64): i64 throws CursorError {
+  const len = text.length as i64;
+  if (pos >= len || text[pos as usize] !== '"')
+    throw new CursorError("query", "a cursor row must serialize as an object");
+  let i = pos + 1;
+  while (i < len) {
+    const c = text[i as usize];
+    if (c === "\\") {
+      i += 2;
+      continue;
+    }
+    if (c === '"') return i + 1;
+    i += 1;
+  }
+  throw new CursorError("query", "the row's JSON string was unterminated");
+}
+
+function __scanJsonValue(text: string, pos: i64): i64 throws CursorError {
+  const len = text.length as i64;
+  if (pos >= len)
+    throw new CursorError("query", "unexpected end of row JSON");
+  const first = text[pos as usize];
+  if (first === '"') return __scanJsonString(text, pos);
+  if (first === "{" || first === "[") {
+    let depth: i64 = 0;
+    let i = pos;
+    while (i < len) {
+      const c = text[i as usize];
+      if (c === '"') {
+        i = __scanJsonString(text, i);
+        continue;
+      }
+      if (c === "{" || c === "[") depth += 1;
+      else if (c === "}" || c === "]") {
+        depth -= 1;
+        if (depth === 0) return i + 1;
+      }
+      i += 1;
+    }
+    throw new CursorError("query", "unterminated nested value in row JSON");
+  }
+  let i = pos;
+  while (i < len) {
+    const c = text[i as usize];
+    if (
+      c === "," ||
+      c === "}" ||
+      c === "]" ||
+      c === " " ||
+      c === "\t" ||
+      c === "\r" ||
+      c === "\n"
+    )
+      break;
+    i += 1;
+  }
+  if (i === pos)
+    throw new CursorError("query", "unexpected token in row JSON");
+  return i;
+}
+
+// Scans top-level fields of a JSON object as raw JSON slices so integer tokens keep full 64-bit
+// i64 precision instead of rounding through f64 in JSON.parse.
+function __parseRowJsonFields(text: string): Map<string, string> throws CursorError {
+  const len = text.length as i64;
+  let i = __skipJsonWs(text, 0);
+  if (i >= len || text[i as usize] !== "{")
+    throw new CursorError("query", "a cursor row must serialize as an object");
+  i = __skipJsonWs(text, i + 1);
+  let fields: Map<string, string> = new Map();
+  if (i < len && text[i as usize] === "}") return fields;
+  while (true) {
+    const keyEnd = __scanJsonString(text, i);
+    let key = "";
+    try {
+      key = JSON.parse<string>(text.slice(i, keyEnd));
+    } catch (e) {
+      throw new CursorError(
+        "query",
+        "the row's JSON key couldn't be read: " + e.message,
+      );
+    }
+    i = __skipJsonWs(text, keyEnd);
+    if (i >= len || text[i as usize] !== ":")
+      throw new CursorError("query", "malformed row JSON object");
+    i = __skipJsonWs(text, i + 1);
+    const valEnd = __scanJsonValue(text, i);
+    fields.set(key, text.slice(i, valEnd));
+    i = __skipJsonWs(text, valEnd);
+    if (i >= len)
+      throw new CursorError("query", "unterminated row JSON object");
+    const sep = text[i as usize];
+    if (sep === "}") return fields;
+    if (sep !== ",")
+      throw new CursorError("query", "malformed row JSON object");
+    i = __skipJsonWs(text, i + 1);
+  }
+}
+
+function __rawJsonToCursorKey(raw: string): CursorKey throws CursorError {
+  if (raw === "null") return { kind: "n" };
+  if (raw === "true") return { kind: "b", value: true };
+  if (raw === "false") return { kind: "b", value: false };
+  if (raw.startsWith('"')) {
+    try {
+      return { kind: "s", value: JSON.parse<string>(raw) };
+    } catch (e) {
+      throw new CursorError(
+        "query",
+        "the row's string column couldn't be read: " + e.message,
+      );
+    }
+  }
+  if (raw.startsWith("[")) {
+    let parsed: Json = null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (e) {
+      throw new CursorError(
+        "query",
+        "the row's bytes column couldn't be read: " + e.message,
+      );
+    }
+    if (!Array.isArray(parsed))
+      throw new CursorError(
+        "query",
+        "an orderBy column value must be null, boolean, number, string, or u8[]",
+      );
     let bytes: u8[] = [];
-    for (const el of v) {
+    for (const el of parsed) {
       if (typeof el !== "number" || el < 0 || el > 255 || Math.floor(el) !== el)
         throw new CursorError(
           "query",
@@ -401,7 +544,30 @@ function __jsonToQueryValue(v: Ref<Json>): QueryValue throws CursorError {
         );
       bytes.push((el as i64) as u8);
     }
-    return bytes;
+    return { kind: "u", value: bytes };
+  }
+  if (/^-?[0-9]+$/.test(raw)) {
+    const intVal = parseInt(raw);
+    if (intVal !== null) return { kind: "i", value: intVal };
+  }
+  if (/^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$/.test(raw)) {
+    let parsed: Json = null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (e) {
+      throw new CursorError(
+        "query",
+        "the row's numeric column couldn't be read: " + e.message,
+      );
+    }
+    if (typeof parsed === "number") {
+      if (!__isFinite(parsed))
+        throw new CursorError(
+          "query",
+          "a cursor key cannot be NaN or Infinity",
+        );
+      return { kind: "f", value: parsed };
+    }
   }
   throw new CursorError(
     "query",
@@ -412,10 +578,10 @@ function __jsonToQueryValue(v: Ref<Json>): QueryValue throws CursorError {
 function __signCursor(
   key: Ref<u8[]>,
   fingerprint: string,
-  values: Ref<QueryValue[]>,
-): string {
+  values: Ref<CursorKey[]>,
+): string throws CursorError {
   let encoded: string[] = [];
-  for (const v of values) encoded.push(__encodeCursorValue(v));
+  for (const v of values) encoded.push(__encodeCursorKey(v));
   const payload =
     '{"v":1,"o":' +
     JSON.stringify(fingerprint) +
@@ -621,28 +787,18 @@ export class CursorQuery<O> {
 
   // Signs a cursor positioned at `row` for this query's ordering.
   cursorFor(this: Ref<this>, row: Ref<O>): string throws CursorError {
-    let parsed: Json = null;
-    try {
-      parsed = JSON.parse(JSON.stringify(row));
-    } catch (e) {
-      throw new CursorError(
-        "query",
-        "the row couldn't be read to build a cursor: " + e.message,
-      );
-    }
-    if (!(parsed instanceof Map))
-      throw new CursorError("query", "a cursor row must serialize as an object");
-    let values: QueryValue[] = [];
+    const fields = __parseRowJsonFields(JSON.stringify(row));
+    let values: CursorKey[] = [];
     for (const o of this.parts.orders) {
       const name = __bareColumnName(o.column);
-      if (!parsed.has(name))
+      if (!fields.has(name))
         throw new CursorError(
           "query",
           "the row is missing orderBy column '" +
             name +
             "'; select every orderBy column to build a cursor",
         );
-      values.push(__jsonToQueryValue(parsed.get(name)));
+      values.push(__rawJsonToCursorKey(fields.get(name)!));
     }
     return __signCursor(this.key, this.fingerprint, values);
   }
@@ -792,6 +948,11 @@ export class SelectQueryBuilder<DB, S, TB, O> {
       throw new CursorError(
         "query",
         "cursor pagination requires a positive limit()",
+      );
+    if (this.parts.limit! >= 9223372036854775807)
+      throw new CursorError(
+        "query",
+        "cursor pagination limit() must be less than 9223372036854775807",
       );
     if (this.parts.offset !== null)
       throw new CursorError(

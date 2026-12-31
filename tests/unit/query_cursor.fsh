@@ -403,12 +403,12 @@ test("Postgres and SQLite SQL generation parity for mixed directions and NULLs",
 
     assert(
       pgSecond.sql ===
-        'select "id", "score" from "item" where "active" = $1 and (("score" < $2 or "score" is null) or ("score" = $3 and ("id" > $4 or "id" is null))) order by "score" desc nulls last, "id" asc nulls last limit $5',
+        'select "id", "score" from "item" where ("active" = $1) and ((("score" < $2 or "score" is null) or ("score" = $3 and ("id" > $4 or "id" is null)))) order by "score" desc nulls last, "id" asc nulls last limit $5',
       "pg second sql: " + pgSecond.sql,
     );
     assert(
       liteSecond.sql ===
-        'select "id", "score" from "item" where "active" = ? and (("score" < ? or "score" is null) or ("score" = ? and ("id" > ? or "id" is null))) order by "score" desc nulls last, "id" asc nulls last limit ?',
+        'select "id", "score" from "item" where ("active" = ?) and ((("score" < ? or "score" is null) or ("score" = ? and ("id" > ? or "id" is null)))) order by "score" desc nulls last, "id" asc nulls last limit ?',
       "sqlite second sql: " + liteSecond.sql,
     );
     assert(
@@ -428,7 +428,7 @@ test("Postgres and SQLite SQL generation parity for mixed directions and NULLs",
       .after(cursorNullLast);
     assert(
       pgNullLast.sql ===
-        'select "id", "score" from "item" where "active" = $1 and ("score" is null and ("id" > $2 or "id" is null)) order by "score" desc nulls last, "id" asc nulls last limit $3',
+        'select "id", "score" from "item" where ("active" = $1) and (("score" is null and ("id" > $2 or "id" is null))) order by "score" desc nulls last, "id" asc nulls last limit $3',
       "pg null-last sql: " + pgNullLast.sql,
     );
 
@@ -596,6 +596,15 @@ test("missing orderBy, unique tie-breaker, limit, offset conflict, and bad secre
         .after(null);
     }, "query");
 
+    // Overflowing limit (i64::MAX cannot compute limit + 1)
+    expectCursorError(() => {
+      db.selectFrom("item")
+        .select(["id"])
+        .orderBy("id", "asc", { unique: true })
+        .limit(9223372036854775807)
+        .after(null);
+    }, "query");
+
     // Combining offset() with after()
     expectCursorError(() => {
       db.selectFrom("item")
@@ -717,6 +726,137 @@ test("3-column mixed ordering, string keys, u8[] secret, compile/fromRows flow, 
         'select "score" from "item" where 1 = 0 order by "score" asc nulls last limit ?',
       "all-null cursor sql: " + afterAllNull.sql,
     );
+    await sqlite.close();
+  } catch (e) {
+    assert(false, "unexpected error: " + e.message);
+  }
+});
+
+type BigRow = {
+  id: i64;
+  weight: f64;
+  token: u8[];
+};
+type BoolRow = {
+  id: i64;
+  flag: boolean;
+};
+type BigDB = { big: BigRow; flags: BoolRow };
+
+test("64-bit i64 keys beyond 2^53 - 1, plus f64, boolean, and u8[] cursor keys", async () => {
+  try {
+    const sqlite = await Database.open(":memory:");
+    await sqlite.run(
+      "create table big (id integer primary key, weight real not null, token blob not null)",
+    );
+    // Consecutive 64-bit Snowflake-style IDs that would collide if rounded through f64!
+    const ids: i64[] = [
+      7234567890123456789,
+      7234567890123456790,
+      7234567890123456791,
+      7234567890123456792,
+    ];
+    for (let i: usize = 0; i < ids.length; i++) {
+      const b: u8[] = [1 as u8, (i as u8) + (10 as u8)];
+      await sqlite.run(
+        "insert into big (id, weight, token) values (?, ?, ?)",
+        [ids[i]!, (i as f64) + 0.5, b],
+      );
+    }
+
+    const db = new Kysely<BigDB>({ dialect: "sqlite", cursorSecret: SECRET });
+
+    // Paginate 1 row at a time over consecutive >2^53 i64 IDs without skipping or repeating.
+    let seenIds: string[] = [];
+    let cursor: string | null = null;
+    while (true) {
+      const pq = db
+        .selectFrom("big")
+        .select(["id"])
+        .orderBy("id", "asc", { unique: true })
+        .limit(1)
+        .after(cursor);
+      const page = await pq.execute(sqlite);
+      for (const r of page.rows) seenIds.push(String(r.id));
+      if (!page.hasMore) break;
+      cursor = page.nextCursor;
+    }
+    assert(
+      seenIds.join(",") ===
+        "7234567890123456789,7234567890123456790,7234567890123456791,7234567890123456792",
+      "64-bit i64 pagination lost precision: " + seenIds.join(","),
+    );
+
+    // Paginate by f64 weight + u8[] token + i64 id in SQLite.
+    let seenMixed: string[] = [];
+    cursor = null;
+    while (true) {
+      const pq = db
+        .selectFrom("big")
+        .select(["id", "weight", "token"])
+        .orderBy("weight", "desc")
+        .orderBy("token", "asc")
+        .orderBy("id", "asc", { unique: true })
+        .limit(2)
+        .after(cursor);
+      const page = await pq.execute(sqlite);
+      for (const r of page.rows) seenMixed.push(String(r.id));
+      if (!page.hasMore) break;
+      cursor = page.nextCursor;
+    }
+    assert(
+      seenMixed.join(",") ===
+        "7234567890123456792,7234567890123456791,7234567890123456790,7234567890123456789",
+      "f64/u8[] cursor pagination: " + seenMixed.join(","),
+    );
+
+    // Verify boolean + 64-bit i64 cursor round-trip (Postgres dialect).
+    const pg = new Kysely<BigDB>({ dialect: "postgres", cursorSecret: SECRET });
+    const pgBoolFirst = pg
+      .selectFrom("flags")
+      .select(["id", "flag"])
+      .orderBy("flag", "desc")
+      .orderBy("id", "asc", { unique: true })
+      .limit(2)
+      .after(null);
+    const boolRow: BoolRow = { id: 7234567890123456789, flag: true };
+    const boolCur = pgBoolFirst.cursorFor(boolRow);
+    const pgBoolNext = pg
+      .selectFrom("flags")
+      .select(["id", "flag"])
+      .orderBy("flag", "desc")
+      .orderBy("id", "asc", { unique: true })
+      .limit(2)
+      .after(boolCur);
+    assert(pgBoolNext.parameters.length === 4, "bool cursor has 4 params");
+    assert(pgBoolNext.parameters[0] === true, "bool param 0 is true");
+    assert(
+      pgBoolNext.parameters[2] === 7234567890123456789,
+      "i64 param 2 kept exact 64-bit value",
+    );
+
+    // Verify round-trip of valid f64 cursor values cleanly.
+    const pqFloat = db
+      .selectFrom("big")
+      .select(["id", "weight"])
+      .orderBy("weight", "asc")
+      .orderBy("id", "asc", { unique: true })
+      .limit(2)
+      .after(null);
+    const validFloat: { id: i64; weight: f64 } = {
+      id: 7234567890123456789,
+      weight: 1.5,
+    };
+    const floatCur = pqFloat.cursorFor(validFloat);
+    const afterFloat = db
+      .selectFrom("big")
+      .select(["id", "weight"])
+      .orderBy("weight", "asc")
+      .orderBy("id", "asc", { unique: true })
+      .limit(2)
+      .after(floatCur);
+    assert(afterFloat.parameters.length === 4, "float cursor has 4 params");
+
     await sqlite.close();
   } catch (e) {
     assert(false, "unexpected error: " + e.message);
