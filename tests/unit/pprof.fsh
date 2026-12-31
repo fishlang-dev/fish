@@ -3,7 +3,7 @@
 import { spawnSync } from "std:child_process";
 import { readFileSync, writeFileSync } from "std:fs";
 import { join } from "std:path";
-import { fishc, removed, scratch, text } from "./support.fsh";
+import { cachedBuild, fishc, removed, scratch, text } from "./support.fsh";
 
 function write(path: string, contents: string): void {
   try {
@@ -58,16 +58,15 @@ test("pprof: a --heap-profile build serves a heap profile fishc heap diff reads"
   const root = scratch("pprof-heap");
   try {
     const file = join(root, "main.fsh");
-    const bin = join(root, "main");
     write(
       file,
       server("/debug/pprof/heap", "heapProfile", "/debug/pprof/heap"),
     );
-    const built = fishc(root, ["build", file, "--heap-profile", "-o", bin]);
+    const built = cachedBuild(file, { flags: ["--heap-profile"] });
     assert(built.code === 0, `build failed:\n${built.err}`);
     const run = spawnSync(
       "env",
-      ["FISH_PPROF_TOKEN=t0k", `FISH_HEAP_PROFILE=${join(root, "exit")}`, bin],
+      ["FISH_PPROF_TOKEN=t0k", `FISH_HEAP_PROFILE=${join(root, "exit")}`, built.binary],
       { cwd: root },
     );
     assert(
@@ -87,7 +86,6 @@ test("pprof: a --profile build serves the CPU samples of the seconds asked for",
   const root = scratch("pprof-cpu");
   try {
     const file = join(root, "main.fsh");
-    const bin = join(root, "main");
     write(
       file,
       server(
@@ -96,14 +94,14 @@ test("pprof: a --profile build serves the CPU samples of the seconds asked for",
         "/debug/pprof/profile?seconds=1",
       ),
     );
-    const built = fishc(root, ["build", file, "--profile", "-o", bin]);
+    const built = cachedBuild(file, { flags: ["--profile"] });
     assert(built.code === 0, `build failed:\n${built.err}`);
     const run = spawnSync(
       "env",
       [
         "FISH_PPROF_TOKEN=t0k",
         `FISH_PROFILE=${join(root, "exit.folded")}`,
-        bin,
+        built.binary,
       ],
       { cwd: root },
     );

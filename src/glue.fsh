@@ -885,9 +885,11 @@ export class Glue<H extends CodegenHost> {
     other: Exclude<Type, string>,
     otherHeld: Type,
   ): string {
+    const halfA = this.arrays().isHalf(type);
+    const halfB = this.arrays().isHalf(other);
     const [element, otherElement] = [
-      this.host.llvm(held),
-      this.host.llvm(otherHeld),
+      halfA ? "half" : this.host.llvm(held),
+      halfB ? "half" : this.host.llvm(otherHeld),
     ];
     const result = this.host.alloca("i1");
     this.host.emit(`store i1 true, ptr ${result}`);
@@ -910,9 +912,7 @@ export class Glue<H extends CodegenHost> {
     this.host.emit(`${more} = icmp ult i64 ${i}, ${length}`);
     this.host.emit(`br i1 ${more}, label %${loop}, label %${done}`);
     this.host.startBlock(loop);
-    const [at, bt, x, y, next] = [
-      this.host.temp(),
-      this.host.temp(),
+    const [at, bt, next] = [
       this.host.temp(),
       this.host.temp(),
       this.host.temp(),
@@ -921,8 +921,20 @@ export class Glue<H extends CodegenHost> {
     this.host.emit(
       `${bt} = getelementptr ${otherElement}, ptr ${otherData}, i64 ${i}`,
     );
-    this.host.emit(`${x} = load ${element}, ptr ${at}`);
-    this.host.emit(`${y} = load ${otherElement}, ptr ${bt}`);
+    let x: string;
+    if (halfA) {
+      x = this.arrays().loadHalf(at);
+    } else {
+      x = this.host.temp();
+      this.host.emit(`${x} = load ${element}, ptr ${at}`);
+    }
+    let y: string;
+    if (halfB) {
+      y = this.arrays().loadHalf(bt);
+    } else {
+      y = this.host.temp();
+      this.host.emit(`${y} = load ${otherElement}, ptr ${bt}`);
+    }
     const equal = new Conversions(this.host).equals(x, held, y, otherHeld);
     this.host.emit(`${next} = add i64 ${i}, 1`);
     this.host.emit(`store i64 ${next}, ptr ${index}`);
@@ -1431,11 +1443,13 @@ export class Glue<H extends CodegenHost> {
       return;
     }
     if (r.kind === "class") {
+      const ver = this.host.tables.versionedTypes.get(written)?.version;
       this.jsonObject(
         w,
         v,
         t as ClassType,
         this.host.jsonFields(this.host.classShape(written, t), false, true),
+        ver,
       );
       return;
     }
@@ -1506,6 +1520,7 @@ export class Glue<H extends CodegenHost> {
       this.host.tables.typing.declaredOrder(written) ??
       this.host.tables.typing.declaredOrder(object);
     const fields = this.host.objectJsonFields(object, as);
+    const ver = this.host.tables.versionedTypes.get(written)?.version;
     this.jsonObject(
       w,
       v,
@@ -1515,6 +1530,7 @@ export class Glue<H extends CodegenHost> {
         : fields.toSorted(
             (a, b) => order.indexOf(a.name) - order.indexOf(b.name),
           ),
+      ver,
     );
   }
 
@@ -1548,11 +1564,15 @@ export class Glue<H extends CodegenHost> {
     v: string,
     t: Type,
     fields: Ref<JsonField[]>,
+    version?: i64,
   ) {
-    this.jsonRaw(w, "{");
+    this.jsonRaw(w, version !== undefined ? `{"__v":${version}` : "{");
     const dynamic = fields.some((f) => f.omit === true);
     const wrote = dynamic ? this.host.alloca("i1") : "";
-    if (dynamic) this.host.emit(`store i1 false, ptr ${wrote}`);
+    if (dynamic)
+      this.host.emit(
+        `store i1 ${version !== undefined ? "true" : "false"}, ptr ${wrote}`,
+      );
     let nAt: usize = 0;
     for (const f of fields) {
       const n = nAt;
@@ -1569,7 +1589,8 @@ export class Glue<H extends CodegenHost> {
         this.host.startBlock(write);
       }
       const key = `${JSON.stringify(f.name)}:`;
-      if (!dynamic) this.jsonRaw(w, `${n > 0 ? "," : ""}${key}`);
+      if (!dynamic)
+        this.jsonRaw(w, `${n > 0 || version !== undefined ? "," : ""}${key}`);
       else {
         const [was, comma, bare] = [
           this.host.temp(),

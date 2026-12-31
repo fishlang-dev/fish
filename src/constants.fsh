@@ -173,12 +173,18 @@ export class Constants<H extends CodegenHost> {
       return made;
     }
     if (typeof v === "object" && v.kind === "array" && r?.kind === "array") {
+      const arrType = type as ArrayType;
+      const half = this.arrays().isHalf(arrType);
       const n = String(v.items.length);
-      const [data, t] = [this.host.temp(), this.host.llvm(r.element)];
-      const line2 = `${data} = call ptr @fsh_rt_array_alloc(i64 ${this.arrays().bytes(r.element, n)})`;
+      const [data, t] = [this.host.temp(), this.arrays().storageType(arrType)];
+      const line2 = `${data} = call ptr @fsh_rt_array_alloc(i64 ${this.arrays().storageBytes(arrType, n)})`;
       this.host.emit(line2);
       // Numbers are copied from constant data, so a large table is one copy, not a store each.
-      if (v.items.length > 0 && (isInteger(r.element) || isFloat(r.element))) {
+      if (
+        !half &&
+        v.items.length > 0 &&
+        (isInteger(r.element) || isFloat(r.element))
+      ) {
         const element = r.element;
         let items: string[] = [];
         for (const x of v.items)
@@ -203,8 +209,9 @@ export class Constants<H extends CodegenHost> {
         iAt++;
         const at = this.host.temp();
         this.host.emit(`${at} = getelementptr ${t}, ptr ${data}, i64 ${i}`);
-        const line4 = `store ${t} ${this.bake(item, r.element)}, ptr ${at}`;
-        this.host.emit(line4);
+        const baked = this.bake(item, r.element);
+        if (half) this.arrays().storeHalf(baked, at);
+        else this.host.emit(`store ${t} ${baked}, ptr ${at}`);
       }
       return this.arrays().built(data, n, n);
     }

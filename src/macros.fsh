@@ -18,6 +18,7 @@ import {
   type Free,
   type Hygiene,
   type Quote,
+  type VersionSpec,
 } from "./compilation.fsh";
 import { catalogued, CompileError, noted, placeOf } from "./diag.fsh";
 import { binaryClass, binaryOptions, type BinaryOptions } from "./binary.fsh";
@@ -72,6 +73,7 @@ import {
   cloneFunc,
   cloneStmt,
   cloneStmts,
+  cloneTypeMember,
   cloneTypeNode,
   rebuiltStmts,
 } from "./rebuild.fsh";
@@ -84,6 +86,12 @@ import {
   traceResult,
 } from "./comptrace.fsh";
 import { markGenerated } from "./warnings.fsh";
+import {
+  applyTc39,
+  finalizeTc39Decorators,
+  resolveTc39,
+  type Tc39Prepared,
+} from "./decorators.fsh";
 
 // Macros on declarations: `@name` before a top-level declaration runs `macro function name` on
 // it while compiling, and what the macro gives replaces it in its file, before the files are
@@ -129,9 +137,17 @@ export function expandMacros(
 ) {
   // The pinned names every round's quotes made, which a later round's macro may give back.
   let pins = new Set<string>();
+  let tc39DefStarts = new Set<usize>();
+  let tc39UsedNames = new Map<usize, Set<string>>();
   for (let round = 0; ; round++) {
     const sites = decorated(loaded);
     if (sites.length === 0) {
+      finalizeTc39Decorators(
+        compilation.ids,
+        loaded,
+        tc39DefStarts,
+        tc39UsedNames,
+      );
       if (!compilation.session.engineHook) refuseInternals(compilation, loaded);
       return;
     }
@@ -164,9 +180,10 @@ export function expandMacros(
     // Every decorator of this round, by where it is written: the one linked, and its arguments,
     // each one a macro takes as a value computed while compiling, as a constant checked with
     // the macros.
-    let prepared = new NodeMap<Expr, Prepared>();
+    let prepared = new Map<usize, Prepared>();
     let constants: Stmt[] = [];
     let linked = new Set<usize>();
+    let hasMacro = false;
     for (const site of sites) {
       const written: Ref<Stmt> =
         loaded.modules[site.module]!.statements[site.index]!;
@@ -185,21 +202,49 @@ export function expandMacros(
         const t = twins.shift()!;
         const isBuiltin = builtin(t.decorator, macros);
         let args: Argument[] = [];
-        if (!isBuiltin)
-          args = argumentsOf(
-            compilation,
+        let tc39: Tc39Prepared | undefined = undefined;
+        if (!isBuiltin) {
+          tc39 = resolveTc39(
+            d.decorator,
             t.decorator,
-            macros,
+            declOf(written),
             d.where,
-            constants,
+            program,
+            loaded,
           );
-        prepared.set(d.decorator, {
+          if (tc39 !== undefined) {
+            for (const ds of tc39.defStarts) tc39DefStarts.add(ds);
+            let modNames = tc39UsedNames.get(site.module);
+            if (modNames === undefined) {
+              let fresh = new Set<string>();
+              for (const ln of tc39.localNames) fresh.add(ln);
+              tc39UsedNames.set(site.module, fresh);
+            } else {
+              for (const ln of tc39.localNames) modNames.add(ln);
+            }
+          } else {
+            hasMacro = true;
+            args = argumentsOf(
+              compilation,
+              t.decorator,
+              macros,
+              d.where,
+              constants,
+            );
+          }
+        }
+        prepared.set(d.decorator.id, {
           linked: t.decorator,
           args,
           builtin: isBuiltin,
+          tc39,
         });
       }
       linked.add(declOf(twin).id);
+    }
+    if (!hasMacro) {
+      applyBuiltinsAndTc39(compilation, loaded, sites, prepared);
+      continue;
     }
     const spans: Span[] = constants.map((c) => ({
       start: c.start,
@@ -267,7 +312,7 @@ export function expandMacros(
             ? prevDecl.members.map((em) => em.name)
             : [];
         const pending = pendingOf(prevDecl);
-        const ready = prepared.get(pending.decorator);
+        const ready = prepared.get(pending.decorator.id);
         if (ready === undefined) break;
         let out: Stmt[] = [];
         if (ready.builtin)
@@ -277,6 +322,15 @@ export function expandMacros(
             s.kind === "export",
             pending,
             loaded.modules[site.module]!.statements,
+          );
+        else if (ready.tc39 !== undefined)
+          out = applyTc39(
+            compilation,
+            declOf(s),
+            s.kind === "export",
+            pending.where,
+            pending.index,
+            ready.tc39!,
           );
         else {
           const macro = macroOf(ready.linked, macros);
@@ -646,7 +700,7 @@ function applyBuiltins(
   loaded: Mut<Loaded>,
   sites: Ref<Site[]>,
 ) {
-  let prepared = new NodeMap<Expr, Prepared>();
+  let prepared = new Map<usize, Prepared>();
   for (const site of sites) {
     let own = placed(
       declOf(loaded.modules[site.module]!.statements[site.index]!),
@@ -654,7 +708,7 @@ function applyBuiltins(
     own.reverse();
     while (own.length > 0) {
       const d = own.pop()!;
-      prepared.set(cloneExpr(d.decorator), {
+      prepared.set(d.decorator.id, {
         linked: d.decorator,
         args: [],
         builtin: true,
@@ -675,7 +729,7 @@ function applyBuiltins(
       const s: Ref<Stmt> =
         loaded.modules[site.module]!.statements[site.index + (at as usize)]!;
       const pending = pendingOf(declOf(s));
-      if (!prepared.has(pending.decorator)) break;
+      if (!prepared.has(pending.decorator.id)) break;
       let out = derived(
         compilation,
         declOf(s),
@@ -701,11 +755,11 @@ function nextPrepared(
   statements: Ref<Stmt[]>,
   from: usize,
   count: usize,
-  prepared: Ref<NodeMap<Expr, Prepared>>,
+  prepared: Ref<Map<usize, Prepared>>,
 ): i64 {
   for (let i = from; i < from + count && i < statements.length; i++) {
     for (const p of placed(declOf(statements[i]!)))
-      if (prepared.has(p.decorator)) return (i - from) as i64;
+      if (prepared.has(p.decorator.id)) return (i - from) as i64;
   }
   return -1;
 }
@@ -732,7 +786,65 @@ function argumentError(e: CompileError, constants: Ref<Span[]>): CompileError {
   return e;
 }
 
-type Prepared = { linked: Expr; args: Argument[]; builtin: boolean };
+type Prepared = {
+  linked: Expr;
+  args: Argument[];
+  builtin: boolean;
+  tc39?: Tc39Prepared;
+};
+
+// A round with only builtin and TC39 decorators (no macro functions): runs without invoking
+// the macro checker.
+/** @throws {CompileError | Error} */
+function applyBuiltinsAndTc39(
+  compilation: Mut<Compilation>,
+  loaded: Mut<Loaded>,
+  sites: Ref<Site[]>,
+  prepared: Ref<Map<usize, Prepared>>,
+): void {
+  for (let k = sites.length; k > 0; k--) {
+    const site: Ref<Site> = sites[k - 1]!;
+    let count: usize = 1;
+    for (;;) {
+      const at = nextPrepared(
+        loaded.modules[site.module]!.statements,
+        site.index,
+        count,
+        prepared,
+      );
+      if (at < 0) break;
+      const s: Ref<Stmt> =
+        loaded.modules[site.module]!.statements[site.index + (at as usize)]!;
+      const pending = pendingOf(declOf(s));
+      const ready = prepared.get(pending.decorator.id);
+      if (ready === undefined) break;
+      let out: Stmt[] = ready.builtin
+        ? derived(
+            compilation,
+            declOf(s),
+            s.kind === "export",
+            pending,
+            loaded.modules[site.module]!.statements,
+          )
+        : applyTc39(
+            compilation,
+            declOf(s),
+            s.kind === "export",
+            pending.where,
+            pending.index,
+            ready.tc39!,
+          );
+      count = count + out.length - 1;
+      placeExpansion(
+        compilation,
+        loaded,
+        site.module,
+        (site.index as i64) + at,
+        out,
+      );
+    }
+  }
+}
 
 // The checked macro code, as the host comptime runs the macros in: every function in it is
 // checked already.
@@ -776,6 +888,7 @@ function builtin(d: Ref<Expr>, macros: Ref<Map<string, Func>>): boolean {
     callee.kind === "ident" &&
     (callee.name === "derive" ||
       callee.name === "binary" ||
+      callee.name === "version" ||
       ((callee.name === "c" || callee.name === "durable") &&
         d.kind === "ident") ||
       callee.name === "actor") &&
@@ -821,6 +934,8 @@ function derivedFrom(
   if (named.kind === "ident" && named.name === "actor")
     return actor(compilation, d, exported, pending);
   const callee: Ref<Expr> = at.kind === "call" ? at.callee : at;
+  if (callee.kind === "ident" && callee.name === "version")
+    return versionedType(compilation, d, exported, pending);
   if (callee.kind === "ident" && callee.name === "binary")
     return binaryField(compilation, d, exported, pending);
   if (jsonAttribute(callee) !== undefined)
@@ -1187,6 +1302,221 @@ function binaryField(
     members,
     derives: derivesWith(d.derives, [mark]),
   };
+  if (!exported) return [decl];
+  const start = decl.start;
+  const end = decl.end;
+  return [
+    { id: nextId(compilation.ids), kind: "export", body: decl, start, end },
+  ];
+}
+
+// `@version(n)` or `@version(n, migrateFn)` / `@version(n, { from?: PrevType, migrate: fn })`:
+// marks a type alias, data-only interface, or class as a versioned stored record. The checker
+// verifies the migration chain `1 -> 2 -> ... -> n` and codegen tags JSON with `"__v": n` and
+// upgrades older records on `JSON.parse<T>`.
+/** @throws {CompileError} */
+function versionedType(
+  compilation: Mut<Compilation>,
+  d: Ref<Stmt>,
+  exported: boolean,
+  pending: Ref<Pending>,
+): Stmt[] {
+  const at: Ref<Expr> = pending.decorator;
+  if (
+    pending.where !== "own" ||
+    (d.kind !== "typeAlias" && d.kind !== "interface" && d.kind !== "class")
+  )
+    throw new CompileError(
+      "E1104",
+      "'@version' applies to a type, interface, or class declaration",
+      at.start,
+      at.end,
+    );
+  if (d.typeParams.length > 0)
+    throw new CompileError(
+      "E1104",
+      "'@version' cannot be placed on a generic declaration",
+      at.start,
+      at.end,
+    );
+  if (at.kind !== "call" || at.args.length === 0 || at.args.length > 2)
+    throw new CompileError(
+      "E1104",
+      "'@version' takes a positive integer version number, as in '@version(1)' or '@version(2, migrateFn)'",
+      at.start,
+      at.end,
+    );
+  const arg0: Ref<Expr> = at.args[0]!;
+  if (arg0.kind !== "int" || arg0.value < 1n || arg0.value > 9007199254740991n)
+    throw new CompileError(
+      "E1104",
+      "'@version' requires a positive integer version number (>= 1)",
+      arg0.start,
+      arg0.end,
+    );
+  const version = (Number(arg0.value.toString()) ?? 0.0) as i64;
+  if (version < 1)
+    throw new CompileError(
+      "E1104",
+      "'@version' requires a positive integer version number (>= 1)",
+      arg0.start,
+      arg0.end,
+    );
+  let spec: VersionSpec = {
+    version,
+    start: at.start,
+    end: at.end,
+  };
+  if (version === 1) {
+    if (at.args.length > 1)
+      throw new CompileError(
+        "E1104",
+        "'@version(1)' does not take a migration function; version 1 is the initial version",
+        at.args[1]!.start,
+        at.args[1]!.end,
+      );
+  } else {
+    if (at.args.length < 2)
+      throw new CompileError(
+        "E1104",
+        `'@version(${version})' requires a migration function from version ${version - 1}, as in '@version(${version}, migrateFn)' or '@version(${version}, { from: PrevType, migrate: migrateFn })'`,
+        at.start,
+        at.end,
+      );
+    const arg1: Ref<Expr> = at.args[1]!;
+    if (arg1.kind === "ident") {
+      spec.migrate = arg1.name;
+      spec.migrateStart = arg1.start;
+      spec.migrateEnd = arg1.end;
+    } else if (arg1.kind === "object") {
+      for (const p of arg1.props) {
+        if (p.kind === "shorthand") {
+          if (p.name === "migrate") {
+            spec.migrate = p.name;
+            spec.migrateStart = p.start;
+            spec.migrateEnd = p.end;
+          } else if (p.name === "from") {
+            spec.from = p.name;
+            spec.fromStart = p.start;
+            spec.fromEnd = p.end;
+          } else {
+            throw new CompileError(
+              "E1104",
+              `unknown '@version' option '${p.name}'; expected 'from' or 'migrate'`,
+              p.start,
+              p.end,
+            );
+          }
+        } else if (p.kind === "property" && typeof p.key === "string") {
+          if (p.key === "migrate") {
+            if (p.value.kind !== "ident")
+              throw new CompileError(
+                "E1104",
+                "'@version' 'migrate' option must name a top-level function",
+                p.value.start,
+                p.value.end,
+              );
+            spec.migrate = p.value.name;
+            spec.migrateStart = p.value.start;
+            spec.migrateEnd = p.value.end;
+          } else if (p.key === "from") {
+            if (p.value.kind !== "ident")
+              throw new CompileError(
+                "E1104",
+                "'@version' 'from' option must name the previous version's type",
+                p.value.start,
+                p.value.end,
+              );
+            spec.from = p.value.name;
+            spec.fromStart = p.value.start;
+            spec.fromEnd = p.value.end;
+          } else {
+            throw new CompileError(
+              "E1104",
+              `unknown '@version' option '${p.key}'; expected 'from' or 'migrate'`,
+              p.start,
+              p.end,
+            );
+          }
+        } else {
+          throw new CompileError(
+            "E1104",
+            "'@version' options object only accepts 'from' and 'migrate' properties",
+            p.start,
+            p.end,
+          );
+        }
+      }
+      if (spec.migrate === undefined)
+        throw new CompileError(
+          "E1104",
+          `'@version(${version})' options object must specify a 'migrate' function`,
+          arg1.start,
+          arg1.end,
+        );
+    } else {
+      throw new CompileError(
+        "E1104",
+        "'@version' migration argument must be a function name or '{ from?: PrevType, migrate: fn }'",
+        arg1.start,
+        arg1.end,
+      );
+    }
+  }
+  if (compilation.versionSpecs.has(d.start))
+    throw new CompileError(
+      "E1104",
+      `duplicate '@version' decorator on '${d.name ?? "class"}'`,
+      at.start,
+      at.end,
+    );
+  compilation.versionSpecs.set(d.start, spec);
+  let decl: Stmt;
+  if (d.kind === "interface") {
+    if (
+      d.extends.length > 0 ||
+      d.members.some((m) => m.kind !== "property" || typeof m.name !== "string")
+    )
+      throw new CompileError(
+        "E1104",
+        "'@version' on an interface requires a data-only interface with property fields",
+        at.start,
+        at.end,
+      );
+    const members: TypeMember[] = d.members.map((m) => cloneTypeMember(m));
+    const rest: Expr[] =
+      d.decorators !== undefined ? withoutLast(d.decorators) : [];
+    decl = {
+      id: nextId(compilation.ids),
+      kind: "typeAlias",
+      name: d.name,
+      typeParams: [],
+      type: {
+        id: nextId(compilation.ids),
+        kind: "object",
+        members,
+        start: d.start,
+        end: d.end,
+      },
+      decorators: rest.length > 0 ? rest : undefined,
+      start: d.start,
+      end: d.end,
+    };
+  } else if (d.kind === "typeAlias") {
+    const rest: Expr[] =
+      d.decorators !== undefined ? withoutLast(d.decorators) : [];
+    decl = {
+      ...d,
+      id: nextId(compilation.ids),
+      decorators: rest.length > 0 ? rest : undefined,
+    };
+  } else {
+    decl = {
+      ...d,
+      id: nextId(compilation.ids),
+      decorators: withoutLast(d.decorators),
+    };
+  }
   if (!exported) return [decl];
   const start = decl.start;
   const end = decl.end;
@@ -2090,7 +2420,7 @@ function macroOf(d: Ref<Expr>, macros: Ref<Map<string, Func>>): Func {
       written(callee.name),
       [...macros.keys()]
         .map(written)
-        .concat(["derive", "durable", "actor", "blocking", "noPanic", "probe"]),
+        .concat(["derive", "durable", "actor", "blocking", "noPanic", "probe", "budget"]),
     );
     throw hint !== ""
       ? catalogued(

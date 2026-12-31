@@ -14,8 +14,17 @@
 // compares nothing. A fishc that takes --timings-json also gives the files each build's time went
 // to, the costliest printed after its table and not gated, since an item may move work from one
 // file to another.
+//
+// With `--suites`, measures the golden programs (`tests/run.fsh --no-cache`) and the unit suite
+// (`tests/unit`, `--release`) under /usr/bin/time against the per-OS targets and baselines under
+// `suites` in benchmarks/budget.json. This is run before a release rather than gating each item.
+// `--update` writes the measured suite baselines for the current OS back into
+// benchmarks/budget.json without modifying other OS entries.
 //   fishc run scripts/budget.fsh -- [--fishc <path>] [--build dev|release] [--record]
 //     [--history <dir>] [--out <dir>] [--machine <name>] [--render-only]
+//   fishc run scripts/budget.fsh -- --loop [--fishc <path>] [--update | --record]
+//     [--json] [--machine <name>]
+//   fishc run scripts/budget.fsh -- --suites [--fishc <path>] [--suite golden|unit] [--update]
 import { spawnSync } from "std:child_process";
 import {
   existsSync,
@@ -36,6 +45,35 @@ import {
   type HistoryEntry,
   type Phase,
 } from "./budget-history.fsh";
+import {
+  applyEditToFile,
+  biggerThan,
+  compareLoopMetric,
+  formatLoopJson,
+  LOOP_EDIT,
+  parseBudgetArgs as parseLoopArgs,
+  restoreEditToFile,
+  slowerThan,
+  updatedLoopBudget,
+  type Budget,
+  type BudgetOptions,
+  type LoopRun,
+  type Noise,
+} from "./budget-loop.fsh";
+import {
+  SUITE_KINDS,
+  evaluateSuite,
+  formatSuiteReport,
+  osSuitesFor,
+  parseBudgetArgs as parseSuitesArgs,
+  parseBudgetConfig,
+  serializeBudgetConfig,
+  suiteShellCommand,
+  suiteSpecFor,
+  updatedSuitesBudget,
+  type BudgetConfig,
+  type SuiteMeasurement,
+} from "./budget-suites.fsh";
 import { measuredBy, timeFlag } from "./measure.fsh";
 import { cacheDir, hostKey } from "./stage0.fsh";
 
@@ -55,16 +93,8 @@ type Baseline = {
   builds: Build[];
 };
 type Baselines = { baselines: Baseline[] };
-type Noise = { time: f64; seconds: f64; memory: f64; bytes: i64; size: f64 };
-type Budget = { wall: f64[]; peak: i64[]; noise: Noise };
 
 const KINDS = ["dev", "release"];
-
-function option(args: Ref<string[]>, flag: string): string | undefined {
-  for (let i: usize = 0; i + 1 < args.length; i++)
-    if (args[i]! === flag) return args[i + 1]!.clone();
-  return undefined;
-}
 
 function fail(message: string): never {
   console.error(`budget: ${message}`);
@@ -221,11 +251,11 @@ function delta(now: f64, was: f64): string {
 }
 
 function slower(now: f64, was: f64, n: Ref<Noise>): boolean {
-  return now > was * (1 + n.time) && now > was + n.seconds;
+  return slowerThan(now, was, n);
 }
 
 function bigger(now: i64, was: i64, n: Ref<Noise>): boolean {
-  return (now as f64) > (was as f64) * (1.0 + n.memory) && now > was + n.bytes;
+  return biggerThan(now, was, n);
 }
 
 function row(cells: string[]): string {
@@ -364,16 +394,343 @@ function writeReport(historyDir: string, outDir: string): void throws IoError {
   );
 }
 
+// Measures `fishc check src/main.fsh` under /usr/bin/time with --timings and FISH_USAGE=1.
+function measuredCheck(
+  fishc: string,
+  src: string,
+  quiet: boolean,
+): LoopRun throws IoError | Error {
+  const tmp = mkdtempSync(join(tmpdir(), "fish-budget-check-"));
+  try {
+    const log = join(tmp, "stderr.txt");
+    if (!quiet) console.log(`checking src/main.fsh with ${fishc}`);
+    const started = performance.now();
+    const r = spawnSync(
+      "sh",
+      [
+        "-c",
+        `FISH_USAGE=1 /usr/bin/time ${timeFlag(process.platform)} "$0" check main.fsh --timings 2> "$1" > /dev/null`,
+        fishc,
+        log,
+      ],
+      { cwd: src },
+    );
+    const err = readFileSync(log, "utf8");
+    if (r.status !== 0)
+      throw new Error(
+        `fishc check exited with ${r.status ?? -1}:\n${err.slice(-4000)}`,
+      );
+    if (!quiet)
+      console.log(
+        `  done in ${((performance.now() - started) / 1000).toFixed(2)}s`,
+      );
+    const m = measuredBy(process.platform, err);
+    return {
+      name: "fishc check src/main.fsh",
+      wall: m.wall,
+      cpu: m.cpu,
+      peak: m.peak,
+      footprint: m.footprint,
+      phases: phasesOf(err),
+    };
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+// Measures a warm one-file rebuild of `src` by warming a fresh cache, applying LOOP_EDIT,
+// timing the rebuild, and always restoring the edited file in `finally`.
+function measuredWarmRebuild(
+  fishc: string,
+  root: string,
+  src: string,
+  quiet: boolean,
+): LoopRun throws IoError | Error {
+  const cache = mkdtempSync(join(tmpdir(), "fish-budget-loop-"));
+  try {
+    const stage0 = join(cacheDir(), "stage0");
+    if (existsSync(stage0)) {
+      if (spawnSync("cp", ["-R", stage0, join(cache, "stage0")]).status !== 0)
+        throw new Error(`can't copy stage 0 from ${cacheDir()}`);
+    }
+    const warmLog = join(cache, "warm.txt");
+    const log = join(cache, "stderr.txt");
+    const out = join(cache, "fishc");
+    if (!quiet) console.log(`warming build cache for src with ${fishc}`);
+    const warm = spawnSync(
+      "sh",
+      [
+        "-c",
+        `FISH_CACHE_DIR="$2" "$0" build main.fsh -o "$3" 2> "$1" > /dev/null`,
+        fishc,
+        warmLog,
+        cache,
+        out,
+      ],
+      { cwd: src },
+    );
+    if (warm.status !== 0) {
+      const warmErr = readFileSync(warmLog, "utf8");
+      throw new Error(
+        `the warm-up build exited with ${warm.status ?? -1}:\n${warmErr.slice(-4000)}`,
+      );
+    }
+    const original = applyEditToFile(root, LOOP_EDIT);
+    try {
+      if (!quiet)
+        console.log(
+          `rebuilding src warm after fixed edit to ${LOOP_EDIT.file}`,
+        );
+      const started = performance.now();
+      const r = spawnSync(
+        "sh",
+        [
+          "-c",
+          `FISH_CACHE_DIR="$2" FISH_USAGE=1 /usr/bin/time ${timeFlag(process.platform)} "$0" build main.fsh --timings -o "$3" 2> "$1" > /dev/null`,
+          fishc,
+          log,
+          cache,
+          out,
+        ],
+        { cwd: src },
+      );
+      const err = readFileSync(log, "utf8");
+      if (r.status !== 0)
+        throw new Error(
+          `the warm rebuild exited with ${r.status ?? -1}:\n${err.slice(-4000)}`,
+        );
+      if (!quiet)
+        console.log(
+          `  done in ${((performance.now() - started) / 1000).toFixed(2)}s`,
+        );
+      const m = measuredBy(process.platform, err);
+      return {
+        name: "warm one-file rebuild",
+        wall: m.wall,
+        cpu: m.cpu,
+        peak: m.peak,
+        footprint: m.footprint,
+        phases: phasesOf(err),
+      };
+    } finally {
+      restoreEditToFile(root, LOOP_EDIT, original);
+    }
+  } finally {
+    rmSync(cache, { recursive: true, force: true });
+  }
+}
+
+function measureLoopRuns(
+  fishc: string,
+  root: string,
+  src: string,
+  quiet: boolean,
+): [LoopRun, LoopRun] {
+  try {
+    const check = measuredCheck(fishc, src, quiet);
+    const rebuild = measuredWarmRebuild(fishc, root, src, quiet);
+    return [check, rebuild];
+  } catch (e) {
+    return fail(e.message);
+  }
+}
+
+function runLoop(
+  opts: Ref<BudgetOptions>,
+  root: string,
+  fishc: string,
+  here: string,
+): void throws IoError | Error | JsonError {
+  const budgetFile = join(root, "benchmarks", "budget.json");
+  const fullConfig = parseBudgetConfig(readFileSync(budgetFile, "utf8"));
+  const budget = JSON.parse<Budget>(readFileSync(budgetFile, "utf8"));
+  const src = join(root, "src");
+  const [check, rebuild] = measureLoopRuns(fishc, root, src, opts.json);
+
+  const recordedMachine = budget.loop.machine;
+  let useBaseline = true;
+  if (recordedMachine !== "" && recordedMachine !== here) {
+    useBaseline = false;
+    if (!opts.json)
+      console.log(
+        `the loop baseline is ${recordedMachine}'s and this is ${here}: nothing is compared`,
+      );
+  } else if (
+    budget.loop.rebuild.baseline.wall < 0 &&
+    budget.loop.check.baseline.wall < 0 &&
+    !opts.json
+  ) {
+    console.log(
+      "no loop baseline recorded yet: record one with --loop --update",
+    );
+  }
+
+  const rebuildCmp = compareLoopMetric(
+    rebuild,
+    budget.loop.rebuild,
+    budget.loop.noise,
+    useBaseline,
+  );
+  const checkCmp = compareLoopMetric(
+    check,
+    budget.loop.check,
+    budget.loop.noise,
+    useBaseline,
+  );
+
+  if (opts.json) {
+    console.log(formatLoopJson(rebuild, check, rebuildCmp, checkCmp));
+  } else {
+    for (const line of rebuildCmp.lines) console.log(line);
+    for (const line of checkCmp.lines) console.log(line);
+  }
+
+  if (opts.update || opts.record) {
+    const commit = output("git", ["rev-parse", "--short", "HEAD"], root);
+    const recorded = new Date().toISOString();
+    const nextLoop = updatedLoopBudget(
+      budget,
+      rebuild,
+      check,
+      here,
+      commit,
+      recorded,
+    );
+    const nextFull: BudgetConfig = {
+      wall: nextLoop.wall,
+      peak: nextLoop.peak,
+      noise: nextLoop.noise,
+      loop: nextLoop.loop,
+      suites:
+        fullConfig.suites === undefined
+          ? undefined
+          : fullConfig.suites!.clone(),
+    };
+    writeFileSync(budgetFile, serializeBudgetConfig(nextFull));
+    if (!opts.json)
+      console.log(`\nrecorded the loop baseline in ${budgetFile}`);
+    return;
+  }
+
+  let worse: string[] = [];
+  for (const w of rebuildCmp.worse) worse.push(w);
+  for (const w of checkCmp.worse) worse.push(w);
+  if (worse.length === 0) return;
+  console.error(
+    `\nbudget: worse than the loop baseline beyond noise:\n${worse.map((w) => `  ${w}`).join("\n")}`,
+  );
+  process.exit(1);
+}
+
+function measuredSuite(
+  fishc: string,
+  root: string,
+  suite: string,
+): SuiteMeasurement throws IoError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-budget-suite-"));
+  let failMsg: string | undefined = undefined;
+  let result: SuiteMeasurement = {
+    suite,
+    wall: -1,
+    cpu: -1,
+    peak: -1,
+    footprint: -1,
+  };
+  try {
+    const stderrLog = join(dir, "stderr.txt");
+    const stdoutLog = join(dir, "stdout.txt");
+    const cwd = suite === "unit" ? join(root, "tests", "unit") : root;
+    console.log(`running ${suite} suite with ${fishc}`);
+    const started = performance.now();
+    const r = spawnSync(
+      "sh",
+      [
+        "-c",
+        suiteShellCommand(suite, process.platform),
+        fishc,
+        stderrLog,
+        stdoutLog,
+      ],
+      { cwd },
+    );
+    const err = existsSync(stderrLog) ? readFileSync(stderrLog, "utf8") : "";
+    if (r.status !== 0) {
+      const out = existsSync(stdoutLog) ? readFileSync(stdoutLog, "utf8") : "";
+      const detail = `${out}\n${err}`.slice(-4000);
+      failMsg = `the ${suite} suite exited with ${r.status ?? -1}:\n${detail}`;
+    } else {
+      console.log(
+        `  done in ${Math.round((performance.now() - started) / 1000)}s`,
+      );
+      const m = measuredBy(process.platform, err);
+      result = {
+        suite,
+        wall: m.wall,
+        cpu: m.cpu,
+        peak: m.peak,
+        footprint: m.footprint,
+      };
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  if (failMsg !== undefined) fail(failMsg!);
+  return result;
+}
+
+function runSuites(
+  fishc: string,
+  root: string,
+  os: string,
+  budgetFile: string,
+  onlySuite: string | undefined,
+  update: boolean,
+): void throws IoError | JsonError {
+  if (onlySuite !== undefined && !SUITE_KINDS.includes(onlySuite!))
+    fail(`--suite takes golden or unit, not '${onlySuite!}'`);
+  console.log(
+    `measuring suites (${os}); run before a release rather than gating each item`,
+  );
+  const budget = parseBudgetConfig(readFileSync(budgetFile, "utf8"));
+  const osSuites = osSuitesFor(budget, os);
+  if (osSuites === undefined)
+    console.log(
+      `no ${os} suites baseline recorded yet: record one with --suites --update`,
+    );
+  let measurements: SuiteMeasurement[] = [];
+  for (const suite of SUITE_KINDS)
+    if (onlySuite === undefined || onlySuite! === suite)
+      measurements.push(measuredSuite(fishc, root, suite));
+  let worse: string[] = [];
+  for (const m of measurements) {
+    const verdict = evaluateSuite(m, budget, os);
+    const spec = suiteSpecFor(osSuitesFor(budget, os), m.suite);
+    console.log(formatSuiteReport(m, spec, verdict));
+    for (const w of verdict.regressions) worse.push(w);
+  }
+  if (update) {
+    const next = updatedSuitesBudget(budget, os, measurements);
+    writeFileSync(budgetFile, serializeBudgetConfig(next));
+    console.log(`\nupdated the ${os} suites baseline in ${budgetFile}`);
+    return;
+  }
+  if (worse.length === 0) return;
+  console.error(
+    `\nbudget: suites worse than the ${os} baseline beyond noise:\n${worse.map((w) => `  ${w}`).join("\n")}`,
+  );
+  process.exit(1);
+}
+
 function main(): void throws IoError | Error | JsonError {
   const args = process.argv.slice(2);
+  const opts = parseLoopArgs(args);
+  const suiteOpts = parseSuitesArgs(args);
   const root = join(import.meta.dir, "..");
   const historyDir = resolve(
-    option(args, "--history") ?? join(root, "benchmarks", "budget-history"),
+    opts.history ?? join(root, "benchmarks", "budget-history"),
   );
-  const outDir = resolve(
-    option(args, "--out") ?? join(root, "build", "budget"),
-  );
-  if (args.includes("--render-only")) {
+  const outDir = resolve(opts.out ?? join(root, "build", "budget"));
+  if (opts.renderOnly) {
     writeReport(historyDir, outDir);
     return;
   }
@@ -384,21 +741,26 @@ function main(): void throws IoError | Error | JsonError {
     fail(
       "the budget reads GNU time's -v report, and /usr/bin/time isn't GNU time; install it, as in 'sudo apt install time'",
     );
-  const fishc = resolve(
-    option(args, "--fishc") ?? join(root, "build", "fishc"),
-  );
+  const fishc = resolve(opts.fishc ?? join(root, "build", "fishc"));
   if (!existsSync(fishc))
     fail(
       `no fishc at ${fishc}; build one with 'fishc run scripts/build.fsh', or give --fishc <path>`,
     );
-  const only = option(args, "--build");
+  const here = opts.machine ?? machine();
+  const budgetFile = join(root, "benchmarks", "budget.json");
+  if (opts.loop) {
+    runLoop(opts, root, fishc, here);
+    return;
+  }
+  if (suiteOpts.suites) {
+    runSuites(fishc, root, os, budgetFile, suiteOpts.suite, suiteOpts.update);
+    return;
+  }
+  const only = opts.build;
   if (only !== undefined && !KINDS.includes(only!))
     fail(`--build takes dev or release, not '${only!}'`);
-  const budget = JSON.parse<Budget>(
-    readFileSync(join(root, "benchmarks", "budget.json"), "utf8"),
-  );
+  const budget = JSON.parse<Budget>(readFileSync(budgetFile, "utf8"));
   const baselineFile = join(root, "benchmarks", "budget-baseline.json");
-  const here = option(args, "--machine") ?? machine();
   const all: Baseline[] = existsSync(baselineFile)
     ? JSON.parse<Baselines>(readFileSync(baselineFile, "utf8")).baselines
     : [];
@@ -425,7 +787,7 @@ function main(): void throws IoError | Error | JsonError {
       for (const x of base!.builds) if (x.kind === b.kind) was = x.clone();
     for (const w of compared(b, was, budget)) worse.push(w);
   }
-  if (args.includes("--record")) {
+  if (opts.record) {
     let kept: Build[] = [];
     if (base !== undefined)
       for (const x of base!.builds)

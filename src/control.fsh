@@ -11,14 +11,13 @@ import type {
   Span,
   Stmt,
 } from "./parser.fsh";
-import { markNote } from "./parser.fsh";
+import { budgetMark, markNote } from "./parser.fsh";
 import { bindings } from "./match.fsh";
 import {
   holdsNode,
   holdsPause,
   nextId,
   nodeIdOf,
-  renumberExpr,
 } from "./nodes.fsh";
 import {
   cloneDeclarator,
@@ -92,7 +91,6 @@ import {
   lowered,
   objectOf,
   patternText,
-  quietPlace,
   standIn,
   startedName,
   thrownName,
@@ -896,61 +894,6 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     return method?.self?.owned === true;
   }
 
-  // `x ??= y` as a statement is `if (x === null) x = y;`, so `y` runs only when `x` is empty and
-  // `x` is left in place otherwise. The place is written twice, so finding it must do nothing.
-  /** @throws {CompileError} */
-  nullishAssign(
-    this: Mut<this>,
-    s: Ref<Stmt>,
-    e: Ref<Extract<Expr, { kind: "assign" }>>,
-  ): Stmt {
-    if (!quietPlace(e.target))
-      throw catalogued(
-        "E0801",
-        "control.nullishAssignTarget",
-        [],
-        e.target.start,
-        e.target.end,
-      );
-    const { start, end } = e;
-    const read = renumberExpr(cloneExpr(e.target), () =>
-      nextId(this.host.cx.tables.ids),
-    );
-    const cond: Expr = {
-      id: nextId(this.host.cx.tables.ids),
-      kind: "binary",
-      op: "===",
-      left: read,
-      right: { id: nextId(this.host.cx.tables.ids), kind: "null", start, end },
-      start,
-      end,
-    };
-    const write: Stmt = {
-      id: nextId(this.host.cx.tables.ids),
-      kind: "expr",
-      expr: {
-        id: nextId(this.host.cx.tables.ids),
-        kind: "assign",
-        op: "=",
-        target: cloneExpr(e.target),
-        value: cloneExpr(e.value),
-        start,
-        end,
-      },
-      start,
-      end,
-    };
-    return this.host.cx.tables.rewrites.replaceStmt(s, {
-      id: 0,
-      kind: "if",
-      cond,
-      then: [write],
-      else: undefined,
-      start: s.start,
-      end: s.end,
-    });
-  }
-
   // `for (x of xs)` over a variable, field or pattern written before the loop is
   // `for (const each of xs) { x = each; ... }`: each pass assigns the element, dropping the old
   // value, and the variable keeps the last one after the loop, as in JavaScript.
@@ -1047,10 +990,6 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     if (declaration !== undefined) throw declaration;
     switch (s.kind) {
       case "expr":
-        if (s.expr.kind === "assign" && s.expr.op === "??=") {
-          const lowered = this.nullishAssign(s, s.expr);
-          return this.host.statement(lowered);
-        }
         // `void f();` runs f and drops what it gives, as a statement of f's call would, on purpose.
         if (s.expr.kind === "unary" && s.expr.op === "void") {
           const run = this.host.cx.tables.rewrites.replaceStmt(s, {
@@ -1276,7 +1215,8 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           return this.host.proves(s.expr).yes;
         const now = this.host.cx.tables.rewrites.rewritten(s.expr);
         const assigned: Ref<Expr> = now !== undefined ? now : s.expr;
-        return assigned.kind === "assign" && assigned.op === "="
+        return assigned.kind === "assign" &&
+          (assigned.op === "=" || assigned.op === "??=")
           ? this.host.settles(assigned)
           : undefined;
       case "let": {
@@ -1419,6 +1359,11 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         const numbered = this.host.locals().get(s);
         if (number !== undefined)
           this.host.cx.tables.numberKeys.set(numbered!, number);
+        if (s.keyword === "const") {
+          const symKey = this.exprs().symbolKeyOf(d.init);
+          if (symKey !== undefined)
+            this.host.cx.tables.symbolKeys.set(numbered!, symKey);
+        }
         // A nested function's declaration, met as this `const` again when a body is checked anew.
         const declaredHere = this.host.locals().get(s);
         if (this.host.cx.tables.nestedFunctions.has(d.init))
@@ -1499,6 +1444,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           noPanic: s.noPanic,
           hints: s.hints === undefined ? undefined : s.hints!.slice(),
           mustUse: markNote(s.marks, "mustUse"),
+          budget: budgetMark(s.marks),
         });
         // The body is the arrow's now; the statement holds nothing else, or walks over it would find
         // the body twice, as an async function's frame did, taking the function's loops and awaits
@@ -1736,6 +1682,17 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
               "E0119",
               "control.forOfMutArray",
               [this.host.cx.tables.typing.show(referred)],
+              s.right.start,
+              s.right.end,
+            );
+          if (
+            this.host.cx.tables.typing.typedName(
+              this.host.cx.tables.typing.unfold(referred),
+            ) === "Float16Array"
+          )
+            throw new CompileError(
+              "E0206",
+              "cannot mutably iterate over 'Float16Array'; half-precision elements are converted on read and write",
               s.right.start,
               s.right.end,
             );
@@ -3589,6 +3546,37 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       return undefined;
     // This runs before the statement is checked; a `!` here that can unwrap is refused there.
     const target = unwrapped(s.expr.target);
+    if (
+      target.kind === "index" &&
+      !target.optional &&
+      target.object.kind === "this"
+    ) {
+      let name = "";
+      try {
+        name = this.exprs().knownKey(target.index);
+      } catch (_err) {
+        return undefined;
+      }
+      const ownType = this.host.f().self!.type;
+      const { base } = this.host.cx.tables.typing.rec(ownType);
+      const inherited =
+        !this.host.state.unset.has(SUPER) &&
+        base !== undefined &&
+        this.host.cx.tables.typing.field(base, name) !== undefined;
+      return new Registry<X>(this.host.cx)
+        .classOf(ownType)
+        .fields.some((d) => d.name === name) || inherited
+        ? {
+            id: target.id,
+            kind: "member",
+            object: cloneExpr(target.object),
+            name,
+            optional: false,
+            start: target.start,
+            end: target.end,
+          }
+        : undefined;
+    }
     if (target.kind !== "member" || target.object.kind !== "this")
       return undefined;
     // Once `super(...)` has run, the base's fields are set, and may be set again before the

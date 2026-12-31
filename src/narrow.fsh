@@ -99,7 +99,7 @@ export function ofKind(typing: Ref<Typing>, t: Type, kind: Kind): boolean {
 
 // Whether a type is one `Error.isError` holds for: std's Error, or a class extending it, as std's
 // other Error classes do.
-function isError(typing: Ref<Typing>, t: Type): boolean {
+export function isError(typing: Ref<Typing>, t: Type): boolean {
   let c: Type | undefined = t;
   while (c !== undefined && typeof c !== "string") {
     const r = typing.rec(c);
@@ -116,6 +116,7 @@ export const TYPEOF = new Set([
   "boolean",
   "string",
   "bigint",
+  "symbol",
   "object",
   "function",
   "undefined",
@@ -2434,9 +2435,11 @@ function unknownRead(name: string): Type | undefined {
         ? "boolean"
         : name === "bigint"
           ? "bigint"
-          : name === "undefined"
-            ? "null"
-            : undefined;
+          : name === "symbol"
+            ? "symbol"
+            : name === "undefined"
+              ? "null"
+              : undefined;
 }
 
 // `null`, or `undefined` where no variable takes the name.

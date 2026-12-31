@@ -1867,8 +1867,10 @@ export class Statements<H extends CodegenHost> {
         this.transfers().own(slot2, part2);
         const at = this.host.temp();
         this.host.emit(`${data} = extractvalue ${ARRAY} ${array}, 0`);
+        const halfLoop =
+          this.host.tables.typing.typedName(type) === "Float16Array";
         this.host.emit(
-          `${at} = getelementptr ${this.host.llvm(this.host.tables.typing.rec(type).element)}, ptr ${data}, i64 ${i}`,
+          `${at} = getelementptr ${halfLoop ? "half" : this.host.llvm(this.host.tables.typing.rec(type).element)}, ptr ${data}, i64 ${i}`,
         );
         // A reference element is itself the loop's value; any other reference borrows the slot.
         const part6 = this.host.loc(local).type;
@@ -1876,13 +1878,41 @@ export class Statements<H extends CodegenHost> {
           this.host.isRef(part6) &&
           !this.host.isRef(this.host.tables.typing.rec(type).element)
         ) {
-          const line3 = `store ptr ${at}, ptr ${this.slot(local)}`;
-          this.host.emit(line3);
+          if (halfLoop) {
+            const [h, bits, v] = [
+              this.host.temp(),
+              this.host.temp(),
+              this.host.temp(),
+            ];
+            const tmp = this.host.alloca("double");
+            this.host.emit(`${h} = load half, ptr ${at}`);
+            this.host.emit(`${bits} = bitcast half ${h} to i16`);
+            this.host.emit(
+              `${v} = call double @fsh_rt_f16_to_f64(i16 ${bits})`,
+            );
+            this.host.emit(`store double ${v}, ptr ${tmp}`);
+            const localSlot = this.slot(local);
+            this.host.emit(`store ptr ${tmp}, ptr ${localSlot}`);
+          } else {
+            const line3 = `store ptr ${at}, ptr ${this.slot(local)}`;
+            this.host.emit(line3);
+          }
         } else {
-          const v = this.host.temp();
-          this.host.emit(
-            `${v} = load ${this.host.llvm(this.host.tables.typing.rec(type).element)}, ptr ${at}`,
-          );
+          let v: string;
+          if (halfLoop) {
+            const [h, bits] = [this.host.temp(), this.host.temp()];
+            v = this.host.temp();
+            this.host.emit(`${h} = load half, ptr ${at}`);
+            this.host.emit(`${bits} = bitcast half ${h} to i16`);
+            this.host.emit(
+              `${v} = call double @fsh_rt_f16_to_f64(i16 ${bits})`,
+            );
+          } else {
+            v = this.host.temp();
+            this.host.emit(
+              `${v} = load ${this.host.llvm(this.host.tables.typing.rec(type).element)}, ptr ${at}`,
+            );
+          }
           const part7 = this.host.loc(local).type;
           const line4 = `store ${this.host.llvm(part7)} ${this.copied(v, this.host.tables.typing.rec(type).element)}, ptr ${this.slot(local)}`;
           this.host.emit(line4);
@@ -3142,11 +3172,19 @@ export class Statements<H extends CodegenHost> {
         this.host.emit(`${same} = icmp eq i64 ${length}, ${info.items.length}`);
         pass(this.host, same);
         this.host.emit(`${data} = extractvalue ${ARRAY} ${v}, 0`);
+        const halfArray =
+          this.host.tables.typing.typedName(this.host.referent(info.type)) ===
+          "Float16Array";
         let iAt2: usize = 0;
         for (const item of info.items) {
           const i = iAt2;
           iAt2++;
-          const part = this.loadElement(data, info.element, i as usize).v;
+          const part = this.loadElement(
+            data,
+            info.element,
+            i as usize,
+            halfArray,
+          ).v;
           this.tested(item, part, no);
         }
         return;
@@ -3460,6 +3498,9 @@ export class Statements<H extends CodegenHost> {
       return;
     }
     if (info.kind === "array") {
+      const halfArray =
+        this.host.tables.typing.typedName(this.host.referent(info.type)) ===
+        "Float16Array";
       const data = this.host.temp();
       this.host.emit(`${data} = extractvalue ${ARRAY} ${v}, 0`);
       let iAt2: usize = 0;
@@ -3470,6 +3511,7 @@ export class Statements<H extends CodegenHost> {
           data,
           info.element,
           i as usize,
+          halfArray,
         );
         this.bindAll(item, element, elementAt, move, again);
       }
@@ -4149,7 +4191,21 @@ export class Statements<H extends CodegenHost> {
     data: string,
     element: Type,
     i: usize,
+    half = false,
   ): { v: string; at: string } {
+    if (half) {
+      const [at, h, bits, v] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+      ];
+      this.host.emit(`${at} = getelementptr half, ptr ${data}, i64 ${i}`);
+      this.host.emit(`${h} = load half, ptr ${at}`);
+      this.host.emit(`${bits} = bitcast half ${h} to i16`);
+      this.host.emit(`${v} = call double @fsh_rt_f16_to_f64(i16 ${bits})`);
+      return { v, at: "" };
+    }
     const [at, v] = [this.host.temp(), this.host.temp()];
     this.host.emit(
       `${at} = getelementptr ${this.host.llvm(element)}, ptr ${data}, i64 ${i}`,

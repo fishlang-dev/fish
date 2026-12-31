@@ -1,5 +1,41 @@
 {
   "wall": [30, 60],
   "peak": [1073741824, 2147483648],
-  "noise": { "time": 0.1, "seconds": 5, "memory": 0.1, "bytes": 629145600, "size": 0.01 }
+  "noise": { "time": 0.1, "seconds": 5, "memory": 0.1, "bytes": 629145600, "size": 0.01 },
+  "loop": {
+    "machine": "",
+    "commit": "",
+    "recorded": "",
+    "noise": { "time": 0.1, "seconds": 1, "memory": 0.1, "bytes": 268435456, "size": 0.01 },
+    "rebuild": {
+      "target": { "wall": [2, 10], "peak": [1073741824, 2147483648] },
+      "baseline": { "wall": -1, "cpu": -1, "peak": -1, "footprint": -1 }
+    },
+    "check": {
+      "target": { "wall": [2, 10], "peak": [1073741824, 2147483648] },
+      "baseline": { "wall": -1, "cpu": -1, "peak": -1, "footprint": -1 }
+    }
+  },
+  "suites": {
+    "darwin": {
+      "golden": {
+        "target": { "wall": [60, 120], "peak": [1073741824, 2147483648] },
+        "baseline": { "wall": 120, "peak": 1610612736 }
+      },
+      "unit": {
+        "target": { "wall": [900, 1800], "peak": [2147483648, 4294967296] },
+        "baseline": { "wall": 1860, "peak": 3758096384 }
+      }
+    },
+    "linux": {
+      "golden": {
+        "target": { "wall": [60, 120], "peak": [1073741824, 2147483648] },
+        "baseline": { "wall": 120, "peak": 1610612736 }
+      },
+      "unit": {
+        "target": { "wall": [900, 1800], "peak": [2147483648, 4294967296] },
+        "baseline": { "wall": 1860, "peak": 3758096384 }
+      }
+    }
+  }
 }

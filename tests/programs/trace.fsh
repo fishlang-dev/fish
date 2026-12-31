@@ -556,15 +556,19 @@ async function main(): Promise<void> {
 // expect: service.name: golden
 // expect: INSERT <- work, kind 3
 // expect:   db.system: string sqlite
+// expect:   db.operation.name: string INSERT
 // expect:   db.query.text: string insert into t values (?)
 // expect: SELECT <- work, kind 3
 // expect:   db.system: string sqlite
+// expect:   db.operation.name: string SELECT
 // expect:   db.query.text: string select n from t
 // expect: SELECT <- work, kind 3
 // expect:   db.system: string sqlite
+// expect:   db.operation.name: string SELECT
 // expect:   db.query.text: string select n from t where n = ?
 // expect: SELECT <- work, kind 3
 // expect:   db.system: string sqlite
+// expect:   db.operation.name: string SELECT
 // expect:   db.query.text: string select n from missing
 // expect:   status: 2, with a message: true
 // expect: work <- nothing, kind 1
@@ -645,9 +649,11 @@ async function main(): Promise<void> throws SqliteError | RowError {
 // expect: service.name: golden
 // expect: INSERT <- work, kind 3
 // expect:   db.system: string postgresql
+// expect:   db.operation.name: string INSERT
 // expect:   db.query.text: string insert into t values ($1)
 // expect: SELECT <- work, kind 3
 // expect:   db.system: string postgresql
+// expect:   db.operation.name: string SELECT
 // expect:   db.query.text: string select n from missing
 // expect:   status: 2, with a message: true
 // expect: work <- nothing, kind 1

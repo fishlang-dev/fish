@@ -1,8 +1,17 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "std:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from "std:fs";
 import { dirname, join, relative, resolve } from "std:path";
 import { analyze } from "./analysis.fsh";
 import { newSession } from "./compilation.fsh";
+import { stdReplacement } from "./deps.fsh";
 import { CompileError, locate, sourceOf } from "./diag.fsh";
+import { fixBuffers } from "./fix.fsh";
+import { findManifest } from "./manifest.fsh";
 import { fix, MARKER, type Edit } from "./migrate.fsh";
 import { forEachChild, type AnyNode } from "./nodes.fsh";
 import {
@@ -16,6 +25,7 @@ import {
   type TypeNode,
   type TypeParam,
 } from "./parser.fsh";
+import { migratePackages } from "./port_std.fsh";
 import { typedModes } from "./sketch.fsh";
 import { migrateRoutes, ROUTE_METHODS } from "./routes.fsh";
 import { isTestFile, portSuite, type Suite } from "./suites.fsh";
@@ -109,7 +119,7 @@ function ported(dir: string, out: string | undefined, tests: boolean): Port {
         file,
         to: targets[i]!,
         fixed: made.fixed + suite.rewritten,
-        guided: suite.guided,
+        guided: suite.guided + made.guided,
         stubbed: [],
       });
     } catch (_e) {
@@ -127,19 +137,20 @@ function ported(dir: string, out: string | undefined, tests: boolean): Port {
 // The file's text with the fixes made: the sketch's borrows and the changed consts first, on the
 // text as written, then the lint's fixes over that. Throws when the file doesn't parse.
 /** @throws {CompileError} */
-function skeletonText(
+export function skeletonText(
   path: string,
   written: string,
-): { text: string; fixed: usize } {
+): { text: string; fixed: usize; guided: usize } {
   let ids: { last: usize } = { last: 0 };
   const routes = migrateRoutes(written, parse(written, ids));
-  const src = routes.text;
+  const pkgs = migratePackages(routes.text, parse(routes.text, ids));
+  const src = pkgs.text;
   const program = parse(src, ids);
   let edits: Edit[] = [];
   for (const at of changedConsts(path, program))
     if (src.slice(at as i64, (at + 5) as i64) === "const")
       edits.push({ start: at, end: at + 5, text: "let" });
-  let fixed: usize = edits.length + routes.count;
+  let fixed: usize = edits.length + routes.count + pkgs.count;
   for (const t of typedModes(src, program)) {
     edits.push({ start: t.start, end: t.start, text: `${t.mode}<` });
     edits.push({ start: t.end, end: t.end, text: `> ${MARKER}` });
@@ -151,7 +162,7 @@ function skeletonText(
   for (const e of edits)
     text = text.slice(0, e.start as i64) + e.text + text.slice(e.end as i64);
   const linted = fix(text, undefined, fixedRules());
-  return { text: linted.text, fixed: fixed + linted.fixed };
+  return { text: linted.text, fixed: fixed + linted.fixed, guided: pkgs.guided };
 }
 
 // Checks the `i`th skeleton until it checks clean, replacing what each error lands in, in whichever
@@ -241,7 +252,7 @@ function stubbed(
     const was = text.slice(inner.start as i64, inner.end as i64);
     if (/^(\{\s*)?todo\(/.test(was)) continue;
     const kept =
-      keep && inner.block
+      (keep || was.includes("// port:")) && inner.block
         ? was
             .slice(1, -1)
             .split("\n")
@@ -266,7 +277,15 @@ function stubbed(
   for (const st of program) {
     if (offset < st.start || offset >= st.end) continue;
     const written = text.slice(st.start as i64, st.end as i64);
-    const commented = `// todo: ${message}\n${written
+    const stdNote =
+      st.kind === "import" && message.includes("can't find the package")
+        ? stdReplacement(st.module)
+        : undefined;
+    const header =
+      stdNote !== undefined
+        ? `// port: replaced by std: ${stdNote!}`
+        : `// todo: ${message}`;
+    const commented = `${header}\n${written
       .split("\n")
       .map((l) => `// ${l}`)
       .join("\n")}`;
@@ -794,5 +813,365 @@ export function formatPort(p: Ref<Port>): string {
   out.push(
     `each borrow the sketch added is marked ${MARKER}; 'fishc lint' lists what is left to change`,
   );
+  return out.join("\n");
+}
+
+export const DEFAULT_CONVERGE_STEPS: usize = 20;
+
+export type ConvergedBody = {
+  line: usize;
+  name: string;
+  steps: usize;
+};
+
+export type RemainingBody = {
+  line: usize;
+  name: string;
+  steps: usize;
+  hitLimit: boolean;
+  errors: string[];
+};
+
+export type ConvergedFile = {
+  file: string;
+  to: string;
+  converged: ConvergedBody[];
+  remaining: RemainingBody[];
+  commented: Stubbed[];
+  unchecked?: string;
+};
+
+export type ConvergeReport = {
+  tests: boolean;
+  files: usize;
+  maxSteps: usize;
+  unparsed: string[];
+  results: ConvergedFile[];
+};
+
+function isTodoBody(text: string, h: Ref<Holder>): boolean {
+  const body = text.slice(h.start as i64, h.end as i64);
+  return /^(\{\s*)?todo\(/.test(body);
+}
+
+// Extracts all function/method/handler holders from `text`, assigning each a stable key
+// `<name>#<occurrence>` so skeleton `todo()` bodies can be matched back to their translated source.
+function keyedHolders(
+  text: string,
+): { key: string; holder: Holder; text: string }[] {
+  let ids: { last: usize } = { last: 0 };
+  let program: Stmt[] = [];
+  try {
+    program = parse(text, ids);
+  } catch (_e) {
+    return [];
+  }
+  let holders: Holder[] = [];
+  for (const st of program) holdersOf(text, st, holders);
+  let counts = new Map<string, usize>();
+  let out: { key: string; holder: Holder; text: string }[] = [];
+  for (const h of holders) {
+    const occ = counts.get(h.name) ?? 0;
+    counts.set(h.name, occ + 1);
+    const key = `${h.name}#${occ}`;
+    const body = text.slice(h.start as i64, h.end as i64);
+    out.push({
+      key,
+      holder: { name: h.name, start: h.start, end: h.end, block: h.block },
+      text: body,
+    });
+  }
+  return out;
+}
+
+// Takes each `todo()` body left in the skeleton for `dir` (creating the skeleton first when the
+// target `.fsh` files do not exist yet), restores the translated TypeScript body, and applies the
+// auto-fixer's trial-verified borrow, move, and mutability fixes up to `maxSteps` steps per body
+// until it compiles or stops improving.
+/** @throws {Error | IoError} */
+export function convergePort(
+  dir: string,
+  out: string | undefined,
+  tests: boolean,
+  maxSteps: usize = DEFAULT_CONVERGE_STEPS,
+): ConvergeReport {
+  let paths = sources(dir).filter(
+    (p) => isTestFile(relative(dir, p)) === tests,
+  );
+  paths.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+  let report: ConvergeReport = {
+    tests,
+    files: paths.length,
+    maxSteps,
+    unparsed: [],
+    results: [],
+  };
+  let port: Port = { tests, files: paths.length, unparsed: [], skeletons: [] };
+  let texts = new Map<string, string>();
+  let translated = new Map<string, string>();
+  let needsSettle: usize[] = [];
+
+  for (let i: usize = 0; i < paths.length; i++) {
+    const path = paths[i]!;
+    const file = relative(dir, path);
+    const to = resolve(
+      join(out ?? dir, file.replace(/\.(tsx|mts|ts)$/, ".fsh")),
+    );
+    try {
+      const written = readFileSync(path, "utf8").replace(/^﻿/, "");
+      const suite: Suite = tests
+        ? portSuite(written)
+        : { text: written, rewritten: 0, guided: 0 };
+      const made = skeletonText(path, suite.text);
+      translated.set(to, made.text);
+      const idx = port.skeletons.length;
+      port.skeletons.push({
+        file,
+        to,
+        fixed: made.fixed + suite.rewritten,
+        guided: suite.guided,
+        stubbed: [],
+      });
+      if (existsSync(to)) {
+        texts.set(to, readFileSync(to, "utf8"));
+      } else {
+        texts.set(to, made.text);
+        mkdirSync(dirname(to), { recursive: true });
+        writeFileSync(to, made.text);
+        needsSettle.push(idx);
+      }
+    } catch (_e) {
+      report.unparsed.push(file);
+    }
+  }
+
+  for (const idx of needsSettle) settle(port, idx, texts);
+
+  const projectRoot = realpathSync(resolve(out ?? dir));
+  let canonToTarget = new Map<string, string>();
+  for (const s of port.skeletons) {
+    try {
+      canonToTarget.set(realpathSync(s.to), s.to);
+    } catch (_e) {
+      canonToTarget.set(s.to, s.to);
+    }
+  }
+
+  for (const sk of port.skeletons) {
+    let commented: Stubbed[] = [];
+    for (const st of sk.stubbed)
+      if (st.whole)
+        commented.push({
+          line: st.line,
+          name: st.name,
+          refusal: st.refusal,
+          whole: st.whole,
+        });
+    let fileResult: ConvergedFile = {
+      file: sk.file,
+      to: sk.to,
+      converged: [],
+      remaining: [],
+      commented,
+      unchecked: sk.unchecked,
+    };
+
+    const transText = translated.get(sk.to);
+    if (transText === undefined) {
+      report.results.push(fileResult);
+      continue;
+    }
+
+    let transBodies = new Map<string, string>();
+    for (const kh of keyedHolders(transText!)) transBodies.set(kh.key, kh.text);
+
+    let realTo = sk.to;
+    try {
+      realTo = realpathSync(sk.to);
+    } catch (_e) {
+      realTo = sk.to;
+    }
+    const manifest = findManifest(dirname(realTo));
+
+    let attempted = new Set<string>();
+    let foundTodo = false;
+    for (;;) {
+      const currentText = texts.get(sk.to) ?? readFileSync(sk.to, "utf8");
+      const currentHolders = keyedHolders(currentText);
+      let nextKey = "";
+      let nextName = "";
+      let nextStart: usize = 0;
+      let nextEnd: usize = 0;
+      let hasNext = false;
+      for (const kh of currentHolders) {
+        if (attempted.has(kh.key)) continue;
+        if (!isTodoBody(currentText, kh.holder)) continue;
+        nextKey = kh.key;
+        nextName = kh.holder.name;
+        nextStart = kh.holder.start;
+        nextEnd = kh.holder.end;
+        hasNext = true;
+        break;
+      }
+      if (!hasNext) break;
+      foundTodo = true;
+      attempted.add(nextKey);
+      const line = locate(currentText, nextStart).line;
+      const transBody = transBodies.get(nextKey);
+      if (transBody === undefined) {
+        fileResult.remaining.push({
+          line,
+          name: nextName,
+          steps: 0,
+          hitLimit: false,
+          errors: ["matching translated body not found"],
+        });
+        continue;
+      }
+
+      const trialText =
+        currentText.slice(0, nextStart as i64) +
+        transBody! +
+        currentText.slice(nextEnd as i64);
+      if (!parses(trialText)) {
+        fileResult.remaining.push({
+          line,
+          name: nextName,
+          steps: 0,
+          hitLimit: false,
+          errors: ["translated body did not parse"],
+        });
+        continue;
+      }
+
+      let open = new Map<string, string>();
+      open.set(realTo, trialText);
+      const fixReport = fixBuffers(
+        realTo,
+        manifest,
+        projectRoot,
+        open,
+        true,
+        maxSteps,
+      );
+      if (fixReport.remaining.length === 0) {
+        const finalEntry = fixReport.edited.get(realTo) ?? trialText;
+        writeFileSync(sk.to, finalEntry);
+        texts.set(sk.to, finalEntry);
+        for (const [editedPath, editedText] of fixReport.edited) {
+          if (editedPath === realTo) continue;
+          writeFileSync(editedPath, editedText);
+          const mapped = canonToTarget.get(editedPath);
+          if (mapped !== undefined) texts.set(mapped!, editedText);
+        }
+        fileResult.converged.push({
+          line,
+          name: nextName,
+          steps: fixReport.applied.length,
+        });
+      } else {
+        let errs: string[] = [];
+        for (const e of fixReport.remaining)
+          errs.push(`${e.code} ${e.message.replace(/\s+/g, " ")}`);
+        fileResult.remaining.push({
+          line,
+          name: nextName,
+          steps: fixReport.applied.length,
+          hitLimit: fixReport.hitLimit,
+          errors: errs,
+        });
+      }
+    }
+
+    // If an existing `.fsh` had no `todo()` bodies but still fails to check, run the auto-fixer
+    // over the file directly so ownership errors are converged too.
+    if (!foundTodo) {
+      const currentText = texts.get(sk.to) ?? readFileSync(sk.to, "utf8");
+      let open = new Map<string, string>();
+      open.set(realTo, currentText);
+      const fixReport = fixBuffers(
+        realTo,
+        manifest,
+        projectRoot,
+        open,
+        true,
+        maxSteps,
+      );
+      if (fixReport.remaining.length === 0 && fixReport.applied.length > 0) {
+        for (const [editedPath, editedText] of fixReport.edited) {
+          writeFileSync(editedPath, editedText);
+          const mapped = canonToTarget.get(editedPath);
+          if (mapped !== undefined) texts.set(mapped!, editedText);
+        }
+        fileResult.converged.push({
+          line: 1,
+          name: sk.file,
+          steps: fixReport.applied.length,
+        });
+      } else if (fixReport.remaining.length > 0) {
+        let errs: string[] = [];
+        for (const e of fixReport.remaining)
+          errs.push(`${e.code} ${e.message.replace(/\s+/g, " ")}`);
+        fileResult.remaining.push({
+          line: 1,
+          name: sk.file,
+          steps: fixReport.applied.length,
+          hitLimit: fixReport.hitLimit,
+          errors: errs,
+        });
+      }
+    }
+
+    report.results.push(fileResult);
+  }
+
+  return report;
+}
+
+export function formatConverge(r: Ref<ConvergeReport>): string {
+  let convergedCount: usize = 0;
+  let remainingCount: usize = 0;
+  let totalSteps: usize = 0;
+  let commentedCount: usize = 0;
+  for (const f of r.results) {
+    convergedCount += f.converged.length;
+    remainingCount += f.remaining.length;
+    commentedCount += f.commented.length;
+    for (const c of f.converged) totalSteps += c.steps;
+  }
+  const mode = r.tests ? "--tests --converge" : "--converge";
+  const commentedNote =
+    commentedCount > 0
+      ? `, ${plural(commentedCount, "statement", "statements")} commented out`
+      : "";
+  let out = [
+    `fishc port ${mode}: ${plural(r.results.length, "file", "files")}, ${plural(convergedCount, "body", "bodies")} converged (${plural(totalSteps, "fix step", "fix steps")}), ${plural(remainingCount, "body", "bodies")} remaining${commentedNote}`,
+  ];
+  if (r.unparsed.length > 0)
+    out.push(
+      `${plural(r.unparsed.length, "file", "files")} of ${r.files} couldn't be read or parsed, so weren't written: ${r.unparsed.join(", ")}`,
+    );
+  for (const f of r.results) {
+    const shown = relative(process.cwd(), f.to);
+    for (const c of f.converged)
+      out.push(
+        `${shown}:${c.line}: converged ${c.name} (${plural(c.steps, "step", "steps")})`,
+      );
+    for (const rem of f.remaining) {
+      const reason = rem.hitLimit
+        ? `step limit ${r.maxSteps} reached`
+        : "stopped improving";
+      const detail =
+        rem.errors.length > 0 ? rem.errors[0]! : "did not converge";
+      out.push(
+        `${shown}:${rem.line}: todo() ${rem.name} (${reason}, ${plural(rem.steps, "step", "steps")}): ${detail}`,
+      );
+    }
+    for (const t of f.commented)
+      out.push(`${shown}:${t.line}: commented out ${t.name}: ${t.refusal}`);
+    if (f.unchecked !== undefined)
+      out.push(`${shown}: not checked through: ${f.unchecked!}`);
+  }
   return out.join("\n");
 }

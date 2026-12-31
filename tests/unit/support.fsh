@@ -15,6 +15,19 @@ import {
 } from "std:fs";
 import { homedir, tmpdir } from "std:os";
 import { dirname, join } from "std:path";
+import {
+  cachedBuild,
+  cachedBuildSource,
+  type ChildBuildOptions,
+  type ChildBuildResult,
+} from "./child_cache.fsh";
+
+export {
+  cachedBuild,
+  cachedBuildSource,
+  type ChildBuildOptions,
+  type ChildBuildResult,
+};
 
 // The repository's root.
 export function root(): string {
@@ -212,17 +225,16 @@ export function removed(dir: string): void {
   } catch (_e) {}
 }
 
-// Builds `source` as the program `name` in `dir` with the native fishc, giving the executable's
-// path and failing the test when the build prints anything.
-export function built(dir: string, name: string, source: string): string {
-  const program = join(dir, `${name}.fsh`);
-  try {
-    writeFileSync(program, source);
-  } catch (e) {
-    assert(false, `can't write ${program}: ${e.message}`);
-  }
-  const out = join(dir, name);
-  const run = fishc(dir, ["build", program, "-o", out]);
+// Builds `source` as the program `name` in `dir` with the native fishc through the shared golden
+// cache (unless `noCache` is true), giving the executable's path and failing the test when the
+// build prints unexpected diagnostics.
+export function built(
+  dir: string,
+  name: string,
+  source: string,
+  noCache: boolean = false,
+): string {
+  const run = cachedBuildSource(dir, name, source, { noCache });
   // A driver fills what it found across its awaits on purpose, so cancelling one halfway is no hazard.
   const unexpected = run.err
     .split("\n")
@@ -233,7 +245,7 @@ export function built(dir: string, name: string, source: string): string {
     );
   same(unexpected.join("\n"), "", `building ${name}`);
   assert(run.code === 0, `building ${name} exited with ${run.code}`);
-  return out;
+  return run.binary;
 }
 
 // A TCP port on 127.0.0.1 that was free a moment ago, for a server that can't report the port it

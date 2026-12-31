@@ -7,7 +7,7 @@ import {
 import { checkQuery, parseSchema, type SqlType } from "./sql.fsh";
 import { FILE_SPAN, stdModuleAt, textAt, writtenAt } from "./program.fsh";
 import { rustClassOf } from "./rust.fsh";
-import { cloneSignature, inheritedId } from "./classes.fsh";
+import { chainFrom, cloneSignature, inheritedId } from "./classes.fsh";
 import { catalogued, CompileError, noted } from "./diag.fsh";
 import { didYouMean, suggestion } from "./suggest.fsh";
 import type { BinaryOp, Expr, Param, Span, Stmt, TypeNode } from "./parser.fsh";
@@ -23,6 +23,7 @@ import {
   leastArgs,
   literalBase,
   TypeMap,
+  TypeSet,
   type DynType,
   type FutureType,
   type InterfaceType,
@@ -38,11 +39,13 @@ import type {
   Field,
   CallbackType,
   FunctionType,
+  LiteralType,
   ObjectType,
   RefType,
   Type,
+  UnionType,
 } from "./typing.fsh";
-import { typeParamsOf } from "./generics.fsh";
+import { substituted, typeParamsOf } from "./generics.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { isAsyncIteratorKey, isIteratorKey, unknownKey } from "./keys.fsh";
 import { STD_BASE } from "./std.fsh";
@@ -63,13 +66,16 @@ import {
 import { holesOf, quoted } from "./quote.fsh";
 import { foreignDefaults, holdsNull } from "./defaults.fsh";
 import {
+  NEW_TARGET,
+  type Arenas,
   type BodyId,
+  type ClassId,
   type LocalId,
   type Body,
   changesIn,
   lentOnOf,
 } from "./arenas.fsh";
-import { nextId, NodeSet } from "./nodes.fsh";
+import { nextId, NodeSet, walkWhile } from "./nodes.fsh";
 import { cloneExpr, cloneParam, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
 import {
   type Call,
@@ -89,6 +95,7 @@ import {
   isRefType,
   keyText,
   kindOf,
+  literalKey,
   notByHand,
   optionalFunction,
   printable,
@@ -104,6 +111,49 @@ import { Interop } from "./interop.fsh";
 import { Builtins } from "./builtins.fsh";
 import { definedClasses, readStylesheet } from "./css.fsh";
 import { expectationCall } from "./matchers.fsh";
+
+// Whether a type still holds an unsubstituted type parameter anywhere inside it, including
+// inside references and function signatures.
+function hasOpenParam(typing: Ref<Typing>, start: Type): boolean {
+  let seen = new TypeSet<Type>();
+  let stack: Type[] = [start];
+  while (stack.length > 0) {
+    const t = stack.pop()!;
+    if (typeof t === "string") continue;
+    if (seen.has(t)) continue;
+    seen.add(t);
+    const r = typing.recRef(t);
+    if (r.kind === "param") {
+      if (r.concrete === undefined) return true;
+      stack.push(r.concrete);
+    } else if (r.kind === "ref") stack.push(r.to);
+    else if (r.kind === "union") {
+      for (const m of r.members) stack.push(m);
+    } else if (r.kind === "array" || r.kind === "fixed") stack.push(r.element);
+    else if (r.kind === "map") {
+      stack.push(r.key);
+      stack.push(r.value);
+    } else if (r.kind === "object" || r.kind === "variant") {
+      for (const f of r.fields) stack.push(f.type);
+    } else if (r.kind === "dyn") {
+      const callable = typing.callableOf.get(r.of);
+      if (callable !== undefined) stack.push(callable);
+      else stack.push(r.of);
+    } else if (r.kind === "function") {
+      for (const p of r.params) stack.push(p);
+      stack.push(r.returns);
+      if (r.throws !== undefined) stack.push(r.throws);
+    } else if (r.kind === "interface") {
+      for (const f of r.fields) stack.push(f.type);
+      for (const m of r.methods) {
+        for (const p of m.params) stack.push(p);
+        stack.push(m.returns);
+        if (m.throws !== undefined) stack.push(m.throws);
+      }
+    }
+  }
+  return false;
+}
 
 // Calls: what a callee is and what it returns, arrows given where a function is wanted, generic
 // functions as values, nested functions and closures.
@@ -254,12 +304,23 @@ export class Calls<C extends Context> {
     let argTypes: Type[] = [];
     for (const a of e.args) argTypes.push(this.ctx.value(a));
     const noTypeArgs: TypeNode[] = [];
+    const baseType = this.ctx.view().arenas.bodyOf(constructor).self!.type;
+    const baseId = this.ctx.classOf(baseType);
+    const currentTarget =
+      (this.ctx.instance().bindings.get(NEW_TARGET) as ClassType | undefined) ??
+      this.ctx.st.self!.type;
+    const target =
+      currentTarget !== baseType &&
+      constructorUsesNewTarget(this.ctx.view().arenas, baseId)
+        ? currentTarget
+        : undefined;
     const instance = this.ctx.instantiate(
       constructor,
       noTypeArgs,
       e.args,
       argTypes.slice(),
       e,
+      target,
     );
     this.ctx.args(e.args, argTypes, instance, e);
     this.ctx.calls().set(e, instance);
@@ -498,6 +559,12 @@ export class Calls<C extends Context> {
     if (asserting === "ok") return this.assertion(e);
     if (asserting === "fail") return this.assertFail(e);
     if (asserting === "__errText") return this.assertErrText(e);
+    if (
+      target !== undefined &&
+      stdModuleAt(this.ctx.tables().files, target.start) === "std:events" &&
+      target.name.replace(/-fsh\d+$/, "") === "__errorMessage"
+    )
+      return this.eventEmitterErrorMessage(e);
     // Helpers `throws` and `rejects` lower to are ordinary calls.
     if (
       asserting !== undefined &&
@@ -1562,6 +1629,37 @@ export class Calls<C extends Context> {
             : this.ctx.value(a),
       );
     }
+    const targetBody = this.ctx.view().arenas.bodyOf(targetId);
+    const isEventTargetAdd =
+      targetBody.start >= STD_BASE &&
+      targetBody.name.startsWith("EventTarget<") &&
+      targetBody.name.endsWith(".addEventListener");
+    const isEventEmitterListen =
+      stdModuleAt(this.ctx.view().files, targetBody.start) === "std:events" &&
+      (targetBody.name.startsWith("EventEmitter<") ||
+        targetBody.name.startsWith("EventEmitter-fsh")) &&
+      (targetBody.name.endsWith(".on") || targetBody.name.endsWith(".once"));
+    const isEventEmitterOnce =
+      isEventEmitterListen && targetBody.name.endsWith(".once");
+    const eventEmitterOwner = isEventEmitterListen
+      ? targetBody.owner
+      : undefined;
+    const canStoreCallable =
+      targetBody.foreign !== true && targetBody.js === undefined;
+    if (isEventTargetAdd && e.args.length >= 2) {
+      const listenerArg: Ref<Expr> = e.args[1]!;
+      const rewritten = this.ctx.tables().rewrites.rewritten(listenerArg);
+      const checked: Ref<Expr> =
+        rewritten !== undefined ? rewritten : listenerArg;
+      if (checked.kind === "arrow" && checked.async)
+        throw catalogued(
+          "E0305",
+          "expr.eventTargetAsyncListener",
+          [],
+          listenerArg.start,
+          listenerArg.end,
+        );
+    }
     const bounds = this.ctx.implicitOf(targetId);
     for (let i: usize = 0; i < e.args.length; i++) {
       // A function named as a value became an arrow as it was checked.
@@ -1571,16 +1669,50 @@ export class Calls<C extends Context> {
       const want =
         r?.kind === "function" && r.generic !== undefined
           ? undefined
-          : this.ctx.callbackType(targetId, e.typeArgs, given.slice(), i, e);
-      given[i] = this.arrowArg(e.args[i]!, want);
+          : this.ctx.callbackType(
+              targetId,
+              e.typeArgs,
+              e.args,
+              given.slice(),
+              i,
+              e,
+            );
+      const storedCallable = canStoreCallable && !bounds.has(i);
+      given[i] = this.arrowArg(e.args[i]!, want, storedCallable);
     }
     let argTypes: Type[] = [];
     for (const t of given) argTypes.push(t!);
+    if (isEventTargetAdd && e.args.length >= 2 && argTypes.length >= 2)
+      this.checkEventTargetListener(e.args[1]!, argTypes[1]!);
+    let activeTargetId = targetId;
+    if (isEventEmitterListen && e.args.length >= 2 && argTypes.length >= 2) {
+      const isAsync = this.checkEventEmitterListener(
+        e.args[1]!,
+        argTypes[1]!,
+        isEventEmitterOnce,
+      );
+      const siblingName = isEventEmitterOnce
+        ? isAsync
+          ? "__onceAsync"
+          : "__onceSync"
+        : isAsync
+          ? "__onAsync"
+          : "__onSync";
+      if (eventEmitterOwner !== undefined) {
+        const sibling = this.expecting().inheritedOf(
+          eventEmitterOwner,
+          "methods",
+          siblingName,
+        );
+        if (sibling !== undefined) activeTargetId = sibling.bodyId;
+      }
+    }
     const target = {
-      name: this.ctx.view().arenas.bodyOf(targetId).name,
-      js: this.ctx.view().arenas.bodyOf(targetId).js !== undefined,
-      async: this.ctx.view().arenas.bodyOf(targetId).async === true,
-      generator: this.ctx.view().arenas.bodyOf(targetId).generator === true,
+      name: this.ctx.view().arenas.bodyOf(activeTargetId).name,
+      js: this.ctx.view().arenas.bodyOf(activeTargetId).js !== undefined,
+      async: this.ctx.view().arenas.bodyOf(activeTargetId).async === true,
+      generator:
+        this.ctx.view().arenas.bodyOf(activeTargetId).generator === true,
     };
     // The array iterators clone elements: a generic body's instance checks the real element.
     if (
@@ -1623,7 +1755,7 @@ export class Calls<C extends Context> {
     if (!target.js) {
       let mutArgs: usize[] = [];
       {
-        const bodyParams = this.ctx.view().arenas.bodyOf(targetId).params;
+        const bodyParams = this.ctx.view().arenas.bodyOf(activeTargetId).params;
         let offset: usize = 0;
         if (bodyParams.length > 0) {
           const firstPat = bodyParams[0]!.pattern.clone();
@@ -1649,13 +1781,20 @@ export class Calls<C extends Context> {
           argTypes[i] = kept;
         }
       }
+      const implicitBounds = this.ctx.implicitOf(activeTargetId);
+      for (let i: usize = 0; i < e.args.length && i < argTypes.length; i++) {
+        const bound = implicitBounds.get(i);
+        if (bound === undefined || e.args[i]!.kind !== "object") continue;
+        argTypes[i] = this.ctx.adaptFields(e.args[i]!, argTypes[i]!, bound);
+      }
     }
     const instance = this.ctx.instantiate(
-      targetId,
+      activeTargetId,
       e.typeArgs,
       e.args,
       argTypes.slice(),
       e,
+      undefined,
     );
     this.ctx.args(e.args, argTypes, instance, e);
     this.ctx.calls().set(e, instance);
@@ -1725,15 +1864,123 @@ export class Calls<C extends Context> {
 
   // An arrow argument's type, checked against the callback type it is given for, if any.
   /** @throws {CompileError} */
+  private checkEventTargetListener(
+    this: Mut<this>,
+    listenerExpr: Ref<Expr>,
+    listenerType: Type,
+  ): void {
+    const c = recOf(this.typing(), listenerType);
+    let ret: Type | undefined = undefined;
+    let throws: Type | undefined = undefined;
+    let isAsync = false;
+    if (c?.kind === "closure") {
+      const body = this.ctx.closureBody(listenerType as ClosureType);
+      const closureBody = this.ctx.view().arenas.instanceOf(body).body;
+      isAsync = this.ctx.view().arenas.bodyOf(closureBody).async === true;
+      ret = c.returns;
+      throws = c.throws;
+    } else if (c?.kind === "dyn" && this.typing().callableOf.has(c.of)) {
+      const fn = this.typing().rec(this.typing().callableOf.get(c.of)!);
+      ret = fn.returns;
+      throws = fn.throws;
+    } else if (c?.kind === "function") {
+      ret = c.returns;
+      throws = c.throws;
+    }
+    if (ret !== undefined) {
+      const lowered = this.ctx.tables().typing.lower(ret);
+      const rr = recOf(this.typing(), lowered);
+      if (
+        rr?.kind === "future" ||
+        (rr?.kind === "dyn" && this.typing().promiseElement(rr.of) !== undefined)
+      ) {
+        isAsync = true;
+        if (throws === undefined) {
+          if (rr.kind === "future") throws = rr.throws;
+          else throws = this.typing().promiseThrows(lowered);
+        }
+      }
+    }
+    if (isAsync)
+      throw catalogued(
+        "E0305",
+        "expr.eventTargetAsyncListener",
+        [],
+        listenerExpr.start,
+        listenerExpr.end,
+      );
+    if (throws !== undefined)
+      throw catalogued(
+        "E0602",
+        "expr.eventTargetThrowingListener",
+        [this.typing().show(throws)],
+        listenerExpr.start,
+        listenerExpr.end,
+      );
+  }
+
+  /** @throws {CompileError} */
+  private checkEventEmitterListener(
+    this: Mut<this>,
+    listenerExpr: Ref<Expr>,
+    listenerType: Type,
+    isOnce: boolean,
+  ): boolean {
+    const c = recOf(this.typing(), listenerType);
+    let ret: Type | undefined = undefined;
+    let throws: Type | undefined = undefined;
+    let isAsync = false;
+    if (c?.kind === "closure") {
+      const body = this.ctx.closureBody(listenerType as ClosureType);
+      const closureBody = this.ctx.view().arenas.instanceOf(body).body;
+      isAsync = this.ctx.view().arenas.bodyOf(closureBody).async === true;
+      ret = c.returns;
+      throws = c.throws;
+    } else if (c?.kind === "dyn" && this.typing().callableOf.has(c.of)) {
+      const fn = this.typing().rec(this.typing().callableOf.get(c.of)!);
+      ret = fn.returns;
+      throws = fn.throws;
+    } else if (c?.kind === "function") {
+      ret = c.returns;
+      throws = c.throws;
+    }
+    if (ret !== undefined) {
+      const lowered = this.ctx.tables().typing.lower(ret);
+      const rr = recOf(this.typing(), lowered);
+      if (
+        rr?.kind === "future" ||
+        (rr?.kind === "dyn" && this.typing().promiseElement(rr.of) !== undefined)
+      ) {
+        isAsync = true;
+        if (throws === undefined) {
+          if (rr.kind === "future") throws = rr.throws;
+          else throws = this.typing().promiseThrows(lowered);
+        }
+      }
+    }
+    if (throws !== undefined)
+      throw catalogued(
+        "E0602",
+        "expr.eventEmitterThrowingListener",
+        [isOnce ? "once" : "on", this.typing().show(throws)],
+        listenerExpr.start,
+        listenerExpr.end,
+      );
+    return isAsync;
+  }
+
+  /** @throws {CompileError} */
   private arrowArg(
     this: Mut<this>,
     written: Ref<Expr>,
     want: CallbackType | undefined,
+    stored: boolean,
   ): Type {
     const open = want !== undefined && want.open;
     const now = this.ctx.tables().rewrites.rewritten(written);
-    if (now !== undefined) return this.arrowArgNow(now, want?.type, open);
-    return this.arrowArgNow(written, want?.type, open);
+    if (now !== undefined)
+      return this.arrowArgNow(now, want?.type, open, stored);
+    return this.arrowArgNow(written, want?.type, open, stored);
   }
 
   /** @throws {CompileError} */
@@ -1742,9 +1989,13 @@ export class Calls<C extends Context> {
     a: Ref<Expr>,
     want: FunctionType | undefined,
     open: boolean,
+    stored: boolean,
   ): Type {
     if (want !== undefined) {
-      this.ctx.expect(a, want);
+      const expected: Type = stored
+        ? this.ctx.tables().typing.callableType(want)
+        : want;
+      this.ctx.expect(a, expected);
       if (!open && this.typing().rec(want).returns === "void")
         this.expecting().ignoresResult(a);
     }
@@ -1900,6 +2151,7 @@ export class Calls<C extends Context> {
 
   // A `Promise.resolve(...)` or `new Promise` given for a `Promise<T>` parameter of a call that
   // writes T, as `id<string>(Promise.resolve("hi"))`, takes that T rather than its own argument's.
+  // A packed variadic rest argument with explicit type arguments takes the resolved tuple type.
   /** @throws {CompileError} */
   private expectWritten(this: Mut<this>, target: BodyId, e: Ref<Call>): void {
     if (e.typeArgs.length === 0) return;
@@ -1927,6 +2179,35 @@ export class Calls<C extends Context> {
       );
       const want = this.ctx.tables().typing.promiseInterface(given);
       this.ctx.expect(e.args[i]!, want);
+    }
+    let restNode: TypeNode | undefined = undefined;
+    let last: usize = 0;
+    {
+      const body = this.ctx.view().arenas.bodyOf(target);
+      last = body.params.length;
+      if (
+        last > 0 &&
+        body.params[last - 1]!.rest &&
+        body.params[last - 1]!.type !== undefined &&
+        e.args.length === last &&
+        e.args[last - 1]!.kind === "array"
+      ) {
+        restNode = cloneTypeNode(body.params[last - 1]!.type!);
+      }
+    }
+    if (restNode !== undefined) {
+      let map = new Map<string, TypeNode>();
+      for (let j: usize = 0; j < params.length; j++)
+        map.set(params[j]!.name, cloneTypeNode(e.typeArgs[j]!));
+      const sub = substituted(this.ctx.tables().ids, restNode, map);
+      let resolved: Type | undefined = undefined;
+      try {
+        resolved = this.ctx.resolveType(sub);
+      } catch (err) {
+        if (!(err instanceof CompileError)) throw err;
+      }
+      if (resolved !== undefined && this.typing().isTuple(resolved))
+        this.ctx.expect(e.args[last - 1]!, resolved);
     }
   }
 
@@ -1975,7 +2256,12 @@ export class Calls<C extends Context> {
     const js = this.ctx.view().arenas.bodyOf(target).js !== undefined;
     const t = bounds.get(i);
     const r = recOf(this.typing(), t);
-    if (r?.kind === "function") {
+    const variadicCallback =
+      r?.kind === "function" &&
+      r.rest === true &&
+      r.params.length > 0 &&
+      recOf(this.typing(), r.params[r.params.length - 1]!)?.kind === "param";
+    if (r?.kind === "function" && !variadicCallback) {
       const want = js
         ? this.ctx.tables().typing.jsTakes(t as FunctionType)
         : t!;
@@ -1995,7 +2281,11 @@ export class Calls<C extends Context> {
       makesPromise(a) &&
       typing.holdsPart(promised, (u) => typing.kindOf(u) === "param");
     if (promised !== undefined && !open) this.ctx.expect(a, t as InterfaceType);
-    if (t !== undefined && (r?.kind === "object" || r?.kind === "interface"))
+    if (
+      t !== undefined &&
+      (r?.kind === "object" || r?.kind === "interface") &&
+      !hasOpenParam(this.typing(), t)
+    )
       this.expecting().meetsDeclared(a, t);
     // An arrow in an object literal given for an object-typed parameter takes its field's type,
     // and a value for a Dyn field is boxed into it.
@@ -2006,6 +2296,8 @@ export class Calls<C extends Context> {
           t as ObjectType,
           keyText(p.key),
         )?.type;
+        const fieldOpen =
+          declared !== undefined && hasOpenParam(this.typing(), declared);
         const boxes =
           declared !== undefined &&
           this.expecting().boxedIn(declared) !== undefined;
@@ -2016,6 +2308,7 @@ export class Calls<C extends Context> {
             this.expecting().optionalDict(declared) !== undefined);
         if (
           declared !== undefined &&
+          !fieldOpen &&
           (p.value.kind === "arrow" ||
             boxes ||
             dict ||
@@ -2090,18 +2383,59 @@ export class Calls<C extends Context> {
       if (taken && (async || (keeps && this.interop().fromStd(start))))
         this.ctx.exprsState.owning.add(a.id);
     }
-    // A literal for a tuple parameter is a tuple of its parts, in the parameter's shape.
+    // A literal for a tuple parameter or variadic tuple rest parameter is a tuple of its parts.
     if (
       !isKnown &&
       (a.kind === "array" || this.ctx.view().tupleLiterals.has(a))
     ) {
-      const params = this.ctx.view().arenas.bodyOf(target).params;
-      const written =
-        i < params.length && params[i]!.type !== undefined
-          ? cloneTypeNode(params[i]!.type!)
-          : undefined;
-      if (written !== undefined) this.expectShaped(a, written);
+      let written: TypeNode | undefined = undefined;
+      let shapeVariadic = false;
+      {
+        const calleeBody = this.ctx.view().arenas.bodyOf(target);
+        if (
+          i < calleeBody.params.length &&
+          calleeBody.params[i]!.type !== undefined
+        ) {
+          written = cloneTypeNode(calleeBody.params[i]!.type!);
+          const isRest = calleeBody.params[i]!.rest;
+          if (written.kind === "ref" && written.args.length === 0) {
+            const refName = written.name;
+            if (isRest) {
+              shapeVariadic = typeParamsOf(calleeBody).some(
+                (tp) => tp.name === refName,
+              );
+            } else {
+              shapeVariadic = this.isTupleConstrainedParam(
+                calleeBody,
+                refName,
+              );
+            }
+          }
+        }
+      }
+      if (shapeVariadic) this.ctx.exprsState.shaped.add(a.id);
+      else if (written !== undefined) this.expectShaped(a, written);
     }
+  }
+
+  // Whether `name` is a type parameter of `body` constrained to `unknown[]`, `readonly unknown[]`,
+  // or a tuple type.
+  private isTupleConstrainedParam(body: Ref<Body>, name: string): boolean {
+    for (const tp of typeParamsOf(body)) {
+      if (tp.name !== name || tp.constraint === undefined) continue;
+      const c: Ref<TypeNode> =
+        tp.constraint.kind === "operator" && tp.constraint.op === "readonly"
+          ? tp.constraint.type
+          : tp.constraint;
+      if (c.kind === "tuple") return true;
+      if (
+        c.kind === "array" &&
+        c.element.kind === "ref" &&
+        c.element.name === "unknown"
+      )
+        return true;
+    }
+    return false;
   }
 
   // A literal given for a parameter written as a tuple, `readonly` or not, takes its shape.
@@ -2117,8 +2451,20 @@ export class Calls<C extends Context> {
     if (written.kind !== "tuple") return;
     this.ctx.exprsState.shaped.add(a.id);
     let odd = false;
-    for (const n of written.elements) if (n.optional || n.rest) odd = true;
-    if (odd)
+    let variadicSpread = false;
+    for (const n of written.elements) {
+      if (n.optional || n.rest) odd = true;
+      if (
+        n.rest &&
+        n.type.kind !== "array" &&
+        !(
+          n.type.kind === "ref" &&
+          (n.type.name === "Array" || n.type.name === "ReadonlyArray")
+        )
+      )
+        variadicSpread = true;
+    }
+    if (odd && !variadicSpread)
       this.ctx.exprsState.shapedBy.setId(a.id, {
         id: written.id,
         kind: "tuple",
@@ -2681,6 +3027,148 @@ export class Calls<C extends Context> {
     return false;
   }
 
+  // The union of literal keys a type names, when it has at least two literal members.
+  literalKeyUnion(t: Type): UnionType | undefined {
+    const deref = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+    const dr = recOf(this.typing(), deref);
+    const unwrapped =
+      dr?.kind === "param" ? (dr.concrete ?? dr.bound ?? deref) : deref;
+    const ur = recOf(this.typing(), unwrapped);
+    if (ur?.kind !== "union" || ur.members.length < 2) return undefined;
+    for (const m of ur.members) {
+      if (recOf(this.typing(), m)?.kind !== "literal") return undefined;
+    }
+    return unwrapped as UnionType;
+  }
+
+  // `o[k]` on an object or class with a finite union of literal keys reads the matching field
+  // through a switch, returning the union of field types, borrowed where a field doesn't copy.
+  /** @throws {CompileError} */
+  keyUnionIndex(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "index" }>>,
+    object: Type,
+    linked: boolean,
+  ): Type | undefined {
+    const r = recOf(this.typing(), object);
+    const shaped = (k: string | undefined) => k === "object" || k === "class";
+    if (
+      !shaped(r?.kind) &&
+      r?.kind !== "param" &&
+      !(
+        r?.kind === "union" &&
+        r.members.every((m) =>
+          shaped(kindOf(this.typing(), this.typing().unboxed(m))),
+        )
+      )
+    )
+      return undefined;
+    if (linked) throw unsupported("unsupported.optionalIndexExpressions", e);
+    const rawKey = this.ctx.value(e.index);
+    const keyUnion = this.literalKeyUnion(rawKey);
+    if (keyUnion === undefined) return undefined;
+    let resultTypes: Type[] = [];
+    const keyMembers = [...this.typing().rec(keyUnion).members];
+    for (const m of keyMembers) {
+      const mr = this.typing().rec(m as LiteralType);
+      const name = literalKey(mr.value);
+      if (name === "static" && this.mayRoute(object, e.start))
+        throw unknownKey(e.index, "keys.static", []);
+      if (name === DISPOSE || name === ASYNC_DISPOSE)
+        throw disposedByHand(e, name === ASYNC_DISPOSE);
+      if (name.startsWith("#"))
+        throw catalogued(
+          "E0502",
+          "expr.privateFieldName",
+          [name, this.receivers().placeText(e.object)],
+          e.index.start,
+          e.index.end,
+        );
+      let leafTypes: Type[] = [];
+      this.fieldsForKey(object, name, e, leafTypes);
+      for (const fieldType of leafTypes) {
+        const read = this.expecting().readFrom(e.id, e.object, fieldType);
+        if (this.typing().isCopy(read)) {
+          resultTypes.push(read);
+        } else if (
+          this.typing().isOption(read) &&
+          this.typing().rec(read).members.length === 2
+        ) {
+          const rawInner = this.typing()
+            .rec(read)
+            .members.find((x) => x !== "null")!;
+          const inner = this.ctx.tables().typing.unfolded(rawInner);
+          const lent = this.ctx.tables().typing.refType(inner, false);
+          resultTypes.push(this.ctx.tables().typing.unionType([lent, "null"]));
+        } else {
+          resultTypes.push(this.ctx.tables().typing.refType(read, false));
+        }
+      }
+    }
+    const result = this.ctx.tables().typing.unionType(resultTypes);
+    if (this.typing().holdsRef(result))
+      this.expecting().borrowsAt(e, [cloneExpr(e.object)]);
+    return result;
+  }
+
+  /** @throws {CompileError} */
+  private fieldsForKey(
+    this: Mut<this>,
+    owner: Type,
+    name: string,
+    e: Ref<Extract<Expr, { kind: "index" }>>,
+    out: Mut<Type[]>,
+  ): void {
+    const unwrapped = this.ctx.tables().typing.unfolded(owner);
+    const r = recOf(this.typing(), unwrapped);
+    if (r?.kind === "union") {
+      const members = [...r.members];
+      for (const m of members) this.fieldsForKey(m, name, e, out);
+      return;
+    }
+    if (r?.kind === "param") {
+      const f = this.typing()
+        .fieldsOf(unwrapped as Exclude<Type, string>)
+        .find((x) => x.name === name);
+      if (f === undefined) {
+        const names = this.typing()
+          .fieldsOf(unwrapped as Exclude<Type, string>)
+          .map((x) => x.name);
+        throw catalogued(
+          "E0502",
+          "expr.noProperty",
+          [name, this.typing().show(unwrapped), didYouMean(name, names)],
+          e.index.start,
+          e.index.end,
+        );
+      }
+      out.push(this.ctx.tables().typing.unfolded(f.type));
+      return;
+    }
+    if (r?.kind === "class") this.expecting().cls(unwrapped as ClassType);
+    const f = this.typing().field(unwrapped as ObjectType | ClassType, name);
+    if (f === undefined) {
+      const names = this.typing()
+        .fieldsOf(unwrapped as ObjectType | ClassType)
+        .map((x) => x.name);
+      throw catalogued(
+        "E0502",
+        "expr.noProperty",
+        [name, this.typing().show(unwrapped), didYouMean(name, names)],
+        e.index.start,
+        e.index.end,
+      );
+    }
+    if (r?.kind === "class") {
+      const declaring = this.receivers().declaring(
+        unwrapped as ClassType,
+        name,
+      );
+      this.expecting().visible(f.access, declaring, name, e);
+    }
+    out.push(this.ctx.tables().typing.unfolded(f.type));
+  }
+
   // `o[K]` on an object or an instance, with a key known while compiling, reads the field it names.
   /** @throws {CompileError} */
   private keyRead(
@@ -2696,11 +3184,31 @@ export class Calls<C extends Context> {
       r?.kind !== "param" &&
       !(
         r?.kind === "union" &&
-        r.members.every((m) => shaped(kindOf(this.typing(), m)))
+        r.members.every((m) =>
+          shaped(kindOf(this.typing(), this.typing().unboxed(m))),
+        )
       )
     )
       return false;
     notByHand(e);
+    // Reading by a finite union of literal keys is checked as a key-union index rather than
+    // rewritten to a single member access.
+    if (
+      this.ctx.exprsState.writing !== e.id &&
+      e.index.kind !== "string" &&
+      e.index.kind !== "int" &&
+      e.index.kind !== "float" &&
+      e.index.kind !== "template" &&
+      !(
+        e.index.kind === "member" &&
+        e.index.object.kind === "ident" &&
+        e.index.object.name === "Symbol"
+      )
+    ) {
+      const rawKey = this.ctx.value(e.index);
+      this.ctx.exprsState.once.add(e.index.id);
+      if (this.literalKeyUnion(rawKey) !== undefined) return false;
+    }
     const name = this.ctx.knownKey(e.index);
     // What a dependency may do is read off the names it writes, so this one is written as a name.
     if (name === "static" && this.mayRoute(object, e.start))
@@ -2954,6 +3462,7 @@ export class Calls<C extends Context> {
       e.args,
       argTypes.slice(),
       e,
+      undefined,
     );
     this.ctx.calls().set(e, instance);
     this.receivers().storesCallbacks(e.args, argTypes, instance);
@@ -3104,6 +3613,142 @@ export class Calls<C extends Context> {
     };
     const made = this.ctx.tables().rewrites.replace(e, member);
     return { type: this.ctx.read(made), what: "'rejects'" };
+  }
+
+  /** @throws {CompileError} */
+  private eventEmitterErrorMessage(
+    this: Mut<this>,
+    e: Ref<Call>,
+  ): { type: Type; what: string } {
+    const arg: Ref<Expr> = e.args[0]!;
+    let raw: Type | undefined = undefined;
+    if (arg.kind === "ident") {
+      const local = this.ctx.lookup(arg.name, undefined);
+      if (local !== undefined)
+        raw = this.ctx.view().arenas.localOf(local).type;
+    }
+    const bare =
+      raw !== undefined && isRefType(this.typing(), raw)
+        ? this.typing().rec(raw as RefType).to
+        : raw;
+    const lowered =
+      bare !== undefined ? this.ctx.tables().typing.lower(bare) : undefined;
+    if (
+      lowered !== undefined &&
+      (lowered === "string" || stringLike(this.typing(), lowered))
+    ) {
+      const cloneCall: Expr = {
+        id: 0,
+        kind: "call",
+        callee: {
+          id: 0,
+          kind: "member",
+          object: cloneExpr(arg),
+          name: "clone",
+          optional: false,
+          start: arg.start,
+          end: arg.end,
+        },
+        typeArgs: [],
+        args: [],
+        optional: false,
+        start: e.start,
+        end: e.end,
+      };
+      const made = this.ctx.tables().rewrites.replace(e, cloneCall);
+      return { type: this.ctx.read(made), what: "'__errorMessage'" };
+    }
+    if (
+      lowered !== undefined &&
+      (kindOf(this.typing(), lowered) === "class" ||
+        kindOf(this.typing(), lowered) === "object")
+    ) {
+      const msgField = this.typing().field(
+        lowered as ClassType | ObjectType,
+        "message",
+      )?.type;
+      if (
+        msgField !== undefined &&
+        (msgField === "string" || stringLike(this.typing(), msgField))
+      ) {
+        const cloneMsg: Expr = {
+          id: 0,
+          kind: "call",
+          callee: {
+            id: 0,
+            kind: "member",
+            object: {
+              id: 0,
+              kind: "member",
+              object: cloneExpr(arg),
+              name: "message",
+              optional: false,
+              start: arg.start,
+              end: arg.end,
+            },
+            name: "clone",
+            optional: false,
+            start: arg.start,
+            end: arg.end,
+          },
+          typeArgs: [],
+          args: [],
+          optional: false,
+          start: e.start,
+          end: e.end,
+        };
+        const made = this.ctx.tables().rewrites.replace(e, cloneMsg);
+        return { type: this.ctx.read(made), what: "'__errorMessage'" };
+      }
+    }
+    if (
+      lowered !== undefined &&
+      typeof lowered === "string" &&
+      [
+        "i64",
+        "i32",
+        "i16",
+        "i8",
+        "u64",
+        "u32",
+        "u16",
+        "u8",
+        "usize",
+        "isize",
+        "f64",
+        "f32",
+        "boolean",
+        "bigint",
+      ].includes(lowered)
+    ) {
+      const strCall: Expr = {
+        id: 0,
+        kind: "call",
+        callee: {
+          id: 0,
+          kind: "ident",
+          name: "String",
+          start: e.start,
+          end: e.end,
+        },
+        typeArgs: [],
+        args: [cloneExpr(arg)],
+        optional: false,
+        start: e.start,
+        end: e.end,
+      };
+      const made = this.ctx.tables().rewrites.replace(e, strCall);
+      return { type: this.ctx.read(made), what: "'__errorMessage'" };
+    }
+    const fallback: Expr = {
+      id: 0,
+      kind: "string",
+      value: "Unhandled 'error' event",
+      start: e.start,
+      end: e.end,
+    };
+    const made = this.ctx.tables().rewrites.replace(e, fallback);
+    return { type: this.ctx.read(made), what: "'__errorMessage'" };
   }
 
   // `assert.fail(message?)`: unconditionally panics at the call site, typed `never`.
@@ -4364,4 +5009,29 @@ export class Calls<C extends Context> {
           );
     }
   }
+}
+
+// Whether `classId`'s constructor or any ancestor constructor in its `extends` chain reads `new.target`.
+function constructorUsesNewTarget(
+  arenas: Ref<Arenas>,
+  classId: ClassId,
+): boolean {
+  for (const cid of chainFrom(arenas, classId)) {
+    const ctor = arenas.bodyOf(arenas.classOf(cid).constructor);
+    let found = false;
+    walkWhile({ of: "stmts", node: arenas.treeOf(ctor.tree) }, (n) => {
+      if (found) return false;
+      if (
+        n.of === "expr" &&
+        n.node.kind === "meta" &&
+        n.node.name === "new.target"
+      ) {
+        found = true;
+        return false;
+      }
+      return true;
+    });
+    if (found) return true;
+  }
+  return false;
 }

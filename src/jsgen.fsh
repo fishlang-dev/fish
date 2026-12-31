@@ -5,6 +5,7 @@
 // Math, closures, generators and promises, is written as it was; integers go through `$fsh`
 // (`src/jsruntime.fsh`). A form that needs the native runtime is refused at its span.
 import {
+  NEW_TARGET,
   bodyOf,
   type BodyId,
   type InstanceId,
@@ -42,6 +43,10 @@ import {
   type Tables,
 } from "./compilation.fsh";
 import {
+  ASYNC_DISPOSE,
+  ASYNC_ITERATOR,
+  DISPOSE,
+  ITERATOR,
   idOf,
   isFloat,
   isInteger,
@@ -139,13 +144,38 @@ function privateName(name: string): string {
   return `#${rest.replace(/[^\w$\u{80}-\u{10ffff}]/gu, "$")}`;
 }
 
+const WELL_KNOWN_SYMBOL_KEYS = new Set<string>([
+  ITERATOR,
+  ASYNC_ITERATOR,
+  DISPOSE,
+  ASYNC_DISPOSE,
+]);
+
+// The unbracketed JS expression for a well-known or global-registry symbol key, e.g.
+// `Symbol.iterator` or `Symbol.for("k")`.
+function symbolKeyExpr(name: string): string | undefined {
+  if (WELL_KNOWN_SYMBOL_KEYS.has(name)) return name.slice(1, -1);
+  if (name.startsWith("[Symbol.for:") && name.endsWith("]"))
+    return `Symbol.for(${name.slice(12, -1)})`;
+  return undefined;
+}
+
+// Formats a compile-time symbol member name for JS/TS output: well-known symbols pass through
+// as `[Symbol.iterator]` etc.; `[Symbol.for:"k"]` becomes `[Symbol.for("k")]`; internal
+// `[Symbol#id]` keys are quoted as strings so emitted JS/TS stays syntactically valid.
+function symbolMemberSyntax(name: string): string | undefined {
+  const expr = symbolKeyExpr(name);
+  return expr !== undefined ? `[${expr}]` : undefined;
+}
+
 // A member's name after `.`: one that isn't an identifier is read with brackets, a string in them
-// unless it is a symbol, as `[Symbol.iterator]` is.
+// unless it is a well-known or global-registry symbol.
 export function memberText(name: string, optional: boolean): string {
   const shown = privateName(name);
   if (IDENTIFIER.test(shown) || shown.startsWith("#"))
     return `${optional ? "?." : "."}${shown}`;
-  if (shown.startsWith("[Symbol.")) return `${optional ? "?." : ""}${shown}`;
+  const sym = symbolMemberSyntax(shown);
+  if (sym !== undefined) return `${optional ? "?." : ""}${sym}`;
   return `${optional ? "?." : ""}[${JSON.stringify(shown)}]`;
 }
 
@@ -158,11 +188,12 @@ const lentName = (className: string, name: string): string =>
 // A function's name as its file writes it, where linking told it from a built-in's or another file's.
 const shownAs = (name: string): string => name.replace(/-fsh\d+$/, "");
 
-// A method's name as a class body declares it: a computed one, as `[Symbol.iterator]`, as written.
+// A method's name as a class body declares it: a well-known or global-registry symbol as computed.
 function declaredName(name: string): string {
   const shown = privateName(name);
-  if (shown.startsWith("[") || IDENTIFIER.test(shown) || shown.startsWith("#"))
-    return shown;
+  const sym = symbolMemberSyntax(shown);
+  if (sym !== undefined) return sym;
+  if (IDENTIFIER.test(shown) || shown.startsWith("#")) return shown;
   return JSON.stringify(shown);
 }
 
@@ -310,10 +341,12 @@ type Declared = {
 };
 
 // A member's name as a type writes it.
-const memberKey = (name: string): string =>
-  IDENTIFIER.test(name) || name.startsWith("[Symbol.")
-    ? name
-    : JSON.stringify(name);
+function memberKey(name: string): string {
+  if (IDENTIFIER.test(name)) return name;
+  const sym = symbolMemberSyntax(name);
+  if (sym !== undefined) return sym;
+  return JSON.stringify(name);
+}
 
 const typeKey = (t: Type): string => (typeof t === "string" ? t : `${idOf(t)}`);
 
@@ -399,7 +432,7 @@ const GLOBALS = new Map<string, Set<string>>([
   [
     "Math",
     words(
-      "E LN10 LN2 LOG10E LOG2E PI SQRT1_2 SQRT2 abs acos acosh asin asinh atan atan2 atanh cbrt ceil clz32 cos cosh exp expm1 floor fround hypot imul log log10 log1p log2 max min pow random round sign sin sinh sqrt tan tanh trunc",
+      "E LN10 LN2 LOG10E LOG2E PI SQRT1_2 SQRT2 abs acos acosh asin asinh atan atan2 atanh cbrt ceil clz32 cos cosh exp expm1 f16round floor fround hypot imul log log10 log1p log2 max min pow random round sign sin sinh sqrt tan tanh trunc",
     ),
   ],
   [
@@ -416,7 +449,7 @@ const GLOBALS = new Map<string, Set<string>>([
   ["Date", words("UTC now parse")],
   ["JSON", words("parse stringify")],
   ["Promise", words("all allSettled any race reject resolve")],
-  ["Symbol", words("asyncIterator iterator")],
+  ["Symbol", words("asyncIterator for iterator keyFor")],
   ["performance", words("now timeOrigin")],
   [
     "console",
@@ -436,6 +469,7 @@ const METHODS = new Map<string, Set<string>>([
   ],
   ["number", words("toExponential toFixed toPrecision toString")],
   ["bigint", words("toString")],
+  ["symbol", words("toString valueOf")],
   [
     "Array",
     words(
@@ -1728,7 +1762,8 @@ class JsEmitter {
     for (const p of this.bodyAt(id).typeParams ?? []) own.add(p.name);
     let out: string[] = [];
     for (const [name, t] of this.inst(id).bindings)
-      if (name.startsWith("#") || own.has(name)) out.push(typeKey(t));
+      if (name.startsWith("#") || own.has(name) || name === NEW_TARGET)
+        out.push(typeKey(t));
     return out.join(",");
   }
 
@@ -2336,7 +2371,8 @@ class JsEmitter {
     }
     if (names.some((n) => accessors.has(n)))
       return names.map(
-        (n) => `  ${IDENTIFIER.test(n) ? n : JSON.stringify(n)};`,
+        (n) =>
+          `  ${symbolMemberSyntax(n) ?? (IDENTIFIER.test(n) ? n : JSON.stringify(n))};`,
       );
     const plainNames = names.filter((n) => IDENTIFIER.test(n));
     for (const id of this.members.get(idOf(c)) ?? []) {
@@ -2778,8 +2814,11 @@ class JsEmitter {
   key(this: Mut<this>, k: Ref<PropertyName>): string {
     // `__proto__: x` would set the object's prototype.
     if (k === "__proto__") return `["__proto__"]`;
-    if (typeof k === "string")
+    if (typeof k === "string") {
+      const sym = symbolMemberSyntax(k);
+      if (sym !== undefined) return sym;
       return IDENTIFIER.test(k) ? k : JSON.stringify(k);
+    }
     return `[${this.expr(k)}]`;
   }
 
@@ -4243,6 +4282,8 @@ class JsEmitter {
 
   /** @throws {CompileError} */
   member(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>): string {
+    const newTarget = this.inst(this.current).newTargets?.get(e);
+    if (typeof newTarget === "string") return JSON.stringify(newTarget);
     if (
       e.object.kind === "ident" &&
       this.hir(this.current).localOf(e.object.id) === undefined
@@ -4740,7 +4781,8 @@ class JsEmitter {
     // header alone.
     if (target !== undefined && this.bodyAt(target!).start >= STD_BASE) {
       const named = this.bodyAt(target!).name;
-      if (named === "__stackCapture") return "[]";
+      if (named === "__stackCapture" || named === "__stackCaptureFrom")
+        return "[]";
       if (named === "__stackShort") return "false";
       if (named === "__stackText") {
         const [name, message] = [this.expr(e.args[0]!), this.expr(e.args[1]!)];
@@ -5372,6 +5414,7 @@ class JsEmitter {
         ? this.either(e.operand)
         : this.value(e.operand);
     const t = this.integer(this.typeOf(e));
+    if (e.op === "+") return operand;
     if (e.op === "-" && t !== undefined) {
       const zero = heldAs(t!) === "big" ? "0n" : "0";
       return `$fsh.ar("-", ${zero}, ${operand}, ${JSON.stringify(t)}, ${this.place(e)}, "negate")`;
@@ -5461,7 +5504,8 @@ class JsEmitter {
           : `(${at} = ${step(at)})`;
         return object === "this" ? text : `(($fshO) => ${text})(${object})`;
       }
-      return `$fsh.upd(${object}, ${JSON.stringify(own)}, ($fshOld) => ${step("$fshOld")}, ${post ? "true" : "false"})`;
+      const keyArg = symbolKeyExpr(own) ?? JSON.stringify(own);
+      return `$fsh.upd(${object}, ${keyArg}, ($fshOld) => ${step("$fshOld")}, ${post ? "true" : "false"})`;
     }
     if (target.kind === "index") {
       const held = this.kind(this.typeOf(target.object));
@@ -5478,6 +5522,8 @@ class JsEmitter {
 
   /** @throws {CompileError} */
   binary(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>): string {
+    const newTarget = this.inst(this.current).newTargets?.get(e);
+    if (typeof newTarget === "boolean") return newTarget ? "true" : "false";
     const op = e.op;
     if (op === "===" || op === "!==" || op === "==" || op === "!=")
       return this.equality(e);
@@ -5716,6 +5762,20 @@ class JsEmitter {
       );
     }
     let left = "";
+    if (
+      op === "??=" &&
+      (target.kind === "index" || target.kind === "member") &&
+      !target.optional &&
+      this.kind(this.typeOf(target.object)) === "map"
+    ) {
+      const obj = this.expr(target.object);
+      const key =
+        target.kind === "index"
+          ? this.value(target.index)
+          : JSON.stringify(target.name);
+      const val = this.value(e.value);
+      return `(($fshM, $fshK) => { let $fshV = $fshM.get($fshK); if ($fshV == null) { $fshV = ${val}; $fshM.set($fshK, $fshV); } return $fshV; })(${obj}, ${key})`;
+    }
     if (target.kind === "index") {
       this.writes(target);
       const held = this.kind(this.typeOf(target.object));

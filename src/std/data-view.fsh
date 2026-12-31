@@ -74,6 +74,10 @@ class DataView {
   getBigInt64(byteOffset: i64, littleEndian?: boolean): bigint {
     return BigInt(this.#read(byteOffset, 8, littleEndian === true) as i64);
   }
+  getFloat16(byteOffset: i64, littleEndian?: boolean): f64 {
+    const bits = this.#read(byteOffset, 2, littleEndian === true) as u16;
+    return unsafe { fsh_rt_f16_to_f64(bits) };
+  }
   getFloat32(byteOffset: i64, littleEndian?: boolean): f64 {
     const bits = this.#read(byteOffset, 4, littleEndian === true) as u32;
     let x: f32 = 0;
@@ -143,6 +147,15 @@ class DataView {
     littleEndian?: boolean,
   ): void {
     this.#write(byteOffset, 8, littleEndian === true, value as i64 as u64);
+  }
+  setFloat16(
+    this: Mut<this>,
+    byteOffset: i64,
+    value: f64,
+    littleEndian?: boolean,
+  ): void {
+    const bits = unsafe { fsh_rt_f64_to_f16(value) };
+    this.#write(byteOffset, 2, littleEndian === true, bits as u64);
   }
   setFloat32(
     this: Mut<this>,

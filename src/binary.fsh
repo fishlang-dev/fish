@@ -276,6 +276,7 @@ function decoded(
 export const BUILTIN = new Set([
   "number",
   "bigint",
+  "symbol",
   "i128",
   "u128",
   "Map",

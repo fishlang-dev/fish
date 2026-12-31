@@ -289,6 +289,14 @@ export class Coercion<C extends Context> {
     const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
     if (isInteger(t) && rest === 0) {
       const length = this.builtins().arrayLength(source, false);
+      if (name === "Float16Array") {
+        const zeros = this.builtins().typedCall(
+          "array typed zeros f16",
+          [length],
+          at,
+        );
+        return this.typedAs(e, zeros, typed);
+      }
       const zero = this.typedZero(name, {
         start: source.start,
         end: source.end,
@@ -305,7 +313,10 @@ export class Coercion<C extends Context> {
       name !== "ArrayBuffer"
     ) {
       const size = BigInt(typedSize(name));
-      const helper = `array from buffer ${typedElement(this.typing(), element)}`;
+      const helper =
+        name === "Float16Array"
+          ? "array from buffer f16"
+          : `array from buffer ${typedElement(this.typing(), element)}`;
       const offset =
         rest >= 1
           ? this.builtins().arrayLength(list[1]!, false)
@@ -344,6 +355,17 @@ export class Coercion<C extends Context> {
           source.start,
           source.end,
         );
+      if (
+        name === "Float16Array" &&
+        this.ctx.tables().typing.typedName(held) !== "Float16Array"
+      ) {
+        const copied = this.builtins().typedCall(
+          "array typed copy f16",
+          [cloneExpr(source)],
+          at,
+        );
+        return this.typedAs(e, copied, typed);
+      }
       const callId = nextId(this.ctx.tables().ids);
       const memberId = nextId(this.ctx.tables().ids);
       const sliced: Expr = {
@@ -717,6 +739,13 @@ export class Coercion<C extends Context> {
       if (declared !== undefined && !this.hasRoom(declared, type))
         throw new CompileError("E0101", message, e.start, e.end);
     }
+    if (this.halfArrayIndex(e))
+      throw new CompileError(
+        "E0206",
+        "cannot borrow an element of 'Float16Array' as a reference; half-precision elements are converted on read and write",
+        e.start,
+        e.end,
+      );
     const unlocked = this.typing().rec(to).mutable
       ? this.ctx.tables().typing.unlocks(type, this.typing().rec(to).to)
       : undefined;
@@ -810,6 +839,26 @@ export class Coercion<C extends Context> {
     if (e.kind === "member" || e.kind === "index")
       return this.assignedSetter(e.object);
     return false;
+  }
+
+  // Whether `e` indexes a Float16Array, through any transparent wrapper, whose 2-byte `half`
+  // elements cannot be lent as `Ref<f64>` or `Mut<f64>`.
+  private halfArrayIndex(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "nonNull" ||
+      e.kind === "unsafe"
+    )
+      return this.halfArrayIndex(e.expr);
+    if (e.kind !== "index") return false;
+    const obj = this.ctx.held().types.get(e.object);
+    if (obj === undefined) return false;
+    const held = isRefType(this.typing(), obj) ? this.typing().rec(obj).to : obj;
+    return (
+      this.ctx.tables().typing.typedName(this.typing().unfold(held)) ===
+      "Float16Array"
+    );
   }
 
   // Whether `e` is a `Mut<unknown>` a check found to hold one of a union's members, `read`, each
@@ -2847,6 +2896,28 @@ export class Coercion<C extends Context> {
       throw heldAsSeveral(field.kind === "member" ? field.name : "", target);
     }
     let cur = this.expecting().bare(target);
+    if (action !== "assign to") {
+      let direct = this.expecting().bare(target);
+      while (direct.kind === "nonNull")
+        direct = this.expecting().bare(direct.expr);
+      const whole = this.ctx.held().types.get(direct);
+      const wr = whole !== undefined ? recOf(this.typing(), whole) : undefined;
+      const targetType = wr?.kind === "ref" ? wr.to : whole;
+      if (
+        targetType !== undefined &&
+        this.typing().isReadonlyContainer(targetType)
+      ) {
+        const shownTarget = this.receivers().placeText(target);
+        const shownDirect = this.receivers().placeText(direct);
+        throw catalogued(
+          "E0208",
+          "expr.changeReadOnlyValue",
+          [action, shownTarget, shownDirect],
+          target.start,
+          target.end,
+        );
+      }
+    }
     let path = "";
     // The part of the path naming the field the setter is for.
     let named: string | undefined = undefined;
@@ -2877,6 +2948,18 @@ export class Coercion<C extends Context> {
         typeof holder !== "string" && kindOf(this.typing(), holder) === "ref"
           ? this.typing().rec(holder as RefType).to
           : holder;
+      if (referred !== undefined && this.typing().isReadonlyContainer(referred)) {
+        const shownTarget = this.receivers().placeText(target);
+        const rootObject = this.expecting().bare(root.object);
+        const shownRoot = this.receivers().placeText(rootObject);
+        throw catalogued(
+          "E0208",
+          "expr.changeReadOnlyValue",
+          [action, shownTarget, shownRoot],
+          target.start,
+          target.end,
+        );
+      }
       if (
         typeof referred !== "string" &&
         kindOf(this.typing(), referred) === "shared"
@@ -3793,6 +3876,19 @@ export class Coercion<C extends Context> {
     }
     if (
       e.callee.kind === "ident" &&
+      e.callee.name === "Symbol" &&
+      this.ctx.lookup("Symbol", undefined) === undefined &&
+      !this.ctx.classes().has("Symbol")
+    )
+      throw catalogued(
+        "E0502",
+        "expr.symbolNotConstructor",
+        [],
+        e.start,
+        e.end,
+      );
+    if (
+      e.callee.kind === "ident" &&
       (e.callee.name === "Map" || e.callee.name === "Set") &&
       this.ctx.lookup(e.callee.name, undefined) === undefined
     )
@@ -3987,6 +4083,7 @@ export class Coercion<C extends Context> {
       list,
       argTypes.slice(),
       e,
+      undefined,
     );
     this.ctx.args(list, argTypes, constructor, e);
     this.ctx.calls().set(e, constructor);
@@ -5186,12 +5283,14 @@ export class Coercion<C extends Context> {
   /** @throws {CompileError} */
   refinedLiteral(this: Mut<this>, e: Ref<Expr>, to: Type): boolean {
     const r = this.typing().rec(to as BrandType);
+    const signed = e.kind === "unary" && (e.op === "-" || e.op === "+");
     const negated = e.kind === "unary" && e.op === "-";
-    const of: Ref<Expr> = e.kind === "unary" && e.op === "-" ? e.operand : e;
+    const of: Ref<Expr> =
+      e.kind === "unary" && (e.op === "-" || e.op === "+") ? e.operand : e;
     let value: bigint | f64 | string;
     if (of.kind === "int") value = negated ? -of.value : of.value;
     else if (of.kind === "float") value = negated ? -of.value : of.value;
-    else if (of.kind === "string" && !negated) value = of.value;
+    else if (of.kind === "string" && !signed) value = of.value;
     else return false;
     if (!refinementHolds(r.refine!, value)) {
       const shown =
@@ -5398,12 +5497,13 @@ export class Coercion<C extends Context> {
   }
 }
 
-// std's weak collections keep a Dyn of a hook holding a Weak to their table in a process-wide
-// registry; a hook is made, run and dropped only on the thread its table and keys belong to.
+// std's weak collections and FinalizationRegistry keep a Dyn of a hook holding a Weak to their
+// table in a process-wide registry; a hook is made, run and dropped only on the thread its table
+// and keys belong to.
 function weakHook(typing: Ref<Typing>, held: Type, e: Ref<Expr>): boolean {
   if (e.start < STD_BASE || typeof held === "string") return false;
   const r = typing.rec(held);
-  return (
-    r.kind === "class" && (r.generic?.name ?? r.name) === "__WeakTableHook"
-  );
+  if (r.kind !== "class") return false;
+  const name = r.generic?.name ?? r.name;
+  return name === "__WeakTableHook" || name === "__FinalizationHook";
 }

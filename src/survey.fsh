@@ -265,9 +265,9 @@ const RULES: Rule[] = withLintRules([
   },
   {
     id: "decorators",
-    action: "unsupported",
+    action: "guided",
     title:
-      "decorators, which Fish runs as macros, so a framework's decorators need a Fish macro of the same name",
+      "decorators: Fish runs plain TC39 (value, context) => ... decorators and macro decorators at compile time; ones needing runtime reflection (context.access, context.metadata, addInitializer, Reflect.metadata) are refused",
   },
   {
     id: "namespaces",
@@ -327,7 +327,7 @@ const RULES: Rule[] = withLintRules([
     id: "bunGlobals",
     action: "unsupported",
     title:
-      "Bun members besides file, stdin, write, env, argv, sleep, sleepSync, which, spawn, spawnSync, serve and version",
+      "Bun members besides file, stdin, write, env, argv, sleep, sleepSync, which, spawn, spawnSync, serve, version, hash, randomUUIDv7, CryptoHasher and Glob",
   },
   {
     id: "importMeta",
@@ -810,9 +810,12 @@ const BUILTINS = new Map<string, Equivalent>([
       "crypto, for createHash, createHmac, Hmac, randomBytes, randomInt, randomUUID, randomUUIDv7, getRandomValues, hash, timingSafeEqual, encrypt, decrypt, createCipheriv, createDecipheriv, generateKeyPair, generateKeyPairSync, createSecretKey, createPrivateKey, createPublicKey, sign, verify, createSign, createVerify, pbkdf2, pbkdf2Sync, hkdf, hkdfSync, subtle, SubtleCrypto, CryptoKey, CryptoKeyPair and webcrypto",
     ),
   ],
-  // fetch and serve speak HTTPS, but importing `https` needs the same shim as `http`, and `tls`
-  // Node's own connect and its sockets with events.
-  ["https", PLANNED("node:http server shim")],
+  [
+    "https",
+    STD(
+      "std:https, for createServer, Server, Agent, globalAgent, request and get over tls.listen, serve and HTTPS fetch",
+    ),
+  ],
   ["tls", PLANNED("node:tls")],
   [
     "http2",
@@ -826,7 +829,12 @@ const BUILTINS = new Map<string, Equivalent>([
       "std:child_process, for spawn, spawnSync, exec, execFile, execFileSync and execSync",
     ),
   ],
-  ["events", PLANNED("EventTarget and EventEmitter")],
+  [
+    "events",
+    STD(
+      "std:events, for EventEmitter with on, once, emit, emitAsync, listenerCount and removeAllListeners",
+    ),
+  ],
   [
     "url",
     STD(
@@ -1754,6 +1762,8 @@ const BUN_MEMBERS = [
   "hash",
   "randomUUIDv7",
   "CryptoHasher",
+  "Glob",
+  "password",
 ];
 const PROCESS_MEMBERS = [
   "argv",
@@ -1947,6 +1957,7 @@ function exprRules(e: Ref<Expr>, s: Mut<Scan>) {
       namespaced,
       std: true,
       names: [],
+      types: undefined,
     });
   } else if (e.kind === "class") decorators(s, e.decorators);
 }
@@ -1999,6 +2010,7 @@ function callRules(e: Ref<Extract<Expr, { kind: "call" }>>, s: Mut<Scan>) {
       namespaced: false,
       std: false,
       names: [],
+      types: undefined,
     });
     if (isBuiltin(required)) use(s, builtinModule(required), undefined);
   }
@@ -2219,6 +2231,7 @@ function stmtRules(st: Ref<Stmt>, s: Mut<Scan>, ambient: boolean) {
         namespaced: false,
         std: false,
         names: [],
+        types: undefined,
       });
       break;
     case "exportNamed":

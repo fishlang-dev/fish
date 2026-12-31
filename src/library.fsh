@@ -701,7 +701,10 @@ export class Library<C extends Context> {
           }
         : cloneExpr(written);
       this.ctx.expect(source, array);
-      const helper = `array typed set ${typedElement(this.typing(), this.typing().rec(array).element)}`;
+      const helper =
+        typed === "Float16Array"
+          ? "array typed set f16"
+          : `array typed set ${typedElement(this.typing(), this.typing().rec(array).element)}`;
       const offset =
         e.args.length > 1
           ? this.builtins().arrayLength(e.args[1]!, false)
@@ -1096,7 +1099,10 @@ export class Library<C extends Context> {
       false,
     );
     const element = this.typing().rec(array).element;
-    const many = this.ctx.tables().typing.arrayType(element);
+    const many =
+      this.ctx.tables().typing.typedName(array) === "Float16Array"
+        ? this.ctx.tables().typing.arrayType(element, "Float16Array")
+        : this.ctx.tables().typing.arrayType(element);
     this.gather(e, many, `'${name}'`);
     return { type: "void", what: `'${name}'` };
   }
@@ -4229,7 +4235,10 @@ export class Library<C extends Context> {
     } else if (e.name === "buffer") {
       const typed = this.ctx.tables().typing.typedArray(name);
       const element = this.typing().rec(typed).element;
-      const helper = `array typed buffer ${typedElement(this.typing(), element)}`;
+      const helper =
+        name === "Float16Array"
+          ? "array typed buffer f16"
+          : `array typed buffer ${typedElement(this.typing(), element)}`;
       const bytes = this.coercion().intAt(BigInt(size), at);
       to = this.builtins().typedCall(helper, [cloneExpr(e.object), bytes], at);
     } else {
@@ -4349,8 +4358,12 @@ export class Library<C extends Context> {
         optional: false,
         ...at,
       };
+      const wrapped =
+        name === "Float16Array"
+          ? this.builtins().typedCall("array typed copy f16", [mapped], at)
+          : mapped;
       return {
-        type: this.coercion().typedAs(e, mapped, typed, true),
+        type: this.coercion().typedAs(e, wrapped, typed, true),
         what: `'${name}.from'`,
       };
     }

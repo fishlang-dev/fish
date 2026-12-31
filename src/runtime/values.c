@@ -568,3 +568,169 @@ static char *fsh_format(double x, int single, char *out) {
   return out;
 }
 
+// User-created symbols: each symbol is a unique 1-based 64-bit id indexing into a process-wide
+// table of descriptions and global registry flags. Uses raw heap (fsh_xmalloc/fsh_xrealloc) so
+// process-lifetime symbols are not reported by FISH_LEAKS.
+typedef struct {
+  char *desc;
+  int64_t len;
+  int32_t has_desc;
+  int32_t is_global;
+} fsh_symbol_entry;
+
+static pthread_mutex_t fsh_symbols_lock = PTHREAD_MUTEX_INITIALIZER;
+static fsh_symbol_entry *fsh_symbols = NULL;
+static int64_t fsh_symbols_count = 0;
+static int64_t fsh_symbols_cap = 0;
+static int64_t *fsh_sym_reg_slots = NULL;
+static int64_t fsh_sym_reg_cap = 0;
+static int64_t fsh_sym_reg_count = 0;
+
+static uint64_t fsh_sym_hash(const char *bytes, int64_t len) {
+  uint64_t h = 14695981039346656037ULL;
+  for (int64_t i = 0; i < len; i++) {
+    h ^= (unsigned char)bytes[i];
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+
+static int64_t fsh_sym_append_locked(char *desc, int64_t len, int32_t has_desc, int32_t is_global) {
+  if (fsh_symbols_count == fsh_symbols_cap) {
+    int64_t next = fsh_symbols_cap ? fsh_symbols_cap * 2 : 32;
+    fsh_symbols = fsh_xrealloc(fsh_symbols, (size_t)next * sizeof(fsh_symbol_entry));
+    fsh_symbols_cap = next;
+  }
+  int64_t idx = fsh_symbols_count++;
+  fsh_symbols[idx].desc = desc;
+  fsh_symbols[idx].len = len;
+  fsh_symbols[idx].has_desc = has_desc;
+  fsh_symbols[idx].is_global = is_global;
+  return idx + 1;
+}
+
+static void fsh_sym_reg_grow_locked(void) {
+  int64_t next = fsh_sym_reg_cap ? fsh_sym_reg_cap * 2 : 32;
+  int64_t *slots = fsh_xmalloc((size_t)next * sizeof(int64_t));
+  memset(slots, 0, (size_t)next * sizeof(int64_t));
+  uint64_t mask = (uint64_t)(next - 1);
+  for (int64_t i = 0; i < fsh_sym_reg_cap; i++) {
+    int64_t id = fsh_sym_reg_slots[i];
+    if (id == 0) continue;
+    const fsh_symbol_entry *e = &fsh_symbols[id - 1];
+    uint64_t slot = fsh_sym_hash(e->desc, e->len) & mask;
+    while (slots[slot] != 0) slot = (slot + 1) & mask;
+    slots[slot] = id;
+  }
+  free(fsh_sym_reg_slots);
+  fsh_sym_reg_slots = slots;
+  fsh_sym_reg_cap = next;
+}
+
+int64_t fsh_rt_symbol_new(int32_t has_desc, fsh_str *desc) {
+  char *copy = NULL;
+  int64_t len = 0;
+  if (has_desc && desc != NULL) {
+    FSH_OPEN(desc);
+    len = desc->length;
+    copy = fsh_xmalloc((size_t)len + 1);
+    if (len > 0) memcpy(copy, desc->bytes, (size_t)len);
+    copy[len] = 0;
+  } else {
+    has_desc = 0;
+  }
+  pthread_mutex_lock(&fsh_symbols_lock);
+  int64_t id = fsh_sym_append_locked(copy, len, has_desc, 0);
+  pthread_mutex_unlock(&fsh_symbols_lock);
+  return id;
+}
+
+int64_t fsh_rt_symbol_for(fsh_str *key) {
+  FSH_OPEN(key);
+  const char *bytes = key->bytes;
+  int64_t len = key->length;
+  uint64_t hash = fsh_sym_hash(bytes, len);
+  pthread_mutex_lock(&fsh_symbols_lock);
+  if (fsh_sym_reg_cap > 0) {
+    uint64_t mask = (uint64_t)(fsh_sym_reg_cap - 1);
+    uint64_t slot = hash & mask;
+    while (fsh_sym_reg_slots[slot] != 0) {
+      int64_t id = fsh_sym_reg_slots[slot];
+      const fsh_symbol_entry *e = &fsh_symbols[id - 1];
+      if (e->len == len && (len == 0 || memcmp(e->desc, bytes, (size_t)len) == 0)) {
+        pthread_mutex_unlock(&fsh_symbols_lock);
+        return id;
+      }
+      slot = (slot + 1) & mask;
+    }
+  }
+  if ((fsh_sym_reg_count + 1) * 2 > fsh_sym_reg_cap) fsh_sym_reg_grow_locked();
+  char *copy = fsh_xmalloc((size_t)len + 1);
+  if (len > 0) memcpy(copy, bytes, (size_t)len);
+  copy[len] = 0;
+  int64_t id = fsh_sym_append_locked(copy, len, 1, 1);
+  uint64_t mask = (uint64_t)(fsh_sym_reg_cap - 1);
+  uint64_t slot = hash & mask;
+  while (fsh_sym_reg_slots[slot] != 0) slot = (slot + 1) & mask;
+  fsh_sym_reg_slots[slot] = id;
+  fsh_sym_reg_count++;
+  pthread_mutex_unlock(&fsh_symbols_lock);
+  return id;
+}
+
+fsh_str *fsh_rt_symbol_description(int64_t id) {
+  const char *d = NULL;
+  int64_t len = 0;
+  int32_t has = 0;
+  pthread_mutex_lock(&fsh_symbols_lock);
+  if (id >= 1 && id <= fsh_symbols_count) {
+    const fsh_symbol_entry *e = &fsh_symbols[id - 1];
+    d = e->desc;
+    len = e->len;
+    has = e->has_desc;
+  }
+  pthread_mutex_unlock(&fsh_symbols_lock);
+  if (!has) return NULL;
+  return fsh_str_of(d, len);
+}
+
+fsh_str *fsh_rt_symbol_key_for(int64_t id) {
+  const char *d = NULL;
+  int64_t len = 0;
+  int32_t found = 0;
+  pthread_mutex_lock(&fsh_symbols_lock);
+  if (id >= 1 && id <= fsh_symbols_count) {
+    const fsh_symbol_entry *e = &fsh_symbols[id - 1];
+    if (e->is_global) {
+      d = e->desc;
+      len = e->len;
+      found = 1;
+    }
+  }
+  pthread_mutex_unlock(&fsh_symbols_lock);
+  if (!found) return NULL;
+  return fsh_str_of(d, len);
+}
+
+fsh_str *fsh_rt_symbol_to_string(int64_t id) {
+  const char *d = NULL;
+  int64_t len = 0;
+  int32_t has = 0;
+  pthread_mutex_lock(&fsh_symbols_lock);
+  if (id >= 1 && id <= fsh_symbols_count) {
+    const fsh_symbol_entry *e = &fsh_symbols[id - 1];
+    d = e->desc;
+    len = e->len;
+    has = e->has_desc;
+  }
+  pthread_mutex_unlock(&fsh_symbols_lock);
+  if (!has) return fsh_str_of("Symbol()", 8);
+  char *buf = fsh_xmalloc((size_t)len + 9);
+  memcpy(buf, "Symbol(", 7);
+  if (len > 0) memcpy(buf + 7, d, (size_t)len);
+  buf[7 + len] = ')';
+  fsh_str *out = fsh_str_of(buf, len + 8);
+  free(buf);
+  return out;
+}
+

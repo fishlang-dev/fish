@@ -10,8 +10,11 @@ import {
 } from "./nodes.fsh";
 import { rebuiltStmts } from "./rebuild.fsh";
 import {
+  INTL_COLLATOR_MEMBERS,
   INTL_CORE_MEMBERS,
+  INTL_LIST_FORMAT_MEMBERS,
   INTL_PLURAL_MEMBERS,
+  INTL_RELATIVE_TIME_MEMBERS,
   INTL_SEGMENTER_MEMBERS,
   lowerNamespaces,
   memberPath,
@@ -252,9 +255,58 @@ function __arrayTypedSet${name}(source: Ref<${t}[]>, target: Mut<${t}[]>, offset
 }
 const TYPED = String.raw`
 declare function fsh_rt_bytes_copy(to: MutPtr<u8>, from: Ptr<u8>, count: i64): void;
+declare function fsh_rt_f64_to_f16(x: f64): u16;
+declare function fsh_rt_f16_to_f64(bits: u16): f64;
 function __arrayTypedZeros<T>(length: i64, zero: T): T[] {
   assert(length >= 0, "RangeError: Invalid typed array length: " + String(length));
   return new Array(length).fill(zero);
+}
+function __arrayTypedZerosF16(length: i64): Float16Array {
+  assert(length >= 0, "RangeError: Invalid typed array length: " + String(length));
+  let out: Float16Array = [];
+  if (length > 0) {
+    out.reserve(length);
+    for (let i: i64 = 0; i < length; i++) out.push(0);
+  }
+  return out;
+}
+function __arrayFromBufferF16(buffer: ArrayBuffer, byteOffset: i64, length: i64, size: i64, name: string): Float16Array {
+  const total = buffer.length as i64;
+  assert(byteOffset % size === 0, "RangeError: start offset of " + name + " should be a multiple of " + String(size));
+  assert(byteOffset >= 0 && byteOffset <= total, "RangeError: Start offset " + String(byteOffset) + " is outside the bounds of the buffer");
+  let n = length;
+  if (n < 0) {
+    assert((total - byteOffset) % size === 0, "RangeError: byte length of " + name + " should be a multiple of " + String(size));
+    n = (total - byteOffset) / size;
+  }
+  assert(n <= (total - byteOffset) / size, "RangeError: Invalid typed array length: " + String(n));
+  let out: Float16Array = [];
+  if (n > 0) {
+    out.reserve(n);
+    for (let i: i64 = 0; i < n; i++) out.push(0);
+    unsafe { fsh_rt_bytes_copy(mutPtrOf(out[0]) as MutPtr<u8>, ptrOf(buffer[byteOffset as usize]), n * size) };
+  }
+  return out;
+}
+function __arrayTypedBufferF16(xs: Ref<Float16Array>, size: i64): ArrayBuffer {
+  const n = (xs.length as i64) * size;
+  let out: ArrayBuffer = new Array(n).fill(0 as u8);
+  if (n > 0) unsafe { fsh_rt_bytes_copy(mutPtrOf(out[0]), ptrOf(xs[0]) as Ptr<u8>, n) };
+  return out;
+}
+function __arrayTypedSetF16(source: Ref<Float16Array>, target: Mut<Float16Array>, offset: i64, size: i64): void {
+  const n = source.length as i64;
+  assert(offset >= 0 && offset <= (target.length as i64) - n, "RangeError: offset is out of bounds");
+  if (n > 0) unsafe { fsh_rt_bytes_copy(mutPtrOf(target[offset as usize]) as MutPtr<u8>, ptrOf(source[0]) as Ptr<u8>, n * size) };
+}
+function __arrayTypedCopyF16(source: Ref<f64[]>): Float16Array {
+  const n = source.length as i64;
+  let out: Float16Array = [];
+  if (n > 0) {
+    out.reserve(n);
+    for (let i: i64 = 0; i < n; i++) out.push(source[i as usize]);
+  }
+  return out;
 }
 ${typedFunctions()}
 `;
@@ -413,10 +465,29 @@ const FS_CALLBACKS =
         FS_CALLBACKS_AT + (FS_CALLBACKS_MARKER.length as i64),
       )
     : FS_CALLBACKS_RAW;
+const BUN_GLOB_RAW = readText("src/std/modules/bun-glob.fsh");
+const BUN_GLOB_MARKER = 'from "std:path";';
+const BUN_GLOB_AT = BUN_GLOB_RAW.indexOf(BUN_GLOB_MARKER);
+const BUN_GLOB =
+  BUN_GLOB_AT >= 0
+    ? BUN_GLOB_RAW.slice(BUN_GLOB_AT + (BUN_GLOB_MARKER.length as i64))
+    : BUN_GLOB_RAW;
 
 // std:crypto's hashing, HMAC, random and UUID functions; the ciphers, signing keys and key
 // derivation after them call OpenSSL, and the loader keeps them out of a program naming none of
 // CRYPTO_OPENSSL_NAMES, as a build links OpenSSL whenever its IR calls them.
+const SQLITE_REPLICATE_RAW = readText("src/std/modules/sqlite-replicate.fsh");
+const SQLITE_REPLICATE_MARKER = 'from "std:sqlite";';
+const SQLITE_REPLICATE_AT = SQLITE_REPLICATE_RAW.indexOf(
+  SQLITE_REPLICATE_MARKER,
+);
+const SQLITE_REPLICATE =
+  SQLITE_REPLICATE_AT >= 0
+    ? SQLITE_REPLICATE_RAW.slice(
+        SQLITE_REPLICATE_AT + (SQLITE_REPLICATE_MARKER.length as i64),
+      )
+    : SQLITE_REPLICATE_RAW;
+
 export const CRYPTO = readText("src/std/modules/crypto.fsh");
 const CRYPTO_OPENSSL_RAW = readText("src/std/modules/crypto-openssl.fsh");
 const CRYPTO_OPENSSL_MARKER = 'from "./crypto.fsh";';
@@ -491,6 +562,17 @@ const PUNYCODE_MOD =
         PUNYCODE_MOD_AT + (PUNYCODE_MOD_MARKER.length as i64),
       )
     : PUNYCODE_MOD_RAW;
+
+const BUN_PASSWORD_RAW = readText("src/std/modules/bun-password.fsh");
+const LLM = readText("src/std/modules/llm.fsh");
+const BUN_PASSWORD_MARKER = 'from "std:crypto";';
+const BUN_PASSWORD_AT = BUN_PASSWORD_RAW.indexOf(BUN_PASSWORD_MARKER);
+const BUN_PASSWORD =
+  BUN_PASSWORD_AT >= 0
+    ? BUN_PASSWORD_RAW.slice(
+        BUN_PASSWORD_AT + (BUN_PASSWORD_MARKER.length as i64),
+      )
+    : BUN_PASSWORD_RAW;
 
 export const STD_MODULES: Record<string, string> = {
   // A microcontroller's peripherals, imported as std:mcu.
@@ -576,8 +658,12 @@ export const STD_MODULES: Record<string, string> = {
   // Idempotency keys for a Router, imported as std:idempotency: first responses stored in process
   // memory and replayed.
   idempotency: readText("src/std/modules/idempotency.fsh"),
+  // node:events's EventEmitter typed by an event map, with sync and async listeners.
+  events: readText("src/std/modules/events.fsh"),
   // node:http's createServer, its requests answered by serve.
   http: readText("src/std/modules/http.fsh"),
+  // node:https's createServer, request, and get over tls.listen, serve, and HTTPS fetch.
+  https: readText("src/std/modules/https.fsh"),
   // node:http2's connect, createServer and createSecureServer over std's HTTP/2.
   http2: readText("src/std/modules/http2.fsh"),
   // An Express-compatible HTTP layer on Router and serve, imported as "express" or std:express.
@@ -592,8 +678,8 @@ export const STD_MODULES: Record<string, string> = {
   // fetch's record and replay for tests, imported as std:cassette: exchanges recorded once into a
   // JSON file and replayed offline, with secrets scrubbed.
   cassette: readText("src/std/modules/cassette.fsh"),
-  // Helpers around futures, imported as std:async: withTimeout, mapConcurrent, debounce
-  // and throttle, Singleflight and DataLoader.
+  // Helpers around futures, imported as std:async: withTimeout, mapConcurrent, debounce,
+  // throttle, Singleflight, DataLoader, retry and circuitBreaker.
   async: readText("src/std/modules/async.fsh"),
   // ETags for a Router's dynamic responses, imported as std:etag: body hashes, and 304 for a match.
   etag: readText("src/std/modules/etag.fsh"),
@@ -712,7 +798,7 @@ export const STD_MODULES: Record<string, string> = {
   // SQLite through the system's library, which links into a program only when it imports this:
   // statements with parameters bound apart from their text, and rows read by column name into a
   // type, as the postgres module reads them.
-  sqlite: readText("src/std/modules/sqlite.fsh"),
+  sqlite: readText("src/std/modules/sqlite.fsh") + "\n" + SQLITE_REPLICATE,
   // A database whichever of std's drivers it is, imported as std:db: an interface std:postgres's
   // and std:mysql's Pool and std:sqlite's Database implement, and query, execute and exec over it.
   db: readText("src/std/modules/db.fsh"),
@@ -771,6 +857,9 @@ export const STD_MODULES: Record<string, string> = {
   // Model Context Protocol servers whose tools' JSON Schemas are written from their argument and
   // result types, over standard input and output or Streamable HTTP, imported as std:mcp.
   mcp: readText("src/std/modules/mcp.fsh"),
+  // Typed LLM provider client (OpenAI-compatible and Anthropic) with structured output, SSE
+  // streaming, and tool schemas derived from Fish types, imported as std:llm.
+  llm: LLM,
   // An OAuth 2.0 authorization code client with PKCE, and OpenID Connect, imported as std:oauth.
   oauth: readText("src/std/modules/oauth.fsh"),
   // WebAuthn passkeys verified on the server, with 'none' attestation, imported as std:webauthn.
@@ -843,11 +932,16 @@ export const STD_MODULES: Record<string, string> = {
   // node:tty's isatty, WriteStream and ReadStream, over the runtime's isatty and terminal size.
   tty: readText("src/std/modules/tty.fsh"),
   // Bun's global, as the subset this module documents: file, stdin, write, env, argv, sleep,
-  // sleepSync, which, spawn, spawnSync, serve, version, hash's crc32, xxHash32 and xxHash64, and
-  // CryptoHasher over SHA-1, SHA-256, SHA-384 and SHA-512, each as Bun 1.4.3 gives it for the
-  // shapes here. Bun.build isn't here. spawnSync's stdout and stderr are u8[], empty when not
-  // piped, where Bun gives a Buffer, or undefined.
-  Bun: readText("src/std/modules/bun.fsh"),
+  // sleepSync, which, spawn, spawnSync, serve, version, hash's crc32, xxHash32 and xxHash64,
+  // CryptoHasher over SHA-1, SHA-256, SHA-384 and SHA-512, Glob, and password (argon2id and
+  // bcrypt), each as Bun 1.4.3 gives it for the shapes here. Bun.build isn't here. spawnSync's
+  // stdout and stderr are u8[], empty when not piped, where Bun gives a Buffer, or undefined.
+  Bun:
+    readText("src/std/modules/bun.fsh") +
+    "\n" +
+    BUN_GLOB +
+    "\n" +
+    BUN_PASSWORD,
   // Bun's synchronous SQLite API over std:sqlite's binding, reached only as bun:sqlite.
   "bun:sqlite": readText("src/std/modules/bun-sqlite.fsh"),
 };
@@ -944,6 +1038,7 @@ export const STD_ONLY = new Set<string>([
   "collections",
   "jsonrpc",
   "mcp",
+  "llm",
   "oauth",
   "cli",
   "webauthn",
@@ -1104,7 +1199,8 @@ function indentLines(text: string): string {
 const INTL_MODULE_SRC = readText("src/std/modules/intl.fsh");
 const INTL_PLURALS_SRC = readText("src/std/modules/plurals.fsh");
 
-// Intl.PluralRules and Intl.Segmenter, in a program that names them; shares std:intl's implementation and CLDR rules.
+// Intl.PluralRules, Intl.Segmenter, Intl.RelativeTimeFormat, Intl.ListFormat and Intl.Collator,
+// in a program that names them; shares std:intl's implementation and CLDR rules.
 const INTL_PLURALS =
   "namespace Intl {\n" +
   indentLines(INTL_MODULE_SRC) +
@@ -1157,6 +1253,17 @@ const PROXY = readText("src/std/proxy.fsh");
 const PROXY_NONE = readText("src/std/proxy-none.fsh");
 // WeakMap and WeakSet over Rc keys, in a program that names one and doesn't declare it.
 const WEAK = readText("src/std/weak.fsh");
+// Typed EventTarget, Event and CustomEvent, in a program that names one and doesn't declare it.
+const EVENT_TARGET = readText("src/std/event-target.fsh");
+const EVENT_TARGET_NAMES = [
+  "Event",
+  "CustomEvent",
+  "EventTarget",
+  "EventInit",
+  "CustomEventInit",
+  "EventListenerOptions",
+  "AddEventListenerOptions",
+];
 
 export const STD_SOURCE =
   PRELUDE +
@@ -1231,7 +1338,8 @@ export const STD_SOURCE =
   RANGE +
   PERFORMANCE +
   INTL +
-  INTL_PLURALS;
+  INTL_PLURALS +
+  EVENT_TARGET;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -1328,6 +1436,7 @@ export function stdFor(
     PERFORMANCE,
     INTL,
     INTL_PLURALS,
+    EVENT_TARGET,
   ]) {
     sections.push({
       index: sections.length,
@@ -1410,6 +1519,7 @@ export function stdFor(
   let performances = sections.shift()!;
   let intl = sections.shift()!;
   let intlPlurals = sections.shift()!;
+  let eventTargets = sections.shift()!;
   // A serverless or edge target's serve answers through its platform, which reads its requests
   // with fetch or from standard input.
   const target = compilation.session.build?.triple ?? "";
@@ -1568,9 +1678,13 @@ export function stdFor(
     compilation,
     seen,
     intlPlurals,
-    [...INTL_PLURAL_MEMBERS, ...INTL_SEGMENTER_MEMBERS].map((m) =>
-      memberPath("Intl", m),
-    ),
+    [
+      ...INTL_PLURAL_MEMBERS,
+      ...INTL_SEGMENTER_MEMBERS,
+      ...INTL_RELATIVE_TIME_MEMBERS,
+      ...INTL_LIST_FORMAT_MEMBERS,
+      ...INTL_COLLATOR_MEMBERS,
+    ].map((m) => memberPath("Intl", m)),
   );
   const dated =
     httpUsed || scheduled || intlUsed || uses(compilation, seen, dates, ["Date"]);
@@ -1616,8 +1730,13 @@ export function stdFor(
   else if (httpUsed) take(compilation, chosen, noDiagChannel);
   if (devHostUsed) take(compilation, chosen, devHost);
   if (fetchUsed) take(compilation, chosen, fetching);
-  // std:postgres, std:mysql and std:sqlite's code calls __traceQuery.
-  if (fetchUsed || seen.names.has("__traceQuery")) {
+  // std:postgres, std:mysql, std:sqlite, std:mongodb, std:redis and std:kafka call trace span hooks.
+  if (
+    fetchUsed ||
+    seen.names.has("__traceQuery") ||
+    seen.names.has("__traceCommand") ||
+    seen.names.has("__traceMessaging")
+  ) {
     if (traced) take(compilation, chosen, spans);
     else take(compilation, chosen, noSpans);
   }
@@ -1701,7 +1820,14 @@ export function stdFor(
     take(compilation, chosen, parallels);
   if (uses(compilation, seen, trusting, ["trusted"]))
     take(compilation, chosen, trusting);
-  if (uses(compilation, seen, weaks, ["WeakMap", "WeakSet"]))
+  if (
+    uses(compilation, seen, weaks, [
+      "WeakMap",
+      "WeakSet",
+      "WeakRef",
+      "FinalizationRegistry",
+    ])
+  )
     take(compilation, chosen, weaks);
   if (uses(compilation, seen, ranges, ["range"]))
     take(compilation, chosen, ranges);
@@ -1722,6 +1848,8 @@ export function stdFor(
     take(compilation, chosen, performances);
   if (intlUsed) take(compilation, chosen, intl);
   if (intlPluralsUsed) take(compilation, chosen, intlPlurals);
+  if (uses(compilation, seen, eventTargets, EVENT_TARGET_NAMES))
+    take(compilation, chosen, eventTargets);
   if (scheduled) take(compilation, chosen, scheduling);
   if (fuzzed) take(compilation, chosen, fuzzing);
   if (forwarded) take(compilation, chosen, forwarding);

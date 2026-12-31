@@ -1,3 +1,15 @@
+import { hash, randomBytes } from "crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileAtomicSync,
+  writeFileSync,
+} from "std:fs";
+import { dirname, join as __replicateJoin } from "std:path";
+import { S3Client, S3Error, type S3Options } from "std:s3";
 import type { CompiledQuery, QueryValue } from "std:query";
 import { DatabaseError, type DbValue, type Dialect } from "std:db";
 import {
@@ -113,12 +125,13 @@ export class RowError extends Error {
 
 // How Database.open connects: readonly opens without writing or making the file, busyTimeout is how
 // many milliseconds a call waits for a lock another connection holds, or for a transaction open on
-// this Database (5000 when not given, and 0 fails at once), and wal puts the database in
-// write-ahead-log mode.
+// this Database (5000 when not given, and 0 fails at once), wal puts the database in
+// write-ahead-log mode, and replicate ships its write-ahead log and snapshots to object storage.
 export type OpenOptions = {
   readonly?: boolean;
   busyTimeout?: i64;
   wal?: boolean;
+  replicate?: string | ReplicateOptions;
 };
 
 // What a statement that reads no rows did: how many rows it inserted, updated or deleted, and the
@@ -760,7 +773,14 @@ async function scripted(
   turn: Turn,
   permit: Permit | null = null,
 ): Promise<void> throws SqliteError {
-  await spawnBlocking(() => script(db, statement, sql, whole, turn, permit));
+  let traced = __traceQuery("sqlite", sql.clone());
+  try {
+    await spawnBlocking(() => script(db, statement, sql, whole, turn, permit));
+    __traceDone(traced, null);
+  } catch (e) {
+    __traceDone(traced, e.message);
+    throw e;
+  }
 }
 
 // SQLite reads a script up to a NUL, which would drop what follows unsaid.
@@ -916,10 +936,16 @@ function rowMessage(message: string, json: string): string {
 export class Database {
   private handle: i64;
   private turns: Turns;
+  private replica: Replicator | null;
 
-  private constructor(handle: i64, turns: Turns) {
+  private constructor(
+    handle: i64,
+    turns: Turns,
+    replica: Replicator | null = null,
+  ) {
     this.handle = handle;
     this.turns = turns;
+    this.replica = replica;
   }
 
   // The database in the file at path, made when it isn't there unless readonly, or one in memory
@@ -937,14 +963,79 @@ export class Database {
         21,
       );
     const readonly = options.readonly === true;
-    const wal = options.wal === true;
+    let replicator: Replicator | null = null;
+    let intervalMs: i64 = 0;
+    if (options.replicate !== undefined) {
+      const prepared = await prepareReplicator(
+        path,
+        readonly,
+        options.replicate!,
+      );
+      replicator = prepared.replicator;
+      intervalMs = prepared.intervalMs;
+    }
+    const wal = options.wal === true || replicator !== null;
     const handle = unsafe { fsh_rt_sqlite_database() };
-    const db = new Database(handle, newTurns(timeout));
+    const db = new Database(handle, newTurns(timeout), replicator);
     unsafe {
       fsh_rt_sqlite_retain(handle);
     }
     await spawnBlocking(() => connect(handle, path, readonly, timeout, wal));
+    if (db.replica !== null) {
+      await db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
+      if (intervalMs > 0)
+        await startReplicatorInterval(db.replica.clone(), intervalMs);
+    }
     return db;
+  }
+
+  // Restores a replicated database from object storage to targetPath, optionally at a point in
+  // time specified by options.at (Unix milliseconds or ISO-8601 string).
+  static async restore(
+    targetPath: string,
+    source: string | ReplicateOptions,
+    options: RestoreOptions = {},
+  ): Promise<RestoreResult> throws SqliteError {
+    return await restoreFromReplica(targetPath, source, options);
+  }
+
+  // Ships the base snapshot (if needed) and any unshipped WAL frames to object storage.
+  async sync(this: Ref<this>): Promise<SyncResult> throws SqliteError {
+    if (this.replica === null)
+      throw new SqliteError(
+        "replication is not enabled on this Database; pass { replicate } to Database.open",
+        21,
+      );
+    return await syncReplicator(this.replica);
+  }
+
+  // Ships any unshipped WAL frames first (when replication is enabled), runs
+  // PRAGMA wal_checkpoint(TRUNCATE), and uploads a new compacted snapshot generation.
+  async checkpoint(
+    this: Ref<this>,
+  ): Promise<CheckpointResult> throws SqliteError {
+    if (this.replica === null) {
+      let busy: i64 = 0;
+      let log: i64 = 0;
+      let checkpointed: i64 = 0;
+      try {
+        const row = await this.queryOne<{
+          busy: i64;
+          log: i64;
+          checkpointed: i64;
+        }>("PRAGMA wal_checkpoint(TRUNCATE)");
+        if (row !== null) {
+          busy = row.busy;
+          log = row.log;
+          checkpointed = row.checkpointed;
+        }
+      } catch (e) {
+        if (e instanceof SqliteError) throw e;
+        throw new SqliteError(e.message, 1);
+      }
+      return { busy, log, checkpointed, generation: 0 };
+    }
+    return await checkpointReplicator(this, this.replica);
   }
 
   // Runs every statement in sql in order, stopping at the first that fails; those before it stay
@@ -1143,8 +1234,12 @@ export class Database {
   }
 
   // Closes the connection for every clone, rolling back a transaction open on it; a call on any of
-  // them after this throws, as does one waiting for that transaction.
+  // them after this throws, as does one waiting for that transaction. When replication is enabled,
+  // any unshipped WAL frames are flushed before disconnecting.
   async close(this: Ref<this>): Promise<void> {
+    if (this.replica !== null) {
+      await closeReplicator(this.replica);
+    }
     const db = this.handle;
     const turns = this.turns.clone();
     unsafe {
@@ -1157,7 +1252,11 @@ export class Database {
     unsafe {
       fsh_rt_sqlite_retain(this.handle);
     }
-    return new Database(this.handle, this.turns.clone());
+    return new Database(
+      this.handle,
+      this.turns.clone(),
+      this.replica !== null ? this.replica.clone() : null,
+    );
   }
 
   [Symbol.dispose](this: Mut<this>): void {

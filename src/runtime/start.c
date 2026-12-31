@@ -110,6 +110,7 @@ static int32_t fsh_sim_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_
     fsh_unlink(t);
     __atomic_store_n(&t->state, FSH_DONE, __ATOMIC_RELEASE);
     fsh_tasks_left++;
+    fsh_rt_alloc_budget_drop(t->memory);
     t->drop(t->memory);
     if (t->joiner) fsh_task_release(t->joiner);
     t->joiner = NULL;
@@ -287,6 +288,7 @@ int32_t fsh_rt_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, 
     }
     if (!t) break;
     fsh_tasks_left++;
+    fsh_rt_alloc_budget_drop(t->memory);
     // A kept task's frame may hold a value only its own worker, now gone, may touch, so it is
     // left to the process's end rather than dropped on this thread.
     if (t->home < 0) t->drop(t->memory);
@@ -405,4 +407,19 @@ __attribute__((destructor)) static void fsh_stats_report(void) {
   fprintf(stderr, "fish: peak heap %lld bytes\n", (long long)__atomic_load_n(&fsh_heap_peak, __ATOMIC_RELAXED));
   fprintf(stderr, "fish: tasks spawned %lld\n", (long long)(tasks > 0 ? tasks : 0));
   fprintf(stderr, "fish: worker threads %lld\n", (long long)fsh_workers);
+}
+
+__attribute__((destructor)) static void fsh_ab_report(void) {
+  if (!fsh_ab_report_on) return;
+  pthread_mutex_lock(&fsh_ab_report_lock);
+  for (int64_t i = 0; i < fsh_ab_peak_count; i++) {
+    fprintf(
+      stderr,
+      "fish: budget %s peak %lld / %lld bytes\n",
+      fsh_ab_peaks[i].name,
+      (long long)fsh_ab_peaks[i].peak,
+      (long long)fsh_ab_peaks[i].limit
+    );
+  }
+  pthread_mutex_unlock(&fsh_ab_report_lock);
 }

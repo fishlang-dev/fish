@@ -3,7 +3,7 @@
 import { spawnSync } from "std:child_process";
 import { writeFileSync } from "std:fs";
 import { join } from "std:path";
-import { fishc, removed, scratch, text } from "./support.fsh";
+import { cachedBuild, fishc, removed, scratch, text } from "./support.fsh";
 
 function write(path: string, contents: string): void {
   try {
@@ -37,10 +37,9 @@ test("a build leaves bench blocks out", () => {
   try {
     const file = join(dir, "benches.fsh");
     write(file, BENCHES);
-    const bin = join(dir, "app");
-    const built = fishc(dir, ["build", file, "-o", bin, "--release"]);
+    const built = cachedBuild(file, { flags: ["--release"] });
     assert(built.code === 0, `build failed: ${built.err}`);
-    const ran = spawnSync(bin, [], { cwd: dir });
+    const ran = spawnSync(built.binary, [], { cwd: dir });
     assert(ran.status === 0, "the program exited non-zero");
     assert(
       text(ran.stdout) === "normal build works\n",

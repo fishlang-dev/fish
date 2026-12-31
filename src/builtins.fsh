@@ -50,6 +50,7 @@ import {
   objectsMeet,
   testsDyns,
 } from "./unions.fsh";
+import { isError } from "./narrow.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode, idOfExpr, withIdExpr } from "./rebuild.fsh";
 import {
@@ -215,6 +216,179 @@ export class Builtins<C extends Context> {
     });
     this.ctx.tables().kindTests.setId(e.id, "Error");
     return { type: "boolean", what: "'Error.isError'" };
+  }
+
+  // `Error.captureStackTrace(e, fn?)`: records the current stack onto `e` (an Error or subclass),
+  // omitting `fn` and all frames above it when `fn` is given. Rewritten to `e.__captureStack(skip)`
+  // so mutability, subclass inheritance, and downstream passes work directly.
+  /** @throws {CompileError} */
+  errorCaptureStackTrace(
+    this: Mut<this>,
+    e: Ref<Call>,
+    callee: Ref<Extract<Expr, { kind: "member" }>>,
+  ): { type: Type; what: string } {
+    if (callee.optional || e.optional)
+      throw catalogued(
+        "E0505",
+        "expr.alwaysThere",
+        ["Error.captureStackTrace"],
+        e.start,
+        e.end,
+      );
+    if (e.typeArgs.length > 0)
+      throw catalogued(
+        "E0106",
+        "expr.noTypeArgs",
+        ["Error.captureStackTrace"],
+        e.start,
+        e.end,
+      );
+    if (
+      e.args.length < 1 ||
+      e.args.length > 2 ||
+      e.args.some((a) => a.kind === "spread")
+    )
+      throw catalogued(
+        "E0504",
+        "expr.errorCaptureStackArgs",
+        [],
+        e.start,
+        e.end,
+      );
+    const target: Ref<Expr> = e.args[0]!;
+    let targetType: Type;
+    if (target.kind === "this" && this.ctx.st.self !== undefined)
+      targetType = this.ctx.st.self!.type;
+    else {
+      const probe = this.spannedCopy(target);
+      targetType = this.ctx.read(probe);
+    }
+    const held = isRefType(this.typing(), targetType)
+      ? this.typing().rec(targetType).to
+      : targetType;
+    const unfolded = this.ctx.tables().typing.unfolded(held);
+    if (!isError(this.typing(), unfolded))
+      throw catalogued(
+        "E0504",
+        "expr.errorCaptureStackTarget",
+        [this.typing().show(held)],
+        target.start,
+        target.end,
+      );
+    const skip = e.args.length === 2 ? this.captureSkipName(e.args[1]!) : "";
+    const at = { start: e.start, end: e.end };
+    const call: Expr = {
+      id: nextId(this.ctx.tables().ids),
+      kind: "call",
+      callee: {
+        id: nextId(this.ctx.tables().ids),
+        kind: "member",
+        object: cloneExpr(target),
+        name: "__captureStack",
+        optional: false,
+        ...at,
+      },
+      args: [
+        {
+          id: nextId(this.ctx.tables().ids),
+          kind: "string",
+          value: skip,
+          ...at,
+        },
+      ],
+      typeArgs: [],
+      optional: false,
+      ...at,
+    };
+    const made = this.expecting().become(e, call);
+    return this.receivers().callMade(made);
+  }
+
+  // The shadow-stack frame name to omit from `Error.captureStackTrace(e, fn)`: empty for
+  // `undefined`, `Class.constructor` for a class, `fn` for a function, or `Class.method` for a
+  // static or instance method.
+  /** @throws {CompileError} */
+  private captureSkipName(this: Mut<this>, fn: Ref<Expr>): string {
+    if (fn.kind === "ident") {
+      const local = this.ctx.lookup(fn.name, undefined);
+      if (local === undefined && fn.name === "undefined") return "";
+      if (local !== undefined) {
+        const lt = this.ctx.tables().arenas.localOf(local).type;
+        const lower = this.ctx.tables().typing.lower(lt);
+        const r = recOf(this.typing(), lower);
+        if (r?.kind === "closure") return fn.name;
+        throw catalogued(
+          "E0504",
+          "expr.errorCaptureStackFn",
+          [],
+          fn.start,
+          fn.end,
+        );
+      }
+      const cid = this.ctx.classes().get(fn.name);
+      if (cid !== undefined) {
+        const clsType = this.ctx.tables().arenas.classOf(cid).type;
+        const name = this.typing()
+          .rec(clsType)
+          .name.replace(/(?<=[\w$])-fsh\d+\b/g, "");
+        return `${name}.constructor`;
+      }
+      const bid = this.ctx.byName().get(fn.name);
+      if (bid !== undefined) {
+        const body = this.ctx.tables().arenas.bodyOf(bid);
+        return body.name.replace(/(?<=[\w$])-fsh\d+\b/g, "");
+      }
+      throw catalogued(
+        "E0504",
+        "expr.errorCaptureStackFn",
+        [],
+        fn.start,
+        fn.end,
+      );
+    }
+    if (fn.kind === "member" && !fn.optional) {
+      if (
+        fn.object.kind === "ident" &&
+        this.ctx.lookup(fn.object.name, undefined) === undefined
+      ) {
+        const cid = this.ctx.classes().get(fn.object.name);
+        if (cid !== undefined) {
+          const clsType = this.ctx.tables().arenas.classOf(cid).type;
+          const name = this.typing()
+            .rec(clsType)
+            .name.replace(/(?<=[\w$])-fsh\d+\b/g, "");
+          return fn.name === "constructor"
+            ? `${name}.constructor`
+            : `${name}.static ${fn.name}`;
+        }
+      }
+      if (fn.object.kind === "this" && this.ctx.st.self !== undefined) {
+        const name = this.typing()
+          .rec(this.ctx.st.self!.type)
+          .name.replace(/(?<=[\w$])-fsh\d+\b/g, "");
+        return `${name}.${fn.name}`;
+      }
+      if (fn.object.kind === "ident") {
+        const local = this.ctx.lookup(fn.object.name, undefined);
+        if (local !== undefined) {
+          const lt = this.ctx.tables().arenas.localOf(local).type;
+          const held = isRefType(this.typing(), lt)
+            ? this.typing().rec(lt).to
+            : lt;
+          const unfolded = this.ctx.tables().typing.unfolded(held);
+        const r = recOf(this.typing(), unfolded);
+          if (r?.kind === "class")
+            return `${r.name.replace(/(?<=[\w$])-fsh\d+\b/g, "")}.${fn.name}`;
+        }
+      }
+    }
+    throw catalogued(
+      "E0504",
+      "expr.errorCaptureStackFn",
+      [],
+      fn.start,
+      fn.end,
+    );
   }
 
   // `Iterator.from(xs)`: a generator over what `for...of` reads from xs. A named array is lent, as
@@ -671,13 +845,23 @@ export class Builtins<C extends Context> {
     if (name === "groupBy") return this.groupBy(e, callee, "Object");
     if (name === "assign")
       throw catalogued("E0504", "expr.objectAssignValue", [], e.start, e.end);
+    if (name === "seal" || name === "preventExtensions")
+      throw catalogued(
+        "E0502",
+        "expr.objectFixedShape",
+        [name],
+        callee.start,
+        callee.end,
+      );
     if (
       name !== "keys" &&
       name !== "values" &&
       name !== "entries" &&
       name !== "fromEntries" &&
       name !== "is" &&
-      name !== "hasOwn"
+      name !== "hasOwn" &&
+      name !== "freeze" &&
+      name !== "isFrozen"
     )
       throw catalogued(
         "E0502",
@@ -705,6 +889,8 @@ export class Builtins<C extends Context> {
     if (name === "is") return this.objectIs(e);
     if (name === "hasOwn") return this.objectHasOwn(e);
     if (name === "fromEntries") return this.fromEntries(e);
+    if (name === "freeze") return this.objectFreeze(e);
+    if (name === "isFrozen") return this.objectIsFrozen(e);
     if (e.args.length !== 1 || e.args[0]!.kind === "spread")
       throw catalogued("E0504", "expr.objectReadArgs", [name], e.start, e.end);
     const listed = this.enumListed(e, name, e.args[0]!);
@@ -1037,6 +1223,80 @@ export class Builtins<C extends Context> {
     return { type: "bigint", what };
   }
 
+  // `Symbol.for(key)` and `Symbol.keyFor(sym)`.
+  /** @throws {CompileError} */
+  symbolStatic(
+    this: Mut<this>,
+    e: Ref<Call>,
+    callee: Ref<Extract<Expr, { kind: "member" }>>,
+  ): { type: Type; what: string } {
+    if (callee.name === "for") {
+      if (e.args.length !== 1)
+        throw catalogued("E0504", "expr.symbolForArgs", [], e.start, e.end);
+      const key = this.ctx.value(e.args[0]!);
+      if (!stringLike(this.ctx.tables().typing, key))
+        throw catalogued(
+          "E0504",
+          "expr.symbolForKey",
+          [this.typing().show(key)],
+          e.args[0]!.start,
+          e.args[0]!.end,
+        );
+      this.ctx.tables().symbolCalls.addId(e.id);
+      return { type: "symbol", what: "'Symbol.for'" };
+    }
+    if (e.args.length !== 1)
+      throw catalogued("E0504", "expr.symbolKeyForArgs", [], e.start, e.end);
+    const sym = this.ctx.operand(e.args[0]!);
+    if (sym !== "symbol")
+      throw catalogued(
+        "E0504",
+        "expr.symbolKeyForSym",
+        [this.typing().show(sym)],
+        e.args[0]!.start,
+        e.args[0]!.end,
+      );
+    this.ctx.tables().symbolCalls.addId(e.id);
+    return {
+      type: this.ctx.tables().typing.unionType(["string", "null"]),
+      what: "'Symbol.keyFor'",
+    };
+  }
+
+  // `Symbol(description?)`: a new unique symbol value.
+  /** @throws {CompileError} */
+  symbolNew(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    if (e.args.length > 1)
+      throw catalogued("E0504", "expr.symbolArgs", [], e.start, e.end);
+    if (e.args.length === 1) {
+      const t = this.ctx.operand(e.args[0]!);
+      if (stringLike(this.ctx.tables().typing, t)) {
+        // Converted to `string` in codegen.
+      } else if (t !== "null" && !isNumeric(t)) {
+        const r = recOf(this.typing(), t);
+        let optStr = r?.kind === "union";
+        if (r?.kind === "union") {
+          for (const m of r.members) {
+            if (m !== "null" && !stringLike(this.ctx.tables().typing, m)) {
+              optStr = false;
+              break;
+            }
+          }
+        }
+        if (!optStr)
+          throw catalogued(
+            "E0504",
+            "expr.symbolDesc",
+            [this.typing().show(t)],
+            e.args[0]!.start,
+            e.args[0]!.end,
+          );
+      }
+    }
+    this.ctx.tables().symbolCalls.addId(e.id);
+    return { type: "symbol", what: "'Symbol'" };
+  }
+
   // `Object.is(a, b)`: the `===` Fish's values already have, but with floats compared as SameValue
   // does, NaN equal to NaN and -0 apart from 0. JavaScript's compares objects by identity, which
   // Fish values don't have, so they are refused rather than compared by value.
@@ -1071,6 +1331,60 @@ export class Builtins<C extends Context> {
       this.identityless(equality.right);
     }
     return { type, what: "'Object.is'" };
+  }
+
+  // `Object.freeze(x)`: returns x unchanged at runtime, typed deeply read-only so any later
+  // write is refused while compiling.
+  /** @throws {CompileError} */
+  private objectFreeze(
+    this: Mut<this>,
+    e: Ref<Call>,
+  ): { type: Type; what: string } {
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread")
+      throw catalogued(
+        "E0504",
+        "expr.oneArg",
+        ["Object.freeze"],
+        e.start,
+        e.end,
+      );
+    const made = this.ctx.tables().rewrites.replace(e, cloneExpr(e.args[0]!));
+    const wanted = this.ctx.exprsState.wanted.get(e);
+    if (wanted !== undefined)
+      this.ctx.exprsState.wanted.setId(made.id, wanted);
+    const given = this.ctx.value(made);
+    const frozen = this.ctx.tables().typing.deepReadonly(given);
+    if (frozen !== given)
+      this.ctx.coerceAs(made, given, frozen, "expr.typeNotAssignable", []);
+    return { type: frozen, what: "'Object.freeze'" };
+  }
+
+  // `Object.isFrozen(x)`: statically answered from x's type while compiling.
+  /** @throws {CompileError} */
+  private objectIsFrozen(
+    this: Mut<this>,
+    e: Ref<Call>,
+  ): { type: Type; what: string } {
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread")
+      throw catalogued(
+        "E0504",
+        "expr.oneArg",
+        ["Object.isFrozen"],
+        e.start,
+        e.end,
+      );
+    const arg: Ref<Expr> = e.args[0]!;
+    const given = this.ctx.read(arg);
+    lookedAt(this.ctx, arg, given);
+    const frozen = this.ctx.tables().typing.isFrozenType(given);
+    const made = this.ctx.tables().rewrites.replace(e, {
+      id: 0,
+      kind: "bool",
+      value: frozen,
+      start: e.start,
+      end: e.end,
+    });
+    return { type: this.ctx.value(made), what: "'Object.isFrozen'" };
   }
 
   // `Object.hasOwn(o, key)` is `key in o`: a dictionary's `has`, or, on an object or a class
@@ -2154,6 +2468,16 @@ export class Builtins<C extends Context> {
     const t = this.ctx.value(source);
     this.ctx.exprsState.once.add(source.id);
     const held = this.expecting().heldBy(t)!;
+    const r = recOf(this.typing(), held);
+    if (r?.kind === "param" && (r.concrete === undefined || r.within === true)) {
+      throw catalogued(
+        "E0114",
+        "typefns.typeParamNotYet",
+        ["tuple spread", r.name],
+        source.start,
+        source.end,
+      );
+    }
     return this.typing().isTuple(held) &&
       this.typing().rec(held as ObjectType).match !== true
       ? (held as ObjectType)

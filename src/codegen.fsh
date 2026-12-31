@@ -1407,6 +1407,17 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           // held where the panic didn't drop it; a run that pauses says where it goes on from.
           if (resumed.kind === "generator")
             this.allocas.push("  store i32 -1, ptr %state");
+          const asyncBudget =
+            !this.release &&
+            resumed.kind === "future" &&
+            this.bodyAt(instance).budget !== undefined;
+          if (asyncBudget) {
+            const bName = this.cString(this.frameName(instance));
+            const bLimit = this.bodyAt(instance).budget!;
+            this.allocas.push(
+              `  call void @fsh_rt_alloc_budget_resume(ptr %frame, ptr ${bName}, i64 ${bLimit}, i32 %resumed)`,
+            );
+          }
           this.allocas.push(
             `  switch i32 %resumed, label %${finished} [ ${resumes} ]`,
           );
@@ -1419,11 +1430,14 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
               : sends !== undefined
                 ? `ptr %frame, ${this.llvm(sends)} %sent, i1 %sent.has`
                 : "ptr %frame";
-          const line6 = `define internal ${this.futures().resultType(instance)} ${this.symbol(instance)}(${takes}) ${this.hinted(instance)}${this.unwinds} {`;
+          const pollType = this.futures().resultType(instance);
+          const line6 = `define internal ${pollType} ${this.symbol(instance)}(${takes}) ${this.hinted(instance)}${this.unwinds} {`;
           this.out.push(line6);
           this.out.push("entry:");
           for (const pushed of this.allocas) this.out.push(pushed);
-          const more = this.popFrame(this.body);
+          const more = asyncBudget
+            ? this.popFrame(this.popBudgetAsync(pollType, this.body))
+            : this.popFrame(this.body);
           for (const pushed of more) this.out.push(pushed);
           this.out.push("}");
           this.out.push("");
@@ -1439,16 +1453,24 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
             : this.futures().resultType(instance);
         const line7 = `define internal ${gives} ${named}(${params.join(", ")}) ${this.hinted(instance)}${this.unwinds} {`;
         const frame = this.pushFrame(instance);
+        const budget = this.pushBudget(instance);
         this.out.push(line7);
         this.out.push("entry:");
-        const more2 = tailCalls(this.popFrame(this.body), params, gives);
+        const budgeted = this.popBudget(budget.length > 0, this.body);
+        const more2 = tailCalls(this.popFrame(budgeted), params, gives);
         // Only a body with a retain has pairs to leave out, so the others aren't copied for it.
         if (more2.some((l) => l.includes("_retain(ptr %"))) {
-          for (const pushed of elided([...this.allocas, ...frame, ...more2]))
+          for (const pushed of elided([
+            ...this.allocas,
+            ...frame,
+            ...budget,
+            ...more2,
+          ]))
             this.out.push(pushed);
         } else {
           for (const pushed of this.allocas) this.out.push(pushed);
           for (const pushed of frame) this.out.push(pushed);
+          for (const pushed of budget) this.out.push(pushed);
           for (const pushed of more2) this.out.push(pushed);
         }
         this.out.push("}");
@@ -2457,6 +2479,45 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         `  ${link} = getelementptr ${FRAME}, ptr %fsh.site, i32 0, i32 2`,
         `  ${prev} = load ptr, ptr ${link}`,
         `  store ptr ${prev}, ptr @fsh_rt_frames`,
+        line,
+      ];
+    });
+  }
+
+  // Enters a debug-build `@budget({ bytes })` frame on a sync function's stack.
+  pushBudget(this: Mut<this>, i: InstanceId): string[] {
+    if (this.release) return [];
+    const limit = this.bodyAt(i).budget;
+    if (limit === undefined) return [];
+    const name = this.cString(this.frameName(i));
+    return [
+      "  %fsh.ab = alloca { ptr, i64, i64, i64, ptr }",
+      `  call void @fsh_rt_alloc_budget_enter(ptr %fsh.ab, ptr ${name}, i64 ${limit})`,
+    ];
+  }
+
+  // Exits a sync function's `@budget` frame before every return.
+  popBudget(active: boolean, lines: Ref<string[]>): string[] {
+    if (!active) return [...lines];
+    return lines.flatMap((line) =>
+      line.startsWith("  ret ")
+        ? ["  call void @fsh_rt_alloc_budget_exit(ptr %fsh.ab)", line]
+        : [line],
+    );
+  }
+
+  // Leaves an async function's `@budget` frame before every poll return, keeping its accounting
+  // alive across Pending (tag 0) suspends and finalizing on Ready (tag != 0).
+  popBudgetAsync(pollType: string, lines: Ref<string[]>): string[] {
+    const prefix = `  ret ${pollType} `;
+    let n = 0;
+    return lines.flatMap((line) => {
+      if (!line.startsWith(prefix)) return [line];
+      const val = line.slice(prefix.length as i64);
+      const tag = `%fsh.ab.tag${n++}`;
+      return [
+        `  ${tag} = extractvalue ${pollType} ${val}, 0`,
+        `  call void @fsh_rt_alloc_budget_leave(ptr %frame, i8 ${tag})`,
         line,
       ];
     });
@@ -5124,6 +5185,13 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       case "nonNull":
         return this.memberPlaced(e, e.expr, mutable);
       case "assign":
+        if (e.op === "??=") {
+          if (this.invocation().isDictAssign(e))
+            return this.invocation().nullishAssign(e, true);
+          return this.arrays().fixing(e.target, true, (cg) =>
+            cg.invocation().nullishAssign(e, true),
+          );
+        }
         return this.arrays().fixing(e.target, e.op !== "=", (cg) => {
           cg.invocation().assign(e);
           return cg.borrowed(e.target, type);

@@ -17,6 +17,7 @@ import {
   type DynType,
   type Field,
   type FixedType,
+  type MapType,
   type ObjectType,
   type Type,
   type Typing,
@@ -769,8 +770,21 @@ export class Places<I extends Instance> {
         return inner !== "place" || this.givesPlace(e) ? inner : "none";
       }
       // What an assignment gives is in the place it stored to.
-      case "assign":
+      case "assign": {
+        if (e.op === "??=") {
+          const t = bare(e.target);
+          if ((t.kind === "index" || t.kind === "member") && !t.optional) {
+            const held = this.valueType(t.object);
+            if (
+              typeof held !== "string" &&
+              this.typing.kindOf(held) === "map" &&
+              this.typing.rec(held as MapType).dict !== undefined
+            )
+              return this.partMut(t.object, false, own);
+          }
+        }
         return this.lentMutIn(e.target, own);
+      }
       case "update":
         return e.prefix ? "none" : "made";
       case "int":

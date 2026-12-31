@@ -68,6 +68,7 @@ test(
       dir,
       "main",
       "function main() { console.log(process.argv[0]); console.log(process.argv[1]); }\n",
+      true,
     );
     const run = spawnSync("./main", [], { cwd: dir });
     let path = "";

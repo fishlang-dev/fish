@@ -349,8 +349,12 @@ __attribute__((noinline)) static void fsh_drop_guarded(void (*drop)(void *), voi
   char *volatile prev_frame = fsh_drop_frame;
   volatile int32_t unwinding = fsh_unwinding;
   fsh_frame *volatile frames = fsh_rt_frames;
+  fsh_alloc_budget *volatile alloc_budgets = fsh_alloc_budget_now;
+  volatile int32_t in_ab_panic = fsh_in_alloc_budget_panic;
   fsh_drop_catch = &saved;
   fsh_drop_frame = __builtin_frame_address(0);
+  fsh_alloc_budget_now = NULL;
+  fsh_in_alloc_budget_panic = 0;
   if (setjmp(saved) == 0) {
     drop(memory);
   }
@@ -358,6 +362,8 @@ __attribute__((noinline)) static void fsh_drop_guarded(void (*drop)(void *), voi
   fsh_drop_frame = prev_frame;
   fsh_unwinding = unwinding;
   fsh_rt_frames = frames;
+  fsh_alloc_budget_now = alloc_budgets;
+  fsh_in_alloc_budget_panic = in_ab_panic;
 #else
   drop(memory);
 #endif
@@ -376,9 +382,13 @@ static void fsh_run(fsh_task *t) {
   // A task's stack starts at its own root, whoever polls it, and a panic it unwound with leaves
   // its frames behind for this reset to drop.
   fsh_frame *frames = fsh_rt_frames;
+  fsh_alloc_budget *alloc_budgets = fsh_alloc_budget_now;
+  int32_t in_ab_panic = fsh_in_alloc_budget_panic;
   const char *spawned = fsh_spawned_at;
   fsh_task *current = fsh_current;
   fsh_rt_frames = NULL;
+  fsh_alloc_budget_now = NULL;
+  fsh_in_alloc_budget_panic = 0;
   fsh_spawned_at = t->spawned;
   fsh_current = t;
   fsh_budget *budget = fsh_budget_now;
@@ -408,6 +418,8 @@ static void fsh_run(fsh_task *t) {
   fsh_preempted = preempted;
   fsh_budget_now = budget;
   fsh_rt_frames = frames;
+  fsh_alloc_budget_now = alloc_budgets;
+  fsh_in_alloc_budget_panic = in_ab_panic;
   fsh_spawned_at = spawned;
   fsh_current = current;
   // A poll run in place inside another leaves what it queued for the outer one to hand over.
@@ -427,9 +439,13 @@ static void fsh_run(fsh_task *t) {
   }
   if (result == 3) {
     t->panic = fsh_rt_str_from_cstring(fsh_reason);
+    fsh_rt_alloc_budget_drop(t->memory);
     fsh_drop_guarded(t->drop, t->memory);
   }
-  if (result == 4) fsh_drop_guarded(t->drop, t->memory);
+  if (result == 4) {
+    fsh_rt_alloc_budget_drop(t->memory);
+    fsh_drop_guarded(t->drop, t->memory);
+  }
   if (result == 0) {
     int32_t running = FSH_RUNNING;
     if (__atomic_compare_exchange_n(&t->state, &running, FSH_IDLE, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
@@ -721,6 +737,7 @@ fsh_task *fsh_rt_spawn_now(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_
     // Not done, so both references are still held.
     FSH_ANALYZER_MEANT fsh_unlink(t);
     __atomic_store_n(&t->state, FSH_DONE, __ATOMIC_RELEASE);
+    fsh_rt_alloc_budget_drop(t->memory);
     t->drop(t->memory);
     fsh_task_release(t);
   }

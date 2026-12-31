@@ -68,17 +68,17 @@ type Row = [Capability[], string];
 const MODULES: Row[] = [
   [
     ["fs"],
-    "fs fs/promises sqlite bun:sqlite tar zip sim kv mmap migrations cassette test",
+    "fs fs/promises bun:sqlite tar zip sim kv mmap migrations cassette test",
   ],
-  [["fs", "net"], "site"],
+  [["fs", "net"], "site sqlite"],
   [["spawn"], "child_process services worker"],
   [
     ["net"],
-    "tls dgram express dns dns/promises jsonrpc mcp oauth postgres redis grpc s3 kafka nats mqtt mongodb amqp mysql smtp sentry proxy systemd",
+    "tls dgram express dns dns/promises jsonrpc mcp llm oauth postgres redis grpc s3 kafka nats mqtt mongodb amqp mysql smtp sentry proxy systemd",
   ],
   [
     [],
-    "mcu graphql query build i18n assert mem buffer os crypto util path zlib compress cors logger ratelimit cache httpcache pool io idempotency timers/promises timeout faults async etag problem zod decimal random math encoding text ulid secret date csv toml ffi email peg xml markdown sanitize session csrf security async_hooks perf_hooks diagnostics_channel auth db admin jobs comptime log metrics pprof health collections webauthn search intl testclient load image wasm interp inspect compiler stdin readline punycode querystring string_decoder url",
+    "mcu graphql query build i18n assert mem buffer os crypto util path zlib compress cors logger ratelimit cache httpcache pool io idempotency timers/promises timeout faults async etag events problem zod decimal random math encoding text ulid secret date csv toml ffi email peg xml markdown sanitize session csrf security async_hooks perf_hooks diagnostics_channel auth db admin jobs comptime log metrics pprof health collections webauthn search intl testclient load image wasm interp inspect compiler stdin readline punycode querystring string_decoder url",
   ],
 ];
 
@@ -87,12 +87,12 @@ const MEMBERS = new Map<string, Row[]>([
   [
     "Bun",
     [
-      [["fs"], "file write BunFile"],
+      [["fs"], "file write BunFile Glob"],
       [["spawn"], "$ ShellPromise spawn spawnSync Subprocess SyncSubprocess"],
       [["net"], "serve"],
       [
         [],
-        "stdin env argv sleep sleepSync randomUUIDv7 version which hash BunHash CryptoHasher FileSink ShellOutput ShellError __envObject",
+        "stdin env argv sleep sleepSync randomUUIDv7 version which hash BunHash CryptoHasher password BunPassword FileSink ShellOutput ShellError __envObject",
       ],
       [["fs", "net", "spawn"], "__envSet __envDelete"],
     ],
@@ -185,6 +185,16 @@ const MEMBERS = new Map<string, Row[]>([
     ],
   ],
   [
+    "https",
+    [
+      [
+        ["net"],
+        "createServer createServerAsync Server ClientRequest request get",
+      ],
+      [[], "Agent globalAgent"],
+    ],
+  ],
+  [
     "http2",
     [
       [
@@ -240,7 +250,7 @@ const PRELUDE: Row[] = [
   ],
   [
     [],
-    "AbortController AbortError AbortSignal AggregateError Arena Atomic BinaryCursor BinaryError Blob Broadcast BroadcastReceiver Buffer Cell Channel ChannelSocket ClientError CompressionStream ConcurrentMap CookieJar CookieMap DataView Date DecompressionStream Error EvalError File FormData Headers Html Http1 Http2 Http2Hpack Http2Pace Http2Stream HttpHead IoError JsError JsonError LaggedError Lock Notify Parallel ParseArgsError Permit Performance PerformanceEntry PerformanceObserver PerformanceObserverEntryList PropRandom RangeError RawJSON ReadableStream ReadableStreamDefaultController ReadableStreamDefaultReader ReferenceError Request RequestCookies Response RwLock Semaphore ServerWebSocket Session SyntaxError TaskGroup TaskPanic TextDecoder TextDecoderStream TextEncoder TextEncoderStream TypeError URIError URL URLPattern URLSearchParams WaitGroup WeakMap WeakSet WebSocketSender WritableStream WritableStreamDefaultWriter atob blackBox btoa decodeURI decodeURIComponent encodeURI encodeURIComponent expectType httpsRedirect ident lastError panic parallel performance print prompt range readLine schedule serveConnection setPanicHook skip sleep spawn supervise todo trusted unreachable yieldNow",
+    "AbortController AbortError AbortSignal AggregateError Arena Atomic BinaryCursor BinaryError Blob Broadcast BroadcastReceiver Buffer Cell Channel ChannelSocket ClientError CompressionStream ConcurrentMap CookieJar CookieMap CustomEvent DataView Date DecompressionStream Error EvalError Event EventTarget File FinalizationRegistry FormData Headers Html Http1 Http2 Http2Hpack Http2Pace Http2Stream HttpHead IoError JsError JsonError LaggedError Lock Notify Parallel ParseArgsError Permit Performance PerformanceEntry PerformanceObserver PerformanceObserverEntryList PropRandom RangeError RawJSON ReadableStream ReadableStreamDefaultController ReadableStreamDefaultReader ReferenceError Request RequestCookies Response RwLock Semaphore ServerWebSocket Session SyntaxError TaskGroup TaskPanic TextDecoder TextDecoderStream TextEncoder TextEncoderStream TypeError URIError URL URLPattern URLSearchParams WaitGroup WeakMap WeakRef WeakSet WebSocketSender WritableStream WritableStreamDefaultWriter atob blackBox btoa decodeURI decodeURIComponent encodeURI encodeURIComponent expectType httpsRedirect ident lastError panic parallel performance print prompt range readLine schedule serveConnection setPanicHook skip sleep spawn supervise todo trusted unreachable yieldNow",
   ],
 ];
 

@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, realpathSync } from "std:fs";
-import { dirname, relative, resolve, sep } from "std:path";
+import { basename, dirname, join, relative, resolve, sep } from "std:path";
 import {
   CompileError,
   copyNames,
@@ -10,11 +10,32 @@ import {
   type Source,
   type TextEdit,
 } from "./diag.fsh";
-import { parse, type Expr, type Stmt } from "./parser.fsh";
+import {
+  parse,
+  type Expr,
+  type Param,
+  type Pattern,
+  type Stmt,
+  type TypeNode,
+} from "./parser.fsh";
 import { Queries } from "./queries.fsh";
 import { STD_BASE } from "./std.fsh";
-import { type Session } from "./compilation.fsh";
+import {
+  bodyOf,
+  statementsOf,
+  type Arenas,
+  type BodyId,
+  type InstanceId,
+  type LocalId,
+} from "./arenas.fsh";
+import {
+  type CloneSite,
+  type OwnershipLint,
+  type Session,
+  type Tables,
+} from "./compilation.fsh";
 import { cachedSession } from "./mathlib.fsh";
+import { walk } from "./nodes.fsh";
 
 // Multi-round, trial-verifying auto-fixer for Fish borrow, move, and mutability errors.
 // Candidate fixes on each diagnostic are tried in preference order (shared borrow -> mutable
@@ -32,6 +53,7 @@ export type FixReport = {
   remaining: CompileError[];
   edited: Map<string, string>;
   originals: Map<string, string>;
+  hitLimit: boolean;
 };
 
 type FileEdit = { path: string; start: usize; end: usize; text: string };
@@ -392,12 +414,14 @@ function resolveFileEdit(
   if (s.file !== e.file || s.offset > e.offset) return undefined;
   if (isNonProjectSource(s.file)) return undefined;
   const rawPath = s.file === entry ? entry : resolve(dirname(entry), s.file);
-  if (!existsSync(rawPath)) return undefined;
   let path = rawPath;
-  try {
-    path = realpathSync(rawPath);
-  } catch (_e) {
-    return undefined;
+  if (!open.has(rawPath)) {
+    if (!existsSync(rawPath)) return undefined;
+    try {
+      path = realpathSync(rawPath);
+    } catch (_e) {
+      return undefined;
+    }
   }
   const rootPrefix = projectRoot.endsWith(sep)
     ? projectRoot
@@ -724,19 +748,57 @@ export function fixProgram(
   projectRoot: string,
 ): FixReport {
   const entry = realpathSync(resolve(entryFile));
-  const root = realpathSync(resolve(projectRoot));
+  let initial = new Map<string, string>();
+  initial.set(entry, readFileSync(entry, "utf8"));
+  return fixBuffers(entry, manifest, projectRoot, initial, false, MAX_ROUNDS);
+}
+
+// Runs the multi-round trial-verifying fix loop over `entryFile` starting from in-memory
+// buffers `initialOpen`, bounded to at most `maxSteps` applied fixes.
+/** @throws {Error | IoError} */
+export function fixBuffers(
+  entryFile: string,
+  manifest: string | undefined,
+  projectRoot: string,
+  initialOpen: Ref<Map<string, string>>,
+  editingMode: boolean,
+  maxSteps: usize,
+): FixReport {
+  let entry = resolve(entryFile);
+  try {
+    entry = realpathSync(entry);
+  } catch (_e) {
+    try {
+      entry = join(realpathSync(dirname(entry)), basename(entry));
+    } catch (_e2) {}
+  }
+  let root = resolve(projectRoot);
+  try {
+    root = realpathSync(root);
+  } catch (_e) {}
   let open = new Map<string, string>();
   let originals = new Map<string, string>();
-  const entryOrig = readFileSync(entry, "utf8");
-  originals.set(entry, entryOrig);
-  open.set(entry, entryOrig);
+  for (const [k, v] of initialOpen) {
+    let canon = resolve(k);
+    try {
+      canon = realpathSync(canon);
+    } catch (_e) {
+      // Keep resolved path if file is not yet canonicalizable.
+    }
+    originals.set(canon, v);
+    open.set(canon, v);
+  }
+  const entryOrig = open.get(entry) ?? readFileSync(entry, "utf8");
+  if (!originals.has(entry)) originals.set(entry, entryOrig);
+  if (!open.has(entry)) open.set(entry, entryOrig);
 
   let session = cachedSession();
   session.checkCache = false;
-  let editing = false;
+  let editing = editingMode;
   let errors = checkBuffers(session, entry, manifest, open, editing);
   // If a standalone file has no `main`, switch to editing mode so library modules and tests fix too.
   if (
+    !editing &&
     errors.length === 1 &&
     errors[0]!.code === "E0405" &&
     errors[0]!.start === 0 &&
@@ -750,7 +812,12 @@ export function fixProgram(
   seen.add(stateSignature(open));
 
   let applied: AppliedFix[] = [];
-  for (let round: usize = 0; round < MAX_ROUNDS && errors.length > 0; round++) {
+  let stoppedImproving = false;
+  for (
+    let round: usize = 0;
+    round < maxSteps && applied.length < maxSteps && errors.length > 0;
+    round++
+  ) {
     let nextErrors: CompileError[] | undefined = undefined;
     const entrySrc = open.get(entry) ?? entryOrig;
     let roundLines = new Lines();
@@ -882,7 +949,8 @@ export function fixProgram(
         if (
           calleeBorrow &&
           candidate.kind === "mut" &&
-          after.length === errors.length
+          after.length === errors.length &&
+          applied.length + 2 <= maxSteps
         ) {
           let paired = false;
           let trialLines = new Lines();
@@ -1020,14 +1088,18 @@ export function fixProgram(
         }
       }
     }
-    if (nextErrors === undefined) break;
+    if (nextErrors === undefined) {
+      stoppedImproving = true;
+      break;
+    }
     errors = nextErrors!;
   }
+  const hitLimit = errors.length > 0 && !stoppedImproving;
 
   // Once there are no compile errors, apply machine-applicable fixes attached to warnings
   // (such as hidden deep-copy warnings), verifying each trial compiles with 0 errors and removes
   // the warning.
-  if (errors.length === 0) {
+  if (errors.length === 0 && applied.length < maxSteps) {
     let checked = checkBuffersWithWarnings(
       session,
       entry,
@@ -1039,7 +1111,7 @@ export function fixProgram(
     let sources = checked.sources;
     for (
       let round: usize = 0;
-      round < MAX_ROUNDS && warnings.length > 0;
+      round < maxSteps && applied.length < maxSteps && warnings.length > 0;
       round++
     ) {
       let nextWarnings: CompileError[] | undefined = undefined;
@@ -1104,7 +1176,7 @@ export function fixProgram(
     const orig = originals.get(path);
     if (orig !== undefined && orig !== text) edited.set(path, text);
   }
-  return { applied, remaining: errors, edited, originals };
+  return { applied, remaining: errors, edited, originals, hitLimit };
 }
 
 // Formats a relative file display path for CLI output.
@@ -1117,4 +1189,762 @@ export function displayFixPath(path: string, cwd: string): string {
   }
   const rel = relative(base, path);
   return rel !== "" ? rel : path;
+}
+
+const CLONE_SUFFIX = /^\s*\??\.\s*clone\s*\(\s*\)$/;
+
+type CloneCandidate = {
+  edit: FileEdit;
+  line: usize;
+  message: string;
+};
+
+type RawCallerClone = {
+  cut: usize;
+  end: usize;
+  exprName: string;
+};
+
+type ParamCandidate = {
+  kind: "byValue" | "mutToRef";
+  file: string;
+  start: usize;
+  end: usize;
+  line: usize;
+  fnName: string;
+  paramName: string;
+  typeText: string;
+  changed: boolean;
+  callerClones: CloneCandidate[];
+};
+
+type CloneScan = {
+  errors: CompileError[];
+  clones: CloneCandidate[];
+  params: ParamCandidate[];
+};
+
+// Applies a list of file-local edits onto a copy of `open`, rejecting overlaps or syntax errors.
+/** @throws {IoError} */
+function applyFileEdits(
+  open: Ref<Map<string, string>>,
+  edits: Ref<FileEdit[]>,
+): Map<string, string> | undefined {
+  if (edits.length === 0) return copyMap(open);
+  let byFile = new Map<string, FileEdit[]>();
+  for (const ed of edits) {
+    const copy: FileEdit = {
+      path: ed.path.clone(),
+      start: ed.start,
+      end: ed.end,
+      text: ed.text.clone(),
+    };
+    const existing = byFile.get(ed.path);
+    if (existing === undefined) byFile.set(ed.path.clone(), [copy]);
+    else {
+      let list: FileEdit[] = existing;
+      list.push(copy);
+      byFile.set(ed.path.clone(), list);
+    }
+  }
+  let next = copyMap(open);
+  for (const [path, rawEdits] of byFile) {
+    let sorted = [...rawEdits];
+    sorted.sort((a, b) =>
+      a.start !== b.start
+        ? (b.start as i64) - (a.start as i64)
+        : (b.end as i64) - (a.end as i64),
+    );
+    for (let i: usize = 1; i < sorted.length; i++) {
+      if (sorted[i]!.end > sorted[i - 1]!.start) return undefined;
+    }
+    let text = next.get(path) ?? readFileSync(path, "utf8");
+    for (const ed of sorted) {
+      text =
+        text.slice(0, ed.start as i64) + ed.text + text.slice(ed.end as i64);
+    }
+    try {
+      parse(text, { last: 0 });
+    } catch (_e) {
+      return undefined;
+    }
+    next.set(path, text);
+  }
+  return next;
+}
+
+// Checks `open` with ownership tracking enabled and extracts:
+// 1. needless `.clone()` sites (whole-variable and loop-head clones), and
+// 2. non-exported non-Copy by-value (or unneeded `Mut<T>`) parameters along with their callers'
+//    `.clone()` arguments.
+/** @throws {Error | IoError} */
+function scanForClones(
+  session: Mut<Session>,
+  entry: string,
+  manifest: string | undefined,
+  projectRoot: string,
+  open: Ref<Map<string, string>>,
+  editing: boolean,
+): CloneScan {
+  let looked: string[] = [];
+  let queries = new Queries(entry, manifest, copyMap(open), editing);
+  let trial = cachedSession();
+  trial.checkCache = false;
+  trial.std = {
+    kept: session.std.kept.clone(),
+    times: session.std.times.clone(),
+    parses: session.std.parses,
+    last: session.std.last,
+  };
+  trial.ownership = {
+    clones: new Map<usize, CloneSite>(),
+    loops: new Map<usize, CloneSite>(),
+    params: new Map<usize, usize>(),
+    needed: new Set<usize>(),
+    changed: new Set<LocalId>(),
+  };
+  try {
+    let made = queries.checked(trial, looked, undefined);
+    session.std = {
+      kept: made.checked.tables.session.std.kept.splice(0),
+      times: made.checked.tables.session.std.times.splice(0),
+      parses: made.checked.tables.session.std.parses,
+      last: made.checked.tables.session.std.last,
+    };
+    let sources: Source[] = [];
+    for (const s of made.loaded.sources)
+      sources.push({ base: s.base, src: s.src, file: s.file });
+    const entrySrc = open.get(entry) ?? readFileSync(entry, "utf8");
+    let lines = new Lines();
+
+    let clones: CloneCandidate[] = [];
+    let seenCloneEdits = new Set<string>();
+    const lint: Ref<OwnershipLint | undefined> =
+      made.checked.tables.session.ownership;
+    if (lint !== undefined) {
+      for (const [start, site] of lint.clones) {
+        if (lint.needed.has(start)) continue;
+        const resolved = resolveFileEdit(
+          entry,
+          entrySrc,
+          projectRoot,
+          open,
+          sources,
+          site.cut,
+          site.end,
+          "",
+          "clone",
+        );
+        if (resolved === undefined) continue;
+        const cur = open.get(resolved.path) ?? readFileSync(resolved.path, "utf8");
+        if (
+          !CLONE_SUFFIX.test(
+            cur.slice(resolved.start as i64, resolved.end as i64),
+          )
+        )
+          continue;
+        const key = `${resolved.path}:${resolved.start}:${resolved.end}`;
+        if (seenCloneEdits.has(key)) continue;
+        seenCloneEdits.add(key);
+        const line = lines.locate(resolved.path, cur, resolved.start).line;
+        clones.push({
+          edit: resolved,
+          line,
+          message: `remove needless '.clone()' on '${site.name}'`,
+        });
+      }
+      for (const [_start, site] of lint.loops) {
+        const resolved = resolveFileEdit(
+          entry,
+          entrySrc,
+          projectRoot,
+          open,
+          sources,
+          site.cut,
+          site.end,
+          "",
+          "clone",
+        );
+        if (resolved === undefined) continue;
+        const cur = open.get(resolved.path) ?? readFileSync(resolved.path, "utf8");
+        if (
+          !CLONE_SUFFIX.test(
+            cur.slice(resolved.start as i64, resolved.end as i64),
+          )
+        )
+          continue;
+        const key = `${resolved.path}:${resolved.start}:${resolved.end}`;
+        if (seenCloneEdits.has(key)) continue;
+        seenCloneEdits.add(key);
+        const line = lines.locate(resolved.path, cur, resolved.start).line;
+        clones.push({
+          edit: resolved,
+          line,
+          message: `remove needless '.clone()' in loop over '${site.name}'`,
+        });
+      }
+    }
+    clones.sort((a, b) =>
+      a.edit.path !== b.edit.path
+        ? a.edit.path < b.edit.path
+          ? -1
+          : 1
+        : (a.edit.start as i64) - (b.edit.start as i64),
+    );
+
+    // Group non-exported project function/method instances by BodyId.
+    const tables: Ref<Tables> = made.checked.tables;
+    const arenas: Ref<Arenas> = tables.arenas;
+    let bodyInstances = new Map<BodyId, InstanceId[]>();
+    for (const instId of made.checked.instances) {
+      const inst = arenas.instanceOf(instId);
+      const body = bodyOf(arenas, inst);
+      if (
+        body.start >= STD_BASE ||
+        tables.generated.has(body) ||
+        body.foreign === true ||
+        body.js !== undefined ||
+        body.rust !== undefined ||
+        body.probe === true ||
+        body.comptime !== undefined ||
+        body.accessor === true ||
+        body.closure !== undefined ||
+        body.exported === true ||
+        body.name === "main" ||
+        (body.self !== undefined && body.self.constructor === true)
+      )
+        continue;
+      const existing = bodyInstances.get(body.bodyId);
+      if (existing === undefined) bodyInstances.set(body.bodyId, [instId]);
+      else {
+        let list: InstanceId[] = existing;
+        list.push(instId);
+        bodyInstances.set(body.bodyId, list);
+      }
+    }
+
+    // Collect caller `.clone()` arguments for every candidate body and parameter index.
+    let callerClonesByParam = new Map<string, RawCallerClone[]>();
+    if (bodyInstances.size > 0) {
+      for (const instId of made.checked.instances) {
+        const inst = arenas.instanceOf(instId);
+        const body = bodyOf(arenas, inst);
+        if (body.start >= STD_BASE || tables.generated.has(body)) continue;
+        walk({ of: "stmts", node: statementsOf(arenas, inst) }, (n) => {
+          if (n.of !== "expr" || n.node.kind !== "call") return;
+          const callExpr = n.node;
+          const calleeId = inst.calls.get(callExpr);
+          if (calleeId === undefined) return;
+          const calleeBodyId = arenas.instanceOf(calleeId).body;
+          if (!bodyInstances.has(calleeBodyId)) return;
+          for (let ai: usize = 0; ai < callExpr.args.length; ai++) {
+            const arg: Ref<Expr> = callExpr.args[ai]!;
+            if (
+              arg.start >= STD_BASE ||
+              arg.kind !== "call" ||
+              arg.args.length > 0 ||
+              arg.optional ||
+              arg.callee.kind !== "member" ||
+              arg.callee.name !== "clone" ||
+              arg.callee.optional
+            )
+              continue;
+            const k = `${calleeBodyId}:${ai}`;
+            const exprName =
+              arg.callee.object.kind === "ident" ? arg.callee.object.name : "";
+            const raw: RawCallerClone = {
+              cut: arg.callee.object.end,
+              end: arg.end,
+              exprName,
+            };
+            const list = callerClonesByParam.get(k);
+            if (list === undefined) callerClonesByParam.set(k, [raw]);
+            else {
+              let nextList: RawCallerClone[] = list;
+              nextList.push(raw);
+              callerClonesByParam.set(k, nextList);
+            }
+          }
+        });
+      }
+    }
+
+    let params: ParamCandidate[] = [];
+    for (const [bodyId, instIds] of bodyInstances) {
+      const body = bodyOf(arenas, arenas.instanceOf(instIds[0]!));
+      let hasThis = false;
+      if (body.params.length > 0) {
+        const firstPat: Ref<Pattern> = body.params[0]!.pattern;
+        hasThis = firstPat.kind === "ident" && firstPat.name === "this";
+      }
+      for (let pi: usize = 0; pi < body.params.length; pi++) {
+        if (pi === 0 && hasThis) continue;
+        const p: Ref<Param> = body.params[pi]!;
+        if (
+          p.pattern.kind !== "ident" ||
+          p.rest ||
+          p.type === undefined ||
+          p.start >= STD_BASE
+        )
+          continue;
+        const written: Ref<TypeNode> = p.type!;
+        const resolved = resolveFileEdit(
+          entry,
+          entrySrc,
+          projectRoot,
+          open,
+          sources,
+          written.start,
+          written.end,
+          "",
+          "borrow",
+        );
+        if (resolved === undefined) continue;
+        const cur = open.get(resolved.path) ?? readFileSync(resolved.path, "utf8");
+        const typeText = cur.slice(
+          resolved.start as i64,
+          resolved.end as i64,
+        );
+        const line = lines.locate(resolved.path, cur, resolved.start).line;
+
+        if (typeText.startsWith("Mut<")) {
+          if (
+            lint !== undefined &&
+            lint.params.has(written.start) &&
+            !lint.needed.has(written.start)
+          ) {
+            params.push({
+              kind: "mutToRef",
+              file: resolved.path,
+              start: resolved.start,
+              end: resolved.start + 3,
+              line,
+              fnName: body.name.clone(),
+              paramName: p.pattern.name.clone(),
+              typeText,
+              changed: false,
+              callerClones: [],
+            });
+          }
+          continue;
+        }
+        if (typeText.startsWith("Ref<") || typeText.startsWith("Own<"))
+          continue;
+
+        let anyNonCopy = false;
+        let anyChanged = false;
+        for (const iid of instIds) {
+          const inst = arenas.instanceOf(iid);
+          const lid = inst.locals.get(p);
+          if (lid === undefined) continue;
+          const lt = arenas.localOf(lid).type;
+          const rec = tables.typing.recOf(lt);
+          const inner = rec !== undefined && rec.kind === "ref" ? rec.to : lt;
+          if (!tables.typing.isCopy(inner)) anyNonCopy = true;
+          if (lint !== undefined && lint.changed.has(lid)) anyChanged = true;
+        }
+        if (!anyNonCopy) continue;
+
+        const argIdx = hasThis ? pi - 1 : pi;
+        const rawCalls = callerClonesByParam.get(`${bodyId}:${argIdx}`);
+        let callerClones: CloneCandidate[] = [];
+        if (rawCalls !== undefined) {
+          let seenCall = new Set<string>();
+          for (const rc of rawCalls) {
+            const cEdit = resolveFileEdit(
+              entry,
+              entrySrc,
+              projectRoot,
+              open,
+              sources,
+              rc.cut,
+              rc.end,
+              "",
+              "clone",
+            );
+            if (cEdit === undefined) continue;
+            const cCur =
+              open.get(cEdit.path) ?? readFileSync(cEdit.path, "utf8");
+            if (
+              !CLONE_SUFFIX.test(
+                cCur.slice(cEdit.start as i64, cEdit.end as i64),
+              )
+            )
+              continue;
+            const ck = `${cEdit.path}:${cEdit.start}:${cEdit.end}`;
+            if (seenCall.has(ck)) continue;
+            seenCall.add(ck);
+            const cLine = lines.locate(cEdit.path, cCur, cEdit.start).line;
+            const label =
+              rc.exprName !== ""
+                ? `remove needless '.clone()' on '${rc.exprName}' at call to '${body.name}'`
+                : `remove needless '.clone()' at call to '${body.name}'`;
+            callerClones.push({ edit: cEdit, line: cLine, message: label });
+          }
+          callerClones.sort((a, b) =>
+            a.edit.path !== b.edit.path
+              ? a.edit.path < b.edit.path
+                ? -1
+                : 1
+              : (a.edit.start as i64) - (b.edit.start as i64),
+          );
+        }
+
+        params.push({
+          kind: "byValue",
+          file: resolved.path,
+          start: resolved.start,
+          end: resolved.end,
+          line,
+          fnName: body.name.clone(),
+          paramName: p.pattern.name.clone(),
+          typeText,
+          changed: anyChanged,
+          callerClones,
+        });
+      }
+    }
+    params.sort((a, b) =>
+      a.file !== b.file
+        ? a.file < b.file
+          ? -1
+          : 1
+        : (a.start as i64) - (b.start as i64),
+    );
+
+    return { errors: [], clones, params };
+  } catch (e) {
+    if (e instanceof CompileError)
+      return { errors: flattenErrors(e), clones: [], params: [] };
+    throw e;
+  }
+}
+
+// Confirms a batch of clone-removal candidates via trial checking, bisecting on failure so only
+// rewrites that leave a cleanly checking program are applied.
+/** @throws {Error | IoError} */
+function confirmCloneBatch(
+  session: Mut<Session>,
+  entry: string,
+  manifest: string | undefined,
+  editing: boolean,
+  open: Mut<Map<string, string>>,
+  originals: Mut<Map<string, string>>,
+  candidates: Ref<CloneCandidate[]>,
+): CloneCandidate[] {
+  if (candidates.length === 0) return [];
+  let edits: FileEdit[] = [];
+  for (const c of candidates) {
+    edits.push({
+      path: c.edit.path.clone(),
+      start: c.edit.start,
+      end: c.edit.end,
+      text: c.edit.text.clone(),
+    });
+  }
+  const trial = applyFileEdits(open, edits);
+  if (trial !== undefined) {
+    const errs = checkBuffers(session, entry, manifest, trial, editing);
+    if (errs.length === 0) {
+      commitMap(open, originals, trial);
+      let kept: CloneCandidate[] = [];
+      for (const c of candidates) {
+        kept.push({
+          edit: {
+            path: c.edit.path.clone(),
+            start: c.edit.start,
+            end: c.edit.end,
+            text: c.edit.text.clone(),
+          },
+          line: c.line,
+          message: c.message.clone(),
+        });
+      }
+      return kept;
+    }
+  }
+  if (candidates.length === 1) return [];
+  const mid = candidates.length >> 1;
+  let leftIn: CloneCandidate[] = [];
+  let rightIn: CloneCandidate[] = [];
+  for (let i: usize = 0; i < candidates.length; i++) {
+    const c: Ref<CloneCandidate> = candidates[i]!;
+    const copy: CloneCandidate = {
+      edit: {
+        path: c.edit.path.clone(),
+        start: c.edit.start,
+        end: c.edit.end,
+        text: c.edit.text.clone(),
+      },
+      line: c.line,
+      message: c.message.clone(),
+    };
+    if (i < mid) leftIn.push(copy);
+    else rightIn.push(copy);
+  }
+  const left = confirmCloneBatch(
+    session,
+    entry,
+    manifest,
+    editing,
+    open,
+    originals,
+    leftIn,
+  );
+  if (left.length > 0) {
+    let leftEdits: FileEdit[] = [];
+    for (const l of left) {
+      leftEdits.push({
+        path: l.edit.path.clone(),
+        start: l.edit.start,
+        end: l.edit.end,
+        text: l.edit.text.clone(),
+      });
+    }
+    for (let i: usize = 0; i < rightIn.length; i++) {
+      const r: Ref<CloneCandidate> = rightIn[i]!;
+      const ns = shiftedOffset(r.edit.start, leftEdits, r.edit.path);
+      const ne = shiftedOffset(r.edit.end, leftEdits, r.edit.path);
+      rightIn[i]!.edit.start = ns;
+      rightIn[i]!.edit.end = ne;
+    }
+  }
+  const right = confirmCloneBatch(
+    session,
+    entry,
+    manifest,
+    editing,
+    open,
+    originals,
+    rightIn,
+  );
+  return left.concat(right);
+}
+
+// Removes needless `.clone()` calls and narrows by-value (or unneeded `Mut<T>`) parameters to
+// `Ref<T>` or `Mut<T>`, rippling caller `.clone()` removals for `Ref<T>` parameters. Every rewrite
+// is verified against the full type and move checker before being kept.
+/** @throws {Error | IoError} */
+export function fixClones(
+  entryFile: string,
+  manifest: string | undefined,
+  projectRoot: string,
+): FixReport {
+  const entry = realpathSync(resolve(entryFile));
+  const root = realpathSync(resolve(projectRoot));
+  let open = new Map<string, string>();
+  let originals = new Map<string, string>();
+  const entryOrig = readFileSync(entry, "utf8");
+  originals.set(entry, entryOrig);
+  open.set(entry, entryOrig);
+
+  let session = cachedSession();
+  session.checkCache = false;
+  let editing = false;
+  let initialErrors = checkBuffers(session, entry, manifest, open, editing);
+  if (
+    initialErrors.length === 1 &&
+    initialErrors[0]!.code === "E0405" &&
+    initialErrors[0]!.start === 0 &&
+    initialErrors[0]!.end === 0
+  ) {
+    editing = true;
+    initialErrors = checkBuffers(session, entry, manifest, open, editing);
+  }
+  if (initialErrors.length > 0) {
+    let emptyApplied: AppliedFix[] = [];
+    return {
+      applied: emptyApplied,
+      remaining: initialErrors,
+      edited: new Map<string, string>(),
+      originals,
+      hitLimit: false,
+    };
+  }
+
+  let seen = new Set<string>();
+  seen.add(stateSignature(open));
+  let applied: AppliedFix[] = [];
+
+  for (let round: usize = 0; round < MAX_ROUNDS; round++) {
+    // Pass 1: remove needless `.clone()` calls until fixpoint.
+    for (let cloneRound: usize = 0; cloneRound < MAX_ROUNDS; cloneRound++) {
+      const scan = scanForClones(session, entry, manifest, root, open, editing);
+      if (scan.errors.length > 0 || scan.clones.length === 0) break;
+      const beforeSig = stateSignature(open);
+      const kept = confirmCloneBatch(
+        session,
+        entry,
+        manifest,
+        editing,
+        open,
+        originals,
+        scan.clones,
+      );
+      const afterSig = stateSignature(open);
+      if (kept.length === 0 || afterSig === beforeSig) break;
+      seen.add(afterSig);
+      for (const k of kept) {
+        applied.push({
+          file: k.edit.path,
+          line: k.line,
+          kind: "clone",
+          message: k.message,
+        });
+      }
+    }
+
+    // Pass 2: narrow parameter modes (`Ref<T>` for read-only, `Mut<T>` for in-place mutating)
+    // and ripple `.clone()` removals at callers of read-only parameters.
+    const scan = scanForClones(session, entry, manifest, root, open, editing);
+    if (scan.errors.length > 0 || scan.params.length === 0) break;
+    let progressed = false;
+
+    for (const cand of scan.params) {
+      if (cand.kind === "mutToRef") {
+        const paramEdit: FileEdit = {
+          path: cand.file.clone(),
+          start: cand.start,
+          end: cand.end,
+          text: "Ref",
+        };
+        const trial = applyFileEdits(open, [paramEdit]);
+        if (trial === undefined) continue;
+        const sig = stateSignature(trial);
+        if (seen.has(sig)) continue;
+        if (checkBuffers(session, entry, manifest, trial, editing).length > 0)
+          continue;
+        seen.add(sig);
+        commitMap(open, originals, trial);
+        applied.push({
+          file: cand.file.clone(),
+          line: cand.line,
+          kind: "borrow",
+          message: `narrow parameter '${cand.paramName}' of '${cand.fnName}' from 'Mut' to 'Ref'`,
+        });
+        progressed = true;
+        break;
+      }
+
+      if (!cand.changed) {
+        const paramEdit: FileEdit = {
+          path: cand.file.clone(),
+          start: cand.start,
+          end: cand.end,
+          text: `Ref<${cand.typeText}>`,
+        };
+        let combined: FileEdit[] = [
+          {
+            path: paramEdit.path.clone(),
+            start: paramEdit.start,
+            end: paramEdit.end,
+            text: paramEdit.text.clone(),
+          },
+        ];
+        for (const cc of cand.callerClones) {
+          combined.push({
+            path: cc.edit.path.clone(),
+            start: cc.edit.start,
+            end: cc.edit.end,
+            text: cc.edit.text.clone(),
+          });
+        }
+        const trialBoth = applyFileEdits(open, combined);
+        if (trialBoth !== undefined) {
+          const sig = stateSignature(trialBoth);
+          if (
+            !seen.has(sig) &&
+            checkBuffers(session, entry, manifest, trialBoth, editing)
+              .length === 0
+          ) {
+            seen.add(sig);
+            commitMap(open, originals, trialBoth);
+            applied.push({
+              file: cand.file.clone(),
+              line: cand.line,
+              kind: "borrow",
+              message: `narrow parameter '${cand.paramName}' of '${cand.fnName}' to 'Ref<${cand.typeText}>'`,
+            });
+            for (const cc of cand.callerClones) {
+              applied.push({
+                file: cc.edit.path.clone(),
+                line: cc.line,
+                kind: "clone",
+                message: cc.message.clone(),
+              });
+            }
+            progressed = true;
+            break;
+          }
+        }
+        // If bundling all caller clones failed, try narrowing the parameter alone, then bisect
+        // caller clone removals on top of it.
+        if (cand.callerClones.length > 0) {
+          const trialParam = applyFileEdits(open, [paramEdit]);
+          if (trialParam !== undefined) {
+            const sig = stateSignature(trialParam);
+            if (
+              !seen.has(sig) &&
+              checkBuffers(session, entry, manifest, trialParam, editing)
+                .length === 0
+            ) {
+              seen.add(sig);
+              commitMap(open, originals, trialParam);
+              applied.push({
+                file: cand.file.clone(),
+                line: cand.line,
+                kind: "borrow",
+                message: `narrow parameter '${cand.paramName}' of '${cand.fnName}' to 'Ref<${cand.typeText}>'`,
+              });
+              // Re-entering the outer loop will immediately run Pass 1 with fresh offsets to strip
+              // any caller `.clone()` calls that became needless under `Ref<T>`.
+              progressed = true;
+              break;
+            }
+          }
+        }
+      } else {
+        // Mutating in place: try `Mut<T>` without stripping caller `.clone()` calls (Pass 1 already
+        // stripped last-use clones, so any remaining `.clone()` protects the caller's value).
+        const paramEdit: FileEdit = {
+          path: cand.file.clone(),
+          start: cand.start,
+          end: cand.end,
+          text: `Mut<${cand.typeText}>`,
+        };
+        const trial = applyFileEdits(open, [paramEdit]);
+        if (trial === undefined) continue;
+        const sig = stateSignature(trial);
+        if (seen.has(sig)) continue;
+        if (checkBuffers(session, entry, manifest, trial, editing).length > 0)
+          continue;
+        seen.add(sig);
+        commitMap(open, originals, trial);
+        applied.push({
+          file: cand.file.clone(),
+          line: cand.line,
+          kind: "mut",
+          message: `narrow parameter '${cand.paramName}' of '${cand.fnName}' to 'Mut<${cand.typeText}>'`,
+        });
+        progressed = true;
+        break;
+      }
+    }
+
+    if (!progressed) break;
+  }
+
+  let edited = new Map<string, string>();
+  for (const [path, text] of open) {
+    const orig = originals.get(path);
+    if (orig !== undefined && orig !== text) edited.set(path, text);
+  }
+  let emptyRemaining: CompileError[] = [];
+  return {
+    applied,
+    remaining: emptyRemaining,
+    edited,
+    originals,
+    hitLimit: false,
+  };
 }

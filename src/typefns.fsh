@@ -142,6 +142,7 @@ export const UTILITIES = new Map<string, [usize, string, usize[], boolean]>([
     "ConstructorParameters",
     [1, "ConstructorParameters<typeof Point>", [0], false],
   ],
+  ["InstanceType", [1, "InstanceType<typeof Point>", [0], false]],
   ["Awaited", [1, "Awaited<Promise<i64>>", [0], false]],
   ["Uppercase", [1, 'Uppercase<"a">', [0], false]],
   ["Lowercase", [1, 'Lowercase<"A">', [0], false]],
@@ -522,6 +523,8 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
           at.start,
           at.end,
         );
+      case "InstanceType":
+        return this.instanceType(first, at);
       case "Awaited":
         return this.awaitedType(first);
       case "Equal": {
@@ -785,6 +788,27 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
     return this.parameterTuple(params, "Parameters", at);
   }
 
+  // `InstanceType<T>`: the instance type a constructor type T constructs.
+  /** @throws {CompileError} */
+  private instanceType(this: Mut<this>, f: Type, at: Ref<Span>): Type {
+    const concrete = this.concreteOf(f);
+    if (concrete !== undefined) return this.instanceType(concrete, at);
+    const r = this.recOf(f);
+    if (
+      r !== undefined &&
+      (r.kind === "function" || r.kind === "closure") &&
+      r.construct === true
+    )
+      return r.returns;
+    throw catalogued(
+      "E0114",
+      "typefns.instanceTypeConstructor",
+      [this.typing().show(f)],
+      at.start,
+      at.end,
+    );
+  }
+
   // A function's parameter types as a tuple. A borrowed parameter would put a borrow of the
   // caller's value in the tuple, which has no lifetime to name it by.
   /** @throws {CompileError} */
@@ -979,6 +1003,7 @@ export function simpleKey(typing: Mut<Typing>, t: Type): boolean {
   // A key is hashed as 64 bits, which a 128-bit integer doesn't fit.
   if (
     lowered === "string" ||
+    lowered === "symbol" ||
     isFloat(lowered) ||
     (isInteger(lowered) && lowered !== "i128" && lowered !== "u128")
   )
@@ -1038,6 +1063,7 @@ function hashable(
       lowered === "string" ||
       lowered === "boolean" ||
       lowered === "null" ||
+      lowered === "symbol" ||
       isInteger(lowered)
     );
   if (seen.has(lowered)) return true;

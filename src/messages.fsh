@@ -80,6 +80,9 @@ export const ENGLISH: Record<string, string> = {
   "parser.hintsBody": "'@inline' and '@cold' mark a function with a body",
   "parser.mustUseNote":
     "'@mustUse' takes at most a note, as in '@mustUse(\"why\")'",
+  "parser.budgetArg":
+    "'@budget' takes '{ bytes: <non-negative integer> }', as in '@budget({ bytes: 4096 })'",
+  "parser.budgetFunction": "'@budget' marks a function or method with a body",
   "parser.markNames":
     "'@{0}' takes the names of warnings as strings, as in '@{0}(\"unused\")'",
   "parser.inlineArg":
@@ -228,6 +231,19 @@ export const ENGLISH: Record<string, string> = {
   "expr.bigWrapValue": "'BigInt.{0}' wraps a bigint, not '{1}'",
   "expr.bigintNoMethod": "'bigint' has no method '{0}'",
   "expr.bigintToStringArgs": "'toString' takes at most a radix",
+  "expr.symbolArgs": "'Symbol' takes at most 1 argument",
+  "expr.symbolDesc":
+    "'Symbol' description must be a string, number, or undefined, not '{0}'",
+  "expr.symbolForArgs": "'Symbol.for' takes 1 argument",
+  "expr.symbolForKey": "'Symbol.for' takes a string key, not '{0}'",
+  "expr.symbolKeyForArgs": "'Symbol.keyFor' takes 1 argument",
+  "expr.symbolKeyForSym": "'Symbol.keyFor' takes a symbol, not '{0}'",
+  "expr.symbolNoMethod": "'symbol' has no method '{0}'",
+  "expr.symbolMethodArgs": "'symbol.{0}' takes no arguments",
+  "expr.symbolMethodCalled": "'symbol.{0}' is a method; call it with '()'",
+  "expr.symbolNotConstructor":
+    "'Symbol' is not a constructor; call 'Symbol()' without 'new'",
+  "expr.symbolDescriptionReadOnly": "'symbol.description' is read-only",
   "expr.binarySearchArgs":
     "'binarySearch' takes the value to find and an optional comparator like '(a, b) => a - b'",
   "expr.binarySearchNeedsComparator":
@@ -329,6 +345,8 @@ export const ENGLISH: Record<string, string> = {
   "expr.changeRc":
     "cannot {0} '{1}' because '{2}' is an 'Rc', whose value every clone of it reads; change it inside '{2}.update(...)'",
   "expr.changeReadOnly": "cannot {0} '{1}' because it is a read-only property",
+  "expr.changeReadOnlyValue":
+    "cannot {0} '{1}' because '{2}' is read-only",
   "expr.changeShared":
     "cannot {0} '{1}' because '{2}' is shared between threads; change it inside '{2}.update(...)'",
   "expr.changeHeldAs":
@@ -520,6 +538,10 @@ export const ENGLISH: Record<string, string> = {
   "expr.defaultedNull":
     "this parameter has a default, so it takes a value, not null or an Option; leave the argument out to use the default",
   "expr.delayMillis": "a delay is milliseconds as an 'i64', not '{0}'",
+  "expr.deleteRequired":
+    "cannot delete required field '{0}'; only optional fields (written with '?') can be deleted",
+  "expr.deleteTarget":
+    "only an optional field or a dictionary entry can be deleted",
   "expr.destructuringStatement":
     "a destructuring assignment can only be a statement of its own, as in '[a, b] = [b, a];', since its value can't be used here",
   "expr.dictionaryEntryUpdate":
@@ -585,6 +607,12 @@ export const ENGLISH: Record<string, string> = {
   "expr.enumValue": "an enum can't be used as a value; name one of its members",
   "expr.equalsShape":
     "'{0}.equals' is what '===' compares instances with, so it takes 'other: Ref<this>' and returns a boolean",
+  "expr.errorCaptureStackArgs":
+    "'Error.captureStackTrace' takes an Error and an optional function or class to omit above",
+  "expr.errorCaptureStackFn":
+    "the second argument to 'Error.captureStackTrace' must be a function, method, or class",
+  "expr.errorCaptureStackTarget":
+    "'Error.captureStackTrace' takes an Error, not '{0}'",
   "expr.errorIsErrorArgs": "'Error.isError' takes the value to test",
   "expr.errorIsErrorUnknown":
     "a '{0}' keeps no record of its value's class, so 'Error.isError' can't test it",
@@ -592,6 +620,12 @@ export const ENGLISH: Record<string, string> = {
   "expr.jsonIsRawArgs": "'JSON.isRawJSON' takes the value to test",
   "expr.jsonIsRawUnknown":
     "a '{0}' keeps no record of its value's class, so 'JSON.isRawJSON' can't test it",
+  "expr.eventTargetAsyncListener":
+    "EventTarget's 'addEventListener' can't take an async listener, since 'dispatchEvent' runs synchronously and does not await it; use EventEmitter's 'emitAsync' for async listeners",
+  "expr.eventTargetThrowingListener":
+    "EventTarget's 'addEventListener' can't take a listener that throws '{0}', since 'dispatchEvent' does not catch or propagate listener errors; handle the error inside the listener with try/catch",
+  "expr.eventEmitterThrowingListener":
+    "EventEmitter's '{0}' can't take a listener that throws '{1}', since 'emit' and 'emitAsync' do not catch or propagate listener errors; handle the error inside the listener with try/catch",
   "expr.executorAsync":
     "an executor runs at once, so it can't be async; call an async function that awaits and then calls 'resolve' instead",
   "expr.expectedArgs": "expected {0} arguments, but got {1}",
@@ -1003,6 +1037,9 @@ export const ENGLISH: Record<string, string> = {
   "expr.newMapType":
     "'new Map()' needs its key and value types, as in 'new Map<string, i64>()'",
   "expr.newNotClass": "only a class can be constructed with 'new'{0}",
+  "expr.newTargetNotClass": "'new.target' can only be compared with a class",
+  "expr.newTargetOutside": "'new.target' can only be used inside a class constructor",
+  "expr.newTargetUse": "'new.target' can only be compared with a class or read for its 'name'",
   "expr.newSetArgs":
     "'new Set' takes an array of members, as in 'new Set([\"a\", \"b\"])', or nothing",
   "expr.newSetFrom":
@@ -1061,12 +1098,14 @@ export const ENGLISH: Record<string, string> = {
     "'Object.assign' writes into its target as a statement of its own and gives no value; to build a new object, use a spread, as in '{ ...a, ...b }'",
   "expr.objectAssignWidens":
     "'Object.assign' would write a '{1}' into the field '{0}', which holds '{2}'; a field's type doesn't widen, so build a new object with a spread instead",
+  "expr.objectFixedShape":
+    "'Object.{0}' isn't supported; Fish objects already have a fixed shape while compiling, and 'Object.freeze' makes a value deeply read-only",
   "expr.objectHasOwnArgs":
     "'Object.hasOwn' takes the object and the key to look for",
   "expr.objectIsIdentity":
     "'Object.is' compares by identity, which Fish's values don't have; compare '{0}' by value with '==='",
   "expr.objectNoStatic":
-    "'Object' has no '{0}' yet; it has 'keys', 'values', 'entries', 'fromEntries', 'assign', 'is', 'hasOwn' and 'groupBy'",
+    "'Object' has no '{0}' yet; it has 'keys', 'values', 'entries', 'fromEntries', 'assign', 'is', 'hasOwn', 'groupBy', 'freeze' and 'isFrozen'",
   "expr.objectReadArgs": "'Object.{0}' takes the object to read",
   "expr.objectReadEmpty":
     "'{0}' has no fields, so 'Object.{1}' would give an array of nothing",
@@ -2338,6 +2377,20 @@ export const ENGLISH: Record<string, string> = {
   "resolve.interfaceDuplicateStatic":
     "duplicate static member '{0}' in interface '{1}'",
   "resolve.interfaceExtends": "an interface can only extend interfaces",
+  "resolve.interfaceMergeMemberConflict":
+    "member '{0}' in merged interface '{1}' is declared with conflicting types: '{2}' and '{3}'",
+  "resolve.interfaceMergeStaticConflict":
+    "static member '{0}' in merged interface '{1}' is declared with conflicting types: '{2}' and '{3}'",
+  "resolve.interfaceMergeTypeParamConstraint":
+    "merged declarations of interface '{0}' have different constraints on type parameter '{1}': '{2}' and '{3}'",
+  "resolve.interfaceMergeTypeParamCount":
+    "merged declarations of interface '{0}' have different type parameter counts: {1} and {2}",
+  "resolve.interfaceMergeTypeParamDefault":
+    "merged declarations of interface '{0}' have different defaults on type parameter '{1}': '{2}' and '{3}'",
+  "resolve.interfaceMergeTypeParamModifier":
+    "merged declarations of interface '{0}' have different modifiers on type parameter '{1}'",
+  "resolve.interfaceMergeTypeParamName":
+    "merged declarations of interface '{0}' have different type parameter names: '{1}' and '{2}'",
   "resolve.interfaceNeverEnds":
     "instantiating interface '{0}' never ends: each instance needs another with larger type arguments",
   "resolve.interfaceOneTypeArg":
@@ -2467,6 +2520,8 @@ export const ENGLISH: Record<string, string> = {
     "{0} of '{1}' is needed while the field types of '{1}' are being worked out, so it can't be computed yet",
   "typefns.fixedArrayIndex":
     "a 'FixedArray' type is indexed by 'number', which gives its element type, here '{0}'",
+  "typefns.instanceTypeConstructor":
+    "'InstanceType' takes a constructor type or a class named with 'typeof', like 'InstanceType<typeof Point>', not '{0}'",
   "typefns.interfaceNotObject":
     "{0} takes an object type or a class, not the interface '{1}', whose methods aren't values in Fish; any type with a method is an interface, so move its fields into a 'type' with no methods and use that",
   "typefns.keyofNoFields":
@@ -2779,7 +2834,17 @@ export const ENGLISH: Record<string, string> = {
   "namespaces.onlyDeclarations":
     "a namespace holds only declarations here: functions, classes, enums, types, interfaces, constants and namespaces; move this into a function",
   "namespaces.sharedName":
-    "namespace '{0}' can't share its name with another declaration yet; give one of them another name",
+    "namespace '{0}' can only merge with a function, class, or enum; give one of them another name",
+  "namespaces.classMemberCollision":
+    "namespace '{0}' can't export '{1}' because class '{0}' already has a static member '{1}'",
+  "namespaces.enumMemberCollision":
+    "namespace '{0}' can't export '{1}' because enum '{0}' already has a member '{1}'",
+  "namespaces.expandoBeforeFunction":
+    "property '{1}' can only be assigned to function '{0}' after its declaration",
+  "namespaces.expandoDuplicate":
+    "property '{1}' is already assigned to function '{0}'",
+  "namespaces.expandoNamespaceCollision":
+    "property '{1}' on function '{0}' conflicts with a member of namespace '{0}'",
   "locals.classBeforeDeclaration": "class '{0}' is used before its declaration",
   "locals.classOuterName":
     "the local class '{0}' can't use '{1}' from the function around it, which it may outlive; pass it to its constructor",
@@ -2874,6 +2939,14 @@ export const ENGLISH: Record<string, string> = {
     "a setter's parameter can't have the interface type '{0}'",
   "generics.weakKey":
     "'{0}' finds its entries by their key's identity and lets each go with its key, so its key is an Rc: write 'Rc<{1}>' in place of '{1}'",
+  "generics.weakRefTarget":
+    "'WeakRef' tracks an Rc so it can observe when its last strong handle drops: write 'Rc<{0}>' in place of '{0}'",
+  "generics.weakRefArg":
+    "'WeakRef' tracks an Rc<T> so it can observe when its last strong handle drops, but got '{0}': wrap it in 'new Rc(...)' first",
+  "generics.finalizationTarget":
+    "'FinalizationRegistry.register' tracks an Rc<T> target so its callback runs when the last strong handle drops, but got '{0}': wrap it in 'new Rc(...)' first",
+  "generics.finalizationToken":
+    "'FinalizationRegistry' unregister tokens must be an Rc<T>, but got '{0}': wrap it in 'new Rc(...)' first",
   "registry.cStructField":
     "a '@c' struct's field can't be a '{0}'; C structs hold numbers, booleans, raw pointers, fixed-size arrays of those and other '@c' structs",
   "registry.cannotFindClass": "cannot find class '{0}'{1}",
@@ -3115,6 +3188,10 @@ export const ENGLISH: Record<string, string> = {
     "a computed key has to be known while compiling, and '{0}' doesn't hold a literal; use a literal, a const holding one, an enum member or a template of those, or a Map for keys known only at run time",
   "keys.ofType":
     "a computed key has to be known while compiling, and this is a '{0}'; use a literal, a const holding one, an enum member or a template of those, or a Map for keys known only at run time",
+  "keys.dynamicSymbol":
+    "a symbol-keyed field needs a symbol key known while compiling (a 'const' initialized with 'Symbol(...)' or 'Symbol.for(\"...\")'); use a 'Map<symbol, ...>' for dynamic symbol keys",
+  "keys.symbolTemplate":
+    "a symbol key cannot be used inside a template literal property name",
   "keys.outerVariable":
     "a computed key has to be known while compiling, and '{0}' is a variable of the function around it; a class's or a type's member name can only read a top-level const or enum; use a literal, a const holding one, an enum member or a template of those, or a Map for keys known only at run time",
   "keys.privateName":
@@ -4636,6 +4713,30 @@ export const ENGLISH: Record<string, string> = {
     "a macro took away what these decorators were waiting to apply to",
   "macros.methodParamGaveNone":
     "a macro on a method's parameter gives the class back, changed as it likes, but '{0}' gave none",
+  "decorators.notCallable":
+    "'{0}' isn't a callable decorator function; a TC39 decorator is a plain '(value, context) => ...' function or a factory returning one",
+  "decorators.dynamic":
+    "a decorator expression must resolve to a compile-time function or macro; dynamic runtime decorator expressions aren't supported",
+  "decorators.target":
+    "'{0}' is a TC39 decorator function, which applies to classes, methods, getters, setters, and fields; use a 'macro function' to decorate other declarations",
+  "decorators.memberTarget":
+    "TC39 decorator '{0}' can't decorate a class '{1}'; apply it to a method, getter, setter, or field",
+  "decorators.noBody":
+    "TC39 decorator '{0}' needs a method body to wrap; abstract or overload signatures can't be decorated",
+  "decorators.factoryArgs":
+    "decorator factory '{0}' expects at least {1} argument(s), got {2}",
+  "decorators.factoryReturn":
+    "decorator factory '{0}' must return a decorator function '(value, context) => ...'",
+  "decorators.signature":
+    "TC39 decorator '{0}' requires {1} parameters, but a standard decorator receives at most 2: '(value, context)'",
+  "decorators.reflection":
+    "TC39 decorator uses '{0}', which requires runtime reflection; Fish runs decorators at compile time without runtime reflection",
+  "decorators.methodReturn":
+    "method decorator '{0}' must return a wrapper function, the original value, or undefined",
+  "decorators.fieldReturn":
+    "field decorator '{0}' must return an initializer function '(initialValue) => ...' or undefined",
+  "decorators.classReturn":
+    "class decorator '{0}' must return a class extending the decorated class, the original class, or undefined",
   "quote.count":
     "a quote holds one expression, statement or declaration, not {0}",
   "quote.fieldHolds": "internal error: an Ast field of type '{0}' holds a {1}",

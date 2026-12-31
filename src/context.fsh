@@ -574,6 +574,7 @@ export interface Context {
     args: Ref<Expr[]>,
     argTypes: Type[],
     at: Ref<Span & Id>,
+    newTarget?: ClassType,
   ): InstanceId;
   /** @throws {CompileError} */
   paramTypes(this: Mut<this>, instance: InstanceId): Type[];
@@ -782,6 +783,7 @@ export interface Context {
     this: Mut<this>,
     f: BodyId,
     typeArgs: Ref<TypeNode[]>,
+    args: Ref<Expr[]>,
     argTypes: (Type | undefined)[],
     i: usize,
     at: Ref<Span>,
@@ -812,6 +814,8 @@ export interface Context {
   // A float literal only becomes a float type.
   /** @throws {CompileError} */
   adapt(this: Mut<this>, given: Ref<Expr>, to: Type): boolean;
+  /** @throws {CompileError} */
+  adaptFields(this: Mut<this>, given: Ref<Expr>, type: Type, to: Type): Type;
   // As `adapt`, for a number a parameter takes, or one a guard turned into another kind but that is
   // held as a `to`.
   /** @throws {CompileError} */
@@ -1122,6 +1126,7 @@ export const MATH_FLOAT: Record<string, usize> = {
   acosh: 1,
   atanh: 1,
   fround: 1,
+  f16round: 1,
   pow: 2,
   atan2: 2,
   hypot: 2,
@@ -2046,8 +2051,7 @@ export function propertyHolds(
   return p.kind === "property" && literalValue(p.value) === value;
 }
 
-// The operator a compound assignment applies, `=` for a plain one; `??=` has none, being
-// lowered to an `if` as a statement and refused as a value.
+// The operator a compound assignment applies, `=` for a plain one.
 export function assignedWith(op: AssignOp): BinaryOp | "=" | undefined {
   switch (op) {
     case "=":
@@ -2078,6 +2082,8 @@ export function assignedWith(op: AssignOp): BinaryOp | "=" | undefined {
       return "&&";
     case "||=":
       return "||";
+    case "??=":
+      return "??";
     case "**=":
       return "**";
   }

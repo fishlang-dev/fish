@@ -75,9 +75,9 @@ function main(): void {
   console.log(new Intl.NumberFormat("en", { minimumFractionDigits: 3, maximumFractionDigits: 1 }).format(1));
 }
 // case: intl_other_member
-// error: namespace 'Intl' has no member 'Collator'
+// error: namespace 'Intl' has no member 'DisplayNames'
 function main(): void {
-  console.log(new Intl.Collator("en").compare("a", "b"));
+  console.log(new Intl.DisplayNames("en"));
 }
 // case: intl_own_namespace
 // expect: mine

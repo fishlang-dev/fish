@@ -30,6 +30,7 @@ import {
   bare,
   type ClassType,
   type Integer,
+  type LiteralType,
   type Numeric,
   type ObjectType,
   type RegexType,
@@ -39,7 +40,13 @@ import {
   type Type,
 } from "./typing.fsh";
 import { heldAsSeveral, membersOf, partOf, sharedPlace } from "./places.fsh";
-import { bodyWritten, isDyn, MATH_CONSTANTS, REGEX_FLAGS } from "./context.fsh";
+import {
+  bodyWritten,
+  isDyn,
+  literalKey,
+  MATH_CONSTANTS,
+  REGEX_FLAGS,
+} from "./context.fsh";
 import {
   COMPARISON,
   type CodegenHost,
@@ -303,7 +310,8 @@ export class Evaluation<H extends CodegenHost> {
           }, "undef");
         }
         const type = made as ArrayType;
-        const t = this.host.llvm(this.host.tables.typing.rec(type).element);
+        const half = this.arrays().isHalf(type);
+        const t = this.arrays().storageType(type);
         if (e.elements.some((x) => x !== undefined && x.kind === "spread"))
           return this.arrays().spreadArray(e, type);
         const values = this.transfers().delivered((cg) =>
@@ -317,7 +325,7 @@ export class Evaluation<H extends CodegenHost> {
         );
         const n = String(values.length);
         const data = this.host.temp();
-        const line4 = `${data} = call ptr @fsh_rt_array_alloc(i64 ${this.arrays().bytes(this.host.tables.typing.rec(type).element, n)})`;
+        const line4 = `${data} = call ptr @fsh_rt_array_alloc(i64 ${this.arrays().storageBytes(type, n)})`;
         this.host.emit(line4);
         let iAt: usize = 0;
         for (const v of values) {
@@ -325,7 +333,8 @@ export class Evaluation<H extends CodegenHost> {
           iAt++;
           const at = this.host.temp();
           this.host.emit(`${at} = getelementptr ${t}, ptr ${data}, i64 ${i}`);
-          this.host.emit(`store ${t} ${v}, ptr ${at}`);
+          if (half) this.arrays().storeHalf(v, at);
+          else this.host.emit(`store ${t} ${v}, ptr ${at}`);
         }
         return this.arrays().built(data, n, n);
       }
@@ -592,7 +601,9 @@ export class Evaluation<H extends CodegenHost> {
         const get10 = this.host.typeAt(e)!;
         return this.host.convert(t, part3, get10);
       }
-      case "member":
+      case "member": {
+        const newTarget = this.host.cur().newTargets?.get(e);
+        if (typeof newTarget === "string") return this.host.text(newTarget);
         if (this.host.tables.maths.has(e))
           return floatConstant(MATH_CONSTANTS[e.name]!, "f64");
         if (this.host.tables.finishedReads.has(e)) {
@@ -610,6 +621,31 @@ export class Evaluation<H extends CodegenHost> {
         const held = this.host.typed(e.object)
           ? this.host.tables.typing.lower(this.host.valueType(e.object))
           : undefined;
+        if (
+          e.name === "description" &&
+          this.host.typed(e.object) &&
+          this.host.referent(this.host.valueType(e.object)) === "symbol"
+        ) {
+          const emitDesc = (cg: Mut<H>): string => {
+            let sym = cg.value(e.object, false);
+            if (cg.isRef(cg.valueType(e.object))) {
+              const at = sym;
+              sym = cg.temp();
+              cg.emit(`${sym} = load i64, ptr ${at}`);
+            }
+            const [raw, none, result] = [cg.temp(), cg.temp(), cg.temp()];
+            cg.emit(`${raw} = call ptr @fsh_rt_symbol_description(i64 ${sym})`);
+            cg.emit(`${none} = icmp eq ptr ${raw}, null`);
+            const option = cg.tables.typing.unionType(["string", "null"]);
+            const line = `${result} = select i1 ${none}, ${cg.llvm(option)} ${cg.convert("zeroinitializer", "null", option)}, ${cg.llvm(option)} ${cg.convert(raw, "string", option)}`;
+            cg.emit(line);
+            if (!cg.typed(e)) cg.pending.push({ v: result, type: option });
+            return result;
+          };
+          return this.host.unwraps(e.object)
+            ? this.transfers().link(e, e.object, emitDesc)!
+            : emitDesc(this.host);
+        }
         const pattern = this.host.recOf(held);
         if (pattern?.kind === "regex") {
           const t = pattern;
@@ -625,6 +661,7 @@ export class Evaluation<H extends CodegenHost> {
               new Invocation(cg).member(e),
             )!
           : this.invocation().member(e);
+      }
       // A closure's value is each variable it holds, and a pointer to each it borrows, or to `this`.
       case "arrow": {
         const inner = this.host.callOf(e)!;
@@ -806,6 +843,15 @@ export class Evaluation<H extends CodegenHost> {
       case "unary": {
         if (e.op === "await")
           return this.statements().awaitFuture(e) ?? "zeroinitializer";
+        if (e.op === "delete") {
+          return this.arrays().fixing(e.operand, false, (cg) => {
+            const target = bare(e.operand);
+            const targetType = cg.typeAt(target)!;
+            const empty = cg.convert("zeroinitializer", "null", targetType);
+            cg.store(target, empty, exprKey(e));
+            return "true";
+          });
+        }
         const type = this.host.typeAt(e)!;
         // A negative literal is a constant, which may be the type's minimum.
         if (
@@ -823,6 +869,7 @@ export class Evaluation<H extends CodegenHost> {
               : String(-written);
         }
         const operand = this.host.value(e.operand, false);
+        if (e.op === "+") return operand;
         if (this.host.tables.typing.simd(type) !== undefined)
           return this.numbers().simdUnary(e.op, operand, type);
         if (type === "bigint") {
@@ -853,8 +900,12 @@ export class Evaluation<H extends CodegenHost> {
         return result;
       }
       case "assign":
+        if (e.op === "??=" && this.invocation().isDictAssign(e))
+          return this.invocation().nullishAssign(e, false);
         return this.arrays().fixing(e.target, e.op !== "=", (cg) =>
-          new Invocation(cg).assign(e),
+          e.op === "??="
+            ? new Invocation(cg).nullishAssign(e, false)
+            : new Invocation(cg).assign(e),
         );
       case "yield":
         return this.statements().yielded(e, true);
@@ -976,6 +1027,8 @@ export class Evaluation<H extends CodegenHost> {
         return result;
       }
       case "binary": {
+        const newTarget = this.host.cur().newTargets?.get(e);
+        if (typeof newTarget === "boolean") return newTarget ? "1" : "0";
         if (this.host.tables.presenceTests.has(e))
           return this.dynamic().presence(e);
         if (e.op === "&&" || e.op === "||") {
@@ -1347,6 +1400,16 @@ export class Evaluation<H extends CodegenHost> {
       return result;
     }
     // An element or a field kept in a recursive type's block takes the value into a new block.
+    if (target.kind === "index") {
+      const objType = this.host.referent(this.host.valueType(target.object));
+      if (this.arrays().isHalf(objType)) {
+        const heldHalf = this.holding(result, type);
+        const addressHalf = this.arrays().element(target);
+        this.letGo(result, heldHalf);
+        this.arrays().storeHalf(result, addressHalf);
+        return result;
+      }
+    }
     const place = this.transfers().placeType(target);
     const held4 = this.holding(result, type);
     const address2 = this.address(target);
@@ -1560,6 +1623,11 @@ export class Evaluation<H extends CodegenHost> {
       const held = this.host.referent(object) as ArrayType | FixedType;
       const element = this.host.tables.typing.rec(held).element;
       const at = this.arrays().element(e);
+      if (this.arrays().isHalf(held)) {
+        const v = this.arrays().loadHalf(at);
+        const copy = this.transfers().readRebuilt(e, v, element, type!);
+        return copy ?? this.host.convert(v, element, type!);
+      }
       const box = new Conversions(this.host).linkedAs(element, type!);
       if (box !== undefined) return this.host.convert(at, box, type!);
       const v = this.host.temp();
@@ -1596,6 +1664,27 @@ export class Evaluation<H extends CodegenHost> {
         );
       }
     }
+    const keyType = this.host.referent(this.host.valueType(e.index));
+    const keyRec = this.host.recOf(keyType);
+    const heldKind = this.host.kindOf(heldTuple);
+    const isObjLike =
+      heldKind === "object" ||
+      heldKind === "class" ||
+      (heldKind === "union" &&
+        this.host.tables.typing
+          .rec(heldTuple as UnionType)
+          .members.every((m) => {
+            const k = this.host.kindOf(this.host.tables.typing.unboxed(m));
+            return k === "object" || k === "class";
+          }));
+    if (
+      isObjLike &&
+      keyRec?.kind === "union" &&
+      keyRec.members.length >= 2 &&
+      keyRec.members.every((m) => this.host.kindOf(m) === "literal")
+    ) {
+      return this.keyUnionIndexed(e, heldTuple, keyType as UnionType, type!);
+    }
     const s = this.transfers().operandBefore(e.object, e.index);
     const index = this.host.value(e.index, false);
     this.stdCalls().inBounds(s, index, { start: e.start, end: e.end });
@@ -1606,6 +1695,172 @@ export class Evaluation<H extends CodegenHost> {
     return type === undefined
       ? result
       : this.host.convert(result, "string", type);
+  }
+
+  // Indexing an object or class by a finite union of literal keys: switches on the key union's
+  // tag and loads or borrows the corresponding field, converting each arm to `resultType`.
+  private keyUnionIndexed(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "index" }>>,
+    heldObj: Type,
+    keyUnion: UnionType,
+    resultType: Type,
+  ): string {
+    const objPtr = this.host.receiver(e.object, false);
+    let keyVal = this.host.value(e.index, false);
+    if (this.host.isRef(this.host.valueType(e.index))) {
+      const loaded = this.host.temp();
+      this.host.emit(
+        `${loaded} = load ${this.host.llvm(keyUnion)}, ptr ${keyVal}`,
+      );
+      keyVal = loaded;
+    }
+    const members = new Conversions(this.host).membersOf(keyUnion);
+    const tag = this.host.temp();
+    this.host.emit(`${tag} = extractvalue ${this.host.llvm(keyUnion)} ${keyVal}, 0`);
+    let labels: string[] = [];
+    for (let i: usize = 0; i < members.length; i++) labels.push(this.host.label());
+    const done = this.host.label();
+    const last = members.length - 1;
+    let cases = "";
+    for (let i: usize = 0; i < last; i++) {
+      cases += ` i32 ${i}, label %${labels[i]!}`;
+    }
+    this.host.emit(`switch i32 ${tag}, label %${labels[last]!} [${cases} ]`);
+    let incoming: string[] = [];
+    for (let i: usize = 0; i < members.length; i++) {
+      this.host.startBlock(labels[i]!);
+      const mr = this.host.tables.typing.rec(members[i]! as LiteralType);
+      const name = literalKey(mr.value);
+      const armVal = this.readKeyUnionField(objPtr, heldObj, name, resultType);
+      const armEnd = this.host.block;
+      this.host.emit(`br label %${done}`);
+      incoming.push(`[ ${armVal}, %${armEnd} ]`);
+    }
+    this.host.startBlock(done);
+    const result = this.host.temp();
+    this.host.emit(
+      `${result} = phi ${this.host.llvm(resultType)} ${incoming.join(", ")}`,
+    );
+    return result;
+  }
+
+  // Loads or borrows field `name` from `objPtr` (pointing to `heldObj`) and converts it to
+  // `resultType`.
+  private readKeyUnionField(
+    this: Mut<this>,
+    objPtr: string,
+    heldObj: Type,
+    name: string,
+    resultType: Type,
+  ): string {
+    const unwrapped = this.host.tables.typing.unfold(heldObj);
+    const kind = this.host.kindOf(unwrapped);
+    if (kind === "union") {
+      const union = unwrapped as UnionType;
+      const objVal = this.host.temp();
+      this.host.emit(`${objVal} = load ${this.host.llvm(union)}, ptr ${objPtr}`);
+      const members = new Conversions(this.host).membersOf(union);
+      const tag = this.host.temp();
+      this.host.emit(`${tag} = extractvalue ${this.host.llvm(union)} ${objVal}, 0`);
+      let labels: string[] = [];
+      for (let i: usize = 0; i < members.length; i++)
+        labels.push(this.host.label());
+      const done = this.host.label();
+      const last = members.length - 1;
+      let cases = "";
+      for (let i: usize = 0; i < last; i++) {
+        cases += ` i32 ${i}, label %${labels[i]!}`;
+      }
+      this.host.emit(`switch i32 ${tag}, label %${labels[last]!} [${cases} ]`);
+      let incoming: string[] = [];
+      for (let i: usize = 0; i < members.length; i++) {
+        this.host.startBlock(labels[i]!);
+        const m = members[i]!;
+        let mPtr = this.narrowedPlace(objPtr, union, m);
+        mPtr = this.transfers().blockOf(mPtr, m);
+        const armVal = this.readKeyUnionField(mPtr, m, name, resultType);
+        const armEnd = this.host.block;
+        this.host.emit(`br label %${done}`);
+        incoming.push(`[ ${armVal}, %${armEnd} ]`);
+      }
+      this.host.startBlock(done);
+      const result = this.host.temp();
+      this.host.emit(
+        `${result} = phi ${this.host.llvm(resultType)} ${incoming.join(", ")}`,
+      );
+      return result;
+    }
+    const objType = unwrapped as ObjectType | ClassType;
+    const fieldInfo = this.host.tables.typing.field(objType, name)!;
+    const fieldType = this.host.tables.typing.unfold(fieldInfo.type);
+    const path = this.host.tables.typing
+      .fieldPath(objType, name)
+      .map((j) => `i32 ${j}`)
+      .join(", ");
+    const fieldPtr = this.host.temp();
+    this.host.emit(
+      `${fieldPtr} = getelementptr ${this.host.llvm(objType)}, ptr ${objPtr}, i32 0, ${path}`,
+    );
+    if (this.host.isRef(fieldType)) {
+      const val = this.host.temp();
+      this.host.emit(`${val} = load ptr, ptr ${fieldPtr}`);
+      return this.host.convert(val, fieldType, resultType);
+    }
+    if (this.host.tables.typing.isCopy(fieldType)) {
+      let val = this.host.temp();
+      this.host.emit(
+        `${val} = load ${this.host.llvm(fieldType)}, ptr ${fieldPtr}`,
+      );
+      if (this.host.needsDrop(fieldType))
+        val = this.host.copied(val, fieldType);
+      return this.host.convert(val, fieldType, resultType);
+    }
+    if (
+      this.host.tables.typing.isOption(fieldType) &&
+      this.host.tables.typing.rec(fieldType as UnionType).members.length === 2
+    ) {
+      const optUnion = fieldType as UnionType;
+      const inner = this.host.tables.typing
+        .rec(optUnion)
+        .members.find((x) => x !== "null")!;
+      const optVal = this.host.temp();
+      this.host.emit(
+        `${optVal} = load ${this.host.llvm(optUnion)}, ptr ${fieldPtr}`,
+      );
+      const isNull = new Conversions(this.host).holds(optVal, optUnion, [
+        "null",
+      ]);
+      const [noneLabel, someLabel, doneLabel] = [
+        this.host.label(),
+        this.host.label(),
+        this.host.label(),
+      ];
+      this.host.emit(
+        `br i1 ${isNull}, label %${noneLabel}, label %${someLabel}`,
+      );
+      this.host.startBlock(noneLabel);
+      const noneVal = this.host.convert("zeroinitializer", "null", resultType);
+      const noneEnd = this.host.block;
+      this.host.emit(`br label %${doneLabel}`);
+      this.host.startBlock(someLabel);
+      let innerPtr = this.narrowedPlace(fieldPtr, optUnion, inner);
+      innerPtr = this.transfers().blockOf(innerPtr, inner);
+      const innerUnfolded = this.host.tables.typing.unfolded(inner);
+      const refInner = this.host.tables.typing.refType(innerUnfolded, false);
+      const someVal = this.host.convert(innerPtr, refInner, resultType);
+      const someEnd = this.host.block;
+      this.host.emit(`br label %${doneLabel}`);
+      this.host.startBlock(doneLabel);
+      const merged = this.host.temp();
+      this.host.emit(
+        `${merged} = phi ${this.host.llvm(resultType)} [ ${noneVal}, %${noneEnd} ], [ ${someVal}, %${someEnd} ]`,
+      );
+      return merged;
+    }
+    const targetPtr = this.transfers().blockOf(fieldPtr, fieldInfo.type);
+    const refType = this.host.tables.typing.refType(fieldType, false);
+    return this.host.convert(targetPtr, refType, resultType);
   }
 
   // Whether a `!` or a narrowing `as` gives one member of a place where it lives in the place,
@@ -2171,6 +2426,12 @@ export class Evaluation<H extends CodegenHost> {
       this.host.pending.push({ v: digits, type: "string" });
       return digits;
     }
+    if (type === "symbol") {
+      const text = this.host.temp();
+      this.host.emit(`${text} = call ptr @fsh_rt_symbol_to_string(i64 ${v})`);
+      this.host.pending.push({ v: text, type: "string" });
+      return text;
+    }
     if (type === "boolean") {
       const result = this.host.temp();
       const line = `${result} = select i1 ${v}, ptr ${this.host.text("true")}, ptr ${this.host.text("false")}`;
@@ -2213,7 +2474,8 @@ const FOLD_STEPS: i64 = 100_000;
 function literal(a: Ref<Expr>): boolean {
   if (a.kind === "unary")
     return (
-      a.op === "-" && (a.operand.kind === "int" || a.operand.kind === "float")
+      (a.op === "-" || a.op === "+") &&
+      (a.operand.kind === "int" || a.operand.kind === "float")
     );
   return (
     a.kind === "int" ||

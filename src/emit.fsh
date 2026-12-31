@@ -922,6 +922,11 @@ export const QUIET = new Set<string>([
   "@fsh_rt_str_retain",
   "@fsh_rt_str_release",
   "@fsh_rt_preempt",
+  "@fsh_rt_alloc_budget_enter",
+  "@fsh_rt_alloc_budget_exit",
+  "@fsh_rt_alloc_budget_resume",
+  "@fsh_rt_alloc_budget_leave",
+  "@fsh_rt_alloc_budget_drop",
 ]);
 
 // The helper families made for one type, which `fishc demangle` names by that type.
@@ -1307,6 +1312,8 @@ export function assignedWith(op: AssignOp): BinaryOp | "=" {
       return "&&";
     case "||=":
       return "||";
+    case "??=":
+      return "??";
     case "**=":
       return "**";
     default:

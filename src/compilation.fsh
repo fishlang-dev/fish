@@ -181,6 +181,35 @@ export function leftOutOf(name: string, e: Ref<CompileError>): CompileError {
 // `tests`: the program is compiled with its tests, so its test files may import dev-dependencies.
 // `moduleExports`: in a js build, every name the entry file exports, through its re-exports.
 export type SqlSchemaFile = { written: string; path: string; text?: string };
+// A `@version(n)` or `@version(n, migrateFn)` decorator parsed on a type, interface, or class.
+export type VersionSpec = {
+  version: i64;
+  migrate?: string;
+  from?: string;
+  start: usize;
+  end: usize;
+  migrateStart?: usize;
+  migrateEnd?: usize;
+  fromStart?: usize;
+  fromEnd?: usize;
+};
+
+// One verified step in a versioned type's migration chain: reads `type` (version `version`)
+// and upgrades it to version `version + 1` by calling `migrate`.
+export type VersionStep = {
+  version: i64;
+  type: Type;
+  migrate?: InstanceId;
+  migrateTakesRef?: boolean;
+};
+
+// The compile-time-verified version metadata for a versioned stored type (object or class).
+export type VersionInfo = {
+  version: i64;
+  name: string;
+  steps: VersionStep[];
+};
+
 export type Compilation = {
   session: Session;
   ids: Ids;
@@ -194,6 +223,7 @@ export type Compilation = {
   files: SourceFile[];
   rust: RustTables;
   enumInits: [usize, usize, string][];
+  versionSpecs: Map<usize, VersionSpec>;
   fileNames?: Map<usize, Map<string, string>>;
   generated: Generated;
   looked: string[];
@@ -409,6 +439,7 @@ export function newCompilation(session: Session): Compilation {
       classNodes: new NodeMap<ClassNode, RustClass>(),
     },
     enumInits: [],
+    versionSpecs: new Map<usize, VersionSpec>(),
     generated: new Generated(),
     looked: [],
   };
@@ -471,6 +502,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
       b,
       name,
     ]),
+    versionSpecs: new Map<usize, VersionSpec>(),
     fileNames,
     generated: c.generated.copy(),
     looked: [...c.looked],
@@ -585,6 +617,8 @@ export type Tables = {
   session: Session;
   names: Names;
   enumInits: Compilation["enumInits"];
+  versionSpecs: Map<usize, VersionSpec>;
+  versionedTypes: TypeMap<Type, VersionInfo>;
   fileNames?: Compilation["fileNames"];
   published?: Compilation["published"];
   editionWarnings?: Compilation["editionWarnings"];
@@ -637,6 +671,7 @@ export type Tables = {
   // The name each local const holding a number literal gives as a computed key, which its type,
   // a plain number type, doesn't say; and the names top-level consts and enums give.
   numberKeys: Map<LocalId, string>;
+  symbolKeys: Map<LocalId, string>;
   // Where each `x[key]` read as a member whose name starts `__` ends.
   keyed: Set<usize>;
   topKeys?: TopKeys;
@@ -979,6 +1014,7 @@ export type Tables = {
   ownKeyTests: NodeSet<Expr>;
   // `BigInt.asIntN` and `BigInt.asUintN` calls.
   bigWraps: NodeSet<Expr>;
+  symbolCalls: NodeSet<Expr>;
 
   // Each lowered parameter: its name as written, and whether its default is `null`.
   defaulted: NodeMap<Param, { name: string; empty: boolean }>;
@@ -1051,6 +1087,7 @@ export function newTables({
   session,
   names,
   enumInits,
+  versionSpecs,
   fileNames,
   published,
   editionWarnings,
@@ -1080,6 +1117,8 @@ export function newTables({
     session,
     names,
     enumInits,
+    versionSpecs,
+    versionedTypes: new TypeMap<Type, VersionInfo>(),
     fileNames,
     published,
     editionWarnings,
@@ -1113,6 +1152,7 @@ export function newTables({
     declarations: new Set<usize>(),
     loopParts: new NodeSet<Declarator>(),
     numberKeys: new Map<LocalId, string>(),
+    symbolKeys: new Map<LocalId, string>(),
     keyed: new Set<usize>(),
     nestedFunctions: new NodeMap<Expr, string>(),
     nestedMarks: new Map<usize, Marks>(),
@@ -1276,6 +1316,7 @@ export function newTables({
     keyTests: new NodeMap<Expr, TypeMap<Type, Verdict>>(),
     ownKeyTests: new NodeSet<Expr>(),
     bigWraps: new NodeSet<Expr>(),
+    symbolCalls: new NodeSet<Expr>(),
     defaulted: new NodeMap<Param, { name: string; empty: boolean }>(),
     fallbacks: new NodeMap<Expr, TypeNode>(),
     declaredTypes: new NodeMap<Param, Type>(),
@@ -1522,6 +1563,8 @@ function now(timings: Ref<Timings>): f64 {
 export type Declarations = {
   aliases: Map<string, TypeAlias>;
   interfaces: Map<string, Interface>;
+  mergedInterfaces: Map<string, Map<usize, usize>>;
+  mergedTypeParams: Map<string, TypeParam[][]>;
   slots: Map<string, boolean[]>;
 };
 
@@ -1529,6 +1572,8 @@ export function newDeclarations(): Declarations {
   return {
     aliases: new Map<string, TypeAlias>(),
     interfaces: new Map<string, Interface>(),
+    mergedInterfaces: new Map<string, Map<usize, usize>>(),
+    mergedTypeParams: new Map<string, TypeParam[][]>(),
     slots: new Map<string, boolean[]>(),
   };
 }

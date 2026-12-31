@@ -153,11 +153,13 @@ export function copyField(f: Ref<Field>): Field {
 export type ObjectRecord = {
   kind: "object";
   fields: Field[];
+  readonly?: true;
   tuple?: true;
   match?: true;
   required?: usize;
   rest?: Type;
   shape?: ObjectType;
+  version?: string;
 };
 export type ObjectType = Brand<usize, "object">;
 
@@ -329,6 +331,7 @@ export type ArrayRecord = {
   element: Type;
   fields: Field[];
   typed?: TypedName;
+  readonly?: true;
 };
 export type ArrayType = Brand<usize, "array">;
 
@@ -342,6 +345,7 @@ export type FixedRecord = {
   size: usize;
   fields: Field[];
   simd?: boolean;
+  readonly?: true;
 };
 export type FixedType = Brand<usize, "fixed">;
 // `Map<K, V>` and `Set<T>` (a Set's value is `void`): a pointer to an owned hash table in the
@@ -353,6 +357,7 @@ export type MapRecord = {
   value: Type;
   set: boolean;
   dict?: true;
+  readonly?: true;
   fields: Field[];
 };
 export type MapType = Brand<usize, "map">;
@@ -513,6 +518,7 @@ export const TYPED_ARRAYS = {
   Int16Array: "i16",
   Uint32Array: "u32",
   Int32Array: "i32",
+  Float16Array: "f64",
   Float32Array: "f32",
   Float64Array: "f64",
   ArrayBuffer: "u8",
@@ -526,6 +532,7 @@ const TYPED_ARRAY_KEYS: (keyof typeof TYPED_ARRAYS)[] = [
   "Int16Array",
   "Uint32Array",
   "Int32Array",
+  "Float16Array",
   "Float32Array",
   "Float64Array",
   "ArrayBuffer",
@@ -545,6 +552,7 @@ const TYPED_ARRAY_MAP = new Map<string, Numeric>([
   ["Int16Array", "i16"],
   ["Uint32Array", "u32"],
   ["Int32Array", "i32"],
+  ["Float16Array", "f64"],
   ["Float32Array", "f32"],
   ["Float64Array", "f64"],
   ["ArrayBuffer", "u8"],
@@ -561,6 +569,7 @@ export type TypedName =
   | "Int16Array"
   | "Uint32Array"
   | "Int32Array"
+  | "Float16Array"
   | "Float32Array"
   | "Float64Array"
   | "ArrayBuffer"
@@ -569,6 +578,7 @@ export const isTypedName = (name: string): name is TypedName =>
   TYPED_ARRAY_MAP.has(name);
 // The bytes each element of a typed array takes, its BYTES_PER_ELEMENT.
 export const typedSize = (name: TypedName): usize => {
+  if (name === "Float16Array") return 2;
   const e = typedElement(name);
   return e === "f32" ? 4 : e === "f64" ? 8 : integerInfo(e).bits / 8;
 };
@@ -814,6 +824,7 @@ export type Type =
   | "never"
   | "string"
   | "bigint"
+  | "symbol"
   | ObjectType
   | ClassType
   | InterfaceType
@@ -871,7 +882,7 @@ export type TypeRecord =
   | UnknownRecord;
 
 // The record a type of `T` has, from its brand's tag: a type that isn't a primitive is its
-// record's index in its program's arena, from 21 up, since 1 to 20 are the primitives' ids.
+// record's index in its program's arena, from 22 up, since 1 to 21 are the primitives' ids.
 export type RecordOf<T> = T extends ObjectType
   ? ObjectRecord
   : T extends ClassType
@@ -1007,6 +1018,7 @@ const PRIMITIVES: Extract<Type, string>[] = [
   "never",
   "string",
   "bigint",
+  "symbol",
 ];
 function primitiveIds(): Map<string, usize> {
   let ids = new Map<string, usize>();
@@ -1284,7 +1296,7 @@ export type FutureRecord = {
 export type FutureType = Brand<usize, "future">;
 
 // `sleep(ms)`'s future: its state, then the delay, then the deadline the runtime sets.
-export const SLEEP = 21 as FutureType;
+export const SLEEP = 22 as FutureType;
 
 // A future awaiting several at once in its task, made for one `Promise.all` or `Promise.race`
 // call: `all` gives each one's value as a tuple, `race` the first to settle's. Its frame is its
@@ -1307,7 +1319,7 @@ export type Combined = {
 };
 
 // `yieldNow()`'s future, which is pending once, then done.
-export const YIELD_NOW = 22 as FutureType;
+export const YIELD_NOW = 23 as FutureType;
 
 // A raw pointer, `Ptr<T>` or `MutPtr<T>`: an address the borrow checker doesn't follow, used
 // only inside `unsafe`. It copies like a number and owns nothing.
@@ -1336,7 +1348,7 @@ export type RegexType = Brand<usize, "regex">;
 
 // The `RegExp` annotation: any regex. A parameter of it is an implicit type parameter, so each
 // instance knows its regex; elsewhere it holds one whose pattern isn't known there.
-export const ANY_REGEX = 23 as RegexType;
+export const ANY_REGEX = 24 as RegexType;
 
 // Where a type leads back to itself, as `next` does in `type Node = { next: Node | null }`: a
 // pointer to a block holding `of`, the type it stands for, which is set once that is made. It
@@ -1485,8 +1497,8 @@ function numberAt(key: string, at: usize): [usize, usize] {
 
 // One program's types: the tables its types are interned in, so `===` is identity within it, and
 // the operations over them. Each compilation makes its own, so no type of one meets another's.
-// The first type id a record has; 1 to 20 are the primitives'.
-const FIRST_ID: usize = 21;
+// The first type id a record has; 1 to 21 are the primitives'.
+const FIRST_ID: usize = 22;
 
 // The number of each module constant's key, which `Typing.keyTexts` starts with.
 function constantNumbers(): TypeMap<Exclude<Type, string>, usize> {
@@ -3142,6 +3154,7 @@ export class Typing {
   // would make a plain string: then fitting decides, part by part.
   sameLowered(this: Mut<this>, from: Type, to: Type): boolean {
     if (this.lower(from) !== this.lower(to)) return false;
+    if (from !== to && this.writesReadonly(from, to)) return false;
     const carried = this.carriesAs(from, to);
     if (carried !== undefined) return carried;
     if (this.holdsPattern(to))
@@ -3156,6 +3169,21 @@ export class Typing {
     if (this.holdsBrand(target))
       return this.lowerKeepingBrands(from) === target;
     return this.holdsBrand(from) && this.shapeKey(from) === this.shapeKey(to);
+  }
+
+  // Whether `from` holds a mutable reference, interior-mutable wrapper, shared wrapper or channel
+  // whose inner type has a read-only field or container that `to` would expose as writable.
+  private writesReadonly(this: Mut<this>, from: Type, to: Type): boolean {
+    const hasMutableSlot = this.partsOf(from, true).some((u) => {
+      const r = this.recOf(u);
+      return (
+        (r?.kind === "ref" && r.mutable) ||
+        r?.kind === "interior" ||
+        r?.kind === "shared" ||
+        (r?.kind === "block" && r.which === "Channel")
+      );
+    });
+    return hasMutableSlot && this.unlocks(from, to) !== undefined;
   }
 
   // Whether a value of `t` has a brand or a pattern where another holder of it can write: behind a
@@ -3693,17 +3721,21 @@ export class Typing {
       return this.dynType(t as InterfaceType);
     if (r.kind === "array") {
       const element = this.storedIn(r.element, seen);
-      return element === r.element ? t : this.arrayType(element, r.typed);
+      return element === r.element
+        ? t
+        : this.arrayType(element, r.typed, r.readonly);
     }
     if (r.kind === "fixed") {
       const element = this.storedIn(r.element, seen);
       return element === r.element
         ? t
-        : this.fixedType(element, r.size, r.simd === true);
+        : this.fixedType(element, r.size, r.simd === true, r.readonly);
     }
     if (r.kind === "map") {
       const value = this.storedIn(r.value, seen);
-      return value === r.value ? t : this.mapType(r.key, value, r.set, r.dict);
+      return value === r.value
+        ? t
+        : this.mapType(r.key, value, r.set, r.dict, r.readonly);
     }
     return t;
   }
@@ -4555,9 +4587,10 @@ export class Typing {
     let stack: Type[] = [start];
     while (stack.length > 0) {
       const t = stack.pop()!;
-      // JavaScript throws for a bigint, which JSON has no number for.
+      // JavaScript throws for a bigint, and JSON has no form for symbols.
       if (typeof t === "string") {
-        if (t === "void" || t === "never" || t === "bigint") return t;
+        if (t === "void" || t === "never" || t === "bigint" || t === "symbol")
+          return t;
         continue;
       }
       if (seen.has(t)) continue;
@@ -5440,8 +5473,7 @@ export class Typing {
       if (typeof t === "string") return true;
       const kind = this.kindOf(t);
       return (
-        (kind !== "literal" ||
-          !flatSet.has(this.baseOf(t as LiteralType)!)) &&
+        (kind !== "literal" || !flatSet.has(this.baseOf(t as LiteralType)!)) &&
         (kind !== "pattern" || !flatSet.has("string")) &&
         (kind !== "array" ||
           this.rec(t as ArrayType).element !== "never" ||
@@ -6408,17 +6440,16 @@ export class Typing {
     element: Type,
     size: usize,
     simd = false,
+    readonly?: true,
   ): FixedType {
-    const key = `${simd ? "simd" : "fixed"} ${size} ${this.part(element)}`;
+    const key = `${readonly === true ? "readonly " : ""}${simd ? "simd" : "fixed"} ${size} ${this.part(element)}`;
     let t = this.fixeds.get(key);
     if (t === undefined) {
-      t = this.made<FixedType>(
-        simd
-          ? { kind: "fixed", element, size, fields: [], simd: true }
-          : { kind: "fixed", element, size, fields: [] },
-        key,
-        true,
-      );
+      let rec: FixedRecord = simd
+        ? { kind: "fixed", element, size, fields: [], simd: true }
+        : { kind: "fixed", element, size, fields: [] };
+      if (readonly === true) rec.readonly = true;
+      t = this.made<FixedType>(rec, key, true);
       this.fixeds.set(key, t);
     }
     return t;
@@ -6434,24 +6465,31 @@ export class Typing {
       : undefined;
   }
 
-  arrayType(this: Mut<this>, element: Type, typed?: TypedName): ArrayType {
+  arrayType(
+    this: Mut<this>,
+    element: Type,
+    typed?: TypedName,
+    readonly?: true,
+  ): ArrayType {
     // An element's key nests the keys of everything inside it, so building and hashing it on every
     // call is what made this slow natively; a plain array is found by its element's id instead.
-    if (typed === undefined) {
+    if (typed === undefined && readonly !== true) {
       const known = this.plainArrays.get(element);
       if (known !== undefined) return known;
     }
-    const key = `[${this.part(element)}]${typed !== undefined ? typed : ""}`;
+    const key = `${readonly === true ? "readonly " : ""}[${this.part(element)}]${typed !== undefined ? typed : ""}`;
     let t = this.arrays.get(key);
     if (t === undefined) {
-      const rec: ArrayRecord =
+      let rec: ArrayRecord =
         typed !== undefined
           ? { kind: "array", element, fields: [], typed }
           : { kind: "array", element, fields: [] };
+      if (readonly === true) rec.readonly = true;
       t = this.made<ArrayType>(rec, key, true);
       this.arrays.set(key, t);
     }
-    if (typed === undefined) this.plainArrays.set(element, t);
+    if (typed === undefined && readonly !== true)
+      this.plainArrays.set(element, t);
     return t;
   }
 
@@ -6529,7 +6567,7 @@ export class Typing {
         let m = this.rec(map);
         const next = this.inlineBack(m.value, back, of);
         if (next === m.value) continue;
-        const mapKey = `${m.set ? "Set" : m.dict === true ? "Dict" : "Map"}<${this.part(m.key)},${this.part(next)}>`;
+        const mapKey = `${m.readonly === true ? "readonly " : ""}${m.set ? "Set" : m.dict === true ? "Dict" : "Map"}<${this.part(m.key)},${this.part(next)}>`;
         m.value = next;
         this.setRec(map, m);
         this.maps.set(mapKey, map);
@@ -6559,9 +6597,10 @@ export class Typing {
         let ar = this.rec(array);
         const next = this.inlineBack(ar.element, back, of);
         if (next === ar.element) continue;
+        const arrayKey = `${ar.readonly === true ? "readonly " : ""}[${this.part(next)}]${ar.typed !== undefined ? ar.typed : ""}`;
         ar.element = next;
         this.setRec(array, ar);
-        this.arrays.set(`[${this.part(next)}]`, array);
+        this.arrays.set(arrayKey, array);
         tied = true;
       }
     }
@@ -6656,14 +6695,16 @@ export class Typing {
     value: Type,
     set = false,
     dict?: true,
+    readonly?: true,
   ): MapType {
-    const id = `${set ? "Set" : dict === true ? "Dict" : "Map"}<${this.part(key)},${this.part(value)}>`;
+    const id = `${readonly === true ? "readonly " : ""}${set ? "Set" : dict === true ? "Dict" : "Map"}<${this.part(key)},${this.part(value)}>`;
     let t = this.maps.get(id);
     if (t === undefined) {
-      const rec: MapRecord =
+      let rec: MapRecord =
         dict !== undefined
           ? { kind: "map", key, value, set, dict, fields: [] }
           : { kind: "map", key, value, set, fields: [] };
+      if (readonly === true) rec.readonly = true;
       t = this.made<MapType>(rec, id, true);
       this.maps.set(id, t);
     }
@@ -7037,6 +7078,17 @@ export class Typing {
       return this.mapType(key, value, r.set, r.dict);
     }
     if (r.kind === "recursive") {
+      const orig = this.frozenRecursiveOrigin.get(t as RecursiveType);
+      if (orig !== undefined) {
+        const origOf = this.rec(orig).of;
+        if (
+          typeof origOf !== "string" &&
+          this.ties.get(origOf) === orig &&
+          this.heldBlocks.get(origOf) !== orig
+        )
+          return this.lower(origOf);
+        return this.lower(orig);
+      }
       if (!r.args.some((a) => this.lower(a) !== a)) return t;
       const args = r.args.map((t) => this.lower(t));
       return this.remade(t as RecursiveType, (self) => self.lower(r.of), args);
@@ -7068,7 +7120,10 @@ export class Typing {
         found = this.refType(to, r.mutable, r.life);
       } else if (r.kind === "array") {
         const element = this.lower(r.element);
-        found = this.arrayType(element);
+        found =
+          r.typed === "Float16Array"
+            ? this.arrayType(element, "Float16Array")
+            : this.arrayType(element);
       } else if (r.kind === "fixed") {
         const element = this.lower(r.element);
         found = this.fixedType(element, r.size, r.simd === true);
@@ -7434,7 +7489,9 @@ export class Typing {
     }
     if (r.kind === "array") {
       const element = this.lowerKeepingBrands(r.element, patterns);
-      return this.arrayType(element);
+      return r.typed === "Float16Array"
+        ? this.arrayType(element, "Float16Array")
+        : this.arrayType(element);
     }
     if (r.kind === "fixed") {
       const element = this.lowerKeepingBrands(r.element, patterns);
@@ -7542,13 +7599,15 @@ export class Typing {
     }
     if (r.kind === "array") {
       const element = this.concreteKeepingSpelling(r.element);
-      return element === r.element ? t : this.arrayType(element, r.typed);
+      return element === r.element
+        ? t
+        : this.arrayType(element, r.typed, r.readonly);
     }
     if (r.kind === "fixed") {
       const element = this.concreteKeepingSpelling(r.element);
       return element === r.element
         ? t
-        : this.fixedType(element, r.size, r.simd === true);
+        : this.fixedType(element, r.size, r.simd === true, r.readonly);
     }
     if (r.kind === "ref") {
       const to = this.concreteKeepingSpelling(r.to);
@@ -7563,15 +7622,13 @@ export class Typing {
       const value = this.concreteKeepingSpelling(r.value);
       return key === r.key && value === r.value
         ? t
-        : this.mapType(key, value, r.set, r.dict);
+        : this.mapType(key, value, r.set, r.dict, r.readonly);
     }
     if (r.kind === "object" && r.tuple === true && r.match !== true) {
       const oldElements = this.elementsOf(t as ObjectType);
       const elements = oldElements.map((e) => this.concreteKeepingSpelling(e));
       const rest =
-        r.rest === undefined
-          ? undefined
-          : this.concreteKeepingSpelling(r.rest);
+        r.rest === undefined ? undefined : this.concreteKeepingSpelling(r.rest);
       const oldTail = this.tailOf(t as ObjectType);
       const tail = oldTail.map((u) => this.concreteKeepingSpelling(u));
       if (
@@ -7793,18 +7850,21 @@ export class Typing {
       const returns = this.replaced(r.returns, swap);
       const throws =
         r.throws !== undefined ? this.replaced(r.throws, swap) : undefined;
+      const expanded = this.expandFunctionRest(r.names, params, r.rest === true);
       if (
-        !params.some((p, i) => p !== r.params[i as usize]) &&
+        expanded.params.length === r.params.length &&
+        !expanded.params.some((p, i) => p !== r.params[i as usize]) &&
+        expanded.rest === (r.rest === true) &&
         returns === r.returns &&
         throws === r.throws
       )
         return t;
       const made = this.functionType(
-        r.names,
-        params,
+        expanded.names,
+        expanded.params,
         returns,
         throws,
-        r.rest === true,
+        expanded.rest,
         r.construct === true,
       );
       // A generic one stays generic, the types around it it was written among replaced too.
@@ -7836,17 +7896,17 @@ export class Typing {
     }
     if (r.kind === "array") {
       const element = this.replaced(r.element, swap);
-      return this.arrayType(element, r.typed);
+      return this.arrayType(element, r.typed, r.readonly);
     }
     if (r.kind === "fixed") {
       const element = this.replaced(r.element, swap);
-      return this.fixedType(element, r.size, r.simd === true);
+      return this.fixedType(element, r.size, r.simd === true, r.readonly);
     }
     if (r.kind === "map") {
       const key = this.replaced(r.key, swap);
       const val = this.replaced(r.value, swap);
       const value = this.heldArgument(val);
-      return this.mapType(key, value, r.set, r.dict);
+      return this.mapType(key, value, r.set, r.dict, r.readonly);
     }
     // What a lock, a shared value or a channel holds is a type argument, boxed as one.
     if (
@@ -8075,6 +8135,40 @@ export class Typing {
     return typeof t === "string" ? t : `#${this.keyNumbers.get(t)!}`;
   }
 
+  // Expands a function type's tuple-typed rest parameter into its positional parameters,
+  // preserving any trailing array rest element on the tuple.
+  expandFunctionRest(
+    this: Mut<this>,
+    names: Ref<string[]>,
+    params: Type[],
+    rest: boolean,
+  ): { names: string[]; params: Type[]; rest: boolean } {
+    if (!rest || params.length === 0)
+      return { names: names.slice(), params, rest };
+    const last = params[params.length - 1]!;
+    const lowered = this.lower(last);
+    if (!this.isTuple(lowered)) return { names: names.slice(), params, rest };
+    const tuple = lowered as ObjectType;
+    if (this.tailOf(tuple).length > 0)
+      return { names: names.slice(), params, rest };
+    const tr = this.rec(tuple);
+    let outNames: string[] = names.slice(0, -1);
+    let outParams: Type[] = params.slice(0, -1);
+    const baseName = names[names.length - 1]!;
+    const elems = this.elementsOf(tuple);
+    const req = tr.required ?? elems.length;
+    for (let i: usize = 0; i < elems.length; i++) {
+      outNames.push(i >= req ? `${baseName}${i}?` : `${baseName}${i}`);
+      outParams.push(elems[i]!);
+    }
+    if (tr.rest !== undefined) {
+      outNames.push(baseName);
+      outParams.push(this.arrayType(tr.rest));
+      return { names: outNames, params: outParams, rest: true };
+    }
+    return { names: outNames, params: outParams, rest: false };
+  }
+
   // `[A, B]`: laid out as an object of fields `0` and `1`, but a type of its own.
   // A readonly one, `readonly [A, B]`, has every position a readonly field.
   tupleType(
@@ -8110,16 +8204,14 @@ export class Typing {
         );
       }
       const shape = this.objectType(fields);
-      t = this.made<ObjectType>(
-        {
-          kind: "object",
-          fields: this.rec(shape).fields.map((f) => ({ ...f })),
-          tuple: true,
-          shape,
-        },
-        key,
-        true,
-      );
+      let rec: ObjectRecord = {
+        kind: "object",
+        fields: this.rec(shape).fields.map((f) => ({ ...f })),
+        tuple: true,
+        shape,
+      };
+      if (readonly) rec.readonly = true;
+      t = this.made<ObjectType>(rec, key, true);
       if (required < elements.length || rest !== undefined) {
         let tr = this.rec(t);
         if (required < elements.length) tr.required = required;
@@ -8132,8 +8224,11 @@ export class Typing {
   }
 
   readonlyTuple(t: ObjectType): boolean {
-    const fields = this.rec(t).fields;
-    return fields.length > 0 && fields[0]!.readonly === true;
+    const r = this.rec(t);
+    return (
+      r.readonly === true ||
+      (r.fields.length > 0 && r.fields[0]!.readonly === true)
+    );
   }
 
   // `t.length` as a type: the count of a tuple with neither optional nor rest elements, which
@@ -8258,25 +8353,38 @@ export class Typing {
     ];
   }
 
-  objectType(this: Mut<this>, fields: Field[], declared = false): ObjectType {
+  objectType(
+    this: Mut<this>,
+    fields: Field[],
+    declared = false,
+    frozen = false,
+    version?: string,
+  ): ObjectType {
     const sorted = fields.toSorted((a, b) =>
       a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
     );
     // A nested key is braced, so `{ a: { x }; y }` and `{ a: { x; y } }` get different keys.
-    const key = sorted
+    const body = sorted
       .map(
         (f) =>
           `${f.readonly === true ? "readonly " : ""}${JSON.stringify(f.name)}${f.optional !== undefined ? `?${f.optional}` : ""}:${this.part(f.type)}`,
       )
       .join(",");
+    const baseKey = frozen ? `frozen ${body}` : body;
+    const key =
+      version !== undefined
+        ? `version ${JSON.stringify(version)} ${baseKey}`
+        : baseKey;
     let t = this.interned.get(key);
     if (t === undefined) {
       // Its fields are its own, so no other type holds one of them.
-      t = this.made<ObjectType>(
-        { kind: "object", fields: sorted.map((f) => ({ ...f })) },
-        key,
-        true,
-      );
+      let rec: ObjectRecord = {
+        kind: "object",
+        fields: sorted.map((f) => ({ ...f })),
+      };
+      if (frozen) rec.readonly = true;
+      if (version !== undefined) rec.version = version;
+      t = this.made<ObjectType>(rec, key, true);
       this.interned.set(key, t);
     }
     if (!this.orderLocked.has(t) && (declared || !this.fieldOrders.has(t))) {
@@ -8296,6 +8404,26 @@ export class Typing {
     }
     if (declared) this.orderLocked.add(t);
     return t;
+  }
+
+  // An object type carrying a `@version` identity distinct from unversioned objects of the same
+  // shape, preserving its declared field order and readonly flag while lowering to the plain shape.
+  versionedObject(
+    this: Mut<this>,
+    t: ObjectType,
+    version: string,
+  ): ObjectType {
+    const r = this.rec(t);
+    const ordered = this.inDeclaredOrder(
+      t,
+      r.fields.map((f) => ({ ...f })),
+    );
+    return this.objectType(
+      ordered,
+      this.orderLocked.has(t),
+      r.readonly === true,
+      version,
+    );
   }
 
   // The order an object type's fields were declared in, where it isn't sorted by name as the
@@ -8359,7 +8487,11 @@ export class Typing {
           )
           .join(",");
         found = `\u0001${this.numbered(fields, true)}\u0002`;
-      } else if (r.kind === "array") found = `${this.shapeKey(r.element)}[]`;
+      } else if (r.kind === "array")
+        found =
+          r.typed === "Float16Array"
+            ? "Float16Array"
+            : `${this.shapeKey(r.element)}[]`;
       else if (r.kind === "fixed")
         found =
           r.simd === true
@@ -8436,7 +8568,11 @@ export class Typing {
       return ra.base === b || this.subsumedBy(ra.base, b);
     if (ra.kind === "array" && typeof b !== "string") {
       const rb = this.rec(b);
-      return rb.kind === "array" && this.subsumedBy(ra.element, rb.element);
+      return (
+        rb.kind === "array" &&
+        (ra.typed === "Float16Array") === (rb.typed === "Float16Array") &&
+        this.subsumedBy(ra.element, rb.element)
+      );
     }
     return false;
   }
@@ -8449,7 +8585,7 @@ export class Typing {
     return (
       this.lower(from) === this.lower(to) &&
       this.fits(from, to) &&
-      (!mutable || this.fits(to, from))
+      (!mutable || (this.fits(to, from) && this.unlocks(from, to) === undefined))
     );
   }
 
@@ -8555,6 +8691,24 @@ export class Typing {
         (fr.throws === undefined ||
           (thrown !== undefined && this.fits(fr.throws, thrown))) &&
         this.pointsAs(fr.gives, this.promised.get(to as InterfaceType)!)
+      );
+    }
+    // A `Promise<T>` fits a `Promise<T> throws E` whose error type covers what it throws.
+    if (
+      tk === "interface" &&
+      fk === "interface" &&
+      this.promised.has(to as InterfaceType) &&
+      this.promised.has(from as InterfaceType)
+    ) {
+      const fromThrown = this.promiseErrors.get(from as InterfaceType);
+      const toThrown = this.promiseErrors.get(to as InterfaceType);
+      return (
+        (fromThrown === undefined ||
+          (toThrown !== undefined && this.fits(fromThrown, toThrown))) &&
+        this.pointsAs(
+          this.promised.get(from as InterfaceType)!,
+          this.promised.get(to as InterfaceType)!,
+        )
       );
     }
     // A reference reads the value where it lives, so it fits only a reference to the same type;
@@ -9157,6 +9311,305 @@ export class Typing {
     return r.kind === "literal" && r.owner !== undefined;
   }
 
+  // Whether a container type itself is marked read-only (as by `Object.freeze`).
+  isReadonlyContainer(t: Type): boolean {
+    if (typeof t === "string") return false;
+    const r = this.recRef(t);
+    if (r.kind === "array" || r.kind === "fixed" || r.kind === "map")
+      return r.readonly === true;
+    if (r.kind === "object" && r.tuple === true)
+      return (
+        r.readonly === true ||
+        (r.fields.length > 0 && r.fields[0]!.readonly === true)
+      );
+    return false;
+  }
+
+  private frozenRecursive = new TypeMap<RecursiveType, RecursiveType>();
+  private frozenRecursiveOrigin = new TypeMap<RecursiveType, RecursiveType>();
+
+  // `Object.freeze(x)`'s type: every object property, tuple element, array, fixed array and
+  // map/set/dictionary marked read-only recursively, stopping on recursive cycles.
+  deepReadonly(this: Mut<this>, t: Type): Type {
+    let visiting = new TypeSet<Type>();
+    return this.deepReadonlyOf(t, visiting);
+  }
+
+  private deepReadonlyOf(
+    this: Mut<this>,
+    t: Type,
+    visiting: Mut<TypeSet<Type>>,
+  ): Type {
+    if (typeof t === "string") return t;
+    const r = this.rec(t);
+    if (r.kind === "recursive") {
+      const rec = t as RecursiveType;
+      if (this.frozenRecursiveOrigin.has(rec)) return t;
+      const cached = this.frozenRecursive.get(rec);
+      if (cached !== undefined) return cached;
+      const back = this.recursiveType(`Readonly<${r.name}>`, r.args.slice());
+      this.frozenRecursive.set(rec, back);
+      this.frozenRecursiveOrigin.set(back, rec);
+      let innerVisiting = new TypeSet<Type>();
+      const of =
+        typeof r.of === "string"
+          ? r.of
+          : this.deepReadonlyInner(r.of, innerVisiting);
+      let br = this.rec(back);
+      br.of = of;
+      if (r.boxed === true) br.boxed = true;
+      this.setRec(back, br);
+      return back;
+    }
+    const tied = this.ties.get(t);
+    if (tied !== undefined) {
+      const existing = this.frozenRecursive.get(tied);
+      if (existing !== undefined) return existing;
+      if (!visiting.has(t)) {
+        const tr = this.rec(tied);
+        const back = this.recursiveType(
+          `Readonly<${tr.name}>`,
+          tr.args.slice(),
+        );
+        this.frozenRecursive.set(tied, back);
+        this.frozenRecursiveOrigin.set(back, tied);
+        const of = this.deepReadonlyInner(t, visiting);
+        let br = this.rec(back);
+        br.of = of;
+        this.setRec(back, br);
+        return of;
+      }
+    }
+    if (visiting.has(t)) return t;
+    return this.deepReadonlyInner(t, visiting);
+  }
+
+  private deepReadonlyInner(
+    this: Mut<this>,
+    t: Exclude<Type, string>,
+    visiting: Mut<TypeSet<Type>>,
+  ): Type {
+    const r = this.rec(t);
+    if (r.kind === "param")
+      return r.concrete !== undefined
+        ? this.deepReadonlyOf(r.concrete, visiting)
+        : t;
+    if (r.kind === "ref") {
+      visiting.add(t);
+      const to = this.deepReadonlyOf(r.to, visiting);
+      visiting.delete(t);
+      return !r.mutable && to === r.to ? t : this.refType(to, false, r.life);
+    }
+    if (r.kind === "array") {
+      visiting.add(t);
+      const element = this.deepReadonlyOf(r.element, visiting);
+      visiting.delete(t);
+      return r.readonly === true && element === r.element
+        ? t
+        : this.arrayType(element, r.typed, true);
+    }
+    if (r.kind === "fixed") {
+      visiting.add(t);
+      const element = this.deepReadonlyOf(r.element, visiting);
+      visiting.delete(t);
+      return r.readonly === true && element === r.element
+        ? t
+        : this.fixedType(element, r.size, r.simd === true, true);
+    }
+    if (r.kind === "map") {
+      visiting.add(t);
+      const key = this.deepReadonlyOf(r.key, visiting);
+      const value = r.set ? r.value : this.deepReadonlyOf(r.value, visiting);
+      visiting.delete(t);
+      return r.readonly === true && key === r.key && value === r.value
+        ? t
+        : this.mapType(key, value, r.set, r.dict, true);
+    }
+    if (r.kind === "union") {
+      visiting.add(t);
+      const members = r.members.map((m) => this.deepReadonlyOf(m, visiting));
+      visiting.delete(t);
+      if (members.every((m, i) => m === r.members[i as usize])) return t;
+      return this.unionType(members);
+    }
+    if (r.kind === "object" && r.match === true) return t;
+    if (r.kind === "object" && r.tuple === true) {
+      visiting.add(t);
+      const elements = this.elementsOf(t as ObjectType).map((e) =>
+        this.deepReadonlyOf(e, visiting),
+      );
+      const rest =
+        r.rest === undefined
+          ? undefined
+          : this.deepReadonlyOf(r.rest, visiting);
+      const tail = this.tailOf(t as ObjectType).map((e) =>
+        this.deepReadonlyOf(e, visiting),
+      );
+      const req = r.required ?? elements.length;
+      visiting.delete(t);
+      return this.tupleType(elements, req, rest, true, tail);
+    }
+    if (r.kind === "object") {
+      visiting.add(t);
+      let fields: Field[] = [];
+      for (const f of r.fields) {
+        let kept = copyField(f);
+        kept.readonly = true;
+        kept.type = this.deepReadonlyOf(f.type, visiting);
+        fields.push(kept);
+      }
+      visiting.delete(t);
+      const ordered = this.inDeclaredOrder(t, fields);
+      return this.objectType(
+        ordered,
+        this.orderLocked.has(t as ObjectType),
+        true,
+      );
+    }
+    if (r.kind === "class") {
+      if (this.isFrozenType(t)) return t;
+      visiting.add(t);
+      let fields: Field[] = [];
+      for (const f of this.fieldsOf(t)) {
+        if (f.access !== undefined && f.access !== "public") continue;
+        let kept = copyField(f);
+        kept.readonly = true;
+        kept.type = this.deepReadonlyOf(f.type, visiting);
+        fields.push(kept);
+      }
+      visiting.delete(t);
+      return this.objectType(fields, true, true);
+    }
+    return t;
+  }
+
+  // Whether `Object.isFrozen` is statically true for values of `t`: primitives and immutable
+  // value kinds, or containers and objects whose structure is deeply read-only.
+  isFrozenType(t: Type): boolean {
+    let visiting = new TypeSet<Type>();
+    return this.isFrozenTypeOf(t, visiting);
+  }
+
+  private isFrozenTypeOf(t: Type, visiting: Mut<TypeSet<Type>>): boolean {
+    if (typeof t === "string") return true;
+    if (visiting.has(t)) return true;
+    const r = this.recRef(t);
+    if (
+      r.kind === "literal" ||
+      r.kind === "pattern" ||
+      r.kind === "brand" ||
+      r.kind === "function" ||
+      r.kind === "closure" ||
+      r.kind === "regex"
+    )
+      return true;
+    if (r.kind === "param") {
+      if (r.concrete !== undefined)
+        return this.isFrozenTypeOf(r.concrete, visiting);
+      if (r.bound !== undefined) return this.isFrozenTypeOf(r.bound, visiting);
+      return false;
+    }
+    if (r.kind === "ref")
+      return !r.mutable && this.isFrozenTypeOf(r.to, visiting);
+    if (r.kind === "recursive") {
+      visiting.add(t);
+      const ok = this.isFrozenTypeOf(r.of, visiting);
+      visiting.delete(t);
+      return ok;
+    }
+    if (r.kind === "union") {
+      visiting.add(t);
+      const ok = r.members.every((m) => this.isFrozenTypeOf(m, visiting));
+      visiting.delete(t);
+      return ok;
+    }
+    if (r.kind === "array" || r.kind === "fixed") {
+      if (r.readonly !== true) return false;
+      visiting.add(t);
+      const ok = this.isFrozenTypeOf(r.element, visiting);
+      visiting.delete(t);
+      return ok;
+    }
+    if (r.kind === "map") {
+      if (r.readonly !== true) return false;
+      visiting.add(t);
+      const ok =
+        this.isFrozenTypeOf(r.key, visiting) &&
+        (r.set || this.isFrozenTypeOf(r.value, visiting));
+      visiting.delete(t);
+      return ok;
+    }
+    if (r.kind === "object" && r.tuple === true) {
+      const ro =
+        r.readonly === true ||
+        (r.fields.length > 0 && r.fields[0]!.readonly === true);
+      if (!ro) return false;
+      visiting.add(t);
+      let ok = true;
+      for (const f of r.fields) {
+        if (!this.isFrozenTypeOf(f.type, visiting)) {
+          ok = false;
+          break;
+        }
+      }
+      visiting.delete(t);
+      return ok;
+    }
+    if (r.kind === "object") {
+      if (r.fields.length === 0) return r.readonly === true;
+      visiting.add(t);
+      let ok = true;
+      for (const f of r.fields) {
+        if (f.readonly !== true || !this.isFrozenTypeOf(f.type, visiting)) {
+          ok = false;
+          break;
+        }
+      }
+      visiting.delete(t);
+      return ok;
+    }
+    if (r.kind === "class") {
+      const fields = this.fieldsOf(t);
+      if (fields.length === 0) return false;
+      visiting.add(t);
+      let ok = true;
+      for (const f of fields) {
+        if (f.readonly !== true || !this.isFrozenTypeOf(f.type, visiting)) {
+          ok = false;
+          break;
+        }
+      }
+      visiting.delete(t);
+      return ok;
+    }
+    if (r.kind === "interface") {
+      if (r.fields.length === 0) return false;
+      visiting.add(t);
+      let ok = true;
+      for (const f of r.fields) {
+        if (f.readonly !== true || !this.isFrozenTypeOf(f.type, visiting)) {
+          ok = false;
+          break;
+        }
+      }
+      visiting.delete(t);
+      return ok;
+    }
+    if (r.kind === "variant") {
+      visiting.add(t);
+      let ok = true;
+      for (const f of r.fields) {
+        if (!this.isFrozenTypeOf(f.type, visiting)) {
+          ok = false;
+          break;
+        }
+      }
+      visiting.delete(t);
+      return ok;
+    }
+    return false;
+  }
+
   // A field, by its path, that a value of `from` holds read-only but `to` lets be written: lent
   // mutably as a `to`, it could be changed. A readonly field only fits a writable one by copy.
   unlocks(
@@ -9165,21 +9618,125 @@ export class Typing {
     to: Type,
     path = "",
   ): string | undefined {
-    from = this.lower(from);
-    const tr = this.recOf(to);
+    let seen = new Set<string>();
+    return this.unlocksOf(from, to, path, seen);
+  }
+
+  private unlocksOf(
+    this: Mut<this>,
+    from: Type,
+    to: Type,
+    path: string,
+    seen: Mut<Set<string>>,
+  ): string | undefined {
+    from = this.paramTarget(from);
+    to = this.paramTarget(to);
+    if (typeof from === "string" || typeof to === "string") return undefined;
+    const pair = `${this.keyId(from)} ${this.keyId(to)}`;
+    if (seen.has(pair)) return undefined;
+    seen.add(pair);
+    const fr = this.rec(from);
+    const tr = this.rec(to);
+    if (fr.kind === "recursive" || tr.kind === "recursive")
+      return this.unlocksOf(this.unfold(from), this.unfold(to), path, seen);
+    if (fr.kind === "ref" && tr.kind === "ref") {
+      if (!fr.mutable && tr.mutable) return path === "" ? "value" : path;
+      return this.unlocksOf(fr.to, tr.to, path, seen);
+    }
     if (
-      typeof from === "string" ||
-      (tr?.kind !== "object" && tr?.kind !== "interface")
+      (fr.kind === "interior" && tr.kind === "interior") ||
+      (fr.kind === "shared" && tr.kind === "shared") ||
+      (fr.kind === "block" &&
+        tr.kind === "block" &&
+        fr.which === "Channel" &&
+        tr.which === "Channel")
     )
+      return this.unlocksOf(fr.of, tr.of, path, seen);
+    if (fr.kind === "array" && tr.kind === "array") {
+      if (fr.readonly === true && tr.readonly !== true)
+        return path === "" ? "elements" : path;
+      return this.unlocksOf(
+        fr.element,
+        tr.element,
+        path === "" ? "elements." : `${path}elements.`,
+        seen,
+      );
+    }
+    if (fr.kind === "fixed" && tr.kind === "fixed") {
+      if (fr.readonly === true && tr.readonly !== true)
+        return path === "" ? "elements" : path;
+      return this.unlocksOf(
+        fr.element,
+        tr.element,
+        path === "" ? "elements." : `${path}elements.`,
+        seen,
+      );
+    }
+    if (fr.kind === "map" && tr.kind === "map" && fr.set === tr.set) {
+      if (fr.readonly === true && tr.readonly !== true)
+        return path === "" ? "entries" : path;
+      const keyHit = this.unlocksOf(
+        fr.key,
+        tr.key,
+        path === "" ? "keys." : `${path}keys.`,
+        seen,
+      );
+      if (keyHit !== undefined) return keyHit;
+      if (!fr.set)
+        return this.unlocksOf(
+          fr.value,
+          tr.value,
+          path === "" ? "values." : `${path}values.`,
+          seen,
+        );
       return undefined;
+    }
+    if (fr.kind === "union") {
+      for (const m of fr.members) {
+        if (tr.kind === "union") {
+          for (const tm of tr.members) {
+            if (!this.fits(m, tm)) continue;
+            const hit = this.unlocksOf(m, tm, path, seen);
+            if (hit !== undefined) return hit;
+          }
+        } else {
+          const hit = this.unlocksOf(m, to, path, seen);
+          if (hit !== undefined) return hit;
+        }
+      }
+      return undefined;
+    }
+    if (tr.kind === "union") {
+      for (const tm of tr.members) {
+        if (!this.fits(from, tm)) continue;
+        const hit = this.unlocksOf(from, tm, path, seen);
+        if (hit !== undefined) return hit;
+      }
+      return undefined;
+    }
+    if (tr.kind !== "object" && tr.kind !== "interface") return undefined;
     for (const f of tr.fields) {
       const found = this.field(from, f.name);
       if (found === undefined) continue;
       if (found.readonly === true && f.readonly !== true)
         return `${path}${f.name}`;
-      const deeper = this.unlocks(found.type, f.type, `${path}${f.name}.`);
+      const deeper = this.unlocksOf(
+        found.type,
+        f.type,
+        `${path}${f.name}.`,
+        seen,
+      );
       if (deeper !== undefined) return deeper;
     }
+    if (
+      fr.kind === "object" &&
+      fr.tuple === true &&
+      tr.kind === "object" &&
+      tr.tuple === true &&
+      this.readonlyTuple(from as ObjectType) &&
+      !this.readonlyTuple(to as ObjectType)
+    )
+      return path === "" ? "elements" : path;
     return undefined;
   }
 
@@ -9244,18 +9801,25 @@ export class Typing {
     if (r.kind === "pointer")
       return `${r.mutable ? "MutPtr" : "Ptr"}<${this.show(r.to)}>`;
     if (r.kind === "regex") return "RegExp";
-    if (r.kind === "array" && r.typed !== undefined) return r.typed;
-    if (r.kind === "array") return this.showArray(r.element);
-    if (r.kind === "fixed")
-      return r.simd === true
-        ? simdName(r.element, r.size)
-        : `FixedArray<${this.show(r.element)}, ${r.size}>`;
+    if (r.kind === "array" && r.typed !== undefined)
+      return r.readonly === true ? `readonly ${r.typed}` : r.typed;
+    if (r.kind === "array")
+      return r.readonly === true
+        ? `readonly ${this.showArray(r.element)}`
+        : this.showArray(r.element);
+    if (r.kind === "fixed") {
+      const base =
+        r.simd === true
+          ? simdName(r.element, r.size)
+          : `FixedArray<${this.show(r.element)}, ${r.size}>`;
+      return r.readonly === true ? `readonly ${base}` : base;
+    }
     if (r.kind === "map")
       return r.set
-        ? `Set<${this.show(r.key)}>`
+        ? `${r.readonly === true ? "ReadonlySet" : "Set"}<${this.show(r.key)}>`
         : r.dict === true
-          ? `{ [key: string]: ${this.show(r.value)} }`
-          : `Map<${this.show(r.key)}, ${this.show(r.value)}>`;
+          ? `{ ${r.readonly === true ? "readonly " : ""}[key: string]: ${this.show(r.value)} }`
+          : `${r.readonly === true ? "ReadonlyMap" : "Map"}<${this.show(r.key)}, ${this.show(r.value)}>`;
     if (r.kind === "generator")
       return `${r.async === true ? "Async" : ""}Generator<${this.show(r.yields)}${r.returns !== undefined ? `, ${this.show(r.returns)}` : ""}>${r.throws !== undefined ? ` throws ${this.show(r.throws)}` : ""}`;
     if (r.kind === "future")
@@ -9302,9 +9866,14 @@ export class Typing {
         ];
       return `${this.readonlyTuple(t as ObjectType) ? "readonly " : ""}[${[...elems, ...restPart].join(", ")}]`;
     }
-    if (r.fields.length === 0) return "{}";
+    const prefix =
+      this.describing.get() && r.version !== undefined
+        ? `@version(${r.version}) `
+        : "";
+    if (r.fields.length === 0)
+      return `${prefix}${r.readonly === true ? "Readonly<{}>" : "{}"}`;
     const name = (n: string) => (plainName(n) ? n : JSON.stringify(n));
-    return `{ ${r.fields
+    return `${prefix}{ ${r.fields
       .map((f) => {
         const shown =
           f.optional === "added"

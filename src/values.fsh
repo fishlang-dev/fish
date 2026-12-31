@@ -53,7 +53,7 @@ import {
   IMPORT_META_MEMBERS,
   unsupported,
 } from "./unsupported.fsh";
-import { keyParts, leafOf } from "./keys.fsh";
+import { isSymbolFieldName, keyParts, leafOf, unknownKey } from "./keys.fsh";
 import { isRegexEscape } from "./regex.fsh";
 import { STD_BASE } from "./std.fsh";
 import { inferredRef, takesLocal } from "./ownership.fsh";
@@ -236,6 +236,14 @@ export class Expressions<C extends Context> implements Union<C> {
     return now !== undefined
       ? this.expecting().adaptNow(now, to)
       : this.expecting().adaptNow(given, to);
+  }
+
+  /** @throws {CompileError} */
+  adaptFields(this: Mut<this>, given: Ref<Expr>, type: Type, to: Type): Type {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    return now !== undefined
+      ? this.operations().adaptFields(now, type, to)
+      : this.operations().adaptFields(given, type, to);
   }
 
   /** @throws {CompileError} */
@@ -756,6 +764,14 @@ export class Expressions<C extends Context> implements Union<C> {
     if (
       callee.kind === "member" &&
       callee.object.kind === "ident" &&
+      callee.object.name === "Error" &&
+      callee.name === "captureStackTrace" &&
+      this.ctx.lookup("Error", undefined) === undefined
+    )
+      return this.builtins().errorCaptureStackTrace(e, callee);
+    if (
+      callee.kind === "member" &&
+      callee.object.kind === "ident" &&
       callee.object.name === "Iterator" &&
       callee.name === "from" &&
       this.library().unhidden("Iterator")
@@ -874,6 +890,17 @@ export class Expressions<C extends Context> implements Union<C> {
       !this.ctx.byName().has("const BigInt")
     )
       return this.builtins().bigWrap(e, callee);
+    if (
+      callee.kind === "member" &&
+      callee.object.kind === "ident" &&
+      callee.object.name === "Symbol" &&
+      (callee.name === "for" || callee.name === "keyFor") &&
+      this.ctx.lookup("Symbol", undefined) === undefined &&
+      !this.ctx.classes().has("Symbol") &&
+      !this.ctx.byName().has("Symbol") &&
+      !this.ctx.byName().has("const Symbol")
+    )
+      return this.builtins().symbolStatic(e, callee);
     if (callee.kind === "member" && this.expecting().isString(callee.object))
       return this.library().stringStatic(e, callee);
     if (
@@ -1138,6 +1165,29 @@ export class Expressions<C extends Context> implements Union<C> {
         this.coerceAs(e.args[0]!, radix, "i64", "expr.radixI64", []);
       }
       return { type: "string", what: "'toString'" };
+    }
+    if (callee.kind === "member" && receiver === "symbol") {
+      if (callee.name !== "toString" && callee.name !== "valueOf")
+        throw catalogued(
+          "E0502",
+          "expr.symbolNoMethod",
+          [callee.name],
+          callee.start,
+          callee.end,
+        );
+      if (e.args.length !== 0)
+        throw catalogued(
+          "E0504",
+          "expr.symbolMethodArgs",
+          [callee.name],
+          e.start,
+          e.end,
+        );
+      const symType: Type = callee.name === "toString" ? "string" : "symbol";
+      return {
+        type: symType,
+        what: `'${callee.name}'`,
+      };
     }
     if (
       callee.kind === "member" &&
@@ -1556,7 +1606,20 @@ export class Expressions<C extends Context> implements Union<C> {
         );
       if (mutable) this.changeable(a, "point mutably at");
       const lent = this.ctx.tables().typing.refType(t, mutable);
-      this.coerce(a, t, lent, "");
+      let isHalfIndex = false;
+      if (a.kind === "index") {
+        const obj = this.ctx.held().types.get(a.object);
+        const held =
+          obj !== undefined && isRefType(this.typing(), obj)
+            ? this.typing().rec(obj).to
+            : obj;
+        isHalfIndex =
+          held !== undefined &&
+          this.ctx.tables().typing.typedName(this.typing().unfold(held)) ===
+            "Float16Array";
+      }
+      if (isHalfIndex) this.ctx.coercions().set(a, lent);
+      else this.coerce(a, t, lent, "");
       return {
         type: this.ctx.tables().typing.pointerType(t, mutable),
         what: `'${callee.name}'`,
@@ -2242,6 +2305,16 @@ export class Expressions<C extends Context> implements Union<C> {
         );
       return { type: "bigint", what: "'BigInt'" };
     }
+    // `Symbol(description?)`: a new unique symbol value.
+    if (
+      callee.kind === "ident" &&
+      callee.name === "Symbol" &&
+      this.ctx.lookup("Symbol", undefined) === undefined &&
+      !this.ctx.classes().has("Symbol") &&
+      !this.ctx.byName().has("Symbol") &&
+      !this.ctx.byName().has("const Symbol")
+    )
+      return this.builtins().symbolNew(e);
     // `String(x)`: a string, number or boolean written as JavaScript writes it.
     if (
       callee.kind === "ident" &&
@@ -2251,6 +2324,7 @@ export class Expressions<C extends Context> implements Union<C> {
       if (e.args.length !== 1)
         throw catalogued("E0504", "expr.stringArgs", [], e.start, e.end);
       const given = this.operand(e.args[0]!);
+      if (given === "symbol") return { type: "string", what: "'String'" };
       if (this.operations().displays(given)) {
         const shown = this.operations().displayed(e.args[0]!, given);
         const made = this.ctx.tables().rewrites.replace(e, shown);
@@ -2754,16 +2828,73 @@ export class Expressions<C extends Context> implements Union<C> {
     });
   }
 
-  // The name a computed key gives: a literal's, or one a const, an `as const` value or an enum
-  // member holds, as its literal type says.
+  // The name a computed key gives: a literal's, or one a const, an `as const` value, a
+  // compile-time-known symbol const, or an enum member holds.
   /** @throws {CompileError} */
   knownKey(this: Mut<this>, key: Ref<Expr>): string {
+    const parts = keyParts(key);
     let out = "";
-    for (const part of keyParts(key)) {
+    for (const part of parts) {
       if (typeof part === "string") out += part;
-      else out += this.operations().keyLeaf(leafOf(part));
+      else {
+        const piece = this.operations().keyLeaf(leafOf(part));
+        if (parts.length > 1 && isSymbolFieldName(piece))
+          throw unknownKey(key, "keys.symbolTemplate", []);
+        out += piece;
+      }
     }
     return out;
+  }
+
+  // The compile-time symbol field key of a `const` initializer, if it is `Symbol(...)`,
+  // `Symbol.for(<known string>)`, or an alias of another compile-time symbol `const`.
+  symbolKeyOf(this: Mut<this>, e: Ref<Expr>): string | undefined {
+    const unwrapped: Ref<Expr> =
+      e.kind === "as" &&
+      ((e.type.kind === "ref" && e.type.name === "const") ||
+        (e.type.kind === "operator" &&
+          e.type.op === "unique" &&
+          e.type.type.kind === "ref" &&
+          e.type.type.name === "symbol"))
+        ? e.expr
+        : e;
+    if (
+      unwrapped.kind === "call" &&
+      unwrapped.callee.kind === "ident" &&
+      unwrapped.callee.name === "Symbol" &&
+      this.ctx.tables().symbolCalls.hasId(unwrapped.id)
+    )
+      return `[Symbol#${unwrapped.id}]`;
+    if (
+      unwrapped.kind === "call" &&
+      unwrapped.callee.kind === "member" &&
+      unwrapped.callee.object.kind === "ident" &&
+      unwrapped.callee.object.name === "Symbol" &&
+      unwrapped.callee.name === "for" &&
+      unwrapped.args.length === 1 &&
+      this.ctx.tables().symbolCalls.hasId(unwrapped.id)
+    ) {
+      try {
+        const k = this.knownKey(unwrapped.args[0]!);
+        if (!isSymbolFieldName(k)) return `[Symbol.for:${JSON.stringify(k)}]`;
+      } catch (_err) {
+        return undefined;
+      }
+      return undefined;
+    }
+    if (unwrapped.kind === "ident") {
+      const local = this.ctx.lookup(unwrapped.name, undefined);
+      if (local !== undefined) return this.ctx.view().symbolKeys.get(local);
+      if (this.ctx.tables().topKeys !== undefined) {
+        try {
+          const k = this.ctx.tables().topKeys!.read(unwrapped);
+          if (isSymbolFieldName(k)) return k;
+        } catch (_err) {
+          return undefined;
+        }
+      }
+    }
+    return undefined;
   }
 
   /** @throws {CompileError} */
@@ -2937,6 +3068,11 @@ export class Expressions<C extends Context> implements Union<C> {
           this.operations().stillNarrowed(e.object, e.index);
           const arg7803_1 = this.typing().rec(object).element;
           return this.ctx.tables().typing.unfolded(arg7803_1);
+        }
+        const keyUnionResult = this.calls().keyUnionIndex(e, object, linked);
+        if (keyUnionResult !== undefined) {
+          this.operations().stillNarrowed(e.object, e.index);
+          return keyUnionResult;
         }
         const array = isArray(this.typing(), object);
         if (this.typing().isPlainJs(object))
@@ -3200,9 +3336,10 @@ export class Expressions<C extends Context> implements Union<C> {
           const made = this.expecting().become(e, or);
           return this.typeOf(made);
         }
+        if (e.op === "delete") return this.deleteOptional(e);
         if (e.op === "typeof") return this.typeofValue(e);
         if (e.op === "void") return this.voidValue(e);
-        if (e.op !== "-" && e.op !== "!" && e.op !== "~")
+        if (e.op !== "-" && e.op !== "+" && e.op !== "!" && e.op !== "~")
           throw catalogued(
             "E0801",
             "expr.operatorUnsupported",
@@ -3229,7 +3366,9 @@ export class Expressions<C extends Context> implements Union<C> {
               ? e.op === "!"
               : e.op === "-"
                 ? isFloat(lane) || (isInteger(lane) && integerInfo(lane).signed)
-                : e.op === "~" && isInteger(lane)
+                : e.op === "+"
+                  ? isNumeric(lane)
+                  : e.op === "~" && isInteger(lane)
           )
             return type;
           throw catalogued(
@@ -3245,8 +3384,10 @@ export class Expressions<C extends Context> implements Union<C> {
         if (
           e.op === "!"
             ? type !== "boolean"
-            : type !== "bigint" &&
-              (e.op === "~" ? !isInteger(type) : !isNumeric(type))
+            : e.op === "+"
+              ? !isNumeric(type)
+              : type !== "bigint" &&
+                (e.op === "~" ? !isInteger(type) : !isNumeric(type))
         ) {
           throw catalogued(
             "E0103",
@@ -3266,7 +3407,7 @@ export class Expressions<C extends Context> implements Union<C> {
           );
         }
         const brand = recOf(this.typing(), operand);
-        return e.op === "-" &&
+        return (e.op === "-" || e.op === "+") &&
           brand?.kind === "brand" &&
           brand.unit !== undefined
           ? operand
@@ -3328,6 +3469,17 @@ export class Expressions<C extends Context> implements Union<C> {
             e.start,
             e.end,
           );
+        if (e.name === "new.target") {
+          if (this.operations().newTargetClass() === undefined)
+            throw catalogued(
+              "E0407",
+              "expr.newTargetOutside",
+              [],
+              e.start,
+              e.end,
+            );
+          throw catalogued("E0801", "expr.newTargetUse", [], e.start, e.end);
+        }
         throw unsupported(EXPRESSION_FORMS.meta, e);
       default:
         throw unsupported(expressionForm(e.kind), e);
@@ -3436,6 +3588,7 @@ export class Expressions<C extends Context> implements Union<C> {
         "string",
         "boolean",
         "bigint",
+        "symbol",
         "undefined",
         "function",
         "object",
@@ -3447,6 +3600,7 @@ export class Expressions<C extends Context> implements Union<C> {
         "string",
         "boolean",
         "bigint",
+        "symbol",
         "undefined",
         "object",
         "function",
@@ -3458,6 +3612,64 @@ export class Expressions<C extends Context> implements Union<C> {
       for (const name of this.typeofNames(m))
         if (!out.includes(name)) out.push(name);
     return out;
+  }
+
+  // `delete t.a` or `delete t["a"]` on an optional field makes it absent and gives `true`.
+  /** @throws {CompileError} */
+  private deleteOptional(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "unary" }>>,
+  ): Type {
+    const raw = this.expecting().bare(e.operand);
+    if ((raw.kind !== "member" && raw.kind !== "index") || raw.optional)
+      throw catalogued("E0801", "expr.deleteTarget", [], e.start, e.end);
+    if (raw.kind === "index") {
+      this.calls().untuple(raw);
+      const rewritten = this.ctx.tables().rewrites.rewritten(raw);
+      if (rewritten === undefined || rewritten.kind !== "member")
+        throw catalogued("E0801", "expr.deleteTarget", [], e.start, e.end);
+    }
+    this.coercion().assignable(e.operand, false);
+    const place = this.ctx.tables().rewrites.rewritten(raw) ?? raw;
+    if (place.kind !== "member")
+      throw catalogued("E0801", "expr.deleteTarget", [], e.start, e.end);
+    const holder = this.ctx.held().types.get(place.object);
+    const through =
+      holder !== undefined && isRefType(this.typing(), holder)
+        ? this.typing().rec(holder).to
+        : holder;
+    const owner =
+      through !== undefined
+        ? this.ctx.tables().typing.unfolded(through)
+        : undefined;
+    if (owner !== undefined && this.typing().isTuple(owner))
+      throw catalogued("E0801", "expr.deleteTarget", [], e.start, e.end);
+    let field: Field | undefined = undefined;
+    if (owner !== undefined && typeof owner !== "string") {
+      const r = this.typing().rec(owner);
+      if (r.kind === "dyn") {
+        const iface = this.typing().recOf(r.of);
+        if (iface?.kind === "interface")
+          field = iface.fields.find((f) => f.name === place.name);
+      } else if (r.kind === "param" && r.concrete !== undefined) {
+        const concrete = this.ctx.tables().typing.unfolded(r.concrete);
+        if (typeof concrete !== "string")
+          field = this.typing().field(concrete, place.name);
+      } else {
+        field = this.typing().field(owner, place.name);
+      }
+    }
+    if (field === undefined)
+      throw catalogued("E0801", "expr.deleteTarget", [], e.start, e.end);
+    if (field.optional === undefined || field.optional === "undefined")
+      throw catalogued(
+        "E0101",
+        "expr.deleteRequired",
+        [place.name],
+        e.start,
+        e.end,
+      );
+    return "boolean";
   }
 
   // `void x` as a value gives `undefined`; one whose operand does something runs as a statement.
@@ -5054,6 +5266,7 @@ export class Expressions<C extends Context> implements Union<C> {
   /** @throws {CompileError} */
   compared(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>): Type {
     const special =
+      this.operations().newTargetComparison(e) ??
       this.operations().jsEmpty(e) ??
       typeofComparison<C, Expressions<C>>(e, this) ??
       this.equality(e) ??

@@ -53,18 +53,14 @@ import {
   type Field,
   type GeneratorType,
   type LateReads,
+  type MapType,
   type ObjectType,
   type RefType,
   type Type,
   type Typing,
   type UnionType,
 } from "./typing.fsh";
-import {
-  holdsNode,
-  pausesHere,
-  walkWhile,
-  type AnyNode,
-} from "./nodes.fsh";
+import { holdsNode, pausesHere, walkWhile, type AnyNode } from "./nodes.fsh";
 import {
   choiceCopied,
   givesOne,
@@ -792,7 +788,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     cx: Ref<MoveCx<T, B, I>>,
     l: LocalId,
   ): void {
-    if (cx.tables.session.plain === true || this.dropScopes.length === 0) return;
+    if (cx.tables.session.plain === true || this.dropScopes.length === 0)
+      return;
     const idx = this.dropScopes.length - 1;
     if (!this.dropScopes[idx]!.locals.includes(l))
       this.dropScopes[idx]!.locals.push(l);
@@ -823,7 +820,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     cx: Ref<MoveCx<T, B, I>>,
     at: usize,
   ): void {
-    if (cx.tables.session.plain === true || this.dropScopes.length === 0) return;
+    if (cx.tables.session.plain === true || this.dropScopes.length === 0)
+      return;
     const scope = this.dropScopes.pop()!;
     this.recordDropList(
       cx,
@@ -1189,8 +1187,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     end?: usize,
   ): void {
     const scopeStart = list.length > 0 ? list[0]!.start : 0;
-    const scopeEnd =
-      end ?? (list.length > 0 ? list[list.length - 1]!.end : 0);
+    const scopeEnd = end ?? (list.length > 0 ? list[list.length - 1]!.end : 0);
     this.pushDropScope(cx, scopeStart, scopeEnd);
     this.statementsInScope(cx, list);
     this.popDropScope(cx, scopeEnd);
@@ -2766,7 +2763,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             goesOn,
           });
         }
-        if (s.handler !== undefined) {
+        if (
+          s.handler !== undefined &&
+          cx.instance.caught.get(s) !== undefined
+        ) {
           // The `try` made for an `await using` spans its declaration alone, before its block.
           const last =
             s.block.length > 0 ? s.block[s.block.length - 1]!.end : s.end;
@@ -2793,9 +2793,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           const caught =
             s.param !== undefined ? this.localAt(cx, s) : undefined;
           const handlerEnd =
-            s.handler.length > 0
-              ? s.handler[s.handler.length - 1]!.end
-              : s.end;
+            s.handler.length > 0 ? s.handler[s.handler.length - 1]!.end : s.end;
           this.pushDropScope(
             cx,
             s.handler.length > 0 ? s.handler[0]!.start : s.start,
@@ -4525,6 +4523,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           if (done !== undefined) this.release(cx, done);
           return;
         }
+        if (e.op === "delete") {
+          this.indexes(cx, e.operand);
+          this.assign(cx, e.operand, e.end, false);
+          return;
+        }
         this.expr(cx, e.operand);
         return;
       case "template":
@@ -4712,6 +4715,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       case "bigint":
       case "regex":
       case "null":
+      case "meta":
         return;
       // A throw expression hands its value on, and nothing after it runs.
       case "throw":
@@ -8761,7 +8765,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         );
       case "unary":
         return (
-          (e.op === "!" || e.op === "-") &&
+          (e.op === "!" || e.op === "-" || e.op === "+") &&
           this.exprApart(cx, of, lent, result, e.operand)
         );
       case "template":
@@ -8853,8 +8857,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // A call returning a primitive can't return a reference to an element; it is safe to pass an
     // element when no other non-primitive argument (or non-lent receiver) could keep a reference.
     let primCall =
-      typeof gives === "string" &&
-      (e.callee.kind === "ident" || taken);
+      typeof gives === "string" && (e.callee.kind === "ident" || taken);
     if (primCall) {
       for (const a of e.args) {
         if (a.kind === "arrow" && own) continue;
@@ -10595,6 +10598,84 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (e.kind !== "assign") return;
     // The value of `&&=`, `||=` and `??=`, and so the assignment, may not run.
     const short = e.op === "&&=" || e.op === "||=" || e.op === "??=";
+    // A dictionary entry `r[k] ??= v` or `r.k ??= v` mutates the backing Map and borrows from it.
+    if (e.op === "??=") {
+      const bareTarget = bare(target);
+      if (
+        (bareTarget.kind === "index" || bareTarget.kind === "member") &&
+        !bareTarget.optional
+      ) {
+        const objType = cx.instance.types.get(bareTarget.object);
+        const heldObj =
+          objType !== undefined && this.isRef(cx, objType)
+            ? cx.tables.typing.rec(objType).to
+            : objType;
+        if (
+          heldObj !== undefined &&
+          typeof heldObj !== "string" &&
+          cx.tables.typing.kindOf(heldObj) === "map" &&
+          cx.tables.typing.rec(heldObj as MapType).dict !== undefined
+        ) {
+          const shownDict = this.text(cx, target);
+          const dictAction = `${ASSIGNING}'${shownDict}'`;
+          this.expr(cx, bareTarget.object);
+          const dictPlace = this.key(cx, bareTarget.object);
+          if (bareTarget.kind === "index") {
+            if (dictPlace !== undefined) {
+              const dictSpot = this.spot(cx, bareTarget.object);
+              this.lend(
+                cx,
+                dictPlace,
+                true,
+                dictSpot,
+                undefined,
+                dictAction,
+                e.id,
+              );
+            }
+            this.lendCalled(cx, bareTarget.object, dictAction, e.id);
+            this.lendReached(cx, bareTarget.object, true, dictAction, e.id);
+            this.expr(
+              cx,
+              bareTarget.index,
+              consumer("moves.movedInto", [PLACE, shownDict]),
+            );
+            this.releaseCallAt(e.id);
+          }
+          const beforeDict = join(this.state, null);
+          if (dictPlace !== undefined) {
+            const dictSpot = this.spot(cx, bareTarget.object);
+            this.lend(
+              cx,
+              dictPlace,
+              true,
+              dictSpot,
+              undefined,
+              dictAction,
+              e.id,
+            );
+          }
+          this.lendCalled(cx, bareTarget.object, dictAction, e.id);
+          this.lendReached(cx, bareTarget.object, true, dictAction, e.id);
+          this.expr(
+            cx,
+            e.value,
+            consumer("moves.movedInto", [PLACE, shownDict]),
+          );
+          this.releaseCallAt(e.id);
+          this.change(cx, bareTarget.object, e.end);
+          if (
+            cx.tables.typing.holdsRef(
+              this.coercions.get(e.value.id) ??
+                cx.instance.types.get(e.value)!,
+            )
+          )
+            this.keepOne(cx, bareTarget.object, e.value);
+          this.state = join(beforeDict, this.state);
+          return;
+        }
+      }
+    }
     // A whole value written through a mutable reference changes everything it points to,
     // and can't keep references there, nor be handed on as well.
     if (
@@ -10621,6 +10702,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       )
         this.keepOne(cx, target, e.value);
       if (
+        e.op !== "??=" &&
         consume !== undefined &&
         !cx.tables.typing.isCopy(cx.instance.types.get(e)!)
       ) {
@@ -10730,6 +10812,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       );
     }
     if (
+      e.op !== "??=" &&
       consume !== undefined &&
       !cx.tables.typing.isCopy(cx.instance.types.get(e)!) &&
       this.key(cx, target) !== undefined
@@ -11248,10 +11331,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   }
 
   // Takes out loans held by `for...of` loops that control exits, and puts them back once noted.
-  abandonExitedLoops(
-    this: Mut<this>,
-    exited: Ref<LoopTemp[]>,
-  ): [f64, Loan][] {
+  abandonExitedLoops(this: Mut<this>, exited: Ref<LoopTemp[]>): [f64, Loan][] {
     let out: [f64, Loan][] = [];
     if (this.state === null || exited.length === 0) return out;
     let saved = new Set<f64>();
@@ -13171,6 +13251,7 @@ function exprUses(
     case "null":
     case "this":
     case "super":
+    case "meta":
       return;
     default:
       assert(

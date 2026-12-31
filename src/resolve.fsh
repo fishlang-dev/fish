@@ -82,6 +82,7 @@ import {
   copyMethod,
 } from "./typing.fsh";
 import { rustClassOf } from "./rust.fsh";
+import { same } from "./interfaces.fsh";
 import { typeForm, unsupported } from "./unsupported.fsh";
 import { symbolKey } from "./keys.fsh";
 import { byteSize } from "./sizes.fsh";
@@ -304,6 +305,13 @@ export interface ResolverHost {
     name: string,
     at: Span,
   ): Type[] | undefined;
+  // A class's instance type, or undefined when no class has the name.
+  /** @throws {CompileError} */
+  classInstanceType(
+    this: Mut<this>,
+    name: string,
+    at: Span,
+  ): ClassType | undefined;
   typeNames(at: usize): string[];
   /** @throws {CompileError} */
   replaced(this: Mut<this>, t: Type, swap: Ref<TypeMap<Type, Type>>): Type;
@@ -901,7 +909,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         undefined,
         true,
       );
-      checkVariance(a.typeParams, [{ of: "typeNode", node: a.type }]);
+      let aliasRoots: AnyNode[] = [{ of: "typeNode", node: a.type }];
+      checkVariance(a.typeParams, aliasRoots);
       let args: Type[] = [];
       for (const t of scope.values()) args.push(t);
       if (a.typeParams.length > 0) this.host.resolverState.deferring++;
@@ -924,6 +933,61 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         undefined,
         true,
       );
+      const extraParams = this.host.decls.mergedTypeParams.get(name);
+      if (extraParams !== undefined) {
+        let copies: TypeParam[][] = [];
+        for (const entry of extraParams)
+          copies.push(entry.map((p) => cloneTypeParam(p)));
+        let scopeCopy = new Map<string, Type>();
+        for (const [k, v] of scope) scopeCopy.set(k, v);
+        const outer = this.enterScope(scopeCopy);
+        try {
+          for (const otherParams of copies) {
+            for (let k: usize = 0; k < i.typeParams.length; k++) {
+              const p1: Ref<TypeParam> = i.typeParams[k]!;
+              const p2: Ref<TypeParam> = otherParams[k]!;
+              if (p1.constraint !== undefined && p2.constraint !== undefined) {
+                const c1 = this.resolveType(p1.constraint!);
+                const c2 = this.resolveType(p2.constraint!);
+                if (!same(this.host.tables.typing, c1, c2)) {
+                  throw catalogued(
+                    "E0402",
+                    "resolve.interfaceMergeTypeParamConstraint",
+                    [
+                      name,
+                      p1.name,
+                      this.host.tables.typing.show(c1),
+                      this.host.tables.typing.show(c2),
+                    ],
+                    p2.start,
+                    p2.end,
+                  );
+                }
+              }
+              if (p1.default !== undefined && p2.default !== undefined) {
+                const d1 = this.resolveType(p1.default!);
+                const d2 = this.resolveType(p2.default!);
+                if (!same(this.host.tables.typing, d1, d2)) {
+                  throw catalogued(
+                    "E0402",
+                    "resolve.interfaceMergeTypeParamDefault",
+                    [
+                      name,
+                      p1.name,
+                      this.host.tables.typing.show(d1),
+                      this.host.tables.typing.show(d2),
+                    ],
+                    p2.start,
+                    p2.end,
+                  );
+                }
+              }
+            }
+          }
+        } finally {
+          this.host.resolverState.scope = outer;
+        }
+      }
       let roots: AnyNode[] = [];
       for (const m of i.members) roots.push({ of: "typeMember", node: m });
       for (const t of i.extends) roots.push({ of: "typeNode", node: t });
@@ -1210,7 +1274,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       type = this.host.tables.typing.unionType([member, "null"]);
     } else type = this.resolveType(p.type!);
     const r = this.recOf(type);
-    if (p.rest && r?.kind !== "array")
+    if (p.rest && !isRestParamType(this.host.tables.typing, type))
       throw catalogued(
         "E0408",
         "resolve.restParamArray",
@@ -1414,6 +1478,14 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       const of = this.resolveType(t.type);
       return this.typeFns().keyofType(of, spanOf(t));
     }
+    if (
+      t.kind === "operator" &&
+      t.op === "unique" &&
+      t.type.kind === "ref" &&
+      t.type.name === "symbol" &&
+      t.type.args.length === 0
+    )
+      return "symbol";
     if (t.kind === "operator")
       throw unsupported("unsupported.operatorTypes", t, [t.op]);
     if (t.kind === "indexed") {
@@ -1514,6 +1586,11 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       for (const p of t.params) names.push(signatureName(p));
       let params: Type[] = [];
       for (const p of t.params) params.push(this.callbackParam(p));
+      const expanded = this.host.tables.typing.expandFunctionRest(
+        names,
+        params,
+        rest,
+      );
       const thrown = this.thrownBy(t);
       // An async function's error comes at the `await`, with its future, not from the call: the
       // Promise it gives carries it.
@@ -1525,19 +1602,19 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       const fn =
         promise !== undefined
           ? this.host.tables.typing.functionType(
-              names,
-              params,
+              expanded.names,
+              expanded.params,
               promise,
               undefined,
-              rest,
+              expanded.rest,
               t.construct,
             )
           : this.host.tables.typing.functionType(
-              names,
-              params,
+              expanded.names,
+              expanded.params,
               returns,
               thrown,
-              rest,
+              expanded.rest,
               t.construct,
             );
       return fn;
@@ -1564,16 +1641,117 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       return this.array(element, t);
     }
     if (t.kind === "tuple") {
+      let flat: FlatTupleItem[] = [];
+      let deferred: ParamType | undefined = undefined;
+      for (let k: usize = 0; k < t.elements.length; k++) {
+        const e: Ref<TupleElement> = t.elements[k]!;
+        if (!e.rest) {
+          const element = this.resolveType(e.type);
+          const held = storable(this.host.tables.typing, element, e);
+          flat.push({
+            kind: "elem",
+            type: e.optional
+              ? this.host.tables.typing.unionType([held, "null"])
+              : held,
+            optional: e.optional,
+            start: e.start,
+            end: e.end,
+          });
+          continue;
+        }
+        const many = this.resolveType(e.type);
+        const mr = this.recOf(many);
+        if (
+          mr?.kind === "param" &&
+          (mr.concrete === undefined || mr.within === true)
+        ) {
+          if (this.host.resolverState.deferring > 0) {
+            if (deferred === undefined) deferred = many as ParamType;
+            continue;
+          }
+          throw catalogued(
+            "E0114",
+            "typefns.typeParamNotYet",
+            ["tuple spread", mr.name],
+            e.start,
+            e.end,
+          );
+        }
+        const lowered = this.host.tables.typing.lowerKeepingBrands(many);
+        if (this.host.tables.typing.isTuple(lowered)) {
+          const xt = lowered as ObjectType;
+          const xr = this.host.tables.typing.rec(xt);
+          const xElems = this.host.tables.typing.elementsOf(xt);
+          const xReq = xr.required ?? xElems.length;
+          for (let j: usize = 0; j < xElems.length; j++) {
+            flat.push({
+              kind: "elem",
+              type: xElems[j]!,
+              optional: j >= xReq,
+              start: e.start,
+              end: e.end,
+            });
+          }
+          if (xr.rest !== undefined) {
+            flat.push({
+              kind: "rest",
+              element: xr.rest,
+              start: e.start,
+              end: e.end,
+            });
+          }
+          for (const tailElem of this.host.tables.typing.tailOf(xt)) {
+            flat.push({
+              kind: "elem",
+              type: tailElem,
+              optional: false,
+              start: e.start,
+              end: e.end,
+            });
+          }
+          continue;
+        }
+        const m = this.recOf(lowered);
+        if (m?.kind === "array") {
+          flat.push({
+            kind: "rest",
+            element: m.element,
+            start: e.start,
+            end: e.end,
+          });
+          continue;
+        }
+        if (m?.kind === "ref" && !m.mutable) {
+          const inner = this.recOf(m.to);
+          if (inner?.kind === "array") {
+            flat.push({
+              kind: "rest",
+              element: inner.element,
+              start: e.start,
+              end: e.end,
+            });
+            continue;
+          }
+        }
+        throw catalogued(
+          "E0117",
+          "resolve.tupleRestArray",
+          [this.host.tables.typing.show(many)],
+          e.start,
+          e.end,
+        );
+      }
+      if (deferred !== undefined) return deferred;
       let rest: usize | undefined = undefined;
-      for (let k: usize = 0; k < t.elements.length; k++)
-        if (rest === undefined && t.elements[k]!.rest) rest = k;
+      for (let k: usize = 0; k < flat.length; k++)
+        if (rest === undefined && flat[k]!.kind === "rest") rest = k;
       for (
-        let k: usize = (rest ?? t.elements.length) + 1;
-        k < t.elements.length;
+        let k: usize = (rest ?? flat.length) + 1;
+        k < flat.length;
         k++
       ) {
-        const late: Ref<TupleElement> = t.elements[k]!;
-        if (late.rest)
+        const late: Ref<FlatTupleItem> = flat[k]!;
+        if (late.kind === "rest")
           throw catalogued(
             "E0117",
             "resolve.tupleTwoRests",
@@ -1590,14 +1768,17 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
             late.end,
           );
       }
-      const fixed: usize = rest === undefined ? t.elements.length : rest;
+      const fixed: usize = rest === undefined ? flat.length : rest;
       let required: usize | undefined = undefined;
-      for (let k: usize = 0; k < fixed; k++)
-        if (required === undefined && t.elements[k]!.optional) required = k;
+      for (let k: usize = 0; k < fixed; k++) {
+        const item: Ref<FlatTupleItem> = flat[k]!;
+        if (required === undefined && item.kind === "elem" && item.optional)
+          required = k;
+      }
       if (required !== undefined) {
         for (let k: usize = required; k < fixed; k++) {
-          const late: Ref<TupleElement> = t.elements[k]!;
-          if (!late.optional)
+          const late: Ref<FlatTupleItem> = flat[k]!;
+          if (late.kind === "elem" && !late.optional)
             throw catalogued(
               "E0117",
               "resolve.tupleRequiredAfterOptional",
@@ -1607,45 +1788,32 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
             );
         }
       }
-      if (rest !== undefined && required !== undefined)
-        throw unsupported(
-          "unsupported.tupleTypesWithBothOptionalAnd",
-          t.elements[rest]!,
-        );
-      const many =
-        rest === undefined
-          ? undefined
-          : this.resolveType(t.elements[rest]!.type);
-      const m = this.recOf(many);
-      if (many !== undefined && m?.kind !== "array")
-        throw catalogued(
-          "E0117",
-          "resolve.tupleRestArray",
-          [this.host.tables.typing.show(many)],
-          t.elements[rest!]!.start,
-          t.elements[rest!]!.end,
-        );
-      const restOf = m?.kind === "array" ? m.element : undefined;
+      if (rest !== undefined && required !== undefined) {
+        const at: Ref<FlatTupleItem> = flat[rest]!;
+        throw unsupported("unsupported.tupleTypesWithBothOptionalAnd", {
+          start: at.start,
+          end: at.end,
+        });
+      }
+      let restOf: Type | undefined = undefined;
+      if (rest !== undefined) {
+        const restItem: Ref<FlatTupleItem> = flat[rest]!;
+        if (restItem.kind === "rest") restOf = restItem.element;
+      }
       let elements: Type[] = [];
       for (let k: usize = 0; k < fixed; k++) {
-        const e: Ref<TupleElement> = t.elements[k]!;
-        const element = this.resolveType(e.type);
-        const held = storable(this.host.tables.typing, element, e);
-        elements.push(
-          e.optional ? this.host.tables.typing.unionType([held, "null"]) : held,
-        );
+        const item: Ref<FlatTupleItem> = flat[k]!;
+        if (item.kind === "elem") elements.push(item.type);
       }
       // The elements after a rest, as in `[A, ...B[], C]`, are counted from the end.
       let tail: Type[] = [];
       for (
-        let k: usize = (rest ?? t.elements.length) + 1;
-        k < t.elements.length;
+        let k: usize = (rest ?? flat.length) + 1;
+        k < flat.length;
         k++
       ) {
-        const e: Ref<TupleElement> = t.elements[k]!;
-        const element = this.resolveType(e.type);
-        const held = storable(this.host.tables.typing, element, e);
-        tail.push(held);
+        const item: Ref<FlatTupleItem> = flat[k]!;
+        if (item.kind === "elem") tail.push(item.type);
       }
       const count = elements.length;
       return this.host.tables.typing.tupleType(
@@ -1677,9 +1845,16 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     if (bound !== undefined && t.args.length === 0) return bound;
     if (
       INTEGER_NAMES.includes(t.name) ||
-      ["boolean", "void", "number", "f32", "f64", "string", "bigint"].includes(
-        t.name,
-      )
+      [
+        "boolean",
+        "void",
+        "number",
+        "f32",
+        "f64",
+        "string",
+        "bigint",
+        "symbol",
+      ].includes(t.name)
     ) {
       if (t.args.length > 0)
         throw catalogued(
@@ -1949,6 +2124,23 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
             "ConstructorParameters",
             spanOf(t),
           );
+      }
+    }
+    if (
+      t.name === "InstanceType" &&
+      t.args.length === 1 &&
+      !this.host.decls.aliases.has(t.name)
+    ) {
+      const of: Ref<TypeNode> = t.args[0]!;
+      if (
+        of.kind === "query" &&
+        of.target.kind === "ref" &&
+        of.target.args.length === 0 &&
+        !of.target.name.includes(".") &&
+        !this.inSight(of.target.name, of)
+      ) {
+        const inst = this.host.classInstanceType(of.target.name, spanOf(of));
+        if (inst !== undefined) return inst;
       }
     }
     // A class's lifetimes, written or left out, are no type arguments.
@@ -2573,6 +2765,179 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     return c;
   }
 
+  private unwrapParam(this: Ref<this>, t: Type): Type {
+    let s = t;
+    while (
+      typeof s !== "string" &&
+      this.host.tables.typing.kindOf(s) === "param"
+    ) {
+      const held = this.host.tables.typing.rec(s as ParamType).concrete;
+      if (held === undefined) break;
+      s = held;
+    }
+    return s;
+  }
+
+  private isEmptyObject(this: Ref<this>, t: Type): boolean {
+    const r = this.recOf(t);
+    return r?.kind === "object" && r.tuple !== true && r.fields.length === 0;
+  }
+
+  private isPrimAtom(this: Ref<this>, t: Type): boolean {
+    const s = this.unwrapParam(t);
+    if (typeof s === "string") return true;
+    return this.host.tables.typing.kindOf(s) === "literal";
+  }
+
+  private isPrimOnly(this: Ref<this>, t: Type): boolean {
+    const s = this.unwrapParam(t);
+    if (this.isPrimAtom(s)) return true;
+    const r = this.recOf(s);
+    if (r?.kind === "brand" || r?.kind === "pattern") return true;
+    if (r?.kind === "union")
+      return r.members.every((m) => this.isPrimOnly(m));
+    return false;
+  }
+
+  private hasPrimSide(this: Ref<this>, t: Type): boolean {
+    const s = this.unwrapParam(t);
+    if (this.isPrimAtom(s)) return true;
+    const r = this.recOf(s);
+    if (r?.kind === "union")
+      return r.members.some((m) => this.hasPrimSide(m));
+    return false;
+  }
+
+  private primSideOk(this: Ref<this>, t: Type): boolean {
+    const s = this.unwrapParam(t);
+    if (this.isPrimAtom(s)) return true;
+    if (this.isEmptyObject(s) || this.host.tables.typing.isUnknown(s))
+      return true;
+    const r = this.recOf(s);
+    return r?.kind === "brand" || r?.kind === "pattern" || r?.kind === "union";
+  }
+
+  private intersectPrimAtom(this: Mut<this>, a: Type, b: Type): Type {
+    if (a === "never" || b === "never") return "never";
+    if (this.host.tables.typing.isUnknown(a)) return b;
+    if (this.host.tables.typing.isUnknown(b)) return a;
+    if (a === b) return a;
+    if (this.isEmptyObject(a)) {
+      if (this.isEmptyObject(b)) return a;
+      return b === "null" || b === "void" ? "never" : b;
+    }
+    if (this.isEmptyObject(b))
+      return a === "null" || a === "void" ? "never" : a;
+    if (typeof a === "string" && typeof b === "string") return "never";
+    const ra = this.recOf(a);
+    const rb = this.recOf(b);
+    if (ra?.kind === "literal" && typeof b === "string")
+      return this.host.tables.typing.baseOf(a as LiteralType) === b
+        ? a
+        : "never";
+    if (rb?.kind === "literal" && typeof a === "string")
+      return this.host.tables.typing.baseOf(b as LiteralType) === a
+        ? b
+        : "never";
+    if (ra?.kind === "literal" && rb?.kind === "literal") return "never";
+    if (ra?.kind === "pattern") {
+      if (b === "string") return a;
+      if (rb?.kind === "literal")
+        return this.host.tables.typing.fits(b, a) ? b : "never";
+      return "never";
+    }
+    if (rb?.kind === "pattern") {
+      if (a === "string") return b;
+      if (ra?.kind === "literal")
+        return this.host.tables.typing.fits(a, b) ? a : "never";
+      return "never";
+    }
+    if (ra?.kind === "brand") {
+      if (typeof b === "string") return ra.base === b ? a : "never";
+      if (rb?.kind === "literal")
+        return this.host.tables.typing.fits(b, a) ? b : "never";
+      if (rb?.kind === "brand") {
+        if (this.host.tables.typing.fits(a, b)) return a;
+        if (this.host.tables.typing.fits(b, a)) return b;
+      }
+      return "never";
+    }
+    if (rb?.kind === "brand") {
+      if (typeof a === "string") return rb.base === a ? b : "never";
+      if (ra?.kind === "literal")
+        return this.host.tables.typing.fits(a, b) ? a : "never";
+      return "never";
+    }
+    return "never";
+  }
+
+  private intersectPrim(this: Mut<this>, a: Type, b: Type): Type {
+    const left = this.unwrapParam(a);
+    const right = this.unwrapParam(b);
+    if (left === "never" || right === "never") return "never";
+    const lr = this.recOf(left);
+    if (lr?.kind === "union") {
+      let members: Type[] = [];
+      for (const m of lr.members) members.push(this.intersectPrim(m, right));
+      return this.host.tables.typing.unionType(members);
+    }
+    const rr = this.recOf(right);
+    if (rr?.kind === "union") {
+      let members: Type[] = [];
+      for (const m of rr.members) members.push(this.intersectPrim(left, m));
+      return this.host.tables.typing.unionType(members);
+    }
+    return this.intersectPrimAtom(left, right);
+  }
+
+  // `string & K`, `string & {}`, and other intersections narrowing a primitive by another side.
+  // Returns undefined when the intersection belongs to object/interface merging or a refusal.
+  /** @throws {CompileError} */
+  private primitiveIntersection(
+    this: Mut<this>,
+    nodes: Ref<TypeNode[]>,
+    sides: Ref<Type[]>,
+  ): Type | undefined {
+    let hasPrim = false;
+    let hasUnitOrUnknown = false;
+    let brandOrPattern: usize = 0;
+    let mixedCount: usize = 0;
+    let hasPrimOnly = false;
+    for (const s of sides) {
+      if (!this.primSideOk(s)) return undefined;
+      if (this.hasPrimSide(s)) hasPrim = true;
+      const isUnit =
+        this.isEmptyObject(s) || this.host.tables.typing.isUnknown(s);
+      if (isUnit) hasUnitOrUnknown = true;
+      const k = this.kindOf(s);
+      if (k === "brand" || k === "pattern") brandOrPattern++;
+      const primOnly = this.isPrimOnly(s);
+      if (primOnly) hasPrimOnly = true;
+      else if (!isUnit) mixedCount++;
+    }
+    if (!hasPrim && !(brandOrPattern === 1 && hasUnitOrUnknown))
+      return undefined;
+    if (mixedCount > 1 && !hasPrimOnly) return undefined;
+    for (let i: usize = 0; i < sides.length; i++) {
+      if (openParam(this.host.tables.typing, sides[i]!, true) !== undefined)
+        standIn(
+          this.host.tables.typing,
+          [sides[i]!],
+          "an intersection",
+          spanOf(nodes[i]!),
+          true,
+          false,
+        );
+    }
+    let ordered: Type[] = [];
+    for (const s of sides) if (this.isPrimOnly(s)) ordered.push(s);
+    for (const s of sides) if (!this.isPrimOnly(s)) ordered.push(s);
+    let acc = ordered[0]!;
+    for (let i: usize = 1; i < ordered.length; i++)
+      acc = this.intersectPrim(acc, ordered[i]!);
+    return acc;
+  }
+
   /** @throws {CompileError} */
   private intersection(this: Mut<this>, nodes: Ref<TypeNode[]>): Type {
     let resolved: Type[] = [];
@@ -2602,18 +2967,27 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     if (branded !== undefined) return branded;
     const owner = this.classSide(nodes, resolved);
     if (owner !== undefined) return owner;
-    let sides: Type[] = [];
+    let unwrapped: Type[] = [];
     for (let i: usize = 0; i < nodes.length; i++) {
       // A type parameter holding the type it stands for is that type here.
-      let s = resolved[i]!;
-      while (
-        typeof s !== "string" &&
-        this.host.tables.typing.kindOf(s) === "param"
-      ) {
-        const held = this.host.tables.typing.rec(s as ParamType).concrete;
-        if (held === undefined) break;
-        s = held;
-      }
+      const s = this.unwrapParam(resolved[i]!);
+      // One over a type parameter is computed for each instance, its type argument known.
+      if (this.kindOf(s) === "param")
+        standIn(
+          this.host.tables.typing,
+          [s],
+          "an intersection",
+          spanOf(nodes[i]!),
+          false,
+          false,
+        );
+      unwrapped.push(s);
+    }
+    const narrowed = this.primitiveIntersection(nodes, unwrapped);
+    if (narrowed !== undefined) return narrowed;
+    let sides: Type[] = [];
+    for (let i: usize = 0; i < nodes.length; i++) {
+      const s = unwrapped[i]!;
       const kind = this.kindOf(s);
       if (kind === "object" || kind === "interface") {
         sides.push(s);
@@ -2623,16 +2997,6 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         sides.push(s);
         continue;
       }
-      // One over a type parameter is computed for each instance, its type argument known.
-      if (kind === "param")
-        standIn(
-          this.host.tables.typing,
-          [s],
-          "an intersection",
-          spanOf(nodes[i]!),
-          false,
-          false,
-        );
       throw unsupported(
         kind === undefined || kind === "literal"
           ? "unsupported.intersectionsWithPrimitives"
@@ -3059,7 +3423,17 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     // A package's interface or class may declare again what it inherits, narrowing it, as
     // TypeScript lets a derived member replace its base's.
     let inherited = new Set<string>();
+    const rawOrigins = this.host.decls.mergedInterfaces.get(i.name);
+    let origins: Map<usize, usize> | undefined = undefined;
+    if (rawOrigins !== undefined) {
+      let copy = new Map<usize, usize>();
+      for (const [id, idx] of rawOrigins) copy.set(id, idx);
+      origins = copy;
+    }
+    let memberOrigin = new Map<string, Set<usize>>();
+    let staticOrigin = new Map<string, Set<usize>>();
     for (const node of i.extends) {
+      const declIdx = origins === undefined ? undefined : origins.get(node.id);
       // A package's interface or class extends another's shape, which a JS handle holds.
       const resolved = this.resolveType(node);
       const shape = this.host.tables.typing.jsShape(resolved);
@@ -3088,31 +3462,68 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         baseSelf = b.self;
       }
       for (const f of fields) {
+        if (fromOtherDecl(memberOrigin, f.name, declIdx)) {
+          this.mergeExistingField(i, t, f.name, f, node);
+          noteOrigin(memberOrigin, f.name, declIdx);
+          continue;
+        }
         this.noteMember(i, t, inherited, f.name, node, false, false);
         let r = this.host.tables.typing.rec(t);
         r.fields.push(copyField(f));
         this.host.tables.typing.setRec(t, r);
         inherited.add(f.name);
+        noteOrigin(memberOrigin, f.name, declIdx);
       }
       for (const m of methods) {
         const name = m.name;
+        if (fromOtherDecl(memberOrigin, name, declIdx)) {
+          this.mergeExistingMethod(i, t, name, m, node);
+          noteOrigin(memberOrigin, name, declIdx);
+          continue;
+        }
         this.noteMember(i, t, inherited, name, node, false, false);
         let r = this.host.tables.typing.rec(t);
         r.methods.push(copyMethod(m));
         this.host.tables.typing.setRec(t, r);
         inherited.add(name);
+        noteOrigin(memberOrigin, name, declIdx);
       }
       if (baseSelf !== undefined)
-        this.inheritStatics(i, t, statics, baseSelf, node);
+        this.inheritStatics(
+          i,
+          t,
+          statics,
+          baseSelf,
+          node,
+          declIdx,
+          staticOrigin,
+        );
     }
     for (const m of i.members) {
+      const declIdx = origins === undefined ? undefined : origins.get(m.id);
       // A package's member Fish can't type is refused only where a program uses it.
       if (i.js === undefined) {
-        this.addMember(i, t, inherited, m);
+        this.addMember(
+          i,
+          t,
+          inherited,
+          m,
+          declIdx,
+          memberOrigin,
+          staticOrigin,
+        );
         continue;
       }
       try {
-        this.addMember(i, t, inherited, m);
+        this.addMember(
+          i,
+          t,
+          inherited,
+          m,
+          declIdx,
+          memberOrigin,
+          staticOrigin,
+        );
       } catch (e) {
         if (!(e instanceof CompileError)) throw e;
         // A member without a name, as an index or call signature, is never reached by one, but
@@ -3140,6 +3551,127 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       }
     }
     return t;
+  }
+
+  // Checks an incoming field from a merged interface declaration against an already-declared
+  // member of the same name from an earlier declaration.
+  /** @throws {CompileError} */
+  private mergeExistingField<S extends Span>(
+    this: Mut<this>,
+    i: Ref<Interface>,
+    t: InterfaceType,
+    name: string,
+    incoming: Ref<Field>,
+    at: Ref<S>,
+  ): void {
+    const r = this.host.tables.typing.rec(t);
+    for (const prev of r.fields) {
+      if (prev.name !== name) continue;
+      if (sameField(this.host.tables.typing, prev, incoming)) return;
+      throw catalogued(
+        "E0402",
+        "resolve.interfaceMergeMemberConflict",
+        [
+          name,
+          i.name,
+          showField(this.host.tables.typing, prev),
+          showField(this.host.tables.typing, incoming),
+        ],
+        at.start,
+        at.end,
+      );
+    }
+    for (const prev of r.methods) {
+      if (prev.name !== name) continue;
+      throw catalogued(
+        "E0402",
+        "resolve.interfaceMergeMemberConflict",
+        [
+          name,
+          i.name,
+          showMethod(this.host.tables.typing, prev),
+          showField(this.host.tables.typing, incoming),
+        ],
+        at.start,
+        at.end,
+      );
+    }
+  }
+
+  // Checks an incoming method from a merged interface declaration against an already-declared
+  // member of the same name from an earlier declaration.
+  /** @throws {CompileError} */
+  private mergeExistingMethod<S extends Span>(
+    this: Mut<this>,
+    i: Ref<Interface>,
+    t: InterfaceType,
+    name: string,
+    incoming: Ref<Method>,
+    at: Ref<S>,
+  ): void {
+    const r = this.host.tables.typing.rec(t);
+    for (const prev of r.methods) {
+      if (prev.name !== name) continue;
+      if (sameMethod(this.host.tables.typing, prev, incoming)) return;
+      throw catalogued(
+        "E0402",
+        "resolve.interfaceMergeMemberConflict",
+        [
+          name,
+          i.name,
+          showMethod(this.host.tables.typing, prev),
+          showMethod(this.host.tables.typing, incoming),
+        ],
+        at.start,
+        at.end,
+      );
+    }
+    for (const prev of r.fields) {
+      if (prev.name !== name) continue;
+      throw catalogued(
+        "E0402",
+        "resolve.interfaceMergeMemberConflict",
+        [
+          name,
+          i.name,
+          showField(this.host.tables.typing, prev),
+          showMethod(this.host.tables.typing, incoming),
+        ],
+        at.start,
+        at.end,
+      );
+    }
+  }
+
+  // Checks an incoming static method from a merged interface declaration against an
+  // already-declared static of the same name from an earlier declaration.
+  /** @throws {CompileError} */
+  private mergeExistingStatic<S extends Span>(
+    this: Mut<this>,
+    i: Ref<Interface>,
+    t: InterfaceType,
+    name: string,
+    incoming: Ref<Method>,
+    at: Ref<S>,
+  ): void {
+    const statics = this.host.tables.typing.rec(t).statics;
+    if (statics === undefined) return;
+    for (const prev of statics) {
+      if (prev.name !== name) continue;
+      if (sameMethod(this.host.tables.typing, prev, incoming)) return;
+      throw catalogued(
+        "E0402",
+        "resolve.interfaceMergeStaticConflict",
+        [
+          name,
+          i.name,
+          showMethod(this.host.tables.typing, prev),
+          showMethod(this.host.tables.typing, incoming),
+        ],
+        at.start,
+        at.end,
+      );
+    }
   }
 
   // Records a member an interface declares or inherits, written at `at`: an interface may
@@ -3208,9 +3740,12 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     t: InterfaceType,
     inherited: Mut<Set<string>>,
     m: Ref<TypeMember>,
+    declIdx: usize | undefined,
+    memberOrigin: Mut<Map<string, Set<usize>>>,
+    staticOrigin: Mut<Map<string, Set<usize>>>,
   ): void {
     if (m.kind === "method" && m.static === true) {
-      this.addStatic(i, t, m);
+      this.addStatic(i, t, m, declIdx, staticOrigin);
       return;
     }
     if (m.kind === "method") {
@@ -3225,7 +3760,9 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
           m.start,
           m.end,
         );
-      this.noteMember(i, t, inherited, m.name, m, true, m.optional);
+      const fromOther = fromOtherDecl(memberOrigin, m.name, declIdx);
+      if (!fromOther)
+        this.noteMember(i, t, inherited, m.name, m, true, m.optional);
       const self = m.params.length > 0 && isThisParam(m.params[0]!);
       const rest = restLast(m.params);
       if (rest && m.typeParams.length > 0)
@@ -3317,19 +3854,31 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         for (const x of own.values()) placeholdersOwn.push(x);
         method.generic = { names, node, scope: around, own: placeholdersOwn };
       }
+      if (fromOther) {
+        this.mergeExistingMethod(i, t, m.name, method, m);
+        noteOrigin(memberOrigin, m.name, declIdx);
+        return;
+      }
       let r = this.host.tables.typing.rec(t);
       r.methods.push(method);
       this.host.tables.typing.setRec(t, r);
+      noteOrigin(memberOrigin, m.name, declIdx);
     } else {
       const f =
         m.kind === "get" || m.kind === "set"
           ? this.member(getterAsField(m))
           : this.member(m);
       const name = f.name;
+      if (fromOtherDecl(memberOrigin, name, declIdx)) {
+        this.mergeExistingField(i, t, name, f, m);
+        noteOrigin(memberOrigin, name, declIdx);
+        return;
+      }
       this.noteMember(i, t, inherited, name, m, false, false);
       let r = this.host.tables.typing.rec(t);
       r.fields.push(f);
       this.host.tables.typing.setRec(t, r);
+      noteOrigin(memberOrigin, name, declIdx);
     }
   }
 
@@ -3352,6 +3901,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     i: Ref<Interface>,
     t: InterfaceType,
     m: Ref<Extract<TypeMember, { kind: "method" }>>,
+    declIdx: usize | undefined,
+    staticOrigin: Mut<Map<string, Set<usize>>>,
   ): void {
     if (typeof m.name !== "string") throw symbolKey(m.name);
     const name = m.name;
@@ -3375,8 +3926,13 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         m.start,
         m.end,
       );
+    const fromOther = fromOtherDecl(staticOrigin, name, declIdx);
     const declared = this.host.tables.typing.rec(t).statics;
-    if (declared !== undefined && declared.some((x) => x.name === name))
+    if (
+      !fromOther &&
+      declared !== undefined &&
+      declared.some((x) => x.name === name)
+    )
       throw catalogued(
         "E0402",
         "resolve.interfaceDuplicateStatic",
@@ -3420,12 +3976,18 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     if (throws !== undefined) method.throws = throws;
     const least = leastMethodArgs(m.params, 0);
     if (least !== undefined) method.least = least;
+    if (fromOther) {
+      this.mergeExistingStatic(i, t, name, method, m);
+      noteOrigin(staticOrigin, name, declIdx);
+      return;
+    }
     let r = this.host.tables.typing.rec(t);
     let statics: Method[] =
       r.statics !== undefined ? r.statics.map((x) => copyMethod(x)) : [];
     statics.push(method);
     r.statics = statics;
     this.host.tables.typing.setRec(t, r);
+    noteOrigin(staticOrigin, name, declIdx);
   }
 
   // The static members a base interface declares, `this` in them now standing for what satisfies
@@ -3438,21 +4000,12 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     from: Ref<Method[]>,
     base: ParamType,
     at: Ref<S>,
+    declIdx: usize | undefined,
+    staticOrigin: Mut<Map<string, Set<usize>>>,
   ): void {
     let swap = new TypeMap<Type, Type>();
     swap.set(base, this.selfOf(t));
-    let r = this.host.tables.typing.rec(t);
-    let statics: Method[] =
-      r.statics !== undefined ? r.statics.map((x) => copyMethod(x)) : [];
     for (const m of from) {
-      if (statics.some((x) => x.name === m.name))
-        throw catalogued(
-          "E0402",
-          "resolve.interfaceDuplicateStatic",
-          [m.name, i.name],
-          at.start,
-          at.end,
-        );
       let method: Method = {
         name: m.name,
         params: m.params.map((p) => this.host.tables.typing.replaced(p, swap)),
@@ -3461,11 +4014,27 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       if (m.throws !== undefined)
         method.throws = this.host.tables.typing.replaced(m.throws, swap);
       if (m.least !== undefined) method.least = m.least;
+      if (fromOtherDecl(staticOrigin, m.name, declIdx)) {
+        this.mergeExistingStatic(i, t, m.name, method, at);
+        noteOrigin(staticOrigin, m.name, declIdx);
+        continue;
+      }
+      let r = this.host.tables.typing.rec(t);
+      let statics: Method[] =
+        r.statics !== undefined ? r.statics.map((x) => copyMethod(x)) : [];
+      if (statics.some((x) => x.name === m.name))
+        throw catalogued(
+          "E0402",
+          "resolve.interfaceDuplicateStatic",
+          [m.name, i.name],
+          at.start,
+          at.end,
+        );
       statics.push(method);
+      r.statics = statics;
+      this.host.tables.typing.setRec(t, r);
+      noteOrigin(staticOrigin, m.name, declIdx);
     }
-    r = this.host.tables.typing.rec(t);
-    r.statics = statics;
-    this.host.tables.typing.setRec(t, r);
   }
 
   // An alias met again while its own type is made leads back to itself: that is where the
@@ -3620,6 +4189,20 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       this.host.resolverState.recursiveAliases.set(back, a.name);
       this.host.tables.typing.noteRecursiveInstance(a.name, key, back);
       this.remakeLowered(back, args);
+    }
+    if (args.length === 0 && this.host.tables.versionSpecs.has(a.start)) {
+      const vr = this.recOf(type);
+      if (vr?.kind !== "object" || vr.tuple === true || vr.match === true)
+        throw new CompileError(
+          "E1104",
+          `'@version' on '${a.name}' requires an object type, data-only interface, or '@derive(Json)' class`,
+          a.start,
+          a.end,
+        );
+      type = this.host.tables.typing.versionedObject(
+        type as ObjectType,
+        `${a.name}@${a.start}`,
+      );
     }
     this.host.resolverState.resolved.set(key, type);
     // One that leads back to itself has one type, which its own pointer stands for.
@@ -4331,6 +4914,7 @@ const PRIMITIVES: Type[] = [
   "void",
   "string",
   "bigint",
+  "symbol",
 ];
 function primitiveNamed(name: string): Type {
   if (name === "number") return "f64";
@@ -5025,8 +5609,42 @@ export interface BoundResolver {
   ): Type;
 }
 
-// A bound naming values rather than members: a primitive, literal, pattern or brand, or a union
-// with no interface or type parameter in it.
+type FlatTupleItem =
+  | {
+      kind: "elem";
+      type: Type;
+      optional: boolean;
+      start: usize;
+      end: usize;
+    }
+  | { kind: "rest"; element: Type; start: usize; end: usize };
+
+// Whether `t` is valid as a rest parameter's type: an array, a tuple, or a type parameter
+// constrained to an array, readonly array, or tuple.
+function isRestParamType(typing: Ref<Typing>, t: Type): boolean {
+  if (typeof t === "string") return false;
+  if (typing.isTuple(t)) return true;
+  const r = typing.rec(t);
+  if (r.kind === "array") return true;
+  if (r.kind === "param") {
+    if (r.concrete !== undefined && r.within !== true)
+      return isRestParamType(typing, r.concrete);
+    if (r.within === true && r.concrete !== undefined) {
+      if (isRestParamType(typing, r.concrete)) return true;
+      const cr = typing.recOf(r.concrete);
+      return (
+        cr?.kind === "ref" &&
+        !cr.mutable &&
+        typing.recOf(cr.to)?.kind === "array"
+      );
+    }
+    if (r.bound !== undefined) return typing.isTuple(r.bound);
+  }
+  return false;
+}
+
+// A bound naming values rather than members: a primitive, literal, pattern or brand, an array or
+// readonly array (for variadic tuple constraints), or a union with no interface or type parameter in it.
 function valueBound(typing: Ref<Typing>, t: Type): boolean {
   if (typeof t === "string") return t !== "void" && t !== "never";
   const r = typing.rec(t);
@@ -5038,6 +5656,9 @@ function valueBound(typing: Ref<Typing>, t: Type): boolean {
     }
     return true;
   }
+  if (r.kind === "array") return true;
+  if (r.kind === "ref" && !r.mutable && typing.recOf(r.to)?.kind === "array")
+    return true;
   return r.kind === "literal" || r.kind === "pattern" || r.kind === "brand";
 }
 
@@ -5328,4 +5949,148 @@ export function withDefaults<R extends BoundResolver>(
     scope.set(params[i]!.name, out[i]!);
   }
   return out;
+}
+
+function fromOtherDecl(
+  origins: Ref<Map<string, Set<usize>>>,
+  name: string,
+  declIdx: usize | undefined,
+): boolean {
+  if (declIdx === undefined) return false;
+  const seen = origins.get(name);
+  return seen !== undefined && !seen.has(declIdx);
+}
+
+function noteOrigin(
+  origins: Mut<Map<string, Set<usize>>>,
+  name: string,
+  declIdx: usize | undefined,
+): void {
+  if (declIdx === undefined) return;
+  const prev = origins.get(name);
+  let next = prev !== undefined ? new Set<usize>([...prev]) : new Set<usize>();
+  next.add(declIdx);
+  origins.set(name, next);
+}
+
+function sameField(
+  typing: Mut<Typing>,
+  a: Ref<Field>,
+  b: Ref<Field>,
+): boolean {
+  return (
+    same(typing, a.type, b.type) &&
+    a.optional === b.optional &&
+    (a.readonly === true) === (b.readonly === true)
+  );
+}
+
+function showField(typing: Mut<Typing>, f: Ref<Field>): string {
+  let s = typing.show(f.type);
+  if (f.readonly === true) s = `readonly ${s}`;
+  if (f.optional !== undefined) s = `${s} (optional)`;
+  return s;
+}
+
+function sameMethod(
+  typing: Mut<Typing>,
+  a: Ref<Method>,
+  b: Ref<Method>,
+): boolean {
+  if (
+    a.params.length !== b.params.length ||
+    (a.mutable === true) !== (b.mutable === true) ||
+    (a.owned === true) !== (b.owned === true) ||
+    (a.omittable === true) !== (b.omittable === true) ||
+    (a.rest === true) !== (b.rest === true) ||
+    a.least !== b.least ||
+    (a.throws === undefined) !== (b.throws === undefined) ||
+    (a.generic === undefined) !== (b.generic === undefined)
+  )
+    return false;
+  let swap: TypeMap<Type, Type> | undefined = undefined;
+  if (a.generic !== undefined && b.generic !== undefined) {
+    if (a.generic.names.length !== b.generic.names.length) return false;
+    let map = new TypeMap<Type, Type>();
+    for (let k: usize = 0; k < a.generic.own.length; k++)
+      map.set(b.generic.own[k]!, a.generic.own[k]!);
+    for (let k: usize = 0; k < a.generic.own.length; k++) {
+      const oa = a.generic.own[k]!;
+      const ob = b.generic.own[k]!;
+      const ra = typeof oa === "string" ? undefined : typing.rec(oa);
+      const rb = typeof ob === "string" ? undefined : typing.rec(ob);
+      if (ra?.kind === "param" && rb?.kind === "param") {
+        if ((ra.bound === undefined) !== (rb.bound === undefined)) return false;
+        if (ra.bound !== undefined && rb.bound !== undefined) {
+          const rbBound = typing.replaced(rb.bound, map);
+          if (!same(typing, ra.bound, rbBound)) return false;
+        }
+        const va = ra.within === true ? ra.concrete : ra.among;
+        const vb = rb.within === true ? rb.concrete : rb.among;
+        if ((va === undefined) !== (vb === undefined)) return false;
+        if (va !== undefined && vb !== undefined) {
+          const vbRep = typing.replaced(vb, map);
+          if (!same(typing, va, vbRep)) return false;
+        }
+      } else if (ra?.kind === "param" || rb?.kind === "param") {
+        return false;
+      } else {
+        const obRep = typing.replaced(ob, map);
+        if (!same(typing, oa, obRep)) return false;
+      }
+    }
+    swap = map;
+  }
+  for (let k: usize = 0; k < a.params.length; k++) {
+    const bp =
+      swap !== undefined
+        ? typing.replaced(b.params[k]!, swap)
+        : b.params[k]!;
+    if (!same(typing, a.params[k]!, bp)) return false;
+  }
+  const br =
+    swap !== undefined ? typing.replaced(b.returns, swap) : b.returns;
+  if (!same(typing, a.returns, br)) return false;
+  if (a.throws !== undefined && b.throws !== undefined) {
+    const bt =
+      swap !== undefined ? typing.replaced(b.throws, swap) : b.throws;
+    if (!same(typing, a.throws, bt)) return false;
+  }
+  return true;
+}
+
+function showMethod(typing: Mut<Typing>, m: Ref<Method>): string {
+  let parts: string[] = [];
+  if (m.mutable === true) parts.push("this: Mut<this>");
+  else if (m.owned === true) parts.push("this: Own<this>");
+  for (let k: usize = 0; k < m.params.length; k++) {
+    const p = typing.show(m.params[k]!);
+    const isRest = m.rest === true && k + 1 === m.params.length;
+    parts.push(isRest ? `...${p}` : p);
+  }
+  let gen = "";
+  if (m.generic !== undefined) {
+    let gparts: string[] = [];
+    for (let k: usize = 0; k < m.generic.names.length; k++) {
+      const name = m.generic.names[k]!;
+      const own = m.generic.own[k]!;
+      const r = typeof own === "string" ? undefined : typing.rec(own);
+      if (r?.kind === "param") {
+        if (r.bound !== undefined)
+          gparts.push(`${name} extends ${typing.show(r.bound)}`);
+        else if (r.within === true && r.concrete !== undefined)
+          gparts.push(`${name} extends ${typing.show(r.concrete)}`);
+        else if (r.among !== undefined)
+          gparts.push(`${name} extends ${typing.show(r.among)}`);
+        else gparts.push(name);
+      } else {
+        gparts.push(`${name} extends ${typing.show(own)}`);
+      }
+    }
+    gen = `<${gparts.join(", ")}>`;
+  }
+  const opt = m.omittable === true ? "?" : "";
+  const thr =
+    m.throws !== undefined ? ` throws ${typing.show(m.throws)}` : "";
+  return `${opt}${gen}(${parts.join(", ")}) => ${typing.show(m.returns)}${thr}`;
 }

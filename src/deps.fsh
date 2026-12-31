@@ -140,6 +140,19 @@ function equivalents(): Map<string, Equivalent> {
   );
   add(
     m,
+    [
+      "openai",
+      "@anthropic-ai/sdk",
+      "ai",
+      "@ai-sdk/openai",
+      "@ai-sdk/anthropic",
+    ],
+    IN_STD(
+      "std:llm's LlmClient, with OpenAI-compatible and Anthropic providers, structured output, streaming and typed tools",
+    ),
+  );
+  add(
+    m,
     ["simple-oauth2", "arctic"],
     IN_STD("std:oauth's OAuthClient, with PKCE and GitHub and Google presets"),
   );
@@ -318,7 +331,11 @@ function equivalents(): Map<string, Equivalent> {
     ),
   );
   m.set("amqplib", IN_STD("std:amqp's connect"));
-  add(m, ["glob", "fast-glob", "globby"], PLANNED("Glob"));
+  add(
+    m,
+    ["glob", "fast-glob", "globby"],
+    IN_STD("fs.glob, fs.globSync and Bun.Glob"),
+  );
   m.set("fs-extra", PLANNED("Directory operations"));
   m.set("chokidar", PLANNED("File watching"));
   m.set("tmp", PLANNED("Temporary files and directories"));
@@ -539,7 +556,12 @@ function equivalents(): Map<string, Equivalent> {
       "std:systemd's ready and watchdog, and listeners taken from LISTEN_FDS by bind",
     ),
   );
-  m.set("eventemitter3", PLANNED("EventTarget and EventEmitter"));
+  m.set(
+    "eventemitter3",
+    IN_STD(
+      "std:events's EventEmitter, with on, once, emit, emitAsync, listenerCount and removeAllListeners",
+    ),
+  );
   add(m, ["open", "opn", "open-cli"], IN_STD("std:cli's openExternal"));
   add(
     m,
@@ -747,7 +769,7 @@ function equivalents(): Map<string, Equivalent> {
     m,
     ["bcryptjs", "bcrypt"],
     IN_STD(
-      "std:auth's hashPassword, which hashes with argon2id rather than bcrypt",
+      "Bun.password (argon2id and bcrypt) and std:auth's hashPassword",
     ),
   );
   m.set(
@@ -766,6 +788,35 @@ function equivalents(): Map<string, Equivalent> {
     ),
   );
   return m;
+}
+
+// The npm package name an import specifier refers to, or undefined for relative, absolute or
+// protocol specifiers (`std:`, `node:`, `bun:`, `http:`, `https:`).
+export function packageNameOf(specifier: string): string | undefined {
+  if (
+    specifier === "" ||
+    specifier.startsWith(".") ||
+    specifier.startsWith("/") ||
+    specifier.includes(":")
+  )
+    return undefined;
+  if (specifier.startsWith("@")) {
+    const first = specifier.indexOf("/");
+    if (first < 0) return undefined;
+    const second = specifier.indexOf("/", first + 1);
+    return second < 0 ? specifier : specifier.slice(0, second);
+  }
+  const slash = specifier.indexOf("/");
+  return slash < 0 ? specifier : specifier.slice(0, slash);
+}
+
+// What in Fish's std replaces the package `specifier` imports, or undefined when std doesn't
+// replace it (including planned features not in std yet).
+export function stdReplacement(specifier: string): string | undefined {
+  const pkg = packageNameOf(specifier);
+  if (pkg === undefined) return undefined;
+  const e = EQUIVALENTS.get(pkg!);
+  return e !== undefined && !e.planned ? e.name : undefined;
 }
 
 // What a file importing the package waits on before it ports: the planned feature replacing it,

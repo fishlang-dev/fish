@@ -35,6 +35,12 @@ import {
   formatCrashText,
   symbolicateCrash,
 } from "./crash.fsh";
+import {
+  bisectBench,
+  defaultNoiseRules,
+  formatBisectJson,
+  formatBisectText,
+} from "./bisect.fsh";
 import { analyze, expanded, sourced } from "./analysis.fsh";
 import {
   buildFor,
@@ -284,6 +290,11 @@ import {
   rewrite,
   unifiedDiff,
 } from "./fmt.fsh";
+import {
+  installMergeDriver,
+  mergeDriverConfigSnippet,
+  runMergeDriver,
+} from "./merge_driver.fsh";
 import { EXERCISES, exerciseText, FOLDER } from "./learn.fsh";
 import {
   derivedOf,
@@ -331,7 +342,7 @@ import {
   pageName,
   type Documented,
 } from "./docs.fsh";
-import { displayFixPath, fixProgram } from "./fix.fsh";
+import { displayFixPath, fixClones, fixProgram } from "./fix.fsh";
 import { benchHarnessMain, liftBenches, type Bench } from "./benches.fsh";
 import {
   formatReproducer,
@@ -411,7 +422,21 @@ import {
   readPlan,
   type Plan,
 } from "./rank.fsh";
-import { formatPort, portTests, skeleton } from "./port.fsh";
+import {
+  convergePort,
+  DEFAULT_CONVERGE_STEPS,
+  formatConverge,
+  formatPort,
+  portTests,
+  skeleton,
+} from "./port.fsh";
+import {
+  DEFAULT_EQUIV_SAMPLES,
+  DEFAULT_EQUIV_SEED,
+  equivPassed,
+  equivPort,
+  formatEquiv,
+} from "./port_equiv.fsh";
 import { formatSketch, sketch } from "./sketch.fsh";
 import { formatTrial, trial } from "./trial.fsh";
 import { formatUnused, unused } from "./unused.fsh";
@@ -614,6 +639,13 @@ import {
   ownershipOf,
   type Owned,
 } from "./ownerdiff.fsh";
+import {
+  formatReviewJson,
+  formatReviewMarkdown,
+  formatReviewText,
+  parseReviewRange,
+  reviewCommits,
+} from "./review.fsh";
 import { programMade, STD_BASE } from "./std.fsh";
 import {
   serveDaemon,
@@ -635,6 +667,15 @@ import {
 } from "./checkcache.fsh";
 import { sbomOf } from "./sbom.fsh";
 import { loadSigningKey, signBinaryFile } from "./sign.fsh";
+import {
+  buildProvenanceStatement,
+  formatProvenanceReport,
+  loadVerifyKey,
+  packageProvenanceStatement,
+  signStatement,
+  verifyProvenanceFile,
+  writeProvenance,
+} from "./provenance.fsh";
 import {
   compiledOf,
   definesIn,
@@ -10818,6 +10859,29 @@ async function main(): Promise<void> {
     console.log(`fishc ${VERSION}`);
     process.exit(0);
   }
+  if (own.length === 1 && own[0]! === "--runtime-hash") {
+    let hash = createHash("sha256");
+    for (const part of [
+      NATIVE,
+      TLS_NATIVE,
+      ZLIB_NATIVE,
+      BROTLI_NATIVE,
+      ZSTD_NATIVE,
+      PIXELS_NATIVE,
+      IMAGE_NATIVE,
+      WASM_NATIVE,
+      SQLITE_NATIVE,
+      UNICODE_NATIVE,
+      ZONES_NATIVE,
+      JS_NATIVE,
+      MATH_RUNTIME.join("\0"),
+    ]) {
+      hash.update(part);
+      hash.update("\0");
+    }
+    console.log(hash.digest("hex"));
+    process.exit(0);
+  }
   if (
     own.length > 0 &&
     (own[0]! === "help" || own.some((a) => a === "--help" || a === "-h"))
@@ -10866,7 +10930,11 @@ async function main(): Promise<void> {
                       (i + 1 >= (argsWithTimings.length as i64) ||
                         argsWithTimings[(i + 1) as usize]!.startsWith("-"))
                     ? ["--sign="]
-                    : [a],
+                    : a === "--attest" &&
+                        (i + 1 >= (argsWithTimings.length as i64) ||
+                          argsWithTimings[(i + 1) as usize]!.startsWith("-"))
+                      ? ["--attest="]
+                      : [a],
         ),
         allowPositionals: true,
         options: {
@@ -10879,6 +10947,11 @@ async function main(): Promise<void> {
           sbom: { type: "boolean" },
           sign: { type: "string" },
           "sign-out": { type: "string" },
+          attest: { type: "string" },
+          "sign-key": { type: "string" },
+          provenance: { type: "string" },
+          artifact: { type: "string" },
+          "verify-key": { type: "string" },
           release: { type: "boolean" },
           "release-size": { type: "boolean" },
           "target-cpu": { type: "string" },
@@ -10904,6 +10977,8 @@ async function main(): Promise<void> {
           arena: { type: "string" },
           types: { type: "boolean" },
           json: { type: "boolean" },
+          markdown: { type: "boolean" },
+          md: { type: "boolean" },
           format: { type: "string" },
           html: { type: "boolean" },
           pretty: { type: "boolean" },
@@ -10914,6 +10989,10 @@ async function main(): Promise<void> {
           try: { type: "boolean" },
           ownership: { type: "boolean" },
           skeleton: { type: "boolean" },
+          converge: { type: "boolean" },
+          equiv: { type: "boolean" },
+          samples: { type: "string" },
+          "max-steps": { type: "string" },
           "from-c": { type: "string" },
           tests: { type: "boolean" },
           "node-std": { type: "boolean" },
@@ -10934,6 +11013,7 @@ async function main(): Promise<void> {
           rev: { type: "string" },
           rust: { type: "boolean" },
           "dry-run": { type: "boolean" },
+          clones: { type: "boolean" },
           dialect: { type: "string" },
           since: { type: "string" },
           "allow-dirty": { type: "boolean" },
@@ -11001,6 +11081,13 @@ async function main(): Promise<void> {
           linker: { type: "string" },
           backend: { type: "string" },
           runs: { type: "string" },
+          bench: { type: "boolean" },
+          good: { type: "string" },
+          bad: { type: "string" },
+          cmd: { type: "string" },
+          "bench-name": { type: "string" },
+          threshold: { type: "string" },
+          confidence: { type: "string" },
           time: { type: "boolean" },
           "max-time": { type: "string" },
           corpus: { type: "string" },
@@ -11030,6 +11117,11 @@ async function main(): Promise<void> {
           status: { type: "string" },
           reason: { type: "string" },
           force: { type: "boolean" },
+          "label-ours": { type: "string" },
+          "label-theirs": { type: "string" },
+          "marker-size": { type: "string" },
+          install: { type: "boolean" },
+          "print-config": { type: "boolean" },
         },
       });
     } catch (e) {
@@ -11469,6 +11561,81 @@ async function main(): Promise<void> {
       positionals.length > 3 ? positionals[3] : undefined,
       values.json === true,
     );
+  }
+  if (command === "review") {
+    if (
+      positionals.length < 2 ||
+      positionals.length > 3 ||
+      flags.some(
+        (k) => k !== "panic" && k !== "json" && k !== "markdown" && k !== "md",
+      )
+    )
+      fail(usageOf("review"));
+    const wantJson = values.json === true;
+    const wantMd = values.markdown === true || values.md === true;
+    if (wantJson && wantMd)
+      fail("fishc review: cannot combine '--json' with '--markdown'");
+    try {
+      const range = parseReviewRange(positionals[1]!);
+      const report = reviewCommits(
+        process.cwd(),
+        range.base,
+        range.head,
+        positionals.length > 2 ? positionals[2] : undefined,
+      );
+      if (wantJson) console.log(formatReviewJson(report));
+      else if (wantMd) console.log(formatReviewMarkdown(report));
+      else console.log(formatReviewText(report));
+      process.exit(0);
+    } catch (e) {
+      fail(`fishc review: ${e.message}`);
+    }
+  }
+  if (command === "merge-driver") {
+    const allowed = new Set([
+      "panic",
+      "label-ours",
+      "label-theirs",
+      "marker-size",
+      "check",
+      "install",
+      "print-config",
+    ]);
+    if (flags.some((k) => !allowed.has(k))) fail(usageOf("merge-driver"));
+    if (values["print-config"] === true) {
+      if (positionals.length !== 1 || values.install === true)
+        fail(usageOf("merge-driver"));
+      process.stdout.write(mergeDriverConfigSnippet());
+      process.exit(0);
+    }
+    if (values.install === true) {
+      if (positionals.length !== 1) fail(usageOf("merge-driver"));
+      const res = installMergeDriver(process.cwd());
+      if (!res.ok) fail(res.message);
+      console.log(res.message);
+      process.exit(0);
+    }
+    if (positionals.length !== 4) fail(usageOf("merge-driver"));
+    const markerRaw = values["marker-size"];
+    let markerSize: i64 | undefined = undefined;
+    if (markerRaw !== undefined) {
+      const parsed = wholeNumber(markerRaw!);
+      if (parsed === undefined)
+        fail(
+          `fishc merge-driver: --marker-size takes a positive integer, not '${markerRaw!}'`,
+        );
+      markerSize = parsed! as i64;
+    }
+    const baseFile = positionals[1]!;
+    const oursFile = positionals[2]!;
+    const theirsFile = positionals[3]!;
+    const code = runMergeDriver(baseFile, oursFile, theirsFile, {
+      labelOurs: values["label-ours"],
+      labelTheirs: values["label-theirs"],
+      markerSize,
+      checkFile: values.check === true ? oursFile : undefined,
+    });
+    process.exit(code);
   }
   if (command === "explore") {
     if (
@@ -12372,26 +12539,102 @@ async function main(): Promise<void> {
     );
   }
   if (command === "port") {
+    const convergeMode = values.converge === true;
+    const equivMode = values.equiv === true;
+    const maxStepsArg = values["max-steps"];
+    const samplesArg = values.samples;
+    const seedArg = values.seed;
     if (
       positionals.length !== 2 ||
-      (values.skeleton !== true && values.tests !== true) ||
+      (values.skeleton !== true &&
+        values.tests !== true &&
+        !convergeMode &&
+        !equivMode) ||
+      (maxStepsArg !== undefined && !convergeMode) ||
+      ((samplesArg !== undefined || seedArg !== undefined) && !equivMode) ||
       flags.some(
         (k) =>
-          k !== "skeleton" && k !== "tests" && k !== "out" && k !== "panic",
+          k !== "skeleton" &&
+          k !== "tests" &&
+          k !== "converge" &&
+          k !== "equiv" &&
+          k !== "max-steps" &&
+          k !== "samples" &&
+          k !== "seed" &&
+          k !== "out" &&
+          k !== "panic",
       )
     )
       fail(usageOf("port"));
+    let maxSteps: usize = DEFAULT_CONVERGE_STEPS;
+    if (maxStepsArg !== undefined) {
+      const raw = maxStepsArg!;
+      if (!/^[0-9]+$/.test(raw))
+        fail(
+          `fishc port: --max-steps expects a non-negative integer, got '${raw}'`,
+        );
+      const parsed = parseInt(raw, 10);
+      if (parsed === null || parsed! < 0)
+        fail(
+          `fishc port: --max-steps expects a non-negative integer, got '${raw}'`,
+        );
+      maxSteps = parsed! as usize;
+    }
+    let samples: usize = DEFAULT_EQUIV_SAMPLES;
+    if (samplesArg !== undefined) {
+      const raw = samplesArg!;
+      if (!/^[0-9]+$/.test(raw))
+        fail(`fishc port: --samples expects a positive integer, got '${raw}'`);
+      const parsed = parseInt(raw, 10);
+      if (parsed === null || parsed! <= 0)
+        fail(`fishc port: --samples expects a positive integer, got '${raw}'`);
+      samples = parsed! as usize;
+    }
+    let seed: u64 = DEFAULT_EQUIV_SEED;
+    if (seedArg !== undefined) {
+      const raw = seedArg!;
+      if (!/^[0-9]+$/.test(raw))
+        fail(
+          `fishc port: --seed expects a non-negative integer, got '${raw}'`,
+        );
+      const parsed = parseInt(raw, 10);
+      if (parsed === null || parsed! < 0)
+        fail(
+          `fishc port: --seed expects a non-negative integer, got '${raw}'`,
+        );
+      seed = parsed! as u64;
+    }
     const dir = positionals[1]!;
     checkProject(dir, false, [], "port");
+    let exitCode: i64 = 0;
     try {
-      if (values.skeleton === true)
-        console.log(formatPort(skeleton(dir, values.out)));
-      if (values.tests === true)
-        console.log(formatPort(portTests(dir, values.out)));
+      if (convergeMode) {
+        if (values.tests !== true || values.skeleton === true)
+          console.log(
+            formatConverge(convergePort(dir, values.out, false, maxSteps)),
+          );
+        if (values.tests === true)
+          console.log(
+            formatConverge(convergePort(dir, values.out, true, maxSteps)),
+          );
+      } else {
+        if (values.skeleton === true)
+          console.log(formatPort(skeleton(dir, values.out)));
+        if (values.tests === true)
+          console.log(formatPort(portTests(dir, values.out)));
+      }
+      if (equivMode) {
+        const eq = equivPort(dir, values.out, process.execPath, {
+          samples,
+          seed,
+        });
+        console.log(formatEquiv(eq));
+        if (!equivPassed(eq)) exitCode = 1;
+      }
     } catch (e) {
       fail(`fishc port: ${(e as { message: string }).message}`);
     }
-    process.exit(0);
+    process.exit(exitCode);
   }
   if (command === "fmt") {
     const usage = usageOf("fmt");
@@ -12510,7 +12753,7 @@ async function main(): Promise<void> {
   }
   if (command === "fix") {
     const usage = usageOf("fix");
-    const allowed = new Set(["panic", "dry-run", "check"]);
+    const allowed = new Set(["panic", "dry-run", "check", "clones"]);
     if (
       positionals.length > 2 ||
       flags.some((k) => !allowed.has(k)) ||
@@ -12519,6 +12762,7 @@ async function main(): Promise<void> {
       fail(usage);
     const dryRun = values["dry-run"] === true;
     const checkOnly = values.check === true;
+    const clones = values.clones === true;
     let entry = file;
     let manifest: string | undefined = undefined;
     let projectRoot = "";
@@ -12555,7 +12799,9 @@ async function main(): Promise<void> {
       }
     }
     try {
-      const report = fixProgram(entry!, manifest, projectRoot);
+      const report = clones
+        ? fixClones(entry!, manifest, projectRoot)
+        : fixProgram(entry!, manifest, projectRoot);
       const cwd = process.cwd();
       let writeFailed = false;
       let failedPaths = new Set<string>();
@@ -13094,12 +13340,83 @@ async function main(): Promise<void> {
       process.exit(1);
     }
   }
+  if (command === "bisect") {
+    const usage = usageOf("bisect");
+    const allowed = new Set([
+      "panic",
+      "bench",
+      "good",
+      "bad",
+      "cmd",
+      "bench-name",
+      "runs",
+      "threshold",
+      "confidence",
+      "json",
+    ]);
+    if (
+      positionals.length > 1 ||
+      flags.some((k) => !allowed.has(k)) ||
+      values.panic !== "unwind" ||
+      values.bench !== true ||
+      values.good === undefined ||
+      values.bad === undefined ||
+      (values.cmd !== undefined && values["bench-name"] !== undefined)
+    )
+      fail(usage);
+    let rules = defaultNoiseRules();
+    if (values.runs !== undefined) {
+      const parsed = parseInt(values.runs!);
+      if (parsed === null || parsed! < 1)
+        fail(`fishc bisect: '--runs ${values.runs!}' must be a positive integer`);
+      rules.runs = parsed! as usize;
+      rules.maxRuns = rules.runs * 2 > 10 ? rules.runs * 2 : 10;
+    }
+    if (values.threshold !== undefined) {
+      const parsed = parseFloat(values.threshold!);
+      if (parsed === null || !(parsed! >= 0.0))
+        fail(
+          `fishc bisect: '--threshold ${values.threshold!}' must be a non-negative number`,
+        );
+      rules.thresholdPct = parsed!;
+    }
+    if (values.confidence !== undefined) {
+      const parsed = parseFloat(values.confidence!);
+      if (parsed === null || !(parsed! > 0.0 && parsed! < 100.0))
+        fail(
+          `fishc bisect: '--confidence ${values.confidence!}' must be between 0 and 100`,
+        );
+      rules.confidencePct = parsed!;
+    }
+    try {
+      const report = bisectBench({
+        cwd: process.cwd(),
+        good: values.good!,
+        bad: values.bad!,
+        cmd: values.cmd,
+        benchName: values["bench-name"],
+        fishcBin: process.execPath,
+        rules,
+      });
+      console.log(
+        values.json === true
+          ? formatBisectJson(report)
+          : formatBisectText(report),
+      );
+      process.exit(0);
+    } catch (e) {
+      console.error(`fishc bisect: ${(e as { message: string }).message}`);
+      process.exit(1);
+    }
+  }
   if (command === "publish") {
     const usage = usageOf("publish");
     const allowed = new Set([
       "panic",
       "dry-run",
       "allow-dirty",
+      "attest",
+      "sign-key",
       "submit",
       "fork",
       "yes",
@@ -13117,6 +13434,20 @@ async function main(): Promise<void> {
       fail(
         `fishc publish: no ${MANIFEST} here or in any directory above; publish runs inside a package`,
       );
+    const attestRequested =
+      values.attest !== undefined ||
+      values["sign-key"] !== undefined ||
+      (process.env.FISH_SIGN_KEY !== undefined &&
+        process.env.FISH_SIGN_KEY !== "");
+    const publishKeyPath =
+      values["sign-key"] ??
+      process.env.FISH_SIGN_KEY ??
+      process.env.FISH_SIGNING_KEY ??
+      "";
+    if (attestRequested && publishKeyPath === "")
+      fail(
+        "fishc publish: '--attest' needs an Ed25519 private key via '--sign-key <path>', FISH_SIGN_KEY, or FISH_SIGNING_KEY",
+      );
     try {
       const packed = pack(found, values["allow-dirty"] === true);
       console.log(
@@ -13124,6 +13455,23 @@ async function main(): Promise<void> {
       );
       for (const f of packed.files) console.log(`  ${f}`);
       console.log(`wrote ${relative(process.cwd(), packed.file)}`);
+      let provPath: string | undefined = undefined;
+      let provSha256: string | undefined = undefined;
+      if (attestRequested) {
+        const key = loadSigningKey(publishKeyPath);
+        const stmt = packageProvenanceStatement(
+          packed,
+          values["allow-dirty"] === true,
+        );
+        const env = signStatement(stmt, key);
+        const outPath =
+          values.attest !== undefined && values.attest !== ""
+            ? resolve(values.attest!)
+            : `${packed.file}.provenance.json`;
+        provSha256 = writeProvenance(env, outPath);
+        provPath = outPath;
+        console.log(`wrote ${relative(process.cwd(), outPath)}`);
+      }
       const deps = unsafeDependencies(packed.manifest);
       if (packed.unsafe.length === 0 && deps.length === 0)
         console.log(`no unsafe in ${packed.manifest.name} or its dependencies`);
@@ -13141,10 +13489,10 @@ async function main(): Promise<void> {
             "fishc publish: --submit opens a pull request against a git index; a registry server takes the release itself",
           );
         console.log(
-          `published ${packed.manifest.name} ${packed.manifest.version} to ${upload(packed)}`,
+          `published ${packed.manifest.name} ${packed.manifest.version} to ${upload(packed, provSha256)}`,
         );
       } else if (values["dry-run"] !== true) {
-        const prepared = prepare(packed);
+        const prepared = prepare(packed, provPath);
         console.log(
           `prepared ${prepared.branch} in ${prepared.clone}: ${prepared.archive} and its index line`,
         );
@@ -13180,10 +13528,46 @@ async function main(): Promise<void> {
     process.exit(0);
   }
   if (command === "audit") {
-    if (
-      positionals.length > 1 ||
-      flags.some((k) => k !== "panic" && k !== "offline")
-    )
+    const auditAllowed = new Set([
+      "panic",
+      "offline",
+      "provenance",
+      "artifact",
+      "verify-key",
+    ]);
+    if (positionals.length > 1 || flags.some((k) => !auditAllowed.has(k)))
+      fail(usageOf("audit"));
+    if (values.provenance !== undefined) {
+      const provPath = values.provenance!;
+      const verifyKeyPath =
+        values["verify-key"] ?? process.env.FISH_VERIFY_KEY ?? "";
+      if (verifyKeyPath === "")
+        fail(
+          "fishc audit: '--provenance' needs an Ed25519 verification key via '--verify-key <path>' or FISH_VERIFY_KEY",
+        );
+      let artifactPath = values.artifact;
+      if (artifactPath === undefined && provPath.endsWith(".provenance.json")) {
+        const candidate = provPath.slice(
+          0,
+          (provPath.length - ".provenance.json".length) as i64,
+        );
+        if (existsSync(candidate)) artifactPath = candidate;
+      }
+      try {
+        const key = loadVerifyKey(verifyKeyPath);
+        const result = verifyProvenanceFile(provPath, artifactPath, key);
+        for (const line of formatProvenanceReport(
+          result,
+          provPath,
+          artifactPath,
+        ))
+          console.log(line);
+        process.exit(result.ok ? 0 : 1);
+      } catch (e) {
+        fail(`fishc audit: ${(e as { message: string }).message}`);
+      }
+    }
+    if (values.artifact !== undefined || values["verify-key"] !== undefined)
       fail(usageOf("audit"));
     const found =
       findManifest(process.cwd()) ??
@@ -14277,6 +14661,35 @@ async function main(): Promise<void> {
     fail(
       "fishc build: '--sign' signs a compiled binary with Ed25519; leave it out of other builds and commands",
     );
+  const attestRequested = values.attest !== undefined;
+  const signKeyOpt = values["sign-key"];
+  if (
+    signKeyOpt !== undefined &&
+    !attestRequested &&
+    !signingRequested &&
+    command === "build"
+  )
+    fail(
+      "fishc build: '--sign-key' chooses the Ed25519 private key for '--attest' or '--sign'; add '--attest' or '--sign'",
+    );
+  if (
+    attestRequested &&
+    (command !== "build" ||
+      llvm ||
+      values["emit-asm"] === true ||
+      values["emit-obj"] === true ||
+      values["emit-ast"] === true ||
+      values["emit-types"] === true ||
+      values.mobile !== undefined ||
+      values.addon === true ||
+      values.npm === true ||
+      values.python === true ||
+      values.target === "js" ||
+      values.target === "wasm32-wasip2")
+  )
+    fail(
+      "fishc build: '--attest' writes a signed SLSA provenance statement beside a compiled binary; leave it out of other builds and commands",
+    );
   const deny = values["deny-warnings"] === true;
   if (deny && command !== "build")
     fail(
@@ -14342,6 +14755,8 @@ async function main(): Promise<void> {
       "sbom",
       "sign",
       "sign-out",
+      "attest",
+      "sign-key",
       "deny-warnings",
       "json",
       "emit-llvm",
@@ -15376,14 +15791,38 @@ async function main(): Promise<void> {
       const signingKeyPath = signingRequested
         ? values.sign !== ""
           ? values.sign!
-          : (process.env.FISH_SIGNING_KEY ?? "")
+          : (values["sign-key"] ??
+            process.env.FISH_SIGNING_KEY ??
+            process.env.FISH_SIGN_KEY ??
+            "")
         : undefined;
-      if (signingRequested && (signingKeyPath === undefined || signingKeyPath === ""))
+      if (
+        signingRequested &&
+        (signingKeyPath === undefined || signingKeyPath === "")
+      )
         fail(
           "fishc build: '--sign' needs an Ed25519 private key path, or FISH_SIGNING_KEY set in the environment",
         );
       const signingKey =
         signingKeyPath !== undefined ? loadSigningKey(signingKeyPath) : undefined;
+      const attestKeyPath = attestRequested
+        ? values["sign-key"] ??
+          (values.sign !== undefined && values.sign !== ""
+            ? values.sign!
+            : undefined) ??
+          process.env.FISH_SIGN_KEY ??
+          process.env.FISH_SIGNING_KEY ??
+          ""
+        : undefined;
+      if (
+        attestRequested &&
+        (attestKeyPath === undefined || attestKeyPath === "")
+      )
+        fail(
+          "fishc build: '--attest' needs an Ed25519 private key via '--sign-key <path>', FISH_SIGN_KEY, or FISH_SIGNING_KEY",
+        );
+      const attestKey =
+        attestKeyPath !== undefined ? loadSigningKey(attestKeyPath) : undefined;
       try {
         let warnings: CompileError[] = [];
         let npm: NpmPart[] = [];
@@ -15454,6 +15893,23 @@ async function main(): Promise<void> {
           );
         if (signingKey !== undefined)
           signBinaryFile(named, signingKey, signOut);
+        if (attestKey !== undefined) {
+          let provCompilation = newCompilation(sessionFor());
+          const provLoaded = load(provCompilation, target!);
+          const stmt = buildProvenanceStatement(
+            named,
+            target!,
+            provLoaded,
+            process.env.SOURCE_DATE_EPOCH,
+            npm,
+          );
+          const env = signStatement(stmt, attestKey);
+          const attestOut =
+            values.attest !== undefined && values.attest !== ""
+              ? values.attest!
+              : `${named}.provenance.json`;
+          writeProvenance(env, attestOut);
+        }
         reportWarnings(warnings, target!, asJson, deny, [
           ...advisoryWarnings(target!),
           ...npmAdvisoryWarnings(npm),

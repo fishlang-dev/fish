@@ -13,7 +13,7 @@ export const COMMANDS: Command[] = [
     summary:
       "compile a program, a library, a Node addon, a Python module or a mobile module",
     usage: [
-      "fishc build [<file.fsh>] [-p <member>] [-o <out>] [--release[=size]] [--opt=0|1|2|3|s|z] [--target-cpu native|<cpu>] [--overflow-checks] [-g] [--locked] [--offline] [--panic=unwind|abort] [--link <library>]... [--lib[=static|shared]] [--target <triple>] [--sysroot <dir>] [--arena <bytes>] [--static [--dockerfile [--expose <port>]... [--ca-certs]]] [--leaks | --copies] [--timings[=functions]] [--error-format human|github] [--explain] [--emit-llvm | --emit-asm | --emit-obj] [--sbom] [--sign [<key>] [--sign-out <path>]] [--json] [--deny-warnings] [--profile] [--heap-profile] [--trace-runtime] [--sanitize address|thread|undefined|memory|ownership] [--allocator mimalloc|jemalloc] [--pgo-instrument | --pgo <profile>...] [--linker system|lld|mold] [--backend native|llvm] [--timings-json <path>] [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--trace-comptime [--trace-format tree|json] [--trace-filter <name>]] [--flag <name>[=<value>]]...",
+      "fishc build [<file.fsh>] [-p <member>] [-o <out>] [--release[=size]] [--opt=0|1|2|3|s|z] [--target-cpu native|<cpu>] [--overflow-checks] [-g] [--locked] [--offline] [--panic=unwind|abort] [--link <library>]... [--lib[=static|shared]] [--target <triple>] [--sysroot <dir>] [--arena <bytes>] [--static [--dockerfile [--expose <port>]... [--ca-certs]]] [--leaks | --copies] [--timings[=functions]] [--error-format human|github] [--explain] [--emit-llvm | --emit-asm | --emit-obj] [--sbom] [--sign [<key>] [--sign-out <path>]] [--attest [<path>] [--sign-key <key>]] [--json] [--deny-warnings] [--profile] [--heap-profile] [--trace-runtime] [--sanitize address|thread|undefined|memory|ownership] [--allocator mimalloc|jemalloc] [--pgo-instrument | --pgo <profile>...] [--linker system|lld|mold] [--backend native|llvm] [--timings-json <path>] [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--trace-comptime [--trace-format tree|json] [--trace-filter <name>]] [--flag <name>[=<value>]]...",
       "fishc build --addon <file.fsh> [-o <out.node>] [--release] [-g]",
       "fishc build --addon <file.fsh> --cache [--release]",
       "fishc build --npm [<file.fsh>] [-o <dir>] [--release] [-g] [--npm-name <name>] [--npm-version <version>] [--npm-platform-pkg]",
@@ -139,8 +139,11 @@ export const COMMANDS: Command[] = [
   {
     name: "audit",
     summary:
-      "list the security advisories the registry has on the packages fish.lock holds, and npm's on the packages node_modules holds",
-    usage: ["fishc audit [--offline]"],
+      "list security advisories for fish.lock and node_modules, or verify a signed SLSA provenance statement",
+    usage: [
+      "fishc audit [--offline]",
+      "fishc audit --provenance <file.provenance.json> [--artifact <path>] [--verify-key <key>]",
+    ],
   },
   {
     name: "audit-unsafe",
@@ -160,7 +163,7 @@ export const COMMANDS: Command[] = [
     name: "publish",
     summary: "pack a package and submit it to the registry",
     usage: [
-      "fishc publish [-p <member>] [--dry-run] [--allow-dirty] [--submit [--fork <url>] [--yes]]",
+      "fishc publish [-p <member>] [--dry-run] [--allow-dirty] [--attest [<path>]] [--sign-key <key>] [--submit [--fork <url>] [--yes]]",
     ],
   },
   {
@@ -191,8 +194,8 @@ export const COMMANDS: Command[] = [
   {
     name: "fix",
     summary:
-      "apply the fixes the compiler suggests for borrow, move and mutability errors",
-    usage: ["fishc fix [<file.fsh>] [--dry-run] [--check]"],
+      "apply the fixes the compiler suggests for borrow, move and mutability errors, or remove needless clones",
+    usage: ["fishc fix [<file.fsh>] [--clones] [--dry-run] [--check]"],
   },
   {
     name: "reduce",
@@ -213,6 +216,14 @@ export const COMMANDS: Command[] = [
     name: "bench",
     summary: "time a package's bench blocks",
     usage: ["fishc bench [<file.fsh>] [<filter>] [--list]"],
+  },
+  {
+    name: "bisect",
+    summary:
+      "bisect a benchmark or budget regression across git commits with confidence bounds",
+    usage: [
+      "fishc bisect --bench --good <rev> --bad <rev> [--cmd <command> | --bench-name <name>] [--runs <n>] [--threshold <pct>] [--confidence <pct>] [--json]",
+    ],
   },
   {
     name: "fuzz",
@@ -243,11 +254,16 @@ export const COMMANDS: Command[] = [
   {
     name: "port",
     summary:
-      "write a Fish skeleton of a TypeScript project, or its Jest, Vitest and bun:test suites as Fish tests, todo() where the checker refuses a body; or a C file as unsafe Fish, checked against its C tests",
+      "write a Fish skeleton of a TypeScript project, or its Jest, Vitest and bun:test suites as Fish tests, todo() where the checker refuses a body; converge todo() bodies with the auto-fixer; check equivalence of ported pure functions against Bun; or port a C file as unsafe Fish, checked against its C tests",
     usage: [
       "fishc port --skeleton <dir> [-o <out>]",
       "fishc port --tests <dir> [-o <out>]",
       "fishc port --skeleton --tests <dir> [-o <out>]",
+      "fishc port --converge <dir> [-o <out>] [--max-steps <n>]",
+      "fishc port --skeleton --converge <dir> [-o <out>] [--max-steps <n>]",
+      "fishc port --tests --converge <dir> [-o <out>] [--max-steps <n>]",
+      "fishc port --equiv <dir> [-o <out>] [--samples <n>] [--seed <n>]",
+      "fishc port --converge --equiv <dir> [-o <out>] [--max-steps <n>] [--samples <n>] [--seed <n>]",
       "fishc port --from-c <lib.c> [-o <out.fsh>] [--compare <test.c>] [-- <clang flags>...]",
     ],
   },
@@ -283,6 +299,25 @@ export const COMMANDS: Command[] = [
     summary:
       "show the ownership changes between two commits: borrow modes, clones, new moves",
     usage: ["fishc ownership-diff <base> <head> [<file.fsh>] [--json]"],
+  },
+  {
+    name: "review",
+    summary:
+      "summarize exported API changes, newly moving parameters, new unsafe blocks and C calls, capabilities gained, and new hidden copies between two commits",
+    usage: [
+      "fishc review <base>..<head> [<file.fsh>] [--markdown | --md] [--json]",
+      "fishc review <base> [<file.fsh>] [--markdown | --md] [--json]",
+    ],
+  },
+  {
+    name: "merge-driver",
+    summary:
+      "semantic 3-way git merge driver for .fsh files, merging imports, declarations and object-literal entries",
+    usage: [
+      "fishc merge-driver <base> <ours> <theirs> [--label-ours <label>] [--label-theirs <label>] [--marker-size <n>] [--check]",
+      "fishc merge-driver --install",
+      "fishc merge-driver --print-config",
+    ],
   },
   {
     name: "explain-borrows",

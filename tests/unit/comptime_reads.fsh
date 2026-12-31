@@ -154,6 +154,7 @@ function main() {
   console.log(GREETING.trim(), SCHEMA.length);
 }
 `,
+    true,
   );
   const run = spawnSync(binary, []);
   same(text(run.stdout), "hello from a file 17\n", "the program's output");
@@ -201,6 +202,7 @@ test("comptime reads the files of the package holding the code that reads them, 
     app,
     "main",
     'import { GREETING } from "../data.fsh";\n\nfunction main() {\n  console.log(GREETING.trim());\n}\n',
+    true,
   );
   const run = spawnSync(binary, []);
   same(text(run.stdout), "hello from a file\n", "the program's output");
@@ -256,6 +258,7 @@ test("a directory Router.static embeds is served from the binary once the direct
   }
 }
 `,
+    true,
   );
   try {
     rmSync(join(dir, "public"), { recursive: true });

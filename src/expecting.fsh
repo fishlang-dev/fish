@@ -703,7 +703,7 @@ export class Expecting<C extends Context> {
     if (e.kind === "int" || (e.kind === "float" && floats)) return true;
     if (e.kind === "unary")
       return (
-        (e.op === "-" || (e.op === "~" && !floats)) &&
+        (e.op === "-" || e.op === "+" || (e.op === "~" && !floats)) &&
         this.ctx.literalOnly(e.operand, floats)
       );
     return (
@@ -1183,7 +1183,8 @@ export class Expecting<C extends Context> {
       if (
         typeof t !== "string" &&
         (this.typing().kindOf(t) === "object" ||
-          this.typing().kindOf(t) === "class")
+          this.typing().kindOf(t) === "class" ||
+          this.typing().kindOf(t) === "interface")
       ) {
         for (const p of e.props) {
           if (p.kind !== "property" || typeof p.key !== "string") continue;
@@ -4015,6 +4016,8 @@ export class Expecting<C extends Context> {
     if (
       name === EMBEDDED ||
       name === LIVE ||
+      (name === "__captureStack" &&
+        this.typing().rec(declaring).name === "Error") ||
       (!kept && this.accessible(access, declaring, name))
     )
       return;

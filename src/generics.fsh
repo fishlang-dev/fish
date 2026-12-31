@@ -1,4 +1,5 @@
 import {
+  NEW_TARGET,
   bodyOf,
   type Arenas,
   type BodyId,
@@ -53,6 +54,7 @@ import {
   TypeMap,
   digest,
   isNumeric,
+  literalBase,
   type RegexType,
   type CallbackType,
   type FunctionType,
@@ -305,14 +307,18 @@ function named(
   return { ...cloneClassNode(t), name: t.name };
 }
 
-// std's WeakMap and WeakSet, written over their key's Rc, `WeakMap<Rc<K>, V>`, and declared over
-// what that Rc holds, so their methods take the key's Rc and find its entry by its identity.
+// std's WeakMap, WeakSet and WeakRef, written over their target's Rc (`WeakMap<Rc<K>, V>`,
+// `WeakSet<Rc<K>>`, `WeakRef<Rc<T>>`) and declared over what that Rc holds, so their methods
+// take the target's Rc and track its lifetime by its control block.
 function weakKeyed(t: Ref<ClassNode & { name: string }>): boolean {
-  return t.start >= STD_BASE && (t.name === "WeakMap" || t.name === "WeakSet");
+  return (
+    t.start >= STD_BASE &&
+    (t.name === "WeakMap" || t.name === "WeakSet" || t.name === "WeakRef")
+  );
 }
 
-// A weak collection's type arguments as written, its key's Rc taken off; a key that isn't an Rc
-// has no identity to hold it by.
+// A weak collection's or WeakRef's type arguments as written, its target's Rc taken off; a value
+// that isn't an Rc has no counted control block to track weakly.
 /** @throws {CompileError} */
 function rcKeyed(
   typing: Ref<Typing>,
@@ -324,7 +330,15 @@ function rcKeyed(
   let out = args;
   const key = out[0]!;
   const r = typeof key === "string" ? undefined : typing.rec(key);
-  if (r === undefined || r.kind !== "shared" || r.which !== "Rc")
+  if (r === undefined || r.kind !== "shared" || r.which !== "Rc") {
+    if (template.name === "WeakRef")
+      throw catalogued(
+        "E0107",
+        "generics.weakRefTarget",
+        [typing.show(key)],
+        at.start,
+        at.end,
+      );
     throw catalogued(
       "E0107",
       "generics.weakKey",
@@ -332,8 +346,23 @@ function rcKeyed(
       at.start,
       at.end,
     );
+  }
   out[0] = r.of;
   return out;
+}
+
+// Unwraps a Ref/Mut borrow to its target type, for checking whether an argument is an Rc.
+function unwrappedRc(typing: Ref<Typing>, t: Type): Type {
+  if (typeof t === "string") return t;
+  const r = typing.rec(t);
+  return r.kind === "ref" ? r.to : t;
+}
+
+function isRcType(typing: Ref<Typing>, t: Type): boolean {
+  const inner = unwrappedRc(typing, t);
+  if (typeof inner === "string") return false;
+  const r = typing.rec(inner);
+  return r.kind === "shared" && r.which === "Rc";
 }
 
 // A copy of `a` with `b`'s entries over it, either of which may be missing.
@@ -476,6 +505,96 @@ export function typeParamsOf(f: Ref<Body>): TypeParam[] {
   return out;
 }
 
+function isArrayNode(n: Ref<TypeNode>): boolean {
+  if (n.kind === "array") return true;
+  if (n.kind === "operator" && n.op === "readonly")
+    return isArrayNode(n.type);
+  return (
+    n.kind === "ref" &&
+    (n.name === "Array" || n.name === "ReadonlyArray") &&
+    n.args.length === 1
+  );
+}
+
+// Binds the type parameters a function type names against a callable's parameters, return type,
+// and error type (from its `throws` or the future/Promise it returns, inferring `never` for a
+// non-throwing async callable).
+/** @throws {CompileError} */
+function inferCallable(
+  tables: Mut<Tables>,
+  declared: Ref<Declarations>,
+  nodeParams: Ref<Param[]>,
+  nodeReturns: Ref<TypeNode>,
+  nodeThrows: Ref<TypeNode | undefined>,
+  params: Ref<Type[]>,
+  returns: Type,
+  thrownIn: Type | undefined,
+  names: Ref<Set<string>>,
+  bindings: Mut<Map<string, Type>>,
+  at: Ref<Span>,
+  argRest = false,
+): void {
+  const hasRest =
+    nodeParams.length > 0 && nodeParams[nodeParams.length - 1]!.rest;
+  const variadicRest =
+    hasRest &&
+    nodeParams[nodeParams.length - 1]!.type !== undefined &&
+    !isArrayNode(nodeParams[nodeParams.length - 1]!.type!);
+  const fixed: usize = variadicRest ? nodeParams.length - 1 : nodeParams.length;
+  for (let i: usize = 0; i < fixed && i < params.length; i++) {
+    if (nodeParams[i]!.type !== undefined)
+      infer(
+        tables,
+        declared,
+        nodeParams[i]!.type!,
+        params[i]!,
+        names,
+        bindings,
+        at,
+      );
+  }
+  if (variadicRest && fixed <= params.length) {
+    let restTuple: ObjectType;
+    if (argRest && params.length > fixed) {
+      const lastArg = tables.typing.recOf(params[params.length - 1]!);
+      const restElem = lastArg?.kind === "array" ? lastArg.element : undefined;
+      const head = params.slice(fixed as i64, -1);
+      const headLen = head.length;
+      restTuple = tables.typing.tupleType(head, headLen, restElem);
+    } else {
+      restTuple = tables.typing.tupleType(params.slice(fixed as i64));
+    }
+    infer(
+      tables,
+      declared,
+      nodeParams[nodeParams.length - 1]!.type!,
+      restTuple,
+      names,
+      bindings,
+      at,
+    );
+  }
+  infer(tables, declared, nodeReturns, returns, names, bindings, at);
+  let thrown = thrownIn;
+  let isAsync = false;
+  if (thrown === undefined) {
+    const ret = tables.typing.recOf(returns);
+    if (ret?.kind === "future") {
+      isAsync = true;
+      thrown = ret.throws;
+    } else if (tables.typing.promiseElement(returns) !== undefined) {
+      isAsync = true;
+      thrown = tables.typing.promiseThrows(returns);
+    }
+  }
+  if (nodeThrows !== undefined) {
+    if (thrown !== undefined)
+      infer(tables, declared, nodeThrows, thrown, names, bindings, at);
+    else if (isAsync)
+      infer(tables, declared, nodeThrows, "never", names, bindings, at);
+  }
+}
+
 // Binds the type parameters `node` names by matching it against an argument's type, looking
 // through the check's type aliases.
 /** @throws {CompileError} */
@@ -535,11 +654,21 @@ export function infer(
     if (
       earlier !== undefined &&
       earlier !== arg &&
-      tables.typing.widenLet(earlier) === tables.typing.widenLet(arg)
+      tables.typing.widenLet(literalBase(tables.typing, earlier)) ===
+        tables.typing.widenLet(literalBase(tables.typing, arg))
     ) {
-      bindings.set(node.name, tables.typing.widenLet(arg));
+      bindings.set(
+        node.name,
+        tables.typing.widenLet(literalBase(tables.typing, arg)),
+      );
       return;
     }
+    // `never` yields to any other type given beside it, as the bottom type fits every type.
+    if (earlier === "never") {
+      bindings.set(node.name, arg);
+      return;
+    }
+    if (earlier !== undefined && arg === "never") return;
     // An `unknown` takes whatever else is given beside it, as TypeScript infers it.
     if (
       earlier !== undefined &&
@@ -642,32 +771,61 @@ export function infer(
     );
     return;
   }
-  // A function type against a closure binds through its parameters and what it gives.
-  if (node.kind === "function" && a?.kind === "closure") {
-    for (let i: usize = 0; i < node.params.length && i < a.params.length; i++) {
-      if (node.params[i]!.type !== undefined)
-        infer(
-          tables,
-          declared,
-          node.params[i]!.type!,
-          a.params[i]!,
-          names,
-          bindings,
-          at,
-        );
+  // A function type against a closure, function type, or boxed callable binds through its
+  // parameters, what it gives, and what it throws.
+  if (node.kind === "function") {
+    if (a?.kind === "closure") {
+      inferCallable(
+        tables,
+        declared,
+        node.params,
+        node.returns,
+        node.throws,
+        a.params,
+        a.returns,
+        a.throws,
+        names,
+        bindings,
+        at,
+        a.rest === true,
+      );
+      return;
     }
-    infer(tables, declared, node.returns, a.returns, names, bindings, at);
-    let thrown = a.throws;
-    if (thrown === undefined) {
-      const ret = tables.typing.recOf(a.returns);
-      thrown =
-        ret?.kind === "future"
-          ? ret.throws
-          : tables.typing.promiseThrows(a.returns);
+    if (a?.kind === "function") {
+      inferCallable(
+        tables,
+        declared,
+        node.params,
+        node.returns,
+        node.throws,
+        a.params,
+        a.returns,
+        a.throws,
+        names,
+        bindings,
+        at,
+        a.rest === true,
+      );
+      return;
     }
-    if (node.throws !== undefined && thrown !== undefined)
-      infer(tables, declared, node.throws, thrown, names, bindings, at);
-    return;
+    if (a?.kind === "dyn" && tables.typing.callableOf.has(a.of)) {
+      const fn = tables.typing.rec(tables.typing.callableOf.get(a.of)!);
+      inferCallable(
+        tables,
+        declared,
+        node.params,
+        node.returns,
+        node.throws,
+        fn.params,
+        fn.returns,
+        fn.throws,
+        names,
+        bindings,
+        at,
+        fn.rest === true,
+      );
+      return;
+    }
   }
   // `Ptr<T>` against a raw pointer points at a T.
   if (
@@ -762,10 +920,12 @@ export function infer(
     ) {
       const n: Ref<TypeNode> = node.args[i]!;
       const given = a.generic!.args[i]!;
-      // A weak collection holds the type its key's Rc holds.
+      // A weak collection or WeakRef holds the type its target's Rc holds.
       const unkeyed =
         i === 0 &&
-        (node.name === "WeakMap" || node.name === "WeakSet") &&
+        (node.name === "WeakMap" ||
+          node.name === "WeakSet" ||
+          node.name === "WeakRef") &&
         n.kind === "ref" &&
         n.name === "Rc" &&
         n.args.length === 1 &&
@@ -877,16 +1037,125 @@ export function infer(
     return;
   }
   // `[A, B]` against a tuple of its length matches element by element.
-  // An optional element matches what it holds when there, and a rest element the tuple's array.
+  // An optional element matches what it holds when there, and a rest element the tuple's array
+  // or, for a variadic tuple spread `[...T, U]`, the corresponding slice of the tuple.
   if (node.kind === "tuple" && tables.typing.isTuple(arg)) {
     let fixed: usize = 0;
+    let restCount: usize = 0;
     let restAt: usize | undefined = undefined;
     for (let i: usize = 0; i < node.elements.length; i++) {
       if (!node.elements[i]!.rest) fixed++;
-      else if (restAt === undefined) restAt = i;
+      else {
+        restCount++;
+        if (restAt === undefined) restAt = i;
+      }
     }
     const elements = tables.typing.elementsOf(arg as ObjectType);
     const tupleRest = tables.typing.rec(arg as ObjectType).rest;
+    const tail = tables.typing.tailOf(arg as ObjectType);
+    if (
+      restCount === 1 &&
+      restAt !== undefined &&
+      !isArrayNode(node.elements[restAt]!.type)
+    ) {
+      const lead = restAt;
+      const trail = node.elements.length - 1 - restAt;
+      if (
+        tupleRest === undefined &&
+        tail.length === 0 &&
+        elements.length >= lead + trail
+      ) {
+        for (let i: usize = 0; i < lead; i++) {
+          const e = elements[i]!;
+          if (node.elements[i]!.optional && e === "null") continue;
+          const given = node.elements[i]!.optional
+            ? tables.typing.withoutNull(e)
+            : e;
+          infer(
+            tables,
+            declared,
+            node.elements[i]!.type,
+            given,
+            names,
+            bindings,
+            at,
+          );
+        }
+        const midEnd = elements.length - trail;
+        for (let i: usize = 0; i < trail; i++) {
+          infer(
+            tables,
+            declared,
+            node.elements[restAt + 1 + i]!.type,
+            elements[midEnd + i]!,
+            names,
+            bindings,
+            at,
+          );
+        }
+        const middle = elements.slice(lead as i64, midEnd as i64);
+        const midTuple = tables.typing.tupleType(middle);
+        infer(
+          tables,
+          declared,
+          node.elements[restAt]!.type,
+          midTuple,
+          names,
+          bindings,
+          at,
+        );
+        return;
+      }
+      if (
+        tupleRest !== undefined &&
+        elements.length >= lead &&
+        tail.length >= trail
+      ) {
+        for (let i: usize = 0; i < lead; i++) {
+          infer(
+            tables,
+            declared,
+            node.elements[i]!.type,
+            elements[i]!,
+            names,
+            bindings,
+            at,
+          );
+        }
+        const tailMidEnd = tail.length - trail;
+        for (let i: usize = 0; i < trail; i++) {
+          infer(
+            tables,
+            declared,
+            node.elements[restAt + 1 + i]!.type,
+            tail[tailMidEnd + i]!,
+            names,
+            bindings,
+            at,
+          );
+        }
+        const midElems = elements.slice(lead as i64);
+        const midLen = midElems.length;
+        const midTail = tail.slice(0, tailMidEnd as i64);
+        const midTuple = tables.typing.tupleType(
+          midElems,
+          midLen,
+          tupleRest,
+          false,
+          midTail,
+        );
+        infer(
+          tables,
+          declared,
+          node.elements[restAt]!.type,
+          midTuple,
+          names,
+          bindings,
+          at,
+        );
+        return;
+      }
+    }
     if (
       elements.length === fixed &&
       fixed < node.elements.length === (tupleRest !== undefined)
@@ -1010,6 +1279,86 @@ export function substituted(
   return rebuiltTypeNode(copy, rewrites);
 }
 
+// Whether `type` satisfies a non-interface constraint `bound`, allowing tuples to satisfy
+// `E[]`, `readonly E[]`, and rest-tuple bounds such as `[i64, ...unknown[]]`.
+function fitsBound(typing: Mut<Typing>, type: Type, bound: Type): boolean {
+  if (typing.fits(type, bound)) return true;
+  let target = bound;
+  let boundReadonly = false;
+  const br = typing.recOf(target);
+  if (br?.kind === "ref" && !br.mutable) {
+    const inner = typing.recOf(br.to);
+    if (inner?.kind === "array") {
+      target = br.to;
+      boundReadonly = true;
+      if (typing.fits(type, target)) return true;
+    }
+  } else if (br?.kind === "array" && br.readonly === true) {
+    boundReadonly = true;
+  }
+  const tr = typing.recOf(type);
+  const effectiveTarget = typing.recOf(target);
+  if (effectiveTarget?.kind === "array") {
+    if (tr?.kind === "array") {
+      if (tr.readonly === true && !boundReadonly) return false;
+      return typing.fits(tr.element, effectiveTarget.element);
+    }
+    if (tr?.kind === "ref" && !tr.mutable) {
+      if (!boundReadonly) return false;
+      const inner = typing.recOf(tr.to);
+      if (inner?.kind === "array")
+        return typing.fits(inner.element, effectiveTarget.element);
+    }
+  }
+  if (!typing.isTuple(type)) return false;
+  const tup = type as ObjectType;
+  const tupRec = typing.rec(tup);
+  const elems = typing.elementsOf(tup);
+  const tail = typing.tailOf(tup);
+  if (effectiveTarget?.kind === "array") {
+    const elem = effectiveTarget.element;
+    for (const e of elems) if (!typing.fits(e, elem)) return false;
+    if (tupRec.rest !== undefined && !typing.fits(tupRec.rest, elem))
+      return false;
+    for (const e of tail) if (!typing.fits(e, elem)) return false;
+    return true;
+  }
+  if (typing.isTuple(target)) {
+    const bTup = target as ObjectType;
+    const bRec = typing.rec(bTup);
+    if (bRec.rest === undefined) return false;
+    const bElems = typing.elementsOf(bTup);
+    const bTail = typing.tailOf(bTup);
+    if (tupRec.rest === undefined) {
+      if (elems.length < bElems.length + bTail.length) return false;
+      const req = tupRec.required ?? elems.length;
+      if (req < (bRec.required ?? bElems.length) + bTail.length) return false;
+      for (let i: usize = 0; i < bElems.length; i++)
+        if (!typing.fits(elems[i]!, bElems[i]!)) return false;
+      const tailStart = elems.length - bTail.length;
+      for (let i: usize = bElems.length; i < tailStart; i++)
+        if (!typing.fits(elems[i]!, bRec.rest)) return false;
+      for (let i: usize = 0; i < bTail.length; i++)
+        if (!typing.fits(elems[tailStart + i]!, bTail[i]!)) return false;
+      return true;
+    }
+    if (elems.length < bElems.length || tail.length < bTail.length)
+      return false;
+    for (let i: usize = 0; i < bElems.length; i++)
+      if (!typing.fits(elems[i]!, bElems[i]!)) return false;
+    for (let i: usize = bElems.length; i < elems.length; i++)
+      if (!typing.fits(elems[i]!, bRec.rest)) return false;
+    if (!typing.fits(tupRec.rest, bRec.rest)) return false;
+    const tailKeep = tail.length - bTail.length;
+    for (let i: usize = 0; i < tailKeep; i++)
+      if (!typing.fits(tail[i]!, bRec.rest)) return false;
+    for (let i: usize = 0; i < bTail.length; i++)
+      if (!typing.fits(tail[tailKeep + i]!, bTail[i]!)) return false;
+    return true;
+  }
+  return false;
+}
+
 // A type argument must satisfy its parameter's bound: an interface by shape, an object type
 // by fitting it.
 /** @throws {CompileError} */
@@ -1027,7 +1376,7 @@ export function checkBound(
         start: at.start,
         end: at.end,
       })
-    : members.typing().fits(type, bound)
+    : fitsBound(members.typing(), type, bound)
       ? undefined
       : "";
   if (reason === undefined) return;
@@ -1145,7 +1494,8 @@ class Concreteness {
     let res = true;
     // A type holding itself through an array is as concrete as the type arguments it was made with.
     const tied = typing.tiedBy(t);
-    if (tied !== undefined) res = this.allConcrete(typing, typing.rec(tied).args);
+    if (tied !== undefined)
+      res = this.allConcrete(typing, typing.rec(tied).args);
     else if (r.kind === "union") res = this.allConcrete(typing, r.members);
     else if (r.kind === "ref" || r.kind === "pointer")
       res = this.concrete(typing, r.to);
@@ -1348,6 +1698,7 @@ export class Instancing<H extends InstancingHost> {
     this: Mut<this>,
     f: Ref<Body>,
     typeArgs: Ref<TypeNode[]>,
+    args: Ref<Expr[]>,
     argTypes: (Type | undefined)[],
     i: usize,
     at: Ref<Span>,
@@ -1409,18 +1760,117 @@ export class Instancing<H extends InstancingHost> {
           );
       }
     }
-    // Inferred from a literal, a type parameter types the arrow as its base type; written, as the
-    // instance has it, so a callable the arrow is given fits the instance's own.
+    // Inferred from a literal, a type parameter types the arrow as its base type unless its bound
+    // refuses the widened type, as `K extends keyof M` does; written, as the instance has it, so a
+    // callable the arrow is given fits the instance's own.
     const explicit = typeArgs.length === params.length;
     let scope = new Map<string, Type>();
     if (f.scope !== undefined) for (const [n, t] of f.scope) scope.set(n, t);
     for (const [n, t] of this.explicitPlaceholders(f.bodyId)) scope.set(n, t);
     for (const [n, t] of bindings) {
-      const lowered = this.host.tables.typing.lowerKeepingBrands(t, true);
-      scope.set(
-        n,
-        explicit ? lowered : this.host.tables.typing.widenLet(lowered),
-      );
+      scope.set(n, this.host.tables.typing.lowerKeepingBrands(t, true));
+    }
+    if (!explicit) {
+      let undecidedNames = new Set<string>();
+      for (const p of params)
+        if (!bindings.has(p.name)) undecidedNames.add(p.name);
+      for (const p of params) {
+        if (!bindings.has(p.name)) continue;
+        const lowered = scope.get(p.name)!;
+        const widened = this.host.tables.typing.widenLet(lowered);
+        if (p.constraint === undefined) {
+          scope.set(p.name, widened);
+          continue;
+        }
+        if (
+          undecidedNames.size > 0 &&
+          holdsNode(
+            { of: "typeNode", node: p.constraint },
+            (x) =>
+              x.of === "typeNode" &&
+              x.node.kind === "ref" &&
+              undecidedNames.has(x.node.name),
+          )
+        ) {
+          scope.set(p.name, widened);
+          continue;
+        }
+        let bound: Type | undefined = undefined;
+        try {
+          bound = this.host.resolveIn(scope, p.constraint);
+        } catch (e) {
+          if (e instanceof CompileError && perInstance(e)) bound = undefined;
+          else throw e;
+        }
+        if (
+          bound === undefined ||
+          perInstanceStandIn(this.host.tables.typing, bound)
+        ) {
+          scope.set(p.name, widened);
+          continue;
+        }
+        const trait =
+          typeof bound === "string"
+            ? undefined
+            : this.host.tables.typing.rec(bound);
+        if (trait !== undefined && trait.kind === "interface") {
+          scope.set(p.name, widened);
+          continue;
+        }
+        if (this.host.tables.typing.fits(widened, bound)) {
+          scope.set(p.name, widened);
+          continue;
+        }
+        if (this.host.tables.typing.fits(lowered, bound)) {
+          scope.set(p.name, lowered);
+          continue;
+        }
+        const literal = literalArgument(
+          this.host.tables.typing,
+          f,
+          p.name,
+          args,
+        );
+        if (
+          literal !== undefined &&
+          this.host.tables.typing.fits(literal, bound)
+        ) {
+          scope.set(p.name, literal);
+          continue;
+        }
+        const listed = literalElementsArgument(
+          this.host.tables.typing,
+          f,
+          p.name,
+          args,
+        );
+        if (
+          listed !== undefined &&
+          this.host.tables.typing.fits(listed, bound)
+        ) {
+          scope.set(p.name, listed);
+          continue;
+        }
+        const caller = this.host.checking();
+        const fielded =
+          caller !== undefined
+            ? literalFieldsArgument(
+                this.host.tables.typing,
+                f,
+                p.name,
+                args,
+                lowered,
+                bound,
+                this.host.tables.arenas.instanceOf(caller).types,
+              )
+            : undefined;
+        if (fielded !== undefined) {
+          scope.set(p.name, fielded);
+          continue;
+        }
+        let members = this.host.members();
+        checkBound(lowered, bound, members, at);
+      }
     }
     const resolved = this.host.resolveIn(scope, written);
     const t =
@@ -1430,7 +1880,7 @@ export class Instancing<H extends InstancingHost> {
     if (t?.kind !== "function") return undefined;
     // A parameter only the callback itself could decide is left for the call to report.
     const undecided = [...this.explicitPlaceholders(f.bodyId)]
-      .filter(([n]) => !bindings.has(n))
+      .filter(([n, p]) => scope.get(n) === p)
       .map(([, p]) => p);
     if (
       t.params.some((p) =>
@@ -1454,15 +1904,35 @@ export class Instancing<H extends InstancingHost> {
         true,
       );
     const open = undecidedIn(t.returns);
-    // So is what it throws, which the arrow then infers.
+    // So is what it throws, which the arrow then infers. A tentative `never` inferred from an
+    // earlier non-throwing callback stays open for a later callback whose `throws` names that
+    // type parameter, while parameter positions still see `never` rather than a placeholder.
     const thrown = t.throws ?? this.host.tables.typing.promiseThrows(t.returns);
-    const openError = thrown !== undefined && undecidedIn(thrown);
+    const tentativeNever =
+      !explicit &&
+      thrown === "never" &&
+      written.throws !== undefined &&
+      holdsNode(
+        { of: "typeNode", node: written.throws },
+        (x) =>
+          x.of === "typeNode" &&
+          x.node.kind === "ref" &&
+          bindings.get(x.node.name) === "never",
+      );
+    const openError =
+      thrown !== undefined && (undecidedIn(thrown) || tentativeNever);
+    const returns = open
+      ? "void"
+      : openError &&
+          this.host.tables.typing.promiseThrows(t.returns) !== undefined
+        ? this.host.tables.typing.promiseInterface(
+            this.host.tables.typing.promiseElement(t.returns)!,
+          )
+        : t.returns;
     const made = this.host.tables.typing.functionType(
-      written.params.map((p, k) =>
-        p.pattern.kind === "ident" ? p.pattern.name : `p${k}`,
-      ),
+      t.names.slice(),
       t.params,
-      open ? "void" : t.returns,
+      returns,
       openError ? undefined : t.throws,
       t.rest === true,
       t.construct === true,
@@ -1862,6 +2332,7 @@ export class Instancing<H extends InstancingHost> {
     args: Ref<Expr[]>,
     argTypes: Type[],
     at: Ref<Span & Id>,
+    newTarget?: ClassType,
   ): Ref<Instance> {
     // A call of a body whose signature failed, or whose result only its body could tell, would
     // report the same mistake again in other words; one with a written signature is typed by it.
@@ -1893,7 +2364,14 @@ export class Instancing<H extends InstancingHost> {
         at.end,
       );
     }
-    if (!this.generic(f.bodyId)) return this.instanceOf(f);
+    if (!this.generic(f.bodyId)) {
+      if (newTarget !== undefined) {
+        let given = scopeCopy(f);
+        given.set(NEW_TARGET, newTarget);
+        return this.instanceOf(f, given);
+      }
+      return this.instanceOf(f);
+    }
     // Optional parameters may be left out at the end.
     const required = f.params.filter((p) => !p.optional).length;
     if (args.length < required || args.length > f.params.length) {
@@ -1957,6 +2435,65 @@ export class Instancing<H extends InstancingHost> {
             bindings,
             at,
           );
+      }
+    }
+    // FinalizationRegistry.register and .unregister require Rc targets and unregister tokens;
+    // report a dedicated error rather than a generic inference failure when given a non-Rc value.
+    if (f.start >= STD_BASE && f.owner !== undefined) {
+      const ownerRec = this.host.tables.typing.rec(f.owner);
+      if (
+        ownerRec.kind === "class" &&
+        ownerRec.generic?.name === "FinalizationRegistry"
+      ) {
+        if (f.name.endsWith(".register")) {
+          if (
+            argTypes.length >= 1 &&
+            !isRcType(this.host.tables.typing, argTypes[0]!)
+          )
+            throw catalogued(
+              "E0107",
+              "generics.finalizationTarget",
+              [
+                this.host.tables.typing.show(
+                  unwrappedRc(this.host.tables.typing, argTypes[0]!),
+                ),
+              ],
+              at.start,
+              at.end,
+            );
+          if (
+            argTypes.length >= 3 &&
+            argTypes[2]! !== "null" &&
+            !isRcType(this.host.tables.typing, argTypes[2]!)
+          )
+            throw catalogued(
+              "E0107",
+              "generics.finalizationToken",
+              [
+                this.host.tables.typing.show(
+                  unwrappedRc(this.host.tables.typing, argTypes[2]!),
+                ),
+              ],
+              at.start,
+              at.end,
+            );
+        } else if (
+          f.name.endsWith(".unregister") &&
+          argTypes.length >= 1 &&
+          !isRcType(this.host.tables.typing, argTypes[0]!)
+        ) {
+          throw catalogued(
+            "E0107",
+            "generics.finalizationToken",
+            [
+              this.host.tables.typing.show(
+                unwrappedRc(this.host.tables.typing, argTypes[0]!),
+              ),
+            ],
+            at.start,
+            at.end,
+          );
+        }
       }
     }
     // A parameter neither written nor inferred takes its default, seeing those before it.
@@ -2211,6 +2748,7 @@ export class Instancing<H extends InstancingHost> {
         own,
       );
     else this.host.instancingState.sites.delete(at);
+    if (newTarget !== undefined) lowered.set(NEW_TARGET, newTarget);
     const id = this.instanceOf(f, merged(scopeCopy(f), lowered)).id;
     this.ends(f, id, at);
     return this.host.tables.arenas.instanceOf(id);
@@ -2912,6 +3450,7 @@ function rebound<H extends InstancingHost>(
   }
   const b = host.tables.typing.rec(bound);
   return b.kind === "function" ||
+    b.kind === "object" ||
     (b.kind === "interface" && b.generic !== undefined)
     ? (host.replaced(bound, decided) as Bound)
     : bound;
@@ -3495,6 +4034,7 @@ export class GenericClasses<H extends GenericClassesHost> {
       );
       return this.host.tables.arenas.classOf(made);
     }
+    const firstArg = argTypes.length >= 1 ? argTypes[0]! : undefined;
     let bindings = this.inferred(
       named(template),
       argTypes,
@@ -3513,7 +4053,24 @@ export class GenericClasses<H extends GenericClassesHost> {
           this.host.tables.typing.widenLet(bindings.get(p.name)!),
         );
       }
-      if (!bindings.has(p.name))
+      if (!bindings.has(p.name)) {
+        if (
+          template.start >= STD_BASE &&
+          template.name === "WeakRef" &&
+          firstArg !== undefined &&
+          !isRcType(this.host.tables.typing, firstArg)
+        )
+          throw catalogued(
+            "E0107",
+            "generics.weakRefArg",
+            [
+              this.host.tables.typing.show(
+                unwrappedRc(this.host.tables.typing, firstArg),
+              ),
+            ],
+            at.start,
+            at.end,
+          );
         throw catalogued(
           "E0104",
           "generics.cantInfer",
@@ -3521,6 +4078,7 @@ export class GenericClasses<H extends GenericClassesHost> {
           at.start,
           at.end,
         );
+      }
     }
     let args: Type[] = [];
     for (const p of template.typeParams) {

@@ -1654,7 +1654,10 @@ class Interpreter<H extends ComptimeHost> {
       const body = this.body(callee);
       const name = body.name;
       // An Error made while compiling has no frames of the program to record.
-      if (name === "__stackCapture" && body.start >= STD_BASE)
+      if (
+        (name === "__stackCapture" || name === "__stackCaptureFrom") &&
+        body.start >= STD_BASE
+      )
         return { kind: "array", items: [] };
       if (name === "__stackShort" && body.start >= STD_BASE) return false;
       const crypto =
@@ -2980,6 +2983,8 @@ class Interpreter<H extends ComptimeHost> {
     e: Ref<Extract<Expr, { kind: "member" }>>,
     type: Type,
   ): Value | Short {
+    const newTarget = this.inst(f).newTargets?.get(e);
+    if (typeof newTarget === "string") return newTarget;
     // An enum's member, as `Color.Red`, is known from its type alone.
     const literal = literalValue(this.host.tables.typing, type);
     if (literal !== undefined) return literal;
@@ -3855,6 +3860,14 @@ class Interpreter<H extends ComptimeHost> {
     e: Ref<Extract<Expr, { kind: "unary" }>>,
   ): Value {
     if (e.op === "await") this.refuse("comptime.refusedAwait", e);
+    if (e.op === "delete") {
+      const whole =
+        this.host.tables.typing.optionRef(this.inst(f).types.get(e.operand)) !==
+        undefined;
+      const at = this.place(f, e.operand, undefined, whole);
+      this.write(at, null);
+      return true;
+    }
     let held = this.expr(f, e.operand);
     while (isPlace(held)) held = this.read(held);
     if (e.op === "typeof") {
@@ -3875,6 +3888,7 @@ class Interpreter<H extends ComptimeHost> {
         : e.op === "~"
           ? ~bigOfValue(v)
           : this.unsupported("comptime.unsupportedOperator", e, [e.op]);
+    if (e.op === "+") return v;
     if (e.op === "-")
       return typeof v === "number"
         ? fit(-v, type)
@@ -3902,6 +3916,8 @@ class Interpreter<H extends ComptimeHost> {
     f: usize,
     e: Ref<Extract<Expr, { kind: "binary" }>>,
   ): Value {
+    const newTarget = this.inst(f).newTargets?.get(e);
+    if (typeof newTarget === "boolean") return newTarget;
     if (e.op === "&&")
       return this.valueOf(f, e.left) === true ? this.expr(f, e.right) : false;
     if (e.op === "||")
@@ -4156,6 +4172,24 @@ class Interpreter<H extends ComptimeHost> {
             ? object
             : this.temp(f, object);
       const held = this.outlined(base);
+      if (isRecord(held)) {
+        const keyVal = this.valueOf(f, target.index);
+        const key =
+          typeof keyVal === "string"
+            ? keyVal
+            : typeof keyVal === "bigint"
+              ? keyVal.toString()
+              : typeof keyVal === "number"
+                ? String(keyVal)
+                : typeof keyVal === "boolean"
+                  ? keyVal
+                    ? "true"
+                    : "false"
+                  : this.unsupported("comptime.unsupportedIndexingThis", target);
+        const got = held.fields.get(key);
+        if (isPlace(got) && !whole) return got;
+        return this.extend(base, { kind: "field", name: key });
+      }
       const i = bigOfValue(this.valueOf(f, target.index));
       const length =
         typeof held === "string"
