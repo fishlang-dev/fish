@@ -157,6 +157,7 @@ test("rewriteCssAssetUrls rewrites local url() and @import references and preser
   const input = [
     `/* comment url("../images/bg.png") stays */`,
     `@import "./base.css";`,
+    `@import"./base.css";`,
     `.hero {`,
     `  background: url("../images/bg.png");`,
     `  mask: url('../images/bg.png?v=1#top');`,
@@ -176,6 +177,7 @@ test("rewriteCssAssetUrls rewrites local url() and @import references and preser
   const expected = [
     `/* comment url("../images/bg.png") stays */`,
     `@import "/assets/css/base.55556666.css";`,
+    `@import"/assets/css/base.55556666.css";`,
     `.hero {`,
     `  background: url("/assets/images/bg.11112222.png");`,
     `  mask: url('/assets/images/bg.11112222.png?v=1#top');`,
@@ -468,6 +470,102 @@ test("unknown asset() paths and invalid fingerprint options fail at compile time
     "E1112",
     "'fingerprint' is written in place as true or false",
     "non-literal fingerprint flag",
+  );
+
+  cleanup(dir);
+});
+
+test("local asset bindings and obj.asset() are not treated as built-in asset(), while unshadowed calls still resolve", () => {
+  const dir = freshPkg("fish-fp-shadow-");
+  writeText(join(dir, "public", "app.js"), "run();");
+  const entry = join(dir, "shadow.fsh");
+  const src = `function useParam(asset: (s: string) => string): string {
+  return asset("/not-a-file.js");
+}
+
+function useLocal(key: string): string {
+  const asset = (s: string): string => "local:" + s;
+  return asset(key);
+}
+
+function useCatch(): string {
+  try {
+    throw new Error("boom");
+  } catch (asset) {
+    return asset.message;
+  }
+}
+
+function main() {
+  let app = new Router();
+  app.static("/", "public", { embed: true, fingerprint: true });
+  const helper = { asset: (s: string): string => "method:" + s };
+  const resolved = asset("/app.js");
+  console.log(resolved, useParam((s) => s), useLocal("x"), useCatch(), helper.asset("y"));
+}
+`;
+  writeText(entry, src);
+  try {
+    analyze(cachedSession(), src, entry);
+  } catch (e) {
+    if (e instanceof CompileError)
+      assert(false, formatError(e, entry, src));
+    else assert(false, e.message);
+  }
+  cleanup(dir);
+});
+
+test("cyclic CSS @import terminates cleanly and ambiguous short asset() paths fail with E1112", () => {
+  const dir = freshPkg("fish-fp-cycle-ambig-");
+  writeText(
+    join(dir, "fish.toml"),
+    `[package]
+name = "assets-demo"
+version = "0.1.0"
+entry = "main.fsh"
+
+[comptime]
+reads = ["public/**", "other/**"]
+`,
+  );
+  makeDir(join(dir, "public", "css"));
+  makeDir(join(dir, "other"));
+  writeText(join(dir, "public", "app.js"), "one();");
+  writeText(join(dir, "other", "app.js"), "two();");
+  writeText(join(dir, "public", "css", "a.css"), `@import "./b.css";\n.a { color: red; }`);
+  writeText(join(dir, "public", "css", "b.css"), `@import "./a.css";\n.b { color: blue; }`);
+
+  // Cyclic CSS @import must terminate without infinite recursion.
+  const cycleEntry = join(dir, "cycle.fsh");
+  const cycleSrc = `function main() {
+  let app = new Router();
+  app.static("/assets", "public", { embed: true, fingerprint: true });
+  console.log(asset("/css/a.css"), asset("/css/b.css"));
+}
+`;
+  writeText(cycleEntry, cycleSrc);
+  try {
+    analyze(cachedSession(), cycleSrc, cycleEntry);
+  } catch (e) {
+    if (e instanceof CompileError)
+      assert(false, formatError(e, cycleEntry, cycleSrc));
+    else assert(false, e.message);
+  }
+
+  // Ambiguous short path across two fingerprinted mounts must fail with E1112.
+  expectCompileError(
+    dir,
+    "ambiguous.fsh",
+    `function main() {
+  let app = new Router();
+  app.static("/a", "public", { embed: true, fingerprint: true });
+  app.static("/b", "other", { embed: true, fingerprint: true });
+  console.log(asset("/app.js"));
+}
+`,
+    "E1112",
+    "ambiguous asset '/app.js'",
+    "ambiguous short asset path",
   );
 
   cleanup(dir);

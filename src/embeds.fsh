@@ -15,12 +15,14 @@ import {
   parse,
   type Expr,
   type ObjectProp,
+  type Param,
   type Pattern,
   type Span,
   type Stmt,
 } from "./parser.fsh";
 import { nextId, respanStmt, Rewrites, walk, type Ids } from "./nodes.fsh";
 import { cloneExpr, rebuiltStmts } from "./rebuild.fsh";
+import { forEachChild, type AnyNode } from "./walk.fsh";
 
 // What a binary may embed of one directory, its files' sizes together.
 const EMBED_LIMIT: usize = 4 * 1024 * 1024;
@@ -237,19 +239,16 @@ export function lowerStaticEmbeds(
   while (added.length > 0) statements.push(added.shift()!);
 }
 
-// Replaces `asset("/path")` calls with the fingerprinted URL string resolved at compile time,
-// refusing unknown or non-literal asset paths with a compile error.
+// Replaces unshadowed `asset("/path")` calls with the fingerprinted URL string resolved at
+// compile time, refusing unknown or non-literal asset paths with a compile error.
 /** @throws {CompileError} */
 export function lowerAssetCalls(
   ids: Mut<Ids>,
   statements: Mut<Stmt[]>,
   assets: Ref<FingerprintedAssets>,
 ): void {
-  if (declaresTopLevel(statements, "asset")) return;
   let hits: Expr[] = [];
-  walk({ of: "stmts", node: statements }, (x) => {
-    if (x.of === "expr" && isAssetCall(x.node)) hits.push(cloneExpr(x.node));
-  });
+  collectAssetCalls({ of: "stmts", node: statements }, false, hits);
   if (hits.length === 0) return;
   let rewrites = new Rewrites();
   for (const call of hits) {
@@ -313,10 +312,260 @@ function isAssetCall(e: Ref<Expr>): boolean {
   return callee.kind === "ident" && callee.name === "asset";
 }
 
+function walkParams(
+  params: Ref<Param[]>,
+  shadowed: boolean,
+  hits: Mut<Expr[]>,
+): boolean {
+  let next = shadowed;
+  for (const p of params) {
+    for (const dec of p.decorators)
+      collectAssetCalls({ of: "expr", node: dec }, next, hits);
+    if (p.default !== undefined)
+      collectAssetCalls({ of: "expr", node: p.default! }, next, hits);
+    if (patternBinds(p.pattern, "asset")) next = true;
+  }
+  return next;
+}
+
+function collectAssetCalls(
+  n: AnyNode,
+  shadowed: boolean,
+  hits: Mut<Expr[]>,
+): void {
+  if (n.of === "stmts") {
+    let blockShadowed = shadowed;
+    for (const s of n.node) {
+      if (stmtHoistedDeclares(s, "asset")) blockShadowed = true;
+    }
+    for (const s of n.node) {
+      if (s.kind === "let") {
+        for (const d of s.declarations) {
+          if (d.init !== undefined)
+            collectAssetCalls({ of: "expr", node: d.init! }, blockShadowed, hits);
+          if (patternBinds(d.target, "asset")) blockShadowed = true;
+        }
+      } else if (s.kind === "export" && s.body.kind === "let") {
+        for (const d of s.body.declarations) {
+          if (d.init !== undefined)
+            collectAssetCalls({ of: "expr", node: d.init! }, blockShadowed, hits);
+          if (patternBinds(d.target, "asset")) blockShadowed = true;
+        }
+      } else {
+        collectAssetCalls({ of: "stmt", node: s }, blockShadowed, hits);
+      }
+    }
+    return;
+  }
+  if (n.of === "expr") {
+    if (!shadowed && isAssetCall(n.node)) {
+      hits.push(cloneExpr(n.node));
+      return;
+    }
+    if (n.node.kind === "function") {
+      let fnShadowed = shadowed || n.node.name === "asset";
+      fnShadowed = walkParams(n.node.params, fnShadowed, hits);
+      collectAssetCalls({ of: "stmts", node: n.node.body }, fnShadowed, hits);
+      return;
+    }
+    if (n.node.kind === "arrow") {
+      const fnShadowed = walkParams(n.node.params, shadowed, hits);
+      if (Array.isArray(n.node.body))
+        collectAssetCalls({ of: "stmts", node: n.node.body }, fnShadowed, hits);
+      else
+        collectAssetCalls({ of: "expr", node: n.node.body }, fnShadowed, hits);
+      return;
+    }
+    if (n.node.kind === "class") {
+      for (const dec of n.node.decorators)
+        collectAssetCalls({ of: "expr", node: dec }, shadowed, hits);
+      if (n.node.extends !== undefined)
+        collectAssetCalls({ of: "expr", node: n.node.extends! }, shadowed, hits);
+      if (n.node.marks !== undefined) {
+        for (const mk of n.node.marks!)
+          collectAssetCalls({ of: "expr", node: mk }, shadowed, hits);
+      }
+      const clsShadowed = shadowed || n.node.name === "asset";
+      for (const m of n.node.members)
+        collectAssetCalls({ of: "classMember", node: m }, clsShadowed, hits);
+      return;
+    }
+    if (n.node.kind === "match") {
+      collectAssetCalls({ of: "expr", node: n.node.subject }, shadowed, hits);
+      for (const arm of n.node.arms) {
+        const armShadowed = shadowed || patternBinds(arm.pattern, "asset");
+        if (arm.guard !== undefined)
+          collectAssetCalls({ of: "expr", node: arm.guard! }, armShadowed, hits);
+        if (arm.body.kind === "block")
+          collectAssetCalls({ of: "stmt", node: arm.body }, armShadowed, hits);
+        else
+          collectAssetCalls({ of: "expr", node: arm.body }, armShadowed, hits);
+      }
+      return;
+    }
+    forEachChild(n, (c) => collectAssetCalls(c, shadowed, hits));
+    return;
+  }
+  if (n.of === "stmt") {
+    if (n.node.kind === "function") {
+      const fnShadowed = walkParams(n.node.params, shadowed, hits);
+      if (n.node.body !== undefined)
+        collectAssetCalls({ of: "stmts", node: n.node.body! }, fnShadowed, hits);
+      return;
+    }
+    if (n.node.kind === "try") {
+      collectAssetCalls({ of: "stmts", node: n.node.block }, shadowed, hits);
+      if (n.node.handler !== undefined) {
+        const catchShadowed =
+          shadowed ||
+          (n.node.param !== undefined && patternBinds(n.node.param!, "asset"));
+        collectAssetCalls(
+          { of: "stmts", node: n.node.handler! },
+          catchShadowed,
+          hits,
+        );
+      }
+      if (n.node.finalizer !== undefined)
+        collectAssetCalls(
+          { of: "stmts", node: n.node.finalizer! },
+          shadowed,
+          hits,
+        );
+      return;
+    }
+    if (n.node.kind === "for") {
+      let loopShadowed = shadowed;
+      if (n.node.init !== undefined) {
+        const init: Ref<Stmt> = n.node.init!;
+        if (init.kind === "let") {
+          for (const d of init.declarations) {
+            if (d.init !== undefined)
+              collectAssetCalls(
+                { of: "expr", node: d.init! },
+                loopShadowed,
+                hits,
+              );
+            if (patternBinds(d.target, "asset")) loopShadowed = true;
+          }
+        } else {
+          collectAssetCalls({ of: "stmt", node: init }, loopShadowed, hits);
+        }
+      }
+      if (n.node.test !== undefined)
+        collectAssetCalls({ of: "expr", node: n.node.test! }, loopShadowed, hits);
+      if (n.node.update !== undefined)
+        collectAssetCalls(
+          { of: "expr", node: n.node.update! },
+          loopShadowed,
+          hits,
+        );
+      collectAssetCalls({ of: "stmts", node: n.node.body }, loopShadowed, hits);
+      return;
+    }
+    if (n.node.kind === "forOf" || n.node.kind === "forIn") {
+      collectAssetCalls({ of: "expr", node: n.node.right }, shadowed, hits);
+      const loopShadowed =
+        shadowed ||
+        (n.node.left.kind === "let" && stmtDeclares(n.node.left, "asset"));
+      collectAssetCalls({ of: "stmts", node: n.node.body }, loopShadowed, hits);
+      return;
+    }
+    if (n.node.kind === "switch") {
+      collectAssetCalls(
+        { of: "expr", node: n.node.discriminant },
+        shadowed,
+        hits,
+      );
+      let swShadowed = shadowed;
+      for (const c of n.node.cases) {
+        for (const s of c.body) {
+          if (stmtHoistedDeclares(s, "asset")) swShadowed = true;
+        }
+      }
+      for (const c of n.node.cases) {
+        if (c.test !== undefined)
+          collectAssetCalls({ of: "expr", node: c.test! }, swShadowed, hits);
+        for (const s of c.body) {
+          if (s.kind === "let") {
+            for (const d of s.declarations) {
+              if (d.init !== undefined)
+                collectAssetCalls(
+                  { of: "expr", node: d.init! },
+                  swShadowed,
+                  hits,
+                );
+              if (patternBinds(d.target, "asset")) swShadowed = true;
+            }
+          } else {
+            collectAssetCalls({ of: "stmt", node: s }, swShadowed, hits);
+          }
+        }
+      }
+      return;
+    }
+    forEachChild(n, (c) => collectAssetCalls(c, shadowed, hits));
+    return;
+  }
+  if (n.of === "classMember") {
+    if (
+      n.node.kind === "method" ||
+      n.node.kind === "get" ||
+      n.node.kind === "set"
+    ) {
+      for (const dec of n.node.decorators)
+        collectAssetCalls({ of: "expr", node: dec }, shadowed, hits);
+      if (n.node.marks !== undefined) {
+        for (const mk of n.node.marks!)
+          collectAssetCalls({ of: "expr", node: mk }, shadowed, hits);
+      }
+      const memberName: Ref<string | Expr> = n.node.name;
+      if (typeof memberName !== "string")
+        collectAssetCalls({ of: "expr", node: memberName }, shadowed, hits);
+      const mShadowed = walkParams(n.node.params, shadowed, hits);
+      if (n.node.body !== undefined)
+        collectAssetCalls({ of: "stmts", node: n.node.body! }, mShadowed, hits);
+      return;
+    }
+    if (n.node.kind === "constructor") {
+      for (const dec of n.node.decorators)
+        collectAssetCalls({ of: "expr", node: dec }, shadowed, hits);
+      if (n.node.marks !== undefined) {
+        for (const mk of n.node.marks!)
+          collectAssetCalls({ of: "expr", node: mk }, shadowed, hits);
+      }
+      const mShadowed = walkParams(n.node.params, shadowed, hits);
+      if (n.node.body !== undefined)
+        collectAssetCalls({ of: "stmts", node: n.node.body! }, mShadowed, hits);
+      return;
+    }
+    forEachChild(n, (c) => collectAssetCalls(c, shadowed, hits));
+    return;
+  }
+  if (n.of === "objectProp") {
+    if (
+      n.node.kind === "method" ||
+      n.node.kind === "get" ||
+      n.node.kind === "set"
+    ) {
+      const propKey: Ref<string | Expr> = n.node.key;
+      if (typeof propKey !== "string")
+        collectAssetCalls({ of: "expr", node: propKey }, shadowed, hits);
+      const mShadowed = walkParams(n.node.params, shadowed, hits);
+      collectAssetCalls({ of: "stmts", node: n.node.body }, mShadowed, hits);
+      return;
+    }
+    forEachChild(n, (c) => collectAssetCalls(c, shadowed, hits));
+    return;
+  }
+  forEachChild(n, (c) => collectAssetCalls(c, shadowed, hits));
+}
+
 function patternBinds(p: Ref<Pattern>, name: string): boolean {
   if (p.kind === "ident") return p.name === name;
   if (p.kind === "default" || p.kind === "typed")
     return patternBinds(p.target, name);
+  if (p.kind === "at")
+    return patternBinds(p.target, name) || patternBinds(p.pattern, name);
   if (p.kind === "array") {
     for (const el of p.elements)
       if (el !== undefined && patternBinds(el!, name)) return true;
@@ -327,19 +576,30 @@ function patternBinds(p: Ref<Pattern>, name: string): boolean {
       if (patternBinds(prop.value, name)) return true;
     return p.rest !== undefined && patternBinds(p.rest!, name);
   }
+  if (p.kind === "variant") {
+    if (p.args !== undefined) {
+      for (const a of p.args!) if (patternBinds(a, name)) return true;
+    }
+    return false;
+  }
+  if (p.kind === "or") {
+    for (const sub of p.patterns) if (patternBinds(sub, name)) return true;
+    return false;
+  }
+  if (p.kind === "template" || p.kind === "regex") {
+    for (const h of p.holes) if (patternBinds(h, name)) return true;
+    return false;
+  }
   return false;
 }
 
-function stmtDeclares(s: Ref<Stmt>, name: string): boolean {
+function stmtHoistedDeclares(s: Ref<Stmt>, name: string): boolean {
   if (s.kind === "export" || s.kind === "declare")
-    return stmtDeclares(s.body, name);
+    return stmtHoistedDeclares(s.body, name);
   if (s.kind === "function") return s.name === name;
   if (s.kind === "class") return s.name === name;
-  if (s.kind === "let") {
-    for (const d of s.declarations)
-      if (patternBinds(d.target, name)) return true;
-    return false;
-  }
+  if (s.kind === "enum") return s.name === name;
+  if (s.kind === "namespace") return s.name === name;
   if (s.kind === "import") {
     if (s.default === name || s.namespace === name) return true;
     if (s.named !== undefined) {
@@ -351,8 +611,15 @@ function stmtDeclares(s: Ref<Stmt>, name: string): boolean {
   return false;
 }
 
-function declaresTopLevel(statements: Ref<Stmt[]>, name: string): boolean {
-  for (const s of statements) if (stmtDeclares(s, name)) return true;
+function stmtDeclares(s: Ref<Stmt>, name: string): boolean {
+  if (stmtHoistedDeclares(s, name)) return true;
+  if (s.kind === "export" || s.kind === "declare")
+    return stmtDeclares(s.body, name);
+  if (s.kind === "let") {
+    for (const d of s.declarations)
+      if (patternBinds(d.target, name)) return true;
+    return false;
+  }
   return false;
 }
 
@@ -765,12 +1032,15 @@ function rewriteOrCollectCss(
       i = end;
       continue;
     }
-    // Match `@import "..."` or `@import '...'`.
+    // Match `@import "..."`, `@import '...'`, and minified `@import"..."` / `@import'...'`.
     if (
       ch === "@" &&
       i + 7 <= n &&
       cssText.slice(i, i + 7).toLowerCase() === "@import" &&
-      (i + 7 === n || isSpace(cssText.charAt(i + 7)))
+      (i + 7 === n ||
+        isSpace(cssText.charAt(i + 7)) ||
+        cssText.charAt(i + 7) === '"' ||
+        cssText.charAt(i + 7) === "'")
     ) {
       let j = i + 7;
       while (j < n && isSpace(cssText.charAt(j))) j++;
