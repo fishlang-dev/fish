@@ -5823,7 +5823,7 @@ function isSafeConstShift(f: Ref<File>, left: usize, right: usize): boolean {
   const rhs = parseNonNegInt(f, right);
   if (lhs === undefined || rhs === undefined) return false;
   if (rhs! >= 31 || lhs! > 2147483647) return false;
-  return (lhs! << rhs!) <= 2147483647;
+  return lhs! << rhs! <= 2147483647;
 }
 
 // Expands `start..end` across unmatched `(` before `start` and `)` after `end` so a parsed
@@ -5831,7 +5831,11 @@ function isSafeConstShift(f: Ref<File>, left: usize, right: usize): boolean {
 function balancedSpan(f: Ref<File>, start: usize, end: usize): Span {
   let depth: i64 = 0;
   let minDepth: i64 = 0;
-  for (let i = tokenAt(f, start); i < f.tokens.length && f.tokens[i]!.start < end; i++) {
+  for (
+    let i = tokenAt(f, start);
+    i < f.tokens.length && f.tokens[i]!.start < end;
+    i++
+  ) {
     if (isToken(f.tokens[i]!, "(")) depth++;
     else if (isToken(f.tokens[i]!, ")")) {
       depth--;
@@ -5914,12 +5918,18 @@ function stdMathImportEdit(f: Ref<File>, helper: string): Edit[] | undefined {
   for (const s of f.top) {
     const x: Ref<Item> = f.items[s]!;
     if (x.kind !== "import" || x.module !== "std:math") continue;
+    const open = findTokenBetween(f, x.start, x.end, "{");
+    const isTypeOnly =
+      open !== undefined &&
+      findTokenBetween(f, x.start, f.tokens[open!]!.start, "type") !==
+        undefined;
+    if (isTypeOnly) continue;
     if (x.names.includes(helper)) {
       if ((f.bound.get(helper) ?? 0) > 1) return undefined;
       return [];
     }
-    if (namedImport === undefined) {
-      const close = findTokenBetween(f, x.start, x.end, "}");
+    if (namedImport === undefined && open !== undefined) {
+      const close = findTokenBetween(f, f.tokens[open!]!.end, x.end, "}");
       if (close !== undefined) namedImport = s;
     }
   }
@@ -5967,8 +5977,15 @@ function stdMathImportEdit(f: Ref<File>, helper: string): Edit[] | undefined {
     .replace(/\r$/, "");
   if (/^\/\/\s*@fish-edition(?=\s|$)/.test(line))
     at = nl < 0 ? f.src.length : ((nl + 1) as usize);
-  const prefix = at > 0 && at === f.src.length && !f.src.endsWith("\n") ? "\n" : "";
-  return [{ start: at, end: at, text: `${prefix}import { ${helper} } from "std:math";\n` }];
+  const prefix =
+    at > 0 && at === f.src.length && !f.src.endsWith("\n") ? "\n" : "";
+  return [
+    {
+      start: at,
+      end: at,
+      text: `${prefix}import { ${helper} } from "std:math";\n`,
+    },
+  ];
 }
 
 // A15: JavaScript 32-bit bitwise truncation (`x | 0`, `0 | x`, `~~x`, `x |= 0`, `x >>> 0`,
@@ -5991,31 +6008,43 @@ function arith32Hits(f: Ref<File>, ambient: Ref<Set<usize>>): Hit[] {
           f.items[x.left!]!.start,
           f.items[x.left!]!.end,
         );
-        const opTok = findTokenBetween(
+        const closes = countTokensBetween(
           f,
           inner.end,
           f.items[x.right!]!.start,
-          "|",
+          ")",
         );
-        const closes =
-          opTok === undefined
-            ? 0
-            : countTokensBetween(f, inner.end, f.tokens[opTok!]!.start, ")");
+        const rightOpens = countTokensBetween(
+          f,
+          inner.end,
+          f.items[x.right!]!.start,
+          "(",
+        );
         const outerStart = stepBackParens(f, inner.start, closes);
+        const outerEnd = stepForwardParens(f, x.end, rightOpens);
         const imp = stdMathImportEdit(f, "toInt32");
         if (imp !== undefined) {
           let edits = imp;
           edits.push({
             start: outerStart,
-            end: x.end,
+            end: outerEnd,
             text: `toInt32(${text(f, inner)})`,
           });
           hits.push(
-            autoHit("A15", outerStart, x.end, "migrate.toInt32", ["| 0"], edits),
+            autoHit(
+              "A15",
+              outerStart,
+              outerEnd,
+              "migrate.toInt32",
+              ["| 0"],
+              edits,
+            ),
           );
         } else {
           hits.push(
-            saying("A15", "guided", outerStart, x.end, "migrate.toInt32", ["| 0"]),
+            saying("A15", "guided", outerStart, outerEnd, "migrate.toInt32", [
+              "| 0",
+            ]),
           );
         }
       } else {
@@ -6024,31 +6053,43 @@ function arith32Hits(f: Ref<File>, ambient: Ref<Set<usize>>): Hit[] {
           f.items[x.right!]!.start,
           f.items[x.right!]!.end,
         );
-        const opTok = findTokenBetween(
+        const leftCloses = countTokensBetween(
           f,
           f.items[x.left!]!.end,
           inner.start,
-          "|",
+          ")",
         );
-        const opens =
-          opTok === undefined
-            ? 0
-            : countTokensBetween(f, f.tokens[opTok!]!.end, inner.start, "(");
+        const opens = countTokensBetween(
+          f,
+          f.items[x.left!]!.end,
+          inner.start,
+          "(",
+        );
+        const outerStart = stepBackParens(f, x.start, leftCloses);
         const outerEnd = stepForwardParens(f, inner.end, opens);
         const imp = stdMathImportEdit(f, "toInt32");
         if (imp !== undefined) {
           let edits = imp;
           edits.push({
-            start: x.start,
+            start: outerStart,
             end: outerEnd,
             text: `toInt32(${text(f, inner)})`,
           });
           hits.push(
-            autoHit("A15", x.start, outerEnd, "migrate.toInt32", ["0 |"], edits),
+            autoHit(
+              "A15",
+              outerStart,
+              outerEnd,
+              "migrate.toInt32",
+              ["0 |"],
+              edits,
+            ),
           );
         } else {
           hits.push(
-            saying("A15", "guided", x.start, outerEnd, "migrate.toInt32", ["0 |"]),
+            saying("A15", "guided", outerStart, outerEnd, "migrate.toInt32", [
+              "0 |",
+            ]),
           );
         }
       }
@@ -6062,38 +6103,43 @@ function arith32Hits(f: Ref<File>, ambient: Ref<Set<usize>>): Hit[] {
         f.items[x.left!]!.start,
         f.items[x.left!]!.end,
       );
-      const opTok = findTokenBetween(
+      const closes = countTokensBetween(
         f,
         inner.end,
         f.items[x.right!]!.start,
-        ">>>",
+        ")",
       );
-      const closes =
-        opTok === undefined
-          ? 0
-          : countTokensBetween(f, inner.end, f.tokens[opTok!]!.start, ")");
+      const rightOpens = countTokensBetween(
+        f,
+        inner.end,
+        f.items[x.right!]!.start,
+        "(",
+      );
       const outerStart = stepBackParens(f, inner.start, closes);
+      const outerEnd = stepForwardParens(f, x.end, rightOpens);
       const imp = stdMathImportEdit(f, "toUint32");
       if (imp !== undefined) {
         let edits = imp;
         edits.push({
           start: outerStart,
-          end: x.end,
+          end: outerEnd,
           text: `toUint32(${text(f, inner)})`,
         });
         hits.push(
-          autoHit("A15", outerStart, x.end, "migrate.toUint32", [">>> 0"], edits),
+          autoHit(
+            "A15",
+            outerStart,
+            outerEnd,
+            "migrate.toUint32",
+            [">>> 0"],
+            edits,
+          ),
         );
       } else {
         hits.push(
-          saying(
-            "A15",
-            "guided",
-            outerStart,
-            x.end,
-            "migrate.toUint32",
-            [">>> 0"],
-          ),
+          saying("A15", "guided", outerStart, outerEnd, "migrate.toUint32", [
+            ">>> 0",
+          ]),
         );
       }
       continue;
@@ -6116,12 +6162,7 @@ function arith32Hits(f: Ref<File>, ambient: Ref<Set<usize>>): Hit[] {
         f.items[innerNode]!.start,
         f.items[innerNode]!.end,
       );
-      const opens = countTokensBetween(
-        f,
-        f.items[opNode]!.start + 1,
-        inner.start,
-        "(",
-      );
+      const opens = countTokensBetween(f, x.start + 1, inner.start, "(");
       const outerEnd = stepForwardParens(f, inner.end, opens);
       const imp = stdMathImportEdit(f, "toInt32");
       if (imp !== undefined) {
@@ -6148,20 +6189,27 @@ function arith32Hits(f: Ref<File>, ambient: Ref<Set<usize>>): Hit[] {
       const key = x.op === "|=" ? "migrate.toInt32" : "migrate.toUint32";
       const label = x.op === "|=" ? "|= 0" : ">>>= 0";
       const target: Ref<Item> = f.items[x.target!]!;
+      const valOpens = countTokensBetween(
+        f,
+        target.end,
+        f.items[x.value!]!.start,
+        "(",
+      );
+      const outerEnd = stepForwardParens(f, x.end, valOpens);
       if (target.kind === "ident" && target.name !== undefined) {
         const imp = stdMathImportEdit(f, helper);
         if (imp !== undefined) {
           let edits = imp;
           edits.push({
             start: x.start,
-            end: x.end,
+            end: outerEnd,
             text: `${target.name!} = ${helper}(${target.name!})`,
           });
-          hits.push(autoHit("A15", x.start, x.end, key, [label], edits));
+          hits.push(autoHit("A15", x.start, outerEnd, key, [label], edits));
           continue;
         }
       }
-      hits.push(saying("A15", "guided", x.start, x.end, key, [label]));
+      hits.push(saying("A15", "guided", x.start, outerEnd, key, [label]));
       continue;
     }
 

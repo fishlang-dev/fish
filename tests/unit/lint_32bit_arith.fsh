@@ -24,9 +24,14 @@ function a15Hits(src: string): Hit[] {
   try {
     let ids: Ids = { last: 0 };
     const parsed = parseWithComments(src, ids);
-    return migrations(parsed, src, undefined, undefined, undefined, true).filter(
-      (h) => h.rule === "A15",
-    );
+    return migrations(
+      parsed,
+      src,
+      undefined,
+      undefined,
+      undefined,
+      true,
+    ).filter((h) => h.rule === "A15");
   } catch (e) {
     assert(false, `unexpected parse error: ${e.message}`);
     return [];
@@ -108,7 +113,11 @@ function check(flags: i64, x: i64): i64 {
 }
 `;
   const hits = a15Hits(src);
-  same(`${hits.length}`, "0", "no false positives on flags or small constant masks");
+  same(
+    `${hits.length}`,
+    "0",
+    "no false positives on flags or small constant masks",
+  );
 });
 
 test("A15 --fix rewrites x | 0, 0 | x, ~~x, x |= 0, x >>> 0, x >>>= 0 and inserts std:math import", () => {
@@ -156,6 +165,34 @@ function f(a: i64, b: i64): i64 {
 }
 `;
   same(out, want, "merged std:math import");
+});
+
+test("A15 --fix does not merge into import type from std:math and handles ~(~x) and parenthesized zeros", () => {
+  const typeOnly = `import type { FormatNumberOptions } from "std:math";
+function f(x: i64, opts: FormatNumberOptions): i64 {
+  const a = ~(~x);
+  const b = x | (0);
+  const c = (0) | (x + 1);
+  const d = x >>> (0);
+  let e = a;
+  e |= (0);
+  return e + b + c + d;
+}
+`;
+  const out = fixed(typeOnly);
+  const want = `import { toInt32, toUint32 } from "std:math";
+import type { FormatNumberOptions } from "std:math";
+function f(x: i64, opts: FormatNumberOptions): i64 {
+  const a = toInt32(x);
+  const b = toInt32(x);
+  const c = toInt32(x + 1);
+  const d = toUint32(x);
+  let e = a;
+  e = toInt32(e);
+  return e + b + c + d;
+}
+`;
+  same(out, want, "import type untouched and parenthesized forms balanced");
 });
 
 test("A15 respects local name collisions and fish-ignore-next-line suppression", () => {
