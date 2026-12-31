@@ -437,3 +437,63 @@ test("lint --fix pipeline (migrate.fix + truthiness) and A16 hits + suppression"
     removed(dir);
   }
 });
+
+test("handles Option<() => void>, Unit<...>, and never collapses non-nullable objects to true/false", () => {
+  const optFn = classifyType("Option<() => void>");
+  assert(
+    optFn.kind === "object" && optFn.nullable,
+    "Option<() => void> -> nullable object",
+  );
+  const unitVal = classifyType(`Unit<f64, "m">`);
+  assert(
+    unitVal.kind === "float" && !unitVal.nullable,
+    "Unit<f64, 'm'> -> float",
+  );
+
+  const dir = scratch("port-truthiness-nonnull-");
+  try {
+    const fnFile = join(dir, "optfn.fsh");
+    const fnSrc = `export function run(cb: Option<() => void>): i64 {
+  if (cb) return 1;
+  return 0;
+}
+
+export function missing(cb: Option<() => void>): i64 {
+  if (!cb) return 0;
+  return 1;
+}
+`;
+    const fnRes = rewriteTruthinessInText(fnSrc, fnFile);
+    assert(
+      fnRes.fixed === 2,
+      `expected 2 rewrites, got ${fnRes.fixed}:\n${fnRes.text}`,
+    );
+    assert(fnRes.text.includes("if (cb !== null)"), fnRes.text);
+    assert(fnRes.text.includes("if (cb === null)"), fnRes.text);
+    assert(
+      !fnRes.text.includes("if (true)") && !fnRes.text.includes("if (false)"),
+      fnRes.text,
+    );
+    assertChecksClean(fnRes.text, fnFile);
+
+    const aliasFile = join(dir, "alias.fsh");
+    const aliasSrc = `export type User = { name: string };
+export type MaybeUser = User | null;
+
+export function maybeCheck(u: Ref<MaybeUser>): i64 {
+  if (!u) return 0;
+  if (u) return 1;
+  return 2;
+}
+`;
+    const aliasRes = rewriteTruthinessInText(aliasSrc, aliasFile);
+    assert(aliasRes.text.includes("if (u === null)"), aliasRes.text);
+    assert(
+      !aliasRes.text.includes("if (true)") &&
+        !aliasRes.text.includes("if (false)"),
+      `must never collapse non-nullable object to constant true/false:\n${aliasRes.text}`,
+    );
+  } finally {
+    removed(dir);
+  }
+});

@@ -107,6 +107,7 @@ function splitTopLevel(s: string, sep: string): string[] {
       continue;
     }
     if (ch === ")" || ch === "]" || ch === "}" || ch === ">") {
+      if (ch === ">" && i > 0 && s.charAt((i - 1) as i64) === "=") continue;
       if (depth > 0) depth--;
       continue;
     }
@@ -161,6 +162,7 @@ function matchesFullAngle(s: string, openAt: usize): boolean {
     const ch = s.charAt(i as i64);
     if (ch === "<") depth++;
     else if (ch === ">") {
+      if (i > 0 && s.charAt((i - 1) as i64) === "=") continue;
       depth--;
       if (depth === 0) return i === s.length - 1;
     }
@@ -172,6 +174,11 @@ function classifySingle(raw: string): PrimitiveKind {
   let s = unwrapOuter(raw);
   if (s.startsWith("Brand<") && s.endsWith(">") && matchesFullAngle(s, 5)) {
     const inner = s.slice(6, -1);
+    const args = splitTopLevel(inner, ",");
+    if (args.length > 0) s = unwrapOuter(args[0]!);
+  }
+  if (s.startsWith("Unit<") && s.endsWith(">") && matchesFullAngle(s, 4)) {
+    const inner = s.slice(5, -1);
     const args = splitTopLevel(inner, ",");
     if (args.length > 0) s = unwrapOuter(args[0]!);
   }
@@ -589,7 +596,6 @@ function buildTruthy(
   }
   if (info.kind === "object") {
     if (info.nullable) return { text: `${atom} !== null`, kind: "cmp" };
-    if (r.repeatable) return { text: "true", kind: "atom" };
     return undefined;
   }
   if (info.kind === "string") {
@@ -653,7 +659,6 @@ function buildFalsy(
   }
   if (info.kind === "object") {
     if (info.nullable) return { text: `${atom} === null`, kind: "cmp" };
-    if (r.repeatable) return { text: "false", kind: "atom" };
     return undefined;
   }
   if (info.kind === "string") {
@@ -706,7 +711,7 @@ function buildFilterCallback(info: Ref<TypeInfo>): string | undefined {
   if (info.kind === "boolean")
     return info.nullable ? "(x) => x === true" : "(x) => x";
   if (info.kind === "object")
-    return info.nullable ? "(x) => x !== null" : "(x) => true";
+    return info.nullable ? "(x) => x !== null" : undefined;
   if (info.kind === "string")
     return info.nullable
       ? "(x) => x !== null && x.length > 0"
@@ -792,9 +797,7 @@ function buildFallback(
     return { text: `${leftText} ?? ${rightText}`, kind: "nullish" };
   }
   if (leftInfo.kind === "unknown") return undefined;
-  if (leftInfo.kind === "object" && !leftInfo.nullable) {
-    return { text: leftRaw, kind: "atom" };
-  }
+  if (leftInfo.kind === "object" && !leftInfo.nullable) return undefined;
   if (leftInfo.kind === "boolean" && leftInfo.nullable) {
     if (leftRec.repeatable)
       return {
