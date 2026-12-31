@@ -69,6 +69,10 @@ import { format } from "./printer.fsh";
 import { formatRange } from "./fmt.fsh";
 import { findManifest, MANIFEST } from "./manifest.fsh";
 import { manifestCompletions, manifestHover } from "./lsp_manifest.fsh";
+import {
+  sqlCompletionsForDocument,
+  sqlHoverForDocument,
+} from "./lsp_sql.fsh";
 import { checkManifest, loadManifest, readWorkspace } from "./workspace.fsh";
 import { testOf } from "./tests.fsh";
 import { Queries } from "./queries.fsh";
@@ -3634,7 +3638,29 @@ export class Server {
   // checked cleanly. A failed check has no types, so its errors are explained alone.
   hovered(this: Mut<this>, uri: string, at: Ref<Position>): string {
     let typed: { value: string; range: Range } | undefined = undefined;
-    if (this.current(uri)) {
+    let sqlHandled = false;
+    const docText = this.documents.get(uri);
+    if (docText !== undefined && uri.startsWith("file:")) {
+      try {
+        let open = new Map<string, string>();
+        for (const [u, t] of this.documents)
+          if (u.startsWith("file:")) open.set(resolve(fileURLToPath(u)), t);
+        const path = resolve(fileURLToPath(uri));
+        const sql = sqlHoverForDocument(
+          path,
+          docText!,
+          offsetOf(docText!, at),
+          open,
+        );
+        if (sql.handled) {
+          sqlHandled = true;
+          typed = sql.hover;
+        }
+      } catch (_e) {
+        typed = undefined;
+      }
+    }
+    if (!sqlHandled && this.current(uri)) {
       const held: Ref<Held> = this.held[this.indexed(uri)]!;
       const index: Ref<Index> = held.index[0]!;
       try {
@@ -3909,6 +3935,14 @@ export class Server {
           open,
           this.completed,
         );
+      const sql = sqlCompletionsForDocument(
+        path,
+        text!,
+        offsetOf(text!, at!),
+        open,
+      );
+      if (sql.handled)
+        return JSON.stringify({ isIncomplete: false, items: sql.items });
       const i = this.heldAt(uri);
       let held: Held[] = i < 0 ? [] : this.held.splice(i, 1);
       const answer = complete(
