@@ -1,11 +1,32 @@
+export type TestClientOptions = {
+  cookies?: boolean;
+};
+
 // Requests sent to a Router in process through its handle, with no socket: its middleware, routes
 // and notFound answer as they would under serve, for tests. The client owns the router, as its
 // handler, since a Router can't be cloned and a request run on a task of its own takes a clone.
 export class TestClient {
   private handler: ServeHandler;
+  private jar: CookieJar | null;
 
-  constructor(router: Router) {
+  constructor(router: Router, options?: TestClientOptions) {
     this.handler = router.handler();
+    this.jar = options?.cookies === true ? new CookieJar() : null;
+  }
+
+  // The CookieJar when cookies are enabled, or null when disabled. Its clones share the same
+  // stored cookies, so reading or modifying it reflects the client's live jar.
+  get cookies(): CookieJar | null {
+    return this.jar === null ? null : this.jar!.clone();
+  }
+
+  get cookieJar(): CookieJar | null {
+    return this.jar === null ? null : this.jar!.clone();
+  }
+
+  // Removes all cookies currently stored in the client's jar (a no-op when cookies are disabled).
+  clearCookies(): void {
+    if (this.jar !== null) this.jar!.clear();
   }
 
   // A path is sent to http://localhost; a full URL or a Request is sent as it is.
@@ -27,10 +48,15 @@ export class TestClient {
     input: string | Request,
     init?: RequestInit | Request,
   ): Promise<string> {
-    const req =
+    let req =
       input instanceof Request
         ? __requestWith(input, init)
         : new Request(TestClient.url(input), init);
+    const cookie = this.cookieHeaderFor(
+      req.url.clone(),
+      req.headers.get("cookie"),
+    );
+    if (cookie !== null) req.headers.set("cookie", cookie);
     try {
       await spawn(__testClientSend(this.handler.clone(), req)).join();
       return "";
@@ -208,6 +234,12 @@ export class TestClient {
   // While tracing is on, the request runs under a server span as serve's requests do, so a test
   // sees the spans a served request would make.
   private async run(req: Request): Promise<Response> {
+    const reqUrl = req.url.clone();
+    const cookie = this.cookieHeaderFor(
+      reqUrl.clone(),
+      req.headers.get("cookie"),
+    );
+    if (cookie !== null) req.headers.set("cookie", cookie);
     let traced: __traceRecord[] = [];
     let outer: i64[] = [];
     if (__traceOn()) {
@@ -215,6 +247,10 @@ export class TestClient {
       traced.push(__traceRequest(req));
     }
     const res = await __testClientSend(this.handler.clone(), req);
+    this.storeCookies(
+      res.headers.getSetCookie(),
+      res.url.length > 0 ? res.url.clone() : reqUrl,
+    );
     if (traced.length > 0) {
       __traceEnter(outer);
       __traceServed(traced, res.status);
@@ -222,9 +258,61 @@ export class TestClient {
     return res;
   }
 
+  private cookieHeaderFor(url: string, existing: string | null): string | null {
+    if (this.jar === null) return null;
+    const cookieUrl = __testClientCookieUrl(url);
+    const kept = this.jar!.getCookieString(cookieUrl);
+    if (kept.length === 0) return null;
+    const merged = __testClientMergeCookies(existing, kept);
+    return merged.length > 0 ? merged : null;
+  }
+
+  private storeCookies(lines: string[], url: string): void {
+    if (this.jar === null) return;
+    const cookieUrl = __testClientCookieUrl(url);
+    for (const line of lines) {
+      this.jar!.setCookie(line, cookieUrl.clone());
+    }
+  }
+
   private static url(input: string): string {
     return input.startsWith("/") ? "http://localhost" + input : input;
   }
+}
+
+function __testClientCookieUrl(url: string): string {
+  if (url.startsWith("/")) return "http://localhost" + url;
+  const lower = url.toLowerCase();
+  if (lower.startsWith("ws://")) return "http://" + url.slice(5);
+  if (lower.startsWith("wss://")) return "https://" + url.slice(6);
+  return url;
+}
+
+// Merges jar cookies with an explicit Cookie header, keeping explicit values on name collisions
+// without duplicating names.
+function __testClientMergeCookies(own: string | null, kept: string): string {
+  if (kept.length === 0) return own ?? "";
+  if (own === null) return kept;
+  const trimmedOwn = own.trim();
+  if (trimmedOwn.length === 0) return kept;
+  let seen = new Set<string>();
+  for (const part of trimmedOwn.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq > 0) {
+      const name = part.slice(0, eq).trim();
+      if (name.length > 0) seen.add(name);
+    }
+  }
+  let added: string[] = [];
+  for (const part of kept.split(";")) {
+    const trimmed = part.trim();
+    if (trimmed.length === 0) continue;
+    const eq = trimmed.indexOf("=");
+    const name = eq > 0 ? trimmed.slice(0, eq).trim() : "";
+    if (name.length === 0 || !seen.has(name)) added.push(trimmed);
+  }
+  if (added.length === 0) return trimmedOwn;
+  return trimmedOwn + "; " + added.join("; ");
 }
 
 async function __testClientSend(
@@ -235,8 +323,11 @@ async function __testClientSend(
   return res;
 }
 
-export function testClient(router: Router): TestClient {
-  return new TestClient(router);
+export function testClient(
+  router: Router,
+  options?: TestClientOptions,
+): TestClient {
+  return new TestClient(router, options);
 }
 
 // A route `fuzzRoutes` found panicking or answering 500 or above: its method and path as the
