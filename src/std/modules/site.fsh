@@ -10,16 +10,17 @@ import {
 } from "std:fs";
 import { basename, dirname, join } from "std:path";
 import { readFileText } from "std:fs/promises";
-import { markdownToHtml } from "std:markdown";
+import { renderMarkdown, type Heading } from "std:markdown";
 
 // One page as its layout sees it: its file under pages/, the path it is served at, its title, its
-// front matter, and its Markdown rendered.
+// front matter, its headings for a table of contents, and its Markdown rendered.
 export type Page = {
   source: string;
   url: string;
   title: string;
   meta: Map<string, string>;
   content: Html;
+  headings: Heading[];
 };
 
 // A page's front matter, its `key: value` lines between `---` lines at the top, and the Markdown
@@ -31,6 +32,9 @@ export type SiteOptions = {
   out: string;
   layout: (page: Page) => Html;
   reload?: boolean;
+  headingIds?: boolean;
+  headingAnchors?: boolean;
+  highlight?: boolean;
 };
 
 // What `fishc site serve` puts in each page: it asks for the build number twice a second and
@@ -101,13 +105,20 @@ export function buildSite(options: SiteOptions): i64 throws IoError {
     const parsed = frontMatter(readFileSyncText(join(pages, source)));
     const url = pageUrl(source);
     const title = pageTitle(parsed.meta, parsed.body.clone(), source.clone());
-    const content = Html.raw(markdownToHtml(parsed.body, { html: true }));
+    const rendered = renderMarkdown(parsed.body, {
+      html: true,
+      headingIds: options.headingIds !== false,
+      headingAnchors: options.headingAnchors === true,
+      highlight: options.highlight !== false,
+    });
+    const content = Html.raw(rendered.html);
     const page: Page = {
       source: source.clone(),
       url: url.clone(),
       title,
       meta: parsed.meta,
       content,
+      headings: rendered.headings,
     };
     let html = options.layout(page).toString();
     if (!html.startsWith("<!")) html = "<!DOCTYPE html>" + html;
