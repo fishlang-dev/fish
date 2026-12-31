@@ -8,6 +8,8 @@
 // expect: ed25519 simple verify: true
 // expect: ed25519 wrong key: false
 // expect: dkim validation: ok
+// expect: dkim verify unknown c: false
+// expect: dkim verify duplicate tag: false
 // expect: smtp rsa dkim verify: true
 // expect: smtp ed25519 dkim verify: true
 // expect: pool before close: conns=3 auth=3 rset=2 data=5 quit=2
@@ -250,7 +252,7 @@ async function main(): Promise<void> throws
   console.log("ed25519 simple verify:", verifyDkim(edSimple, ED_PUB));
   console.log("ed25519 wrong key:", verifyDkim(edRelaxed, RSA_PUB));
 
-  // 4. DKIM option validation
+  // 4. DKIM option validation and verifyDkim tag checks
   let badOk = 0;
   try {
     signDkim(sample, { selector: "s", privateKey: RSA_PRIV });
@@ -271,7 +273,66 @@ async function main(): Promise<void> throws
   } catch (e) {
     if (e instanceof TypeError) badOk += 1;
   }
-  console.log("dkim validation:", badOk === 3 ? "ok" : "fail");
+  try {
+    signDkim(sample, {
+      domain: "example.com; b=fake",
+      selector: "s",
+      privateKey: RSA_PRIV,
+    });
+  } catch (e) {
+    if (e instanceof TypeError) badOk += 1;
+  }
+  try {
+    signDkim(sample, {
+      domain: "example.com",
+      selector: "s; d=evil.com",
+      privateKey: RSA_PRIV,
+    });
+  } catch (e) {
+    if (e instanceof TypeError) badOk += 1;
+  }
+  try {
+    signDkim(sample, {
+      domain: "example.com",
+      selector: "s",
+      privateKey: RSA_PRIV,
+      headers: ["from; b=fake"],
+    });
+  } catch (e) {
+    if (e instanceof TypeError) badOk += 1;
+  }
+  try {
+    signDkim(sample, {
+      domain: "example.com",
+      selector: "s",
+      privateKey: RSA_PRIV,
+      headers: ["from:to"],
+    });
+  } catch (e) {
+    if (e instanceof TypeError) badOk += 1;
+  }
+  try {
+    signDkim(sample, {
+      domain: "example.com",
+      selector: "s",
+      privateKey: RSA_PRIV,
+      timestamp: -1,
+    });
+  } catch (e) {
+    if (e instanceof TypeError) badOk += 1;
+  }
+  console.log("dkim validation:", badOk === 8 ? "ok" : "fail");
+  console.log(
+    "dkim verify unknown c:",
+    verifyDkim(
+      rsaRelaxed.replace("c=relaxed/relaxed", "c=bogus/relaxed"),
+      RSA_PUB,
+    ),
+  );
+  console.log(
+    "dkim verify duplicate tag:",
+    verifyDkim(rsaRelaxed.replace("v=1;", "v=1; v=1;"), RSA_PUB),
+  );
 
   // 5. SMTP sendMail with RSA and Ed25519 DKIM
   const mockDkim = await startMock();

@@ -270,6 +270,35 @@ function smtpCryptoMissing(): string {
   return unsafe { fromCString(fsh_rt_crypto_missing()) };
 }
 
+function isValidDkimLabel(s: string): boolean {
+  if (
+    s.length === 0 ||
+    s.startsWith(".") ||
+    s.endsWith(".") ||
+    s.includes("..")
+  )
+    return false;
+  for (const b of new TextEncoder().encode(s)) {
+    const ok =
+      (b >= 48 && b <= 57) ||
+      (b >= 65 && b <= 90) ||
+      (b >= 97 && b <= 122) ||
+      b === 45 ||
+      b === 46 ||
+      b === 95;
+    if (!ok) return false;
+  }
+  return true;
+}
+
+function isValidDkimHeaderName(s: string): boolean {
+  if (s.length === 0) return false;
+  for (const b of new TextEncoder().encode(s)) {
+    if (b < 33 || b > 126 || b === 58 || b === 59) return false;
+  }
+  return true;
+}
+
 function validateDkimOptions(
   options: Ref<DkimOptions>,
 ): DkimConfig throws TypeError {
@@ -282,6 +311,10 @@ function validateDkimOptions(
   const domain = oneLine("dkim domain", rawDomain).trim();
   if (domain.length === 0)
     throw new TypeError("DKIM options need domainName or domain");
+  if (!isValidDkimLabel(domain))
+    throw new TypeError(
+      "DKIM domain '" + domain + "' contains invalid label characters",
+    );
   const rawSelector =
     options.keySelector !== undefined
       ? options.keySelector
@@ -291,6 +324,10 @@ function validateDkimOptions(
   const selector = oneLine("dkim selector", rawSelector).trim();
   if (selector.length === 0)
     throw new TypeError("DKIM options need keySelector or selector");
+  if (!isValidDkimLabel(selector))
+    throw new TypeError(
+      "DKIM selector '" + selector + "' contains invalid label characters",
+    );
   if (options.privateKey.trim().length === 0)
     throw new TypeError("DKIM options need a PEM privateKey");
   const algorithm: DkimAlgorithm = options.algorithm ?? "rsa-sha256";
@@ -302,11 +339,19 @@ function validateDkimOptions(
     hasCustomHeaders = true;
     for (const h of options.headers) {
       const cleaned = oneLine("dkim header", h).trim().toLowerCase();
-      if (cleaned.length > 0) headers.push(cleaned);
+      if (!isValidDkimHeaderName(cleaned))
+        throw new TypeError(
+          "DKIM header name '" + h + "' contains invalid characters",
+        );
+      headers.push(cleaned);
     }
   }
   const hasTimestamp = options.timestamp !== undefined;
   const timestamp = options.timestamp ?? 0;
+  if (hasTimestamp && timestamp < 0)
+    throw new TypeError(
+      "DKIM timestamp must be non-negative, not " + String(timestamp),
+    );
   return {
     domain: domain,
     selector: selector,
@@ -597,10 +642,14 @@ export function verifyDkim(
   let h = "";
   let bh = "";
   let b = "";
+  let seenTags: string[] = [];
   for (const part of tagText.split(";")) {
+    if (stripAllWhitespace(part).length === 0) continue;
     const eq = part.indexOf("=");
-    if (eq < 0) continue;
+    if (eq < 0) return false;
     const k = stripAllWhitespace(part.slice(0, eq));
+    if (k.length === 0 || seenTags.includes(k)) return false;
+    seenTags.push(k.clone());
     const val = part.slice(eq + 1);
     if (k === "v") v = stripAllWhitespace(val);
     else if (k === "a") a = stripAllWhitespace(val);
@@ -613,6 +662,11 @@ export function verifyDkim(
   if (bh.length === 0 || b.length === 0) return false;
 
   const canon = splitCanonicalization(c);
+  if (
+    (canon.header !== "simple" && canon.header !== "relaxed") ||
+    (canon.body !== "simple" && canon.body !== "relaxed")
+  )
+    return false;
   const expectedBh = sha256(
     canonicalizeBody(split.body, canon.body),
   ).toBase64();
