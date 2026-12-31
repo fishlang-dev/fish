@@ -5939,6 +5939,20 @@ export const ENGLISH: Record<string, string> = {
     "a top-level const that awaits is made as a program starts, and a library has no start-up code; await it inside an exported async function instead",
   "embeds.flag":
     "'embed' is written in place as true or false, since the directory is read while compiling",
+  "embeds.fingerprintFlag":
+    "'fingerprint' is written in place as true or false, since fingerprinted files are hashed while compiling",
+  "embeds.fingerprintNeedsEmbed":
+    "'fingerprint: true' requires 'embed: true', since fingerprinted files are read and hashed while compiling",
+  "embeds.prefixLiteral":
+    'a fingerprinted static route is resolved while compiling, so name its prefix with a string written in place, as in router.static("/", "public", { embed: true, fingerprint: true })',
+  "embeds.assetLiteral":
+    'asset() is resolved while compiling, so name the file with a string written in place, as in asset("/app.js")',
+  "embeds.assetNoMount":
+    "unknown asset '{0}': no static directory is embedded with '{ embed: true, fingerprint: true }'",
+  "embeds.assetMissing":
+    "unknown asset '{0}': no fingerprinted static file matches this path",
+  "embeds.assetAmbiguous":
+    "ambiguous asset '{0}': multiple fingerprinted static directories contain this path; include the route prefix",
   "embeds.literal":
     'a directory embedded with \'{ embed: true }\' is read while compiling, so name it with a string written in place, as in router.static("/", "public", { embed: true })',
   "embeds.noFiles":
