@@ -1691,6 +1691,8 @@ export function stdFor(
     "schedule",
     "__cronParse",
     "__cronNext",
+    "__cronNextIn",
+    "__cronCheckZone",
   ]);
   const intlUsed = uses(
     compilation,
@@ -1733,7 +1735,7 @@ export function stdFor(
   take(compilation, chosen, prelude);
   if (dated) {
     take(compilation, chosen, dates);
-    take(compilation, chosen, seen.zoned ? zones : noZones);
+    take(compilation, chosen, seen.zoned || scheduled ? zones : noZones);
   }
   if (httpUsed) {
     take(compilation, chosen, http);
@@ -2032,7 +2034,8 @@ function seenIn(written: Ref<Stmt[]>): Seen {
     const name = nameOf(n);
     if (name !== undefined) names.add(name);
     if (name === "performance") performances++;
-    if (propertyOf(n) === "timeZone") zoned = true;
+    if (propertyOf(n) === "timeZone" || propertyOf(n) === "timezone")
+      zoned = true;
     if (n.of === "expr" && n.node.kind === "matches") pattern = true;
     if (n.of === "expr" && n.node.kind === "member") {
       const m = n.node;
