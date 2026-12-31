@@ -116,8 +116,14 @@ export function copyNotes(notes: Ref<Note[]>): Note[] {
 // One source-range replacement in program offset space, resolved to a file via `sourceOf`.
 export type TextEdit = { start: usize; end: usize; text: string };
 // Fixes are ordered by preference: shared borrows first, mutable borrows/let next, clones last.
-export type FixKind = "borrow" | "mut" | "clone" | "match" | "cast" | "rename";
-export type Fix = { message: string; edits: TextEdit[]; kind: FixKind };
+export type FixKind = "borrow" | "mut" | "clone" | "match" | "cast" | "rename" | "convert";
+export type Fix = {
+  message: string;
+  edits: TextEdit[];
+  kind: FixKind;
+  // When true, the fix is offered in the editor but not applied automatically by `fishc fix`.
+  manual?: boolean;
+};
 // Missing members for a class that fails an `implements` check, used by the editor quick fix.
 export type ImplementStub = {
   trait: string;
@@ -425,7 +431,11 @@ export function copyFixes(fixes: Ref<Fix[]>): Fix[] {
     let edits: TextEdit[] = [];
     for (const e of f.edits)
       edits.push({ start: e.start, end: e.end, text: e.text });
-    out.push({ message: f.message, edits, kind: f.kind });
+    out.push(
+      f.manual === true
+        ? { message: f.message, edits, kind: f.kind, manual: true }
+        : { message: f.message, edits, kind: f.kind },
+    );
   }
   return out;
 }

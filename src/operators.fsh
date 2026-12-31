@@ -1,9 +1,17 @@
-import { catalogued, CompileError } from "./diag.fsh";
-import type { AssignOp, BinaryOp, Span } from "./parser.fsh";
 import {
+  catalogued,
+  CompileError,
+  withFixes,
+  type Fix,
+  type TextEdit,
+} from "./diag.fsh";
+import type { AssignOp, BinaryOp, Expr, Span } from "./parser.fsh";
+import {
+  integerInfo,
   isFloat,
   isInteger,
   isNumeric,
+  type Numeric,
   type Type,
   type Typing,
 } from "./typing.fsh";
@@ -61,6 +69,191 @@ export const ASSIGNMENTS: Partial<Record<AssignOp, BinaryOp | "=">> = {
   "**=": "**",
 };
 
+// Whether converting `from` to `to` widens without losing values or precision.
+// Integers up to 64 bits widen to `f64`, `f32` widens to `f64`, and integers up to 16 bits
+// widen to `f32`. Between integers, widening requires strictly more bits and never drops negatives.
+export function widensLosslessly(from: Numeric, to: Numeric): boolean {
+  if (from === to) return false;
+  if (to === "f64") {
+    if (from === "f32") return true;
+    return isInteger(from) && from !== "i128" && from !== "u128";
+  }
+  if (to === "f32") {
+    return isInteger(from) && integerInfo(from).bits <= 16;
+  }
+  if (!isInteger(from)) return false;
+  const fi = integerInfo(from);
+  const ti = integerInfo(to);
+  if (fi.signed === ti.signed) return fi.bits < ti.bits;
+  return !fi.signed && ti.signed && fi.bits < ti.bits;
+}
+
+function needsParensBeforeAs(e: Ref<Expr>): boolean {
+  return (
+    e.kind === "binary" ||
+    e.kind === "conditional" ||
+    e.kind === "assign" ||
+    e.kind === "sequence" ||
+    e.kind === "arrow" ||
+    e.kind === "function" ||
+    e.kind === "yield" ||
+    e.kind === "pipe"
+  );
+}
+
+// Operators whose precedence is >= `<` (where `as` binds), so an `as` inside an operand must be
+// parenthesized to stay bound to that operand rather than the enclosing expression.
+function bindsTighterOrEqualAs(op: BinaryOp): boolean {
+  return (
+    op === "<" ||
+    op === "<=" ||
+    op === ">" ||
+    op === ">=" ||
+    op === "<<" ||
+    op === ">>" ||
+    op === ">>>" ||
+    op === "+" ||
+    op === "-" ||
+    op === "*" ||
+    op === "/" ||
+    op === "%" ||
+    op === "**"
+  );
+}
+
+export type OperandSpan = { start: usize; end: usize; parens: boolean };
+
+export function operandSpan(e: Ref<Expr>): OperandSpan {
+  return { start: e.start, end: e.end, parens: needsParensBeforeAs(e) };
+}
+
+function asEdits(
+  start: usize,
+  end: usize,
+  inner: boolean,
+  toName: string,
+  wrapResult: boolean,
+): TextEdit[] {
+  if (wrapResult && inner) {
+    return [
+      { start, end: start, text: "((" },
+      { start: end, end, text: `) as ${toName})` },
+    ];
+  }
+  if (wrapResult) {
+    return [
+      { start, end: start, text: "(" },
+      { start: end, end, text: ` as ${toName})` },
+    ];
+  }
+  if (inner) {
+    return [
+      { start, end: start, text: "(" },
+      { start: end, end, text: `) as ${toName}` },
+    ];
+  }
+  return [{ start: end, end, text: ` as ${toName}` }];
+}
+
+// Conversion fix for an E0101 mismatch between numeric types. Auto-applicable only when widening.
+export function numericConversionFix(
+  e: Ref<Expr>,
+  from: Numeric,
+  to: Numeric,
+): Fix[] {
+  if (e.end <= e.start) return [];
+  const edits = asEdits(e.start, e.end, needsParensBeforeAs(e), to, false);
+  const message = `Convert to '${to}' with 'as ${to}'`;
+  return widensLosslessly(from, to)
+    ? [{ message, edits, kind: "convert" }]
+    : [{ message, edits, kind: "convert", manual: true }];
+}
+
+// Conversion fixes for an E0111 binary op between two different numeric types.
+// Picks the single lossless direction when one exists; offers both as manual editor quick fixes
+// when either direction could lose digits or sign.
+function binaryConversionFixes(
+  op: BinaryOp,
+  left: Numeric,
+  right: Numeric,
+  leftSpan: OperandSpan | undefined,
+  rightSpan: OperandSpan | undefined,
+  canConvertLeft: boolean,
+): Fix[] {
+  const wrap = canConvertLeft && bindsTighterOrEqualAs(op);
+  const bitwise = BITWISE.has(op);
+  const canLeftToRight =
+    canConvertLeft &&
+    leftSpan !== undefined &&
+    leftSpan!.end > leftSpan!.start &&
+    (!bitwise || isInteger(right));
+  const canRightToLeft =
+    rightSpan !== undefined &&
+    rightSpan!.end > rightSpan!.start &&
+    (!bitwise || isInteger(left));
+  const leftWidens = canLeftToRight && widensLosslessly(left, right);
+  const rightWidens = canRightToLeft && widensLosslessly(right, left);
+
+  let out: Fix[] = [];
+  if (leftWidens && !rightWidens) {
+    out.push({
+      message: `Convert left operand to '${right}' with 'as ${right}'`,
+      edits: asEdits(
+        leftSpan!.start,
+        leftSpan!.end,
+        leftSpan!.parens,
+        right,
+        wrap,
+      ),
+      kind: "convert",
+    });
+    return out;
+  }
+  if (rightWidens && !leftWidens) {
+    out.push({
+      message: `Convert right operand to '${left}' with 'as ${left}'`,
+      edits: asEdits(
+        rightSpan!.start,
+        rightSpan!.end,
+        rightSpan!.parens,
+        left,
+        wrap,
+      ),
+      kind: "convert",
+    });
+    return out;
+  }
+  if (canLeftToRight) {
+    out.push({
+      message: `Convert left operand to '${right}' with 'as ${right}'`,
+      edits: asEdits(
+        leftSpan!.start,
+        leftSpan!.end,
+        leftSpan!.parens,
+        right,
+        wrap,
+      ),
+      kind: "convert",
+      manual: true,
+    });
+  }
+  if (canRightToLeft) {
+    out.push({
+      message: `Convert right operand to '${left}' with 'as ${left}'`,
+      edits: asEdits(
+        rightSpan!.start,
+        rightSpan!.end,
+        rightSpan!.parens,
+        left,
+        wrap,
+      ),
+      kind: "convert",
+      manual: true,
+    });
+  }
+  return out;
+}
+
 // The result of a binary operator, or an error when its operands don't suit it.
 /** @throws {CompileError} */
 export function binaryType(
@@ -69,6 +262,9 @@ export function binaryType(
   left: Type,
   right: Type,
   at: Span,
+  leftSpan?: OperandSpan,
+  rightSpan?: OperandSpan,
+  canConvertLeft = true,
 ): Type {
   // A value of no type is in code an instance never reaches, where anything goes.
   if (left === "never" || right === "never")
@@ -193,13 +389,22 @@ export function binaryType(
     return "boolean";
   // Numbers of different types never mix, as in Rust: one side is converted with `as`.
   if (isNumeric(left) && isNumeric(right) && left !== right) {
-    throw catalogued(
+    const fixes = binaryConversionFixes(
+      op,
+      left,
+      right,
+      leftSpan,
+      rightSpan,
+      canConvertLeft,
+    );
+    const err = catalogued(
       "E0111",
       "operators.numberMix",
       [op, typing.show(left), typing.show(right)],
       at.start,
       at.end,
     );
+    throw fixes.length > 0 ? withFixes(err, fixes) : err;
   }
   // Strings compare by their UTF-8 bytes, which is code point order.
   if (

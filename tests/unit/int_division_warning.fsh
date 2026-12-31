@@ -189,12 +189,12 @@ function main() {
       const d = res.diagnostics.find((x) => x.code === "W0027");
       assert(d !== undefined, "expected W0027 diagnostic from LSP diagnose");
       assert(
-        d!.data !== undefined,
+        d!.data !== undefined && d!.data!.length > 0 && d!.data![0]!.edits.length > 0,
         "expected quick fix attached to W0027 diagnostic",
       );
       assert(
-        d!.data!.edit.newText === "(done as f64) / (total as f64)",
-        `unexpected quick fix text: ${d!.data!.edit.newText}`,
+        d!.data![0]!.edits[0]!.newText === "(done as f64) / (total as f64)",
+        `unexpected quick fix text: ${d!.data![0]!.edits[0]!.newText}`,
       );
     } catch (e) {
       assert(false, `unexpected error: ${(e as { message: string }).message}`);

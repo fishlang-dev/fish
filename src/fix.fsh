@@ -841,6 +841,7 @@ export function fixBuffers(
         fi++
       ) {
         const candidate: Ref<Fix> = err.fixes[fi]!;
+        if (candidate.manual === true) continue;
         const trial = applyFixCandidate(
           entry,
           root,
@@ -1132,6 +1133,7 @@ export function fixBuffers(
           fi++
         ) {
           const candidate: Ref<Fix> = warn.fixes[fi]!;
+          if (candidate.manual === true) continue;
           const trial = applyFixCandidate(
             entry,
             root,
