@@ -21,6 +21,99 @@ export type RedisClientOptions = { url?: string; poolSize?: i64 };
 export type SetOptions = { EX?: i64; PX?: i64; NX?: boolean; XX?: boolean };
 // A message published to a channel the subscriber listens on.
 export type RedisMessage = { channel: string; message: string };
+// A sorted set member paired with its score.
+export type ZMember = { score: f64; value: string };
+// ZADD's options: add-only, update-only, score-comparison bounds, and counting changed scores.
+export type ZAddOptions = {
+  NX?: boolean;
+  XX?: boolean;
+  GT?: boolean;
+  LT?: boolean;
+  CH?: boolean;
+};
+// ZRANGE's options: reverse order, range mode (SCORE or LEX), and pagination limit.
+export type ZRangeOptions = {
+  REV?: boolean;
+  BY?: "SCORE" | "LEX";
+  LIMIT?: { offset: i64; count: i64 };
+};
+// ZRANGEBYSCORE's options: pagination limit.
+export type ZRangeByScoreOptions = {
+  LIMIT?: { offset: i64; count: i64 };
+};
+// One entry in a Redis stream: its ID and field-value map.
+export type XStreamEntry = {
+  id: string;
+  message: Record<string, string>;
+};
+// A stream key and starting ID passed to XREAD or XREADGROUP.
+export type XReadStream = {
+  key: string;
+  id: string;
+};
+// One stream's entries returned by XREAD or XREADGROUP.
+export type XReadReply = {
+  name: string;
+  messages: XStreamEntry[];
+};
+export type XTrimStrategy = "MAXLEN" | "MINID";
+export type XTrimModifier = "=" | "~";
+// Trimming configuration for XADD.
+export type XAddTrimOptions = {
+  strategy?: XTrimStrategy;
+  strategyModifier?: XTrimModifier;
+  threshold: i64 | string;
+  limit?: i64;
+};
+// XADD's options: skip creating missing streams, or trim while appending.
+export type XAddOptions = {
+  NOMKSTREAM?: boolean;
+  TRIM?: XAddTrimOptions;
+  MAXLEN?: i64;
+};
+// XRANGE and XREVRANGE's options.
+export type XRangeOptions = {
+  COUNT?: i64;
+};
+// XREAD's options: entry cap and optional blocking timeout in milliseconds.
+export type XReadOptions = {
+  COUNT?: i64;
+  BLOCK?: i64;
+};
+// XTRIM's options: exact/approximate modifier and entry deletion cap.
+export type XTrimOptions = {
+  strategyModifier?: XTrimModifier;
+  LIMIT?: i64;
+};
+// XGROUP CREATE's options.
+export type XGroupCreateOptions = {
+  MKSTREAM?: boolean;
+};
+// XREADGROUP's options: entry cap, optional blocking timeout in milliseconds, and NOACK.
+export type XReadGroupOptions = {
+  COUNT?: i64;
+  BLOCK?: i64;
+  NOACK?: boolean;
+};
+// One consumer's pending-entry count from XPENDING.
+export type XPendingConsumer = {
+  name: string;
+  deliveriesCounter: i64;
+};
+// Summary reply from XPENDING key group.
+export type XPendingReply = {
+  pending: i64;
+  firstId: string | null;
+  lastId: string | null;
+  consumers: XPendingConsumer[];
+};
+// XCLAIM's options.
+export type XClaimOptions = {
+  IDLE?: i64;
+  TIME?: i64;
+  RETRYCOUNT?: i64;
+  FORCE?: boolean;
+};
 
 type Config = {
   host: string;
@@ -464,6 +557,741 @@ export class RedisClient {
     }
   }
 
+  // Sends a single blocking command on a dedicated connection outside the pool so it never holds
+  // a pooled permit. The connection is owned by this call and closed on return or error.
+  private async sendDedicated(
+    this: Ref<this>,
+    args: string[],
+  ): Promise<RedisReply> throws RedisError | IoError | AbortError {
+    const cmd = args.length > 0 ? args[0].clone() : "";
+    let traced = __traceCommand("redis", cmd);
+    try {
+      let conn = await Conn.open(this.config);
+      await conn.stream.write(encode(args));
+      const reply = await conn.reply();
+      if (reply instanceof RedisError) throw reply;
+      __traceDone(traced, null);
+      return reply;
+    } catch (e) {
+      __traceDone(traced, e.message);
+      throw e;
+    }
+  }
+
+  // Hashes
+
+  async hGet(
+    this: Ref<this>,
+    key: string,
+    field: string,
+  ): Promise<string | null> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["HGET", key, field]);
+    return asOptionalText(reply);
+  }
+
+  async hSet(
+    this: Ref<this>,
+    key: string,
+    fieldOrValues: string | Record<string, string>,
+    value?: string,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    let args: string[] = ["HSET", key];
+    if (typeof fieldOrValues === "string") {
+      args.push(fieldOrValues);
+      args.push(value ?? "");
+    } else {
+      for (const [f, v] of Object.entries(fieldOrValues)) {
+        args.push(f);
+        args.push(v);
+      }
+    }
+    const reply = await this.sendCommand(args);
+    return asInteger(reply);
+  }
+
+  async hGetAll(
+    this: Ref<this>,
+    key: string,
+  ): Promise<Record<string, string>> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["HGETALL", key]);
+    return asStringRecord(reply);
+  }
+
+  async hDel(
+    this: Ref<this>,
+    key: string,
+    fields: string | string[],
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    let args: string[] = ["HDEL", key];
+    pushStrings(args, fields);
+    const reply = await this.sendCommand(args);
+    return asInteger(reply);
+  }
+
+  async hExists(
+    this: Ref<this>,
+    key: string,
+    field: string,
+  ): Promise<boolean> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["HEXISTS", key, field]);
+    return asInteger(reply) === 1;
+  }
+
+  async hIncrBy(
+    this: Ref<this>,
+    key: string,
+    field: string,
+    increment: i64,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand([
+      "HINCRBY",
+      key,
+      field,
+      String(increment),
+    ]);
+    return asInteger(reply);
+  }
+
+  async hIncrByFloat(
+    this: Ref<this>,
+    key: string,
+    field: string,
+    increment: f64,
+  ): Promise<f64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand([
+      "HINCRBYFLOAT",
+      key,
+      field,
+      String(increment),
+    ]);
+    return asFloat(reply);
+  }
+
+  async hKeys(
+    this: Ref<this>,
+    key: string,
+  ): Promise<string[]> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["HKEYS", key]);
+    return asStringArray(reply);
+  }
+
+  async hVals(
+    this: Ref<this>,
+    key: string,
+  ): Promise<string[]> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["HVALS", key]);
+    return asStringArray(reply);
+  }
+
+  async hLen(
+    this: Ref<this>,
+    key: string,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["HLEN", key]);
+    return asInteger(reply);
+  }
+
+  async hmGet(
+    this: Ref<this>,
+    key: string,
+    fields: string | string[],
+  ): Promise<(string | null)[]> throws RedisError | IoError | AbortError {
+    let args: string[] = ["HMGET", key];
+    pushStrings(args, fields);
+    const reply = await this.sendCommand(args);
+    return asOptionalStringArray(reply);
+  }
+
+  // Lists
+
+  async lPush(
+    this: Ref<this>,
+    key: string,
+    elements: string | string[],
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    let args: string[] = ["LPUSH", key];
+    pushStrings(args, elements);
+    const reply = await this.sendCommand(args);
+    return asInteger(reply);
+  }
+
+  async rPush(
+    this: Ref<this>,
+    key: string,
+    elements: string | string[],
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    let args: string[] = ["RPUSH", key];
+    pushStrings(args, elements);
+    const reply = await this.sendCommand(args);
+    return asInteger(reply);
+  }
+
+  async lPop(
+    this: Ref<this>,
+    key: string,
+  ): Promise<string | null> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["LPOP", key]);
+    return asOptionalText(reply);
+  }
+
+  async rPop(
+    this: Ref<this>,
+    key: string,
+  ): Promise<string | null> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["RPOP", key]);
+    return asOptionalText(reply);
+  }
+
+  async lRange(
+    this: Ref<this>,
+    key: string,
+    start: i64,
+    stop: i64,
+  ): Promise<string[]> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand([
+      "LRANGE",
+      key,
+      String(start),
+      String(stop),
+    ]);
+    return asStringArray(reply);
+  }
+
+  async lLen(
+    this: Ref<this>,
+    key: string,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["LLEN", key]);
+    return asInteger(reply);
+  }
+
+  async lIndex(
+    this: Ref<this>,
+    key: string,
+    index: i64,
+  ): Promise<string | null> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["LINDEX", key, String(index)]);
+    return asOptionalText(reply);
+  }
+
+  async lTrim(
+    this: Ref<this>,
+    key: string,
+    start: i64,
+    stop: i64,
+  ): Promise<string> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand([
+      "LTRIM",
+      key,
+      String(start),
+      String(stop),
+    ]);
+    return asText(reply);
+  }
+
+  async lRem(
+    this: Ref<this>,
+    key: string,
+    count: i64,
+    element: string,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand([
+      "LREM",
+      key,
+      String(count),
+      element,
+    ]);
+    return asInteger(reply);
+  }
+
+  // Sets
+
+  async sAdd(
+    this: Ref<this>,
+    key: string,
+    members: string | string[],
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    let args: string[] = ["SADD", key];
+    pushStrings(args, members);
+    const reply = await this.sendCommand(args);
+    return asInteger(reply);
+  }
+
+  async sRem(
+    this: Ref<this>,
+    key: string,
+    members: string | string[],
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    let args: string[] = ["SREM", key];
+    pushStrings(args, members);
+    const reply = await this.sendCommand(args);
+    return asInteger(reply);
+  }
+
+  async sMembers(
+    this: Ref<this>,
+    key: string,
+  ): Promise<string[]> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["SMEMBERS", key]);
+    return asStringArray(reply);
+  }
+
+  async sIsMember(
+    this: Ref<this>,
+    key: string,
+    member: string,
+  ): Promise<boolean> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["SISMEMBER", key, member]);
+    return asInteger(reply) === 1;
+  }
+
+  async sCard(
+    this: Ref<this>,
+    key: string,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["SCARD", key]);
+    return asInteger(reply);
+  }
+
+  async sInter(
+    this: Ref<this>,
+    keys: string | string[],
+  ): Promise<string[]> throws RedisError | IoError | AbortError {
+    let args: string[] = ["SINTER"];
+    pushStrings(args, keys);
+    const reply = await this.sendCommand(args);
+    return asStringArray(reply);
+  }
+
+  async sUnion(
+    this: Ref<this>,
+    keys: string | string[],
+  ): Promise<string[]> throws RedisError | IoError | AbortError {
+    let args: string[] = ["SUNION"];
+    pushStrings(args, keys);
+    const reply = await this.sendCommand(args);
+    return asStringArray(reply);
+  }
+
+  async sDiff(
+    this: Ref<this>,
+    keys: string | string[],
+  ): Promise<string[]> throws RedisError | IoError | AbortError {
+    let args: string[] = ["SDIFF"];
+    pushStrings(args, keys);
+    const reply = await this.sendCommand(args);
+    return asStringArray(reply);
+  }
+
+  // Sorted Sets
+
+  async zAdd(
+    this: Ref<this>,
+    key: string,
+    members: ZMember | ZMember[],
+    options: ZAddOptions = {},
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    let args: string[] = ["ZADD", key];
+    if (options.NX === true) args.push("NX");
+    if (options.XX === true) args.push("XX");
+    if (options.GT === true) args.push("GT");
+    if (options.LT === true) args.push("LT");
+    if (options.CH === true) args.push("CH");
+    if (Array.isArray(members)) {
+      for (const m of members) {
+        args.push(String(m.score));
+        args.push(m.value);
+      }
+    } else {
+      args.push(String(members.score));
+      args.push(members.value);
+    }
+    const reply = await this.sendCommand(args);
+    return asInteger(reply);
+  }
+
+  async zRem(
+    this: Ref<this>,
+    key: string,
+    members: string | string[],
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    let args: string[] = ["ZREM", key];
+    pushStrings(args, members);
+    const reply = await this.sendCommand(args);
+    return asInteger(reply);
+  }
+
+  async zScore(
+    this: Ref<this>,
+    key: string,
+    member: string,
+  ): Promise<f64 | null> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["ZSCORE", key, member]);
+    return asOptionalFloat(reply);
+  }
+
+  async zRank(
+    this: Ref<this>,
+    key: string,
+    member: string,
+  ): Promise<i64 | null> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["ZRANK", key, member]);
+    return asOptionalInteger(reply);
+  }
+
+  async zRevRank(
+    this: Ref<this>,
+    key: string,
+    member: string,
+  ): Promise<i64 | null> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["ZREVRANK", key, member]);
+    return asOptionalInteger(reply);
+  }
+
+  async zRange(
+    this: Ref<this>,
+    key: string,
+    min: i64 | string,
+    max: i64 | string,
+    options: ZRangeOptions = {},
+  ): Promise<string[]> throws RedisError | IoError | AbortError {
+    const args = zRangeArgs(key, min, max, options, false);
+    const reply = await this.sendCommand(args);
+    return asStringArray(reply);
+  }
+
+  async zRangeWithScores(
+    this: Ref<this>,
+    key: string,
+    min: i64 | string,
+    max: i64 | string,
+    options: ZRangeOptions = {},
+  ): Promise<ZMember[]> throws RedisError | IoError | AbortError {
+    const args = zRangeArgs(key, min, max, options, true);
+    const reply = await this.sendCommand(args);
+    return asZMembers(reply);
+  }
+
+  async zRangeByScore(
+    this: Ref<this>,
+    key: string,
+    min: f64 | string,
+    max: f64 | string,
+    options: ZRangeByScoreOptions = {},
+  ): Promise<string[]> throws RedisError | IoError | AbortError {
+    let args: string[] = [
+      "ZRANGEBYSCORE",
+      key,
+      scoreBound(min),
+      scoreBound(max),
+    ];
+    const limit = options.LIMIT;
+    if (limit !== null) {
+      args.push("LIMIT");
+      args.push(String(limit.offset));
+      args.push(String(limit.count));
+    }
+    const reply = await this.sendCommand(args);
+    return asStringArray(reply);
+  }
+
+  async zCard(
+    this: Ref<this>,
+    key: string,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["ZCARD", key]);
+    return asInteger(reply);
+  }
+
+  async zIncrBy(
+    this: Ref<this>,
+    key: string,
+    increment: f64,
+    member: string,
+  ): Promise<f64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand([
+      "ZINCRBY",
+      key,
+      String(increment),
+      member,
+    ]);
+    return asFloat(reply);
+  }
+
+  async zRemRangeByRank(
+    this: Ref<this>,
+    key: string,
+    start: i64,
+    stop: i64,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand([
+      "ZREMRANGEBYRANK",
+      key,
+      String(start),
+      String(stop),
+    ]);
+    return asInteger(reply);
+  }
+
+  async zRemRangeByScore(
+    this: Ref<this>,
+    key: string,
+    min: f64 | string,
+    max: f64 | string,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand([
+      "ZREMRANGEBYSCORE",
+      key,
+      scoreBound(min),
+      scoreBound(max),
+    ]);
+    return asInteger(reply);
+  }
+
+  // Streams and Consumer Groups
+
+  async xAdd(
+    this: Ref<this>,
+    key: string,
+    id: string | null,
+    message: Record<string, string>,
+    options: XAddOptions = {},
+  ): Promise<string | null> throws RedisError | IoError | AbortError {
+    let args: string[] = ["XADD", key];
+    if (options.NOMKSTREAM === true) args.push("NOMKSTREAM");
+    const trim = options.TRIM;
+    if (trim !== null) {
+      args.push(trim.strategy ?? "MAXLEN");
+      const mod = trim.strategyModifier;
+      if (mod !== null) args.push(mod);
+      args.push(intBound(trim.threshold));
+      const lim = trim.limit;
+      if (lim !== null) {
+        args.push("LIMIT");
+        args.push(String(lim));
+      }
+    } else {
+      const maxlen = options.MAXLEN;
+      if (maxlen !== null) {
+        args.push("MAXLEN");
+        args.push(String(maxlen));
+      }
+    }
+    args.push(id === null || id.length === 0 ? "*" : id);
+    for (const [f, v] of Object.entries(message)) {
+      args.push(f);
+      args.push(v);
+    }
+    const reply = await this.sendCommand(args);
+    return asOptionalText(reply);
+  }
+
+  async xLen(
+    this: Ref<this>,
+    key: string,
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["XLEN", key]);
+    return asInteger(reply);
+  }
+
+  async xRange(
+    this: Ref<this>,
+    key: string,
+    start: string,
+    end: string,
+    options: XRangeOptions = {},
+  ): Promise<XStreamEntry[]> throws RedisError | IoError | AbortError {
+    let args: string[] = ["XRANGE", key, start, end];
+    const count = options.COUNT;
+    if (count !== null) {
+      args.push("COUNT");
+      args.push(String(count));
+    }
+    const reply = await this.sendCommand(args);
+    return asStreamEntries(reply);
+  }
+
+  async xRevRange(
+    this: Ref<this>,
+    key: string,
+    end: string,
+    start: string,
+    options: XRangeOptions = {},
+  ): Promise<XStreamEntry[]> throws RedisError | IoError | AbortError {
+    let args: string[] = ["XREVRANGE", key, end, start];
+    const count = options.COUNT;
+    if (count !== null) {
+      args.push("COUNT");
+      args.push(String(count));
+    }
+    const reply = await this.sendCommand(args);
+    return asStreamEntries(reply);
+  }
+
+  // Reads entries from one or more streams. When BLOCK is set, runs on a dedicated connection so
+  // it never holds one of the pool's connections.
+  async xRead(
+    this: Ref<this>,
+    streams: XReadStream | XReadStream[],
+    options: XReadOptions = {},
+  ): Promise<XReadReply[] | null> throws RedisError | IoError | AbortError {
+    let args: string[] = ["XREAD"];
+    const count = options.COUNT;
+    if (count !== null) {
+      args.push("COUNT");
+      args.push(String(count));
+    }
+    const block = options.BLOCK;
+    if (block !== null) {
+      args.push("BLOCK");
+      args.push(String(block));
+    }
+    pushReadStreams(args, streams);
+    let reply: RedisReply;
+    if (block !== null) reply = await this.sendDedicated(args);
+    else reply = await this.sendCommand(args);
+    return asXReadReply(reply);
+  }
+
+  async xDel(
+    this: Ref<this>,
+    key: string,
+    ids: string | string[],
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    let args: string[] = ["XDEL", key];
+    pushStrings(args, ids);
+    const reply = await this.sendCommand(args);
+    return asInteger(reply);
+  }
+
+  async xTrim(
+    this: Ref<this>,
+    key: string,
+    strategy: XTrimStrategy,
+    threshold: i64 | string,
+    options: XTrimOptions = {},
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    let args: string[] = ["XTRIM", key, strategy];
+    const mod = options.strategyModifier;
+    if (mod !== null) args.push(mod);
+    args.push(intBound(threshold));
+    const lim = options.LIMIT;
+    if (lim !== null) {
+      args.push("LIMIT");
+      args.push(String(lim));
+    }
+    const reply = await this.sendCommand(args);
+    return asInteger(reply);
+  }
+
+  async xGroupCreate(
+    this: Ref<this>,
+    key: string,
+    group: string,
+    id: string,
+    options: XGroupCreateOptions = {},
+  ): Promise<string> throws RedisError | IoError | AbortError {
+    let args: string[] = ["XGROUP", "CREATE", key, group, id];
+    if (options.MKSTREAM === true) args.push("MKSTREAM");
+    const reply = await this.sendCommand(args);
+    return asText(reply);
+  }
+
+  async xGroupDestroy(
+    this: Ref<this>,
+    key: string,
+    group: string,
+  ): Promise<boolean> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["XGROUP", "DESTROY", key, group]);
+    return asInteger(reply) === 1;
+  }
+
+  // Reads entries as a consumer group member. When BLOCK is set, runs on a dedicated connection
+  // so it never holds one of the pool's connections.
+  async xReadGroup(
+    this: Ref<this>,
+    group: string,
+    consumer: string,
+    streams: XReadStream | XReadStream[],
+    options: XReadGroupOptions = {},
+  ): Promise<XReadReply[] | null> throws RedisError | IoError | AbortError {
+    let args: string[] = ["XREADGROUP", "GROUP", group, consumer];
+    const count = options.COUNT;
+    if (count !== null) {
+      args.push("COUNT");
+      args.push(String(count));
+    }
+    const block = options.BLOCK;
+    if (block !== null) {
+      args.push("BLOCK");
+      args.push(String(block));
+    }
+    if (options.NOACK === true) args.push("NOACK");
+    pushReadStreams(args, streams);
+    let reply: RedisReply;
+    if (block !== null) reply = await this.sendDedicated(args);
+    else reply = await this.sendCommand(args);
+    return asXReadReply(reply);
+  }
+
+  async xAck(
+    this: Ref<this>,
+    key: string,
+    group: string,
+    ids: string | string[],
+  ): Promise<i64> throws RedisError | IoError | AbortError {
+    let args: string[] = ["XACK", key, group];
+    pushStrings(args, ids);
+    const reply = await this.sendCommand(args);
+    return asInteger(reply);
+  }
+
+  async xPending(
+    this: Ref<this>,
+    key: string,
+    group: string,
+  ): Promise<XPendingReply> throws RedisError | IoError | AbortError {
+    const reply = await this.sendCommand(["XPENDING", key, group]);
+    return asXPendingReply(reply);
+  }
+
+  async xClaim(
+    this: Ref<this>,
+    key: string,
+    group: string,
+    consumer: string,
+    minIdleTime: i64,
+    ids: string | string[],
+    options: XClaimOptions = {},
+  ): Promise<XStreamEntry[]> throws RedisError | IoError | AbortError {
+    let args: string[] = [
+      "XCLAIM",
+      key,
+      group,
+      consumer,
+      String(minIdleTime),
+    ];
+    pushStrings(args, ids);
+    const idle = options.IDLE;
+    if (idle !== null) {
+      args.push("IDLE");
+      args.push(String(idle));
+    }
+    const time = options.TIME;
+    if (time !== null) {
+      args.push("TIME");
+      args.push(String(time));
+    }
+    const retry = options.RETRYCOUNT;
+    if (retry !== null) {
+      args.push("RETRYCOUNT");
+      args.push(String(retry));
+    }
+    if (options.FORCE === true) args.push("FORCE");
+    const reply = await this.sendCommand(args);
+    return asStreamEntries(reply);
+  }
+
   // Closes the idle connections; a command after this opens new ones.
   close(this: Ref<this>) {
     this.state.idle.update((cs) => {
@@ -508,7 +1336,198 @@ function asText(reply: RedisReply): string throws RedisError {
   throw new RedisError("ERR the server's reply isn't a string");
 }
 
+function asOptionalText(reply: RedisReply): string | null throws RedisError {
+  if (reply === null) return null;
+  return asText(reply);
+}
+
 function asInteger(reply: RedisReply): i64 throws RedisError {
   if (typeof reply === "number") return reply;
   throw new RedisError("ERR the server's reply isn't an integer");
+}
+
+function asOptionalInteger(reply: RedisReply): i64 | null throws RedisError {
+  if (reply === null) return null;
+  return asInteger(reply);
+}
+
+function asFloat(reply: RedisReply): f64 throws RedisError {
+  const text = asText(reply);
+  if (text === "inf" || text === "+inf") return 1.0 / 0.0;
+  if (text === "-inf") return -1.0 / 0.0;
+  const n = parseFloat(text);
+  if (n === null)
+    throw new RedisError("ERR the server's reply isn't a number");
+  return n;
+}
+
+function asOptionalFloat(reply: RedisReply): f64 | null throws RedisError {
+  if (reply === null) return null;
+  return asFloat(reply);
+}
+
+function asArray(reply: RedisReply): RedisReply[] throws RedisError {
+  if (Array.isArray(reply)) return reply;
+  throw new RedisError("ERR the server's reply isn't an array");
+}
+
+function asStringArray(reply: RedisReply): string[] throws RedisError {
+  const arr = asArray(reply);
+  let out: string[] = [];
+  for (const item of arr) out.push(asText(item.clone()));
+  return out;
+}
+
+function asOptionalStringArray(
+  reply: RedisReply,
+): (string | null)[] throws RedisError {
+  const arr = asArray(reply);
+  let out: (string | null)[] = [];
+  for (const item of arr) out.push(asOptionalText(item.clone()));
+  return out;
+}
+
+function asStringRecord(
+  reply: RedisReply,
+): Record<string, string> throws RedisError {
+  const arr = asArray(reply);
+  let out: Record<string, string> = {};
+  let i: usize = 0;
+  while (i + 1 < arr.length) {
+    const k = asText(arr[i].clone());
+    const v = asText(arr[i + 1].clone());
+    out[k] = v;
+    i += 2;
+  }
+  return out;
+}
+
+function asZMembers(reply: RedisReply): ZMember[] throws RedisError {
+  const arr = asArray(reply);
+  let out: ZMember[] = [];
+  let i: usize = 0;
+  while (i + 1 < arr.length) {
+    const value = asText(arr[i].clone());
+    const score = asFloat(arr[i + 1].clone());
+    out.push({ score: score, value: value });
+    i += 2;
+  }
+  return out;
+}
+
+function asStreamEntries(reply: RedisReply): XStreamEntry[] throws RedisError {
+  const arr = asArray(reply);
+  let out: XStreamEntry[] = [];
+  for (const item of arr) {
+    if (item === null) continue;
+    const pair = asArray(item.clone());
+    if (pair.length < 2)
+      throw new RedisError("ERR malformed stream entry reply");
+    const id = asText(pair[0].clone());
+    const message = asStringRecord(pair[1].clone());
+    out.push({ id: id, message: message });
+  }
+  return out;
+}
+
+function asXReadReply(
+  reply: RedisReply,
+): XReadReply[] | null throws RedisError {
+  if (reply === null) return null;
+  const arr = asArray(reply);
+  let out: XReadReply[] = [];
+  for (const item of arr) {
+    const pair = asArray(item.clone());
+    if (pair.length < 2)
+      throw new RedisError("ERR malformed stream read reply");
+    const name = asText(pair[0].clone());
+    const messages = asStreamEntries(pair[1].clone());
+    out.push({ name: name, messages: messages });
+  }
+  return out;
+}
+
+function asXPendingReply(reply: RedisReply): XPendingReply throws RedisError {
+  const arr = asArray(reply);
+  if (arr.length < 4)
+    throw new RedisError("ERR malformed XPENDING reply");
+  const pending = asInteger(arr[0].clone());
+  const firstId = asOptionalText(arr[1].clone());
+  const lastId = asOptionalText(arr[2].clone());
+  let consumers: XPendingConsumer[] = [];
+  const rawConsumers = arr[3].clone();
+  if (rawConsumers !== null) {
+    const list = asArray(rawConsumers);
+    for (const item of list) {
+      const pair = asArray(item.clone());
+      if (pair.length < 2)
+        throw new RedisError("ERR malformed XPENDING consumer entry");
+      const name = asText(pair[0].clone());
+      const rawCount = pair[1].clone();
+      let deliveries: i64;
+      if (typeof rawCount === "number") deliveries = rawCount;
+      else if (typeof rawCount === "string")
+        deliveries = parseInt(rawCount) ?? 0;
+      else
+        throw new RedisError("ERR malformed XPENDING consumer count");
+      consumers.push({ name: name, deliveriesCounter: deliveries });
+    }
+  }
+  return {
+    pending: pending,
+    firstId: firstId,
+    lastId: lastId,
+    consumers: consumers,
+  };
+}
+
+function pushStrings(args: Mut<string[]>, items: string | string[]): void {
+  if (typeof items === "string") args.push(items);
+  else for (const s of items) args.push(s);
+}
+
+function intBound(v: i64 | string): string {
+  if (typeof v === "string") return v;
+  return String(v);
+}
+
+function scoreBound(v: f64 | string): string {
+  if (typeof v === "string") return v;
+  return String(v);
+}
+
+function zRangeArgs(
+  key: string,
+  min: i64 | string,
+  max: i64 | string,
+  options: ZRangeOptions,
+  withScores: boolean,
+): string[] {
+  let args: string[] = ["ZRANGE", key, intBound(min), intBound(max)];
+  const by = options.BY;
+  if (by === "SCORE") args.push("BYSCORE");
+  else if (by === "LEX") args.push("BYLEX");
+  if (options.REV === true) args.push("REV");
+  const limit = options.LIMIT;
+  if (limit !== null) {
+    args.push("LIMIT");
+    args.push(String(limit.offset));
+    args.push(String(limit.count));
+  }
+  if (withScores) args.push("WITHSCORES");
+  return args;
+}
+
+function pushReadStreams(
+  args: Mut<string[]>,
+  streams: XReadStream | XReadStream[],
+): void {
+  args.push("STREAMS");
+  if (Array.isArray(streams)) {
+    for (const s of streams) args.push(s.key);
+    for (const s of streams) args.push(s.id);
+  } else {
+    args.push(streams.key);
+    args.push(streams.id);
+  }
 }
