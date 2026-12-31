@@ -87,11 +87,13 @@ import { cloneExpr, cloneParam, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
 import {
   type Call,
   type Context,
+  ROUTE_METHODS,
   arity,
   bitIntrinsic,
   isClassType,
   makesPromise,
   renumbered,
+  routerState,
   spanned,
   genericIn,
   boundFunction,
@@ -1893,6 +1895,7 @@ export class Calls<C extends Context> {
         );
     }
     const bounds = this.ctx.implicitOf(targetId);
+    const syncSite = this.syncRouteHandlerSite(e, targetId);
     for (let i: usize = 0; i < e.args.length; i++) {
       // A function named as a value became an arrow as it was checked.
       if (!this.isArrowNow(e.args[i]!)) continue;
@@ -1909,11 +1912,24 @@ export class Calls<C extends Context> {
               i,
               e,
             );
-      const storedCallable = canStoreCallable && !bounds.has(i);
+      const storedCallable =
+        (canStoreCallable && !bounds.has(i)) ||
+        (syncSite !== undefined && i === syncSite.hIdx);
       given[i] = this.arrowArg(e.args[i]!, want, storedCallable);
     }
     let argTypes: Type[] = [];
     for (const t of given) argTypes.push(t!);
+    if (syncSite !== undefined) {
+      const syncWrapped = this.syncRouteHandler(
+        e,
+        targetId,
+        argTypes,
+        syncSite.hIdx,
+        syncSite.helper,
+        syncSite.state,
+      );
+      if (syncWrapped !== undefined) return syncWrapped;
+    }
     if (isEventTargetAdd && e.args.length >= 2 && argTypes.length >= 2)
       this.checkEventTargetListener(e.args[1]!, argTypes[1]!);
     let activeTargetId = targetId;
@@ -2201,6 +2217,143 @@ export class Calls<C extends Context> {
     return isAsync;
   }
 
+  // Identifies a call to std's Router, StateRouter or serve that takes an async Response handler
+  // or middleware, returning the handler argument index, std wrapper name and optional state type.
+  private syncRouteHandlerSite(
+    this: Mut<this>,
+    e: Ref<Call>,
+    targetId: BodyId,
+  ): { hIdx: usize; helper: string; state: Type | undefined } | undefined {
+    const body = this.ctx.view().arenas.bodyOf(targetId);
+    if (body.start < STD_BASE || e.start >= STD_BASE) return undefined;
+    if (body.owner === undefined) {
+      if (body.name !== "serve" || e.args.length !== 2) return undefined;
+      return { hIdx: 1, helper: "router sync handler", state: undefined };
+    }
+    if (e.callee.kind !== "member") return undefined;
+    const owner = body.owner!;
+    const named = this.typing().rec(owner).name;
+    const state = routerState(this.typing(), owner);
+    if (named !== "Router" && state === undefined) return undefined;
+    const m = e.callee.name;
+    if (ROUTE_METHODS.includes(m) && e.args.length >= 2)
+      return {
+        hIdx: 1,
+        helper:
+          state !== undefined
+            ? "router sync state handler"
+            : "router sync handler",
+        state,
+      };
+    if (m === "route" && e.args.length === 3)
+      return {
+        hIdx: 2,
+        helper:
+          state !== undefined
+            ? "router sync state handler"
+            : "router sync handler",
+        state,
+      };
+    if (m === "notFound" && e.args.length === 1)
+      return {
+        hIdx: 0,
+        helper:
+          state !== undefined
+            ? "router sync state handler"
+            : "router sync handler",
+        state,
+      };
+    if (m === "use" && e.args.length === 1)
+      return {
+        hIdx: 0,
+        helper:
+          state !== undefined
+            ? "router sync state middleware"
+            : "router sync middleware",
+        state,
+      };
+    return undefined;
+  }
+
+  // Wraps a synchronous handler or middleware returning Response at a call to Router, StateRouter
+  // or serve into an async one via std's helper, keeping Router's and serve's methods single-compiled.
+  /** @throws {CompileError} */
+  private syncRouteHandler(
+    this: Mut<this>,
+    e: Ref<Call>,
+    targetId: BodyId,
+    argTypes: Ref<Type[]>,
+    hIdx: usize,
+    helper: string,
+    state: Type | undefined,
+  ): { type: Type; what: string } | undefined {
+    if (hIdx >= argTypes.length) return undefined;
+    const responseClass = this.ctx.classes().get("Response");
+    if (responseClass === undefined) return undefined;
+    const responseType = this.ctx.view().arenas.classOf(responseClass!).type;
+    const givenType = argTypes[hIdx]!;
+    const gr = recOf(this.typing(), givenType);
+    let ret: Type | undefined = undefined;
+    let throws: Type | undefined = undefined;
+    if (gr?.kind === "closure" || gr?.kind === "function") {
+      ret = gr.returns;
+      throws = gr.throws;
+    } else if (gr?.kind === "dyn" && this.typing().callableOf.has(gr.of)) {
+      const sig = this.typing().rec(this.typing().callableOf.get(gr.of)!);
+      ret = sig.returns;
+      throws = sig.throws;
+    }
+    if (ret !== responseType || throws !== undefined) return undefined;
+    if (!this.ctx.byName().has(helper)) return undefined;
+    const origArg: Ref<Expr> = e.args[hIdx]!;
+    const currentArg =
+      this.ctx.tables().rewrites.rewritten(origArg) ?? origArg;
+    const at: Span = { start: origArg.start, end: origArg.end };
+    const tb = this.ctx.tables();
+    let typeArgs: TypeNode[] = [];
+    if (state !== undefined) {
+      const slot: TypeNode = {
+        id: nextId(tb.ids),
+        kind: "ref",
+        name: "fsh_state",
+        args: [],
+        start: at.start,
+        end: at.end,
+      };
+      tb.presetTypes.set(cloneTypeNode(slot), state!);
+      typeArgs.push(slot);
+    }
+    const wrapCall: Expr = {
+      id: nextId(tb.ids),
+      kind: "call",
+      callee: {
+        id: nextId(tb.ids),
+        kind: "ident",
+        name: helper,
+        start: at.start,
+        end: at.end,
+      },
+      typeArgs,
+      args: [cloneExpr(currentArg)],
+      optional: false,
+      start: at.start,
+      end: at.end,
+    };
+    let newArgs: Expr[] = [];
+    let onceIds: usize[] = [];
+    for (let j: usize = 0; j < e.args.length; j++) {
+      const a: Ref<Expr> = e.args[j]!;
+      const cur = tb.rewrites.rewritten(a) ?? a;
+      onceIds.push(cur.id);
+      newArgs.push(cloneExpr(cur));
+    }
+    newArgs[hIdx] = wrapCall;
+    const made = tb.rewrites.replace(e, withArgs(e, newArgs));
+    for (const id of onceIds) this.ctx.exprsState.once.add(id);
+    if (made.kind === "call") return this.calleeFound(made, targetId);
+    return undefined;
+  }
+
   /** @throws {CompileError} */
   private arrowArg(
     this: Mut<this>,
@@ -2230,6 +2383,8 @@ export class Calls<C extends Context> {
       this.ctx.expect(a, expected);
       if (!open && this.typing().rec(want).returns === "void")
         this.expecting().ignoresResult(a);
+    } else if (stored && a.kind === "arrow") {
+      this.ctx.exprsState.owning.add(a.id);
     }
     return this.ctx.value(a);
   }

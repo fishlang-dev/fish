@@ -3478,6 +3478,53 @@ export class Interop<C extends Context> {
     };
   }
 
+  // Whether a non-async route handler arrow may throw directly or via a call to a throwing function
+  // outside nested functions and try-catch blocks.
+  private arrowMayThrow(
+    handler: Ref<Extract<Expr, { kind: "arrow" }>>,
+  ): boolean {
+    const root = handler.id;
+    let found = false;
+    walkWhile({ of: "expr", node: handler }, (n) => {
+      if (found) return false;
+      if (
+        n.of === "expr" &&
+        (n.node.kind === "arrow" ||
+          n.node.kind === "function" ||
+          n.node.kind === "class") &&
+        n.node.id !== root
+      )
+        return false;
+      if (
+        n.of === "stmt" &&
+        (n.node.kind === "function" || n.node.kind === "class")
+      )
+        return false;
+      if (n.of === "stmt" && n.node.kind === "try" && n.node.handler !== undefined)
+        return false;
+      if (n.of === "stmt" && n.node.kind === "throw") {
+        found = true;
+        return false;
+      }
+      if (
+        n.of === "expr" &&
+        n.node.kind === "call" &&
+        n.node.callee.kind === "ident"
+      ) {
+        const id = this.ctx.byName().get(n.node.callee.name);
+        if (
+          id !== undefined &&
+          this.ctx.view().arenas.bodyOf(id).throws !== undefined
+        ) {
+          found = true;
+          return false;
+        }
+      }
+      return true;
+    });
+    return found;
+  }
+
   // What a route's handler says, for an arrow written in place or a function named there, or
   // undefined for one that says nothing a wrapper is needed for. `skip` is how many parameters
   // come before the body's when they are written with no type: the request, then the state.
@@ -3498,7 +3545,8 @@ export class Interop<C extends Context> {
         handler.params,
         returns,
         handler.async,
-        handler.throws !== undefined,
+        handler.throws !== undefined ||
+          (!handler.async && this.arrowMayThrow(handler)),
         undefined,
         skip,
         state,
@@ -3622,6 +3670,7 @@ export class Interop<C extends Context> {
       plain &&
       reads === undefined &&
       answers === undefined &&
+      gives === undefined &&
       !throws &&
       !awaits
     )
