@@ -565,6 +565,32 @@ export type Route = {
   version?: string;
   versioned?: true;
 };
+// An OpenAPI security scheme attached to a router by auth middleware or explicit `use` options:
+// "authz" marks authorization guards such as requireRole and Permissions.require that return
+// 401/403 without defining a credential scheme; "none" marks known non-auth middleware; "opaque"
+// marks custom middleware the compiler can't inspect and that wasn't marked by hand.
+export type SecurityKind =
+  | "bearer"
+  | "basic"
+  | "apiKeyHeader"
+  | "apiKeyQuery"
+  | "session"
+  | "authz"
+  | "none"
+  | "opaque";
+export type RouterAuthSpec = {
+  kind: SecurityKind;
+  name?: string;
+  scheme?: string;
+};
+export type RouterAuth = {
+  router: LocalId;
+  kind: SecurityKind;
+  name?: string;
+  scheme?: string;
+  start: usize;
+  end: usize;
+};
 // A route a router declared in a body serves, in the order it is tried: its method in upper case,
 // `ALL` for every method, its path as std's Router splits it, a mounted router's under its prefix,
 // the call adding it and the router's name.
@@ -886,6 +912,10 @@ export type Tables = {
   // By the id of the call each was recorded from, once however often it is checked.
   served: Map<usize, Served>;
   links: Map<usize, Link>;
+  // Auth or opaque middleware added to routers via `router.use(...)`, by call id.
+  routerAuth: Map<usize, RouterAuth[]>;
+  // Local variables initialized from a recognized middleware factory call.
+  middlewareBindings: Map<LocalId, RouterAuthSpec[]>;
   // The values printed as Node's util.inspect prints them, whose types as written say how their
   // fields were spelled.
   printed: NodeSet<Expr>;
@@ -1271,6 +1301,8 @@ export function newTables({
     routeTable: [],
     served: new Map<usize, Served>(),
     links: new Map<usize, Link>(),
+    routerAuth: new Map<usize, RouterAuth[]>(),
+    middlewareBindings: new Map<LocalId, RouterAuthSpec[]>(),
     printed: new NodeSet<Expr>(),
     clocks: new NodeMap<Expr, "Date.now" | "performance.now" | "Math.random">(),
     jsonCalls: new NodeMap<Expr, "stringify" | "parse">(),

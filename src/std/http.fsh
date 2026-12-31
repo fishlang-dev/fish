@@ -2707,6 +2707,25 @@ type __routerRoutes = {
 // other methods so the method and body are kept. caseSensitive: false matches a route's fixed
 // segments in any case; :params keep the case they were sent in.
 type RouterOptions = { strictSlash?: boolean; caseSensitive?: boolean };
+// The OpenAPI security scheme a custom middleware enforces when passed to `router.use(mw, { security })`,
+// or "none" when it enforces no authentication.
+type UseSecurity =
+  | "bearer"
+  | "basic"
+  | "session"
+  | "none"
+  | {
+      type: "apiKey";
+      in: "header" | "query" | "cookie";
+      name: string;
+      scheme?: string;
+    }
+  | {
+      type: "http";
+      scheme: "bearer" | "basic";
+      name?: string;
+    };
+type UseOptions = { security?: UseSecurity };
 // A router's routes as a list, without its index or options: what mounting copies.
 type __routerList = {
   methods: string[];
@@ -4127,7 +4146,12 @@ class Router {
   }
 
   // Wraps every route and the 404, whenever it is added; the first added runs outermost.
-  use(this: Mut<this>, middleware: __routerMiddleware) {
+  // `options.security` marks the OpenAPI security scheme a custom middleware enforces, or "none".
+  use(
+    this: Mut<this>,
+    middleware: __routerMiddleware,
+    _options?: UseOptions,
+  ) {
     this.table.middleware.update((m) => {
       m.push(middleware);
     });
@@ -5176,6 +5200,7 @@ class StateRouter<S> {
       state: S,
       next: __routerNext,
     ) => Promise<Response>,
+    _options?: UseOptions,
   ) {
     const state = shared(this.held.clone());
     this.router.use(async (req: Request, next: __routerNext) => {

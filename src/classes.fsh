@@ -3340,6 +3340,7 @@ export function freshNodes(
     tables.routes.deleteId(id);
     tables.served.delete(id);
     tables.links.delete(id);
+    tables.routerAuth.delete(id);
   }
   return made.tree;
 }
