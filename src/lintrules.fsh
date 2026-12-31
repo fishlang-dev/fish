@@ -4,7 +4,7 @@
 // rewrite, and a reject rule's need a redesign, as Fish has nothing like the construct.
 export type LintRule = {
   id: string;
-  kind: "auto" | "guided" | "reject";
+  kind: "auto" | "guided" | "reject" | "note";
   title: string;
   text: string;
   example: string;
@@ -350,6 +350,18 @@ show(names);`,
 const orders = await loadOrders(id);`,
     fixed: `const [user, orders] = await Promise.all([loadUser(id), loadOrders(id)]);`,
   },
+  {
+    id: "N1",
+    kind: "note",
+    title: "=== or !== between objects, arrays or instances",
+    text: `In TypeScript, '===' and '!==' between objects, arrays or instances ask whether two names hold the same object. In Fish they compare contents by value instead. This note changes nothing; when code needs reference identity, wrap the value in 'Rc<T>' and check 'Rc.ptrEq(a, b)'.`,
+    example: `function same(a: Node, b: Node): boolean {
+  return a === b;
+}`,
+    fixed: `function same(a: Ref<Rc<Node>>, b: Ref<Rc<Node>>): boolean {
+  return Rc.ptrEq(a, b);
+}`,
+  },
 ];
 
 // What `fishc lint --list` prints: each rule's id, kind and title, one to a line.
@@ -372,6 +384,8 @@ export function explainRule(id: string): string | undefined {
   const after =
     r.kind === "auto"
       ? "and 'fishc lint --fix' makes it"
-      : "and Fish takes, for one";
+      : r.kind === "note"
+        ? "and when identity is what you want, Fish takes"
+        : "and Fish takes, for one";
   return `${r.id} (${r.kind}): ${r.title}\n\n${r.text}\n\nFor example, the lint finds this:\n\n${indent(r.example)}\n\n${after}:\n\n${indent(r.fixed)}`;
 }

@@ -5215,6 +5215,8 @@ export const ENGLISH: Record<string, string> = {
     "the method changes its object's fields, so it takes 'this: Mut<this>'; the marker asks you to confirm it",
   "migrate.mutThisReturned":
     "the method changes its object's fields, so it takes 'this: Mut<this>' and returns 'Mut<this>'; the marker asks you to confirm it",
+  "migrate.objectEquality":
+    "'{0}' asks whether two names hold one object in TypeScript, and whether their contents match in Fish; if you need identity, wrap the value in 'Rc<T>' and check 'Rc.ptrEq(a, b)'",
   "migrate.optionalBecomesOption":
     "the optional '?: {0}' becomes ': Option<{0}>'",
   "migrate.optionalWrapped":

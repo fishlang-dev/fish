@@ -265,7 +265,9 @@ test("the lint and the survey share one rule table: every id the lint names, eac
   }
   let named: string[] = [];
   for (const file of ["migrate.fsh", "needless.fsh"]) {
-    for (const m of read(join(root(), "src", file)).matchAll(/"([ACGOR]\d+)"/g))
+    for (const m of read(join(root(), "src", file)).matchAll(
+      /"([ACGNOR]\d+)"/g,
+    ))
       if (!named.includes(m[1])) named.push(m[1]);
   }
   named.sort();

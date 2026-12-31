@@ -82,7 +82,7 @@ export function refuseCompat(src: string, packaged: Edition | undefined) {
 
 // A construct a migration rule finds, by the rule's id, over a file's text. An auto rule's hit
 // carries the edits that fix it, applied together or not at all, and says what they change.
-export type Action = "auto" | "guided" | "reject";
+export type Action = "auto" | "guided" | "reject" | "note";
 export type Edit = { start: usize; end: usize; text: string };
 // A hit's message is the catalog's `key` with `args`; a reject rule's hit has none, and says its rule's.
 export type Hit = {
@@ -301,13 +301,14 @@ export function migrations(
   fsh?: Imported,
   ts?: TsOptions,
   interfaces?: InterfaceScope,
+  typescript?: boolean,
 ): Hit[] {
   const f = fileOf(parsed.program, src, parsed.tokens);
   let answers = new Map<string, string>();
   for (const m of tsImports(f))
     if (!answers.has(m))
       answers.set(m, answerOf(fsh === undefined ? "rename" : fsh(m)));
-  return hitsIn(f, parsed, src, answers, ts, interfaces);
+  return hitsIn(f, parsed, src, answers, ts, interfaces, typescript === true);
 }
 
 // The lint's hits no `// fish-ignore-next-line` comment or `@allow` turns off, then a W0009 hit for
@@ -386,11 +387,14 @@ function hitsIn(
   answers: Ref<Map<string, string>>,
   ts: Ref<TsOptions | undefined>,
   interfaces: Ref<InterfaceScope | undefined>,
+  typescript: boolean = false,
 ): Hit[] {
   const dictionary = new Dictionaries(f);
   let hits = rejectsIn(f, dictionary);
   append(hits, autoFixes(f, parsed.comments, answers, interfaces));
   append(hits, guided(f));
+  if (typescript)
+    append(hits, objectEqualityNotes(f, dictionary.scopes, objectTypes(f)));
   if (ts !== undefined) append(hits, configured(f, dictionary, ts));
   append(hits, markers(src, parsed.comments));
   for (let i: usize = 0; i < hits.length; i++) {
@@ -4440,4 +4444,242 @@ function walkProjectInterfaces(
       extraSubs,
     ),
   );
+}
+const BUILTIN_OBJECT_TYPES = new Set([
+  "object",
+  "Array",
+  "ReadonlyArray",
+  "Record",
+  "Map",
+  "Set",
+  "WeakMap",
+  "WeakSet",
+  "Date",
+  "RegExp",
+  "Error",
+  "URL",
+  "Buffer",
+  "Uint8Array",
+  "Int8Array",
+  "Int16Array",
+  "Int32Array",
+  "Uint16Array",
+  "Uint32Array",
+  "Float32Array",
+  "Float64Array",
+  "ArrayBuffer",
+  "DataView",
+]);
+
+const TRANSPARENT_TYPE_WRAPPERS = new Set([
+  "Ref",
+  "Mut",
+  "Option",
+  "Readonly",
+  "Partial",
+  "Required",
+  "Pick",
+  "Omit",
+]);
+
+// The type parameter names in scope at `from`.
+function enclosingTypeParams(f: Ref<File>, from: usize): Set<string> {
+  let names = new Set<string>();
+  let cur: usize | undefined = from;
+  while (cur !== undefined) {
+    const it: Ref<Item> = f.items[cur]!;
+    for (const p of it.typeParams) {
+      const name = nameAt(f, p);
+      if (name !== undefined) names.add(name);
+    }
+    cur = it.parent;
+  }
+  return names;
+}
+
+// Whether an expression is null, undefined, a primitive literal, or a primitive-yielding unary op.
+function isNullishOrLiteral(f: Ref<File>, e: usize): boolean {
+  const x: Ref<Item> = f.items[e]!;
+  if (x.kind === "nonNull" && x.expr !== undefined)
+    return isNullishOrLiteral(f, x.expr);
+  if (x.kind === "null") return true;
+  if (x.kind === "ident" && x.name === "undefined") return true;
+  if (
+    x.kind === "int" ||
+    x.kind === "float" ||
+    x.kind === "string" ||
+    x.kind === "bool" ||
+    x.kind === "template" ||
+    x.kind === "regex" ||
+    x.kind === "bigint"
+  )
+    return true;
+  if (
+    x.kind === "unary" &&
+    (x.op === "typeof" ||
+      x.op === "void" ||
+      x.op === "!" ||
+      x.op === "+" ||
+      x.op === "-" ||
+      x.op === "~" ||
+      x.op === "delete")
+  )
+    return true;
+  return false;
+}
+
+// Whether a type node names an object, array, tuple, or class/interface instance (including
+// nullable unions whose non-nullish members are all object-like).
+function isObjectType(
+  f: Ref<File>,
+  t: usize,
+  declared: Ref<Map<string, boolean>>,
+  generic: Ref<Set<string>>,
+  depth: usize,
+): boolean {
+  if (depth > 8) return false;
+  const x: Ref<Item> = f.items[t]!;
+  if (x.kind === "object" || x.kind === "array" || x.kind === "tuple")
+    return true;
+  if (x.kind === "operator" && x.op === "readonly" && x.type !== undefined)
+    return isObjectType(f, x.type, declared, generic, depth + 1);
+  if (x.kind === "union") {
+    let anyNonNullish = false;
+    for (const m of x.types) {
+      if (nullish(f, m)) continue;
+      anyNonNullish = true;
+      if (!isObjectType(f, m, declared, generic, depth + 1)) return false;
+    }
+    return anyNonNullish;
+  }
+  if (x.kind === "intersection")
+    return x.types.some((m) =>
+      isObjectType(f, m, declared, generic, depth + 1),
+    );
+  if (x.kind !== "ref") return false;
+  const name = x.name!;
+  if (BUILTIN_OBJECT_TYPES.has(name)) return true;
+  if (TRANSPARENT_TYPE_WRAPPERS.has(name))
+    return (
+      x.args.length > 0 &&
+      isObjectType(f, x.args[0]!, declared, generic, depth + 1)
+    );
+  if (
+    PRIMITIVES.has(name) ||
+    generic.has(name) ||
+    name === "Rc" ||
+    name === "Weak" ||
+    name === "Atomic" ||
+    name === "Function"
+  )
+    return false;
+  const known = declared.get(name);
+  return known === undefined ? true : known;
+}
+
+// Whether an expression is known or inferred to evaluate to an object, array, or instance.
+function isObjectExpr(
+  f: Ref<File>,
+  scopes: Ref<Scopes>,
+  declared: Ref<Map<string, boolean>>,
+  e: usize,
+  depth: usize,
+): boolean {
+  if (depth > 6) return false;
+  const x: Ref<Item> = f.items[e]!;
+  if (x.kind === "object" || x.kind === "array" || x.kind === "this")
+    return true;
+  if (x.kind === "new") {
+    const cname =
+      kindAt(f, x.callee) === "ident" ? nameAt(f, x.callee) : undefined;
+    if (
+      cname === "Rc" ||
+      cname === "Weak" ||
+      cname === "Atomic" ||
+      cname === "String" ||
+      cname === "Number" ||
+      cname === "Boolean"
+    )
+      return false;
+    return true;
+  }
+  if (x.kind === "nonNull" && x.expr !== undefined)
+    return isObjectExpr(f, scopes, declared, x.expr, depth + 1);
+  if (
+    (x.kind === "as" || x.kind === "satisfies" || x.kind === "assertion") &&
+    x.type !== undefined
+  )
+    return isObjectType(f, x.type, declared, enclosingTypeParams(f, e), 0);
+  if (x.kind === "ident") {
+    if (x.name === "undefined") return false;
+    const b = resolve(f, scopes, e);
+    if (b === undefined) return false;
+    if (b.kind === "param") {
+      if (kindAt(f, f.items[b.param]!.pattern) !== "ident") return false;
+      const t = f.items[b.param]!.type;
+      return (
+        t !== undefined &&
+        isObjectType(f, t, declared, enclosingTypeParams(f, b.fn), 0)
+      );
+    }
+    if (b.kind === "let") {
+      const d: Ref<Item> = f.items[b.declarator]!;
+      if (kindAt(f, d.target) !== "ident") return false;
+      if (d.type !== undefined)
+        return isObjectType(
+          f,
+          d.type,
+          declared,
+          enclosingTypeParams(f, b.let),
+          0,
+        );
+      if (d.init !== undefined)
+        return isObjectExpr(f, scopes, declared, d.init, depth + 1);
+    }
+    return false;
+  }
+  if (
+    x.kind === "call" &&
+    x.callee !== undefined &&
+    kindAt(f, x.callee) === "ident"
+  ) {
+    const b = resolve(f, scopes, x.callee);
+    if (b !== undefined && b.kind === "function") {
+      const ret = f.items[b.fn]!.returnType;
+      if (ret !== undefined)
+        return isObjectType(f, ret, declared, enclosingTypeParams(f, b.fn), 0);
+    }
+  }
+  return false;
+}
+
+// N1: a note on `===` and `!==` between objects, arrays, or instances in a `.ts` file, explaining
+// that Fish compares contents by value and naming `Rc` and `Rc.ptrEq` for identity checks.
+function objectEqualityNotes(
+  f: Ref<File>,
+  scopes: Ref<Scopes>,
+  declared: Ref<Map<string, boolean>>,
+): Hit[] {
+  let hits: Hit[] = [];
+  for (const n of f.order) {
+    const x: Ref<Item> = f.items[n]!;
+    const left = x.left;
+    const right = x.right;
+    if (
+      x.kind !== "binary" ||
+      (x.op !== "===" && x.op !== "!==") ||
+      left === undefined ||
+      right === undefined
+    )
+      continue;
+    if (isNullishOrLiteral(f, left) || isNullishOrLiteral(f, right)) continue;
+    if (
+      isObjectExpr(f, scopes, declared, left, 0) &&
+      isObjectExpr(f, scopes, declared, right, 0)
+    )
+      hits.push(
+        saying("N1", "note", x.start, x.end, "migrate.objectEquality", [x.op]),
+      );
+  }
+  return hits;
 }

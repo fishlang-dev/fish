@@ -197,9 +197,16 @@ export const LINT_RULES: LintRule[] = [
     title: "awaits in a row that don't depend on one another: Promise.all",
     lintOnly: true,
   },
+  {
+    id: "N1",
+    action: "guided",
+    title:
+      "=== or !== between objects, arrays or instances: value equality in Fish; use Rc and Rc.ptrEq for identity",
+    lintOnly: true,
+  },
 ];
 
-const ORDER = ["A", "G", "R", "O", "C"];
+const ORDER = ["A", "G", "R", "O", "C", "N"];
 
 // The ids as `fishc lint --rule` takes and lists them: auto, guided, then reject rules, then the
 // ownership and concurrency rules.
