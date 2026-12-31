@@ -1867,7 +1867,7 @@ export class Receivers<C extends Context> {
     if (t === undefined || !isClassType(this.typing(), t)) return false;
     const c = this.ctx.classOf(t);
     if (this.typing().field(t, name) !== undefined) return false;
-    const arenas = this.ctx.tables().arenas;
+    const arenas: Ref<Arenas> = this.ctx.tables().arenas;
     return !declaresMember(arenas, arenas.classOf(c), name);
   }
 
@@ -2738,7 +2738,7 @@ export class Receivers<C extends Context> {
   paramRefToMutFix(this: Mut<this>, id: LocalId): Fix[] {
     const local = this.ctx.view().arenas.localOf(id);
     if (!local.param) return [];
-    const arenas = this.ctx.view().arenas;
+    const arenas: Ref<Arenas> = this.ctx.view().arenas;
     const body = bodyOf(arenas, arenas.instanceOf(this.ctx.checking()));
     if (
       body.start >= STD_BASE ||
@@ -2770,7 +2770,7 @@ export class Receivers<C extends Context> {
 
   // Machine-applicable edit adding `this: Mut<this>` (or upgrading `this: Ref<this>`) on the current method.
   thisMutFix(this: Mut<this>): Fix[] {
-    const arenas = this.ctx.view().arenas;
+    const arenas: Ref<Arenas> = this.ctx.view().arenas;
     const body = bodyOf(arenas, arenas.instanceOf(this.ctx.checking()));
     if (
       body.self === undefined ||

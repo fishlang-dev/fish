@@ -1198,7 +1198,10 @@ export function argumentLiterals(
 ): boolean {
   const instance = tables.arenas.instanceOf(id);
   if (!instance.concrete) return false;
-  const scope = bodyOf(tables.arenas, instance).scope;
+  const scope: Ref<Map<string, Type> | undefined> = bodyOf(
+    tables.arenas,
+    instance,
+  ).scope;
   if (instance.bindings.size === 0 && (scope === undefined || scope.size === 0))
     return false;
   return (

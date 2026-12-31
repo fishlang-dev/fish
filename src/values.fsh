@@ -57,7 +57,13 @@ import { isSymbolFieldName, keyParts, leafOf, unknownKey } from "./keys.fsh";
 import { isRegexEscape } from "./regex.fsh";
 import { STD_BASE } from "./std.fsh";
 import { inferredRef, takesLocal } from "./ownership.fsh";
-import type { BodyId, ClassId, InstanceId, LocalId } from "./arenas.fsh";
+import type {
+  Arenas,
+  BodyId,
+  ClassId,
+  InstanceId,
+  LocalId,
+} from "./arenas.fsh";
 import { category, type Facts, JS_TYPEOF, literalValue } from "./narrow.fsh";
 import {
   commonField,
@@ -5554,9 +5560,9 @@ export class Expressions<C extends Context> implements Union<C> {
     name: string,
   ): Type {
     const owner = this.ctx.st.owner;
-    const arenas = this.ctx.tables().arenas;
     let at: ClassId | undefined =
       owner !== undefined ? this.ctx.classOf(owner) : undefined;
+    const arenas: Ref<Arenas> = this.ctx.view().arenas;
     while (at !== undefined) {
       const c = arenas.classOf(at);
       if (
@@ -5576,7 +5582,8 @@ export class Expressions<C extends Context> implements Union<C> {
         e.left.start,
         e.left.end,
       );
-    const r = this.ctx.tables().typing.rec(arenas.classOf(at).type);
+    const atType = arenas.classOf(at).type;
+    const r = this.ctx.tables().typing.rec(atType);
     const declaring = r.generic !== undefined ? r.generic.name : r.name;
     const right: Expr = {
       id: e.left.id,
