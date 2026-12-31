@@ -11,6 +11,17 @@ export class MqttError extends Error {
   }
 }
 
+export type ConnectionState =
+  "connected" | "reconnecting" | "reconnected" | "disconnected" | "closed";
+
+export type ConnectionStateInfo = {
+  server?: string;
+  attempt?: i64;
+  error?: string;
+};
+
+export type DisconnectedPublish = "buffer" | "reject";
+
 // protocolVersion is 4 for MQTT 3.1.1 (the default) or 5; keepalive is in seconds, 0 for none;
 // clean starts a new session rather than resuming the one the broker kept for the clientId.
 export type MqttWill = {
@@ -27,6 +38,14 @@ export type MqttOptions = {
   keepalive?: i64;
   clean?: boolean;
   will?: MqttWill;
+  servers?: string[];
+  reconnect?: boolean;
+  maxReconnectAttempts?: i64;
+  reconnectDelayMs?: i64;
+  maxReconnectDelayMs?: i64;
+  disconnectedPublish?: DisconnectedPublish;
+  maxBufferedPublishes?: i64;
+  onStateChange?: (state: ConnectionState, info: ConnectionStateInfo) => void;
 };
 export type PublishOptions = { qos?: i64; retain?: boolean };
 export type SubscribeOptions = { qos?: i64 };
@@ -114,7 +133,12 @@ function topicOf(topic: string): string throws TypeError {
 }
 
 // The connection's bytes, framed as binary WebSocket messages when it runs over WebSockets.
-type Link = shared<{ gate: Semaphore; stream: TcpStream; ws: boolean }>;
+type LinkConn = { stream: TcpStream; ws: boolean };
+type Link = shared<{ gate: Semaphore; conn: Lock<LinkConn[]> }>;
+
+function currentLink(link: Ref<Link>): LinkConn {
+  return link.conn.update((c) => c[0].clone());
+}
 
 // A client's WebSocket frame: final, binary, masked, as RFC 6455 has a client send.
 function frame(opcode: i64, data: Ref<u8[]>): u8[] {
@@ -164,10 +188,11 @@ async function written(
   bytes: u8[],
   _permit: Permit,
 ): Promise<void> throws IoError | AbortError {
-  using whole = new Whole(link.stream.clone());
+  const cur = currentLink(link);
+  using whole = new Whole(cur.stream.clone());
   try {
-    if (link.ws) await link.stream.write(frame(2, bytes));
-    else await link.stream.write(bytes);
+    if (cur.ws) await cur.stream.write(frame(2, bytes));
+    else await cur.stream.write(bytes);
   } catch (e) {
     whole.over = true;
     throw e;
@@ -179,7 +204,7 @@ async function written(
 const MAX_FRAME = 1073741824;
 
 // What the reader has taken from the socket: raw bytes still to be unframed, and MQTT's bytes.
-type Incoming = { stream: TcpStream; raw: u8[]; data: u8[] };
+type Incoming = { stream: TcpStream; ws: boolean; raw: u8[]; data: u8[] };
 
 // Reads more of MQTT's bytes; false once the connection has closed. Over WebSockets, whole frames
 // are unwrapped, pings answered and a close frame taken as the end.
@@ -190,7 +215,7 @@ async function more(
   while (true) {
     const got = await into.stream.read(65536);
     if (got.length === 0) return false;
-    if (!link.ws) {
+    if (!into.ws) {
       for (const b of got) into.data.push(b);
       return true;
     }
@@ -230,7 +255,7 @@ async function more(
       if (opcode === 8) return false;
       if (opcode === 9) {
         const _permit = await link.gate.acquire();
-        await link.stream.write(frame(10, payload));
+        await into.stream.write(frame(10, payload));
       } else if (opcode === 0 || opcode === 1 || opcode === 2) {
         for (const b of payload) into.data.push(b);
         grew = true;
@@ -297,12 +322,78 @@ type Ack = { kind: i64; codes: i64[] };
 // A packet id waiting for its acknowledgement; the reader takes it out of the list to answer it,
 // and is the only sender on its channel.
 type Pending = { id: i64; answer: Channel<Ack> };
+type SubEntry = { topic: string; qos: i64 };
+type BufferedPublish = {
+  topic: string;
+  payload: u8[];
+  qos: i64;
+  retain: boolean;
+  done: Channel<string>;
+};
+type Lifecycle = {
+  connected: boolean;
+  closing: boolean;
+  closed: boolean;
+  buffer: BufferedPublish[];
+};
+type ConnectSpec = {
+  version: i64;
+  keepalive: i64;
+  clientId: string;
+  clean: boolean;
+  username: string;
+  password: string;
+  will: MqttWill | null;
+};
+type ReconnectConfig = {
+  enabled: boolean;
+  servers: Target[];
+  spec: ConnectSpec;
+  maxAttempts: i64;
+  delayMs: i64;
+  maxDelayMs: i64;
+  disconnectedPublish: DisconnectedPublish;
+  maxBufferedPublishes: i64;
+};
 type State = {
   pending: Lock<Pending[]>;
   failure: Lock<string[]>;
   next: Atomic<i64>;
   version: i64;
+  subs: Lock<SubEntry[]>;
+  lifecycle: Lock<Lifecycle>;
+  reconnect: ReconnectConfig;
+  stateHandlers: Lock<
+    ((state: ConnectionState, info: ConnectionStateInfo) => void)[]
+  >;
+  cancel: AbortController;
 };
+
+function notifyState(
+  state: Ref<shared<State>>,
+  next: ConnectionState,
+  info: ConnectionStateInfo,
+): void {
+  const handlers = state.stateHandlers.update(
+    (hs): ((s: ConnectionState, i: ConnectionStateInfo) => void)[] => {
+      let out: ((s: ConnectionState, i: ConnectionStateInfo) => void)[] = [];
+      for (const h of hs) out.push(h.clone());
+      return out;
+    },
+  );
+  for (const h of handlers) h(next, info.clone());
+}
+
+function serverLabel(to: Ref<Target>): string {
+  const scheme = to.ws
+    ? to.tls
+      ? "wss://"
+      : "ws://"
+    : to.tls
+      ? "mqtts://"
+      : "mqtt://";
+  return scheme + to.host + ":" + String(to.port);
+}
 
 type Target = {
   host: string;
@@ -411,20 +502,58 @@ export class MqttClient {
   ): Promise<void> throws MqttError | TypeError | IoError | AbortError {
     this.open();
     const qos = qosOf(options.qos ?? 0);
+    const validTopic = topicOf(topic);
+    const payloadBytes = asBytes(message);
+    const retain = options.retain === true;
+    const done = new Channel<string>(1);
+    const policy = this.state.reconnect.disconnectedPublish;
+    const maxBuf = this.state.reconnect.maxBufferedPublishes;
+    const decision = this.state.lifecycle.update((l): string => {
+      if (l.closed || l.closing) return "closed";
+      if (l.connected) return "connected";
+      if (policy === "reject") return "reject";
+      if ((l.buffer.length as i64) >= maxBuf) return "full";
+      l.buffer.push({
+        topic: validTopic.clone(),
+        payload: payloadBytes.clone(),
+        qos: qos,
+        retain: retain,
+        done: done.clone(),
+      });
+      return "buffered";
+    });
+    if (decision === "reject")
+      throw new MqttError(
+        "cannot publish while the MQTT client is disconnected",
+      );
+    if (decision === "full")
+      throw new MqttError(
+        "the MQTT publish buffer is full (limit " + String(maxBuf) + ")",
+      );
+    if (decision === "closed") {
+      this.open();
+      throw new MqttError("the connection closed");
+    }
+    if (decision === "buffered") {
+      const err = await done.receive();
+      if (err === null || err.length > 0)
+        throw new MqttError(
+          err !== null && err.length > 0
+            ? err
+            : "the connection closed before the buffered publish could be sent",
+        );
+      return;
+    }
     let body: u8[] = [];
-    putString(body, topicOf(topic));
+    putString(body, validTopic);
     const id = qos > 0 ? this.nextId() : 0;
     if (qos > 0) {
       body.push(((id >> 8) & 255) as u8);
       body.push((id & 255) as u8);
     }
     if (this.state.version === 5) body.push(0);
-    for (const b of asBytes(message)) body.push(b);
-    const bytes = packet(
-      PUBLISH,
-      (qos << 1) | (options.retain === true ? 1 : 0),
-      body,
-    );
+    for (const b of payloadBytes) body.push(b);
+    const bytes = packet(PUBLISH, (qos << 1) | (retain ? 1 : 0), body);
     if (qos === 0) {
       await write(this.link, bytes);
       return;
@@ -473,8 +602,23 @@ export class MqttClient {
     let out: Granted[] = [];
     for (let i: usize = 0; i < list.length; i++) {
       const code = i < ack.codes.length ? ack.codes[i] : 128;
-      out.push({ topic: list[i].clone(), qos: code >= 0x80 ? 128 : code });
+      const grantedQos = code >= 0x80 ? 128 : code;
+      out.push({ topic: list[i].clone(), qos: grantedQos });
     }
+    this.state.subs.update((subs) => {
+      for (const g of out) {
+        if (g.qos >= 128) continue;
+        let updated = false;
+        for (let j: usize = 0; j < subs.length; j++) {
+          if (subs[j].topic === g.topic) {
+            subs[j] = { topic: g.topic.clone(), qos: g.qos };
+            updated = true;
+            break;
+          }
+        }
+        if (!updated) subs.push({ topic: g.topic.clone(), qos: g.qos });
+      }
+    });
     return out;
   }
 
@@ -488,6 +632,14 @@ export class MqttClient {
     else for (const t of topics) list.push(t.clone());
     if (list.length === 0)
       throw new TypeError("unsubscribeAsync needs at least one topic filter");
+    this.state.subs.update((subs) => {
+      let kept: SubEntry[] = [];
+      for (const s of subs) {
+        if (!list.includes(s.topic)) kept.push(s.clone());
+      }
+      subs.splice(0);
+      for (const k of kept) subs.push(k.clone());
+    });
     const id = this.nextId();
     let body: u8[] = [((id >> 8) & 255) as u8, (id & 255) as u8];
     if (this.state.version === 5) body.push(0);
@@ -510,9 +662,19 @@ export class MqttClient {
 
   // Disconnects cleanly, so the broker doesn't publish the will, and waits for the reader to end.
   async endAsync(this: Ref<this>): Promise<void> throws IoError | AbortError {
-    const failure = this.state.failure.update((f) => f.join(""));
-    if (failure.length === 0) await spawn(ended(this.link.clone()));
+    const wasConnected = this.state.lifecycle.update((l): boolean => {
+      l.closing = true;
+      return l.connected;
+    });
+    this.state.cancel.abort();
+    if (wasConnected) await spawn(ended(this.link.clone()));
+    else currentLink(this.link).stream.shutdown("both");
     await this.done.receive();
+  }
+
+  // Alias for endAsync().
+  async close(this: Ref<this>): Promise<void> throws IoError | AbortError {
+    await this.endAsync();
   }
 }
 
@@ -521,7 +683,7 @@ async function ended(link: Link): Promise<void> {
   try {
     await write(link, packet(DISCONNECT, 0, []));
   } catch (_e) {}
-  link.stream.shutdown("both");
+  currentLink(link).stream.shutdown("both");
 }
 
 function stillOpen(state: Ref<shared<State>>): void throws MqttError {
@@ -553,13 +715,114 @@ async function acked(
   return ack;
 }
 
+function buildConnectBody(
+  spec: Ref<ConnectSpec>,
+  cleanSession: boolean,
+): u8[] throws TypeError {
+  let flags: i64 = cleanSession ? 2 : 0;
+  let tail: u8[] = [];
+  putString(tail, spec.clientId);
+  const will = spec.will.clone();
+  if (will !== null) {
+    flags =
+      flags | 4 | (qosOf(will.qos ?? 0) << 3) | (will.retain === true ? 32 : 0);
+    if (spec.version === 5) tail.push(0);
+    putString(tail, topicOf(will.topic));
+    putBinary(tail, asBytes(will.payload));
+  }
+  if (spec.username.length > 0) {
+    flags = flags | 128;
+    putString(tail, spec.username);
+  }
+  if (spec.password.length > 0) {
+    flags = flags | 64;
+    putString(tail, spec.password);
+  }
+  let body: u8[] = [];
+  putString(body, "MQTT");
+  body.push(spec.version as u8);
+  body.push(flags as u8);
+  body.push(((spec.keepalive >> 8) & 255) as u8);
+  body.push((spec.keepalive & 255) as u8);
+  if (spec.version === 5) body.push(0);
+  for (const b of tail) body.push(b);
+  return body;
+}
+
+type DialedMqtt = {
+  stream: TcpStream;
+  ws: boolean;
+  into: Incoming;
+};
+
+async function sendRaw(
+  stream: Ref<TcpStream>,
+  ws: boolean,
+  bytes: u8[],
+): Promise<void> throws IoError | AbortError {
+  if (ws) await stream.write(frame(2, bytes));
+  else await stream.write(bytes);
+}
+
+async function dialMqtt(
+  to: Ref<Target>,
+  spec: Ref<ConnectSpec>,
+  cleanSession: boolean,
+): Promise<DialedMqtt> throws MqttError | TypeError | IoError | AbortError {
+  const body = buildConnectBody(spec, cleanSession);
+  const stream = await TcpStream.connect(to.host, to.port);
+  if (to.tls)
+    await __tlsClient(stream, to.host, "", new AbortController().signal);
+  let leftover: u8[] = [];
+  if (to.ws) await upgrade(stream, to.host, to.path, leftover);
+  await sendRaw(stream, to.ws, packet(CONNECT, 0, body));
+  let into: Incoming = {
+    stream: stream.clone(),
+    ws: to.ws,
+    raw: leftover,
+    data: [],
+  };
+  const tempLink: Link = shared({
+    gate: new Semaphore(1),
+    conn: new Lock<LinkConn[]>([{ stream: stream.clone(), ws: to.ws }]),
+  });
+  const first = await next(into, tempLink);
+  if (first === null)
+    throw new IoError(
+      "the MQTT broker closed the connection before accepting it",
+    );
+  if (first.type !== CONNACK || first.body.length < 2)
+    throw new MqttError(
+      "the broker answered CONNECT with packet type " + String(first.type),
+    );
+  const code = first.body[1] as i64;
+  if (code !== 0)
+    throw new MqttError(
+      "the MQTT broker refused the connection: " +
+        connackReason(code, spec.version),
+      code,
+    );
+  return { stream: stream, ws: to.ws, into: into };
+}
+
 // Connects to the broker a URL names, mqtt:// or mqtts:// over TCP and ws:// or wss:// over
 // WebSockets, and waits for its CONNACK.
 export async function connectAsync(
   url: string,
   options: MqttOptions = {},
 ): Promise<MqttClient> throws MqttError | TypeError | IoError | AbortError {
-  const to = target(url);
+  let urls: string[] = [];
+  const givenServers = options.servers;
+  if (givenServers !== undefined && givenServers.length > 0) {
+    if (url.length > 0 && !givenServers.includes(url)) urls.push(url);
+    for (const s of givenServers) urls.push(s.clone());
+  } else {
+    urls.push(url);
+  }
+  let servers: Target[] = [];
+  for (const u of urls) servers.push(target(u));
+  if (servers.length === 0)
+    throw new TypeError("connectAsync needs at least one MQTT server");
   const version = options.protocolVersion ?? 4;
   if (version !== 4 && version !== 5)
     throw new TypeError(
@@ -572,75 +835,101 @@ export async function connectAsync(
       "keepalive is a number of seconds from 0 to 65535, not " +
         String(keepalive),
     );
+  const delayMs = options.reconnectDelayMs ?? 100;
+  if (delayMs < 0) throw new TypeError("reconnectDelayMs must be non-negative");
+  const maxDelayMs = options.maxReconnectDelayMs ?? 5000;
+  if (maxDelayMs < 0)
+    throw new TypeError("maxReconnectDelayMs must be non-negative");
+  const maxBuffered = options.maxBufferedPublishes ?? 256;
+  if (maxBuffered < 0)
+    throw new TypeError("maxBufferedPublishes must be non-negative");
+  const reconnectEnabled =
+    options.reconnect === true ||
+    (options.reconnect !== false &&
+      (options.maxReconnectAttempts !== undefined ||
+        options.reconnectDelayMs !== undefined ||
+        options.maxReconnectDelayMs !== undefined ||
+        options.disconnectedPublish !== undefined ||
+        options.maxBufferedPublishes !== undefined));
   const clientId = options.clientId ?? "fish_" + randomBytes(4).toHex();
-  let flags: i64 = options.clean === false ? 0 : 2;
-  let tail: u8[] = [];
-  putString(tail, clientId);
-  const will = options.will;
-  if (will !== null) {
-    flags =
-      flags | 4 | (qosOf(will.qos ?? 0) << 3) | (will.retain === true ? 32 : 0);
-    if (version === 5) tail.push(0);
-    putString(tail, topicOf(will.topic));
-    putBinary(tail, asBytes(will.payload));
+  const spec: ConnectSpec = {
+    version: version,
+    keepalive: keepalive,
+    clientId: clientId,
+    clean: options.clean !== false,
+    username: options.username ?? "",
+    password: options.password ?? "",
+    will: options.will?.clone() ?? null,
+  };
+  // Validate connect body upfront (e.g. will topic/qos) before dialing.
+  buildConnectBody(spec, spec.clean);
+
+  let dialed: DialedMqtt | null = null;
+  let serverIdx: usize = 0;
+  let lastErr = new IoError("no MQTT broker answered");
+  for (let i: usize = 0; i < servers.length; i++) {
+    try {
+      dialed = await dialMqtt(servers[i], spec, spec.clean);
+      serverIdx = i;
+      break;
+    } catch (e) {
+      if (e instanceof IoError) lastErr = e;
+      else throw e;
+    }
   }
-  const username = options.username ?? "";
-  const password = options.password ?? "";
-  if (username.length > 0) {
-    flags = flags | 128;
-    putString(tail, username);
-  }
-  if (password.length > 0) {
-    flags = flags | 64;
-    putString(tail, password);
-  }
-  let body: u8[] = [];
-  putString(body, "MQTT");
-  body.push(version as u8);
-  body.push(flags as u8);
-  body.push(((keepalive >> 8) & 255) as u8);
-  body.push((keepalive & 255) as u8);
-  if (version === 5) body.push(0);
-  for (const b of tail) body.push(b);
-  const stream = await TcpStream.connect(to.host, to.port);
-  if (to.tls)
-    await __tlsClient(stream, to.host, "", new AbortController().signal);
-  let leftover: u8[] = [];
-  if (to.ws) await upgrade(stream, to.host, to.path, leftover);
+  if (dialed === null) throw lastErr;
   const link: Link = shared({
     gate: new Semaphore(1),
-    stream: stream.clone(),
-    ws: to.ws,
+    conn: new Lock<LinkConn[]>([
+      { stream: dialed.stream.clone(), ws: dialed.ws },
+    ]),
   });
-  await write(link, packet(CONNECT, 0, body));
-  let into: Incoming = { stream: stream, raw: leftover, data: [] };
-  const first = await next(into, link);
-  if (first === null)
-    throw new IoError(
-      "the MQTT broker closed the connection before accepting it",
-    );
-  if (first.type !== CONNACK || first.body.length < 2)
-    throw new MqttError(
-      "the broker answered CONNECT with packet type " + String(first.type),
-    );
-  const code = first.body[1] as i64;
-  if (code !== 0)
-    throw new MqttError(
-      "the MQTT broker refused the connection: " + connackReason(code, version),
-      code,
-    );
   const pending: Pending[] = [];
   const failures: string[] = [];
+  const subs: SubEntry[] = [];
+  let handlers: ((
+    state: ConnectionState,
+    info: ConnectionStateInfo,
+  ) => void)[] = [];
+  if (options.onStateChange !== undefined) handlers.push(options.onStateChange);
+  const rc: ReconnectConfig = {
+    enabled: reconnectEnabled,
+    servers: servers.clone(),
+    spec: spec,
+    maxAttempts: options.maxReconnectAttempts ?? -1,
+    delayMs: delayMs,
+    maxDelayMs: maxDelayMs < delayMs ? delayMs : maxDelayMs,
+    disconnectedPublish: options.disconnectedPublish ?? "reject",
+    maxBufferedPublishes: maxBuffered,
+  };
   const state = shared<State>({
     pending: new Lock(pending),
     failure: new Lock(failures),
     next: new Atomic<i64>(0),
     version: version,
+    subs: new Lock(subs),
+    lifecycle: new Lock<Lifecycle>({
+      connected: true,
+      closing: false,
+      closed: false,
+      buffer: [],
+    }),
+    reconnect: rc,
+    stateHandlers: new Lock(handlers),
+    cancel: new AbortController(),
   });
+  notifyState(state, "connected", { server: serverLabel(servers[serverIdx]) });
   const incoming = new Channel<MqttMessage>(256);
   const done = new Channel<boolean>(1);
   spawn(
-    reading(into, link.clone(), state.clone(), incoming.clone(), done.clone()),
+    reading(
+      dialed.into,
+      serverIdx,
+      link.clone(),
+      state.clone(),
+      incoming.clone(),
+      done.clone(),
+    ),
   );
   if (keepalive > 0) spawn(pinging(link.clone(), state.clone(), keepalive));
   return new MqttClient(link, state, incoming, done);
@@ -652,14 +941,20 @@ async function pinging(
   keepalive: i64,
 ): Promise<void> {
   while (true) {
-    await sleep(keepalive * 500);
-    const failure = state.failure.update((f) => f.length);
-    if (failure > 0) return;
     try {
-      await write(link, packet(PINGREQ, 0, []));
-    } catch (e) {
+      await sleep(keepalive * 500, state.cancel.signal.clone());
+    } catch (_e) {
       return;
     }
+    const status = state.lifecycle.update((l): string => {
+      if (l.closed || l.closing) return "closed";
+      return l.connected ? "connected" : "disconnected";
+    });
+    if (status === "closed") return;
+    if (status === "disconnected") continue;
+    try {
+      await write(link, packet(PINGREQ, 0, []));
+    } catch (_e) {}
   }
 }
 
@@ -717,25 +1012,292 @@ function taken(state: Ref<shared<State>>, id: i64): Channel<Ack> | null {
   });
 }
 
+async function readUntilAck(
+  into: Mut<Incoming>,
+  link: Ref<Link>,
+  state: Ref<shared<State>>,
+  expectedType: i64,
+  expectedId: i64,
+  incoming: Ref<Channel<MqttMessage>>,
+): Promise<Ack> throws MqttError | IoError | AbortError {
+  while (true) {
+    const p = await next(into, link);
+    if (p === null)
+      throw new IoError("the MQTT broker closed the connection during restore");
+    const b = p.body;
+    if (p.type === PUBLISH) {
+      const qos = (p.flags >> 1) & 3;
+      if (b.length < 2)
+        throw new MqttError("the broker sent a PUBLISH this client can't read");
+      const tl = ((b[0] as i64) << 8) | (b[1] as i64);
+      let at = 2 + tl;
+      if ((b.length as i64) < at)
+        throw new MqttError("the broker sent a PUBLISH this client can't read");
+      const topic = new TextDecoder().decode(b.slice(2, at));
+      let id: i64 = 0;
+      if (qos > 0) {
+        if ((b.length as i64) < at + 2)
+          throw new MqttError(
+            "the broker sent a PUBLISH this client can't read",
+          );
+        id = ((b[at as usize] as i64) << 8) | (b[(at + 1) as usize] as i64);
+        at += 2;
+      }
+      if (state.version === 5) {
+        at = pastProperties(b, at);
+        if (at < 0)
+          throw new MqttError(
+            "the broker sent a PUBLISH this client can't read",
+          );
+      }
+      await incoming.send({
+        topic: topic,
+        payload: b.slice(at, b.length as i64),
+        qos: qos,
+        retain: (p.flags & 1) !== 0,
+      });
+      if (qos > 0)
+        await sendRaw(
+          into.stream,
+          into.ws,
+          packet(PUBACK, 0, [((id >> 8) & 255) as u8, (id & 255) as u8]),
+        );
+      continue;
+    }
+    if (p.type === expectedType) {
+      if (b.length < 2)
+        throw new MqttError(
+          "the broker sent an acknowledgement this client can't read",
+        );
+      const id = ((b[0] as i64) << 8) | (b[1] as i64);
+      if (id !== expectedId) continue;
+      let codes: i64[] = [];
+      let at: i64 = 2;
+      if (p.type === PUBACK) {
+        if (b.length > 2) codes.push(b[2] as i64);
+      } else {
+        if (state.version === 5 && b.length > 2) {
+          at = pastProperties(b, at);
+          if (at < 0)
+            throw new MqttError(
+              "the broker sent an acknowledgement this client can't read",
+            );
+        }
+        for (let i = at; i < (b.length as i64); i++)
+          codes.push(b[i as usize] as i64);
+      }
+      return { kind: p.type, codes: codes };
+    }
+    if (p.type === DISCONNECT) {
+      const reason = b.length > 0 ? (b[0] as i64) : 0;
+      throw new MqttError(
+        "the broker disconnected with reason code " + String(reason),
+        reason,
+      );
+    }
+  }
+}
+
 async function reading(
-  into: Incoming,
+  initialInto: Incoming,
+  initialServerIdx: usize,
   link: Link,
   state: shared<State>,
   incoming: Channel<MqttMessage>,
   done: Channel<boolean>,
 ): Promise<void> {
+  let curInto = initialInto;
+  let serverIdx = initialServerIdx;
   let failure = "closed";
-  try {
-    // A task of its own, so a panic over what the broker sent still wakes everyone waiting.
-    failure = await spawn(
-      dispatch(into, link.clone(), state.clone(), incoming.clone()),
-    ).join();
-  } catch (e) {
-    failure = e.message;
-  } finally {
-    link.stream.shutdown("both");
+  while (true) {
+    failure = "closed";
+    try {
+      // A task of its own, so a panic over what the broker sent still wakes everyone waiting.
+      failure = await spawn(
+        dispatch(
+          curInto.clone(),
+          link.clone(),
+          state.clone(),
+          incoming.clone(),
+        ),
+      ).join();
+    } catch (e) {
+      failure = e.message;
+    } finally {
+      currentLink(link).stream.shutdown("both");
+    }
+    const closingNow = state.lifecycle.update((l): boolean => l.closing);
+    if (
+      closingNow ||
+      !state.reconnect.enabled ||
+      state.reconnect.maxAttempts === 0
+    ) {
+      break;
+    }
+    state.lifecycle.update((l) => {
+      l.connected = false;
+    });
+    // Fail in-flight QoS 1 / SUBACK / UNSUBACK waiters from the dropped connection.
+    const droppedPending = state.pending.update((ps) => {
+      let out: Channel<Ack>[] = [];
+      while (ps.length > 0) out.push(ps.pop()!.answer);
+      return out;
+    });
+    for (const a of droppedPending) a.close();
+    const prevTarget = state.reconnect.servers[serverIdx].clone();
+    notifyState(state, "disconnected", {
+      server: serverLabel(prevTarget),
+      error: failure.clone(),
+    });
+
+    let attempt: i64 = 0;
+    let delay = state.reconnect.delayMs;
+    let reconnected = false;
+    while (true) {
+      if (state.lifecycle.update((l): boolean => l.closing)) break;
+      if (
+        state.reconnect.maxAttempts >= 0 &&
+        attempt >= state.reconnect.maxAttempts
+      )
+        break;
+      attempt += 1;
+      serverIdx = (serverIdx + 1) % state.reconnect.servers.length;
+      const to = state.reconnect.servers[serverIdx].clone();
+      notifyState(state, "reconnecting", {
+        server: serverLabel(to),
+        attempt: attempt,
+      });
+      if (delay > 0) {
+        try {
+          await sleep(delay, state.cancel.signal.clone());
+        } catch (_e) {
+          break;
+        }
+      }
+      delay =
+        delay * 2 > state.reconnect.maxDelayMs
+          ? state.reconnect.maxDelayMs
+          : delay * 2;
+      if (state.lifecycle.update((l): boolean => l.closing)) break;
+      try {
+        // Reconnect with cleanSession = false so the broker preserves session state and redelivers
+        // unacknowledged QoS 1/2 messages, and also replay active subscriptions.
+        const spec = state.reconnect.spec.clone();
+        const dialed = await dialMqtt(to, spec, false);
+        const newStream = dialed.stream;
+        const newWs = dialed.ws;
+        let newInto = dialed.into;
+        const _permit = await link.gate.acquire();
+        link.conn.update((c) => {
+          c[0] = { stream: newStream.clone(), ws: newWs };
+        });
+        const subsSnap = state.subs.update((subs): SubEntry[] => {
+          let copy: SubEntry[] = [];
+          for (const s of subs) copy.push(s.clone());
+          return copy;
+        });
+        if (subsSnap.length > 0) {
+          const id = (state.next.add(1) % 65535) + 1;
+          let body: u8[] = [((id >> 8) & 255) as u8, (id & 255) as u8];
+          if (state.version === 5) body.push(0);
+          for (const s of subsSnap) {
+            putString(body, s.topic);
+            body.push(s.qos as u8);
+          }
+          await sendRaw(newStream, newWs, packet(SUBSCRIBE, 2, body));
+          await readUntilAck(newInto, link, state, SUBACK, id, incoming);
+        }
+        const queued = state.lifecycle.update((l): BufferedPublish[] => {
+          l.connected = true;
+          return l.buffer.splice(0);
+        });
+        let flushErr = "";
+        for (const item of queued) {
+          if (flushErr.length > 0) {
+            item.done.trySend(flushErr.clone());
+            item.done.close();
+            continue;
+          }
+          try {
+            let body: u8[] = [];
+            putString(body, item.topic);
+            const id = item.qos > 0 ? (state.next.add(1) % 65535) + 1 : 0;
+            if (item.qos > 0) {
+              body.push(((id >> 8) & 255) as u8);
+              body.push((id & 255) as u8);
+            }
+            if (state.version === 5) body.push(0);
+            for (const b of item.payload) body.push(b);
+            const bytes = packet(
+              PUBLISH,
+              (item.qos << 1) | (item.retain ? 1 : 0),
+              body,
+            );
+            await sendRaw(newStream, newWs, bytes);
+            if (item.qos > 0) {
+              const ack = await readUntilAck(
+                newInto,
+                link,
+                state,
+                PUBACK,
+                id,
+                incoming,
+              );
+              const code = ack.codes.length > 0 ? ack.codes[0] : 0;
+              if (code >= 0x80) {
+                item.done.trySend(
+                  "the broker refused the message to '" +
+                    item.topic +
+                    "' with reason code " +
+                    String(code),
+                );
+                item.done.close();
+                continue;
+              }
+            }
+            item.done.trySend("");
+            item.done.close();
+          } catch (we) {
+            flushErr = we.message;
+            item.done.trySend(flushErr.clone());
+            item.done.close();
+          }
+        }
+        if (flushErr.length > 0) {
+          state.lifecycle.update((l) => {
+            l.connected = false;
+          });
+          newStream.shutdown("both");
+          failure = flushErr;
+          continue;
+        }
+        curInto.stream = newInto.stream;
+        curInto.ws = newInto.ws;
+        curInto.raw = newInto.raw;
+        curInto.data = newInto.data;
+        reconnected = true;
+        notifyState(state, "reconnected", {
+          server: serverLabel(to),
+          attempt: attempt,
+        });
+        break;
+      } catch (de) {
+        failure = de.message;
+      }
+    }
+    if (!reconnected) break;
   }
-  state.failure.update((f) => f.push(failure));
+
+  const leftover = state.lifecycle.update((l): BufferedPublish[] => {
+    l.connected = false;
+    l.closed = true;
+    return l.buffer.splice(0);
+  });
+  for (const item of leftover) {
+    item.done.trySend("the connection closed: " + failure);
+    item.done.close();
+  }
+  state.failure.update((f) => f.push(failure.clone()));
   incoming.close();
   const pending = state.pending.update((ps) => {
     let out: Channel<Ack>[] = [];
@@ -743,6 +1305,7 @@ async function reading(
     return out;
   });
   for (const a of pending) a.close();
+  notifyState(state, "closed", { error: failure });
   done.close();
 }
 

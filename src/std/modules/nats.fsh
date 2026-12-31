@@ -10,6 +10,17 @@ export class NatsError extends Error {
   }
 }
 
+export type ConnectionState =
+  "connected" | "reconnecting" | "reconnected" | "disconnected" | "closed";
+
+export type ConnectionStateInfo = {
+  server?: string;
+  attempt?: i64;
+  error?: string;
+};
+
+export type DisconnectedPublish = "buffer" | "reject";
+
 // servers are "host:port", "nats://[user:pass@]host:port" or "tls://host:port", tried in order;
 // user and pass, or token, sign in when the URL doesn't.
 export type ConnectionOptions = {
@@ -18,6 +29,13 @@ export type ConnectionOptions = {
   pass?: string;
   token?: string;
   name?: string;
+  reconnect?: boolean;
+  maxReconnectAttempts?: i64;
+  reconnectDelayMs?: i64;
+  maxReconnectDelayMs?: i64;
+  disconnectedPublish?: DisconnectedPublish;
+  maxBufferedPublishes?: i64;
+  onStateChange?: (state: ConnectionState, info: ConnectionStateInfo) => void;
 };
 // queue joins a queue group, where each message goes to one of its members; max unsubscribes
 // after that many messages.
@@ -32,7 +50,11 @@ export type RequestOptions = {
   headers?: Record<string, string>;
 };
 
-type Writer = shared<{ gate: Semaphore; stream: TcpStream }>;
+type Writer = shared<{ gate: Semaphore; stream: Lock<TcpStream[]> }>;
+
+function currentStream(w: Ref<Writer>): TcpStream {
+  return w.stream.update((s) => s[0].clone());
+}
 
 // Writes a protocol line and any payload whole, one writer at a time.
 async function send(
@@ -64,9 +86,10 @@ async function written(
   bytes: u8[],
   _permit: Permit,
 ): Promise<void> throws IoError | AbortError {
-  using whole = new Whole(w.stream.clone());
+  const stream = currentStream(w);
+  using whole = new Whole(stream.clone());
   try {
-    await w.stream.write(bytes);
+    await stream.write(bytes);
   } catch (e) {
     whole.over = true;
     throw e;
@@ -192,7 +215,13 @@ function publishBytes(
   return out;
 }
 
-type Sub = { sid: i64; inbox: Channel<Msg>; left: i64 };
+type Sub = {
+  sid: i64;
+  subject: string;
+  queue: string | null;
+  inbox: Channel<Msg>;
+  left: i64;
+};
 type Delivery = { inbox: Channel<Msg>; last: boolean };
 // A request waiting for its answer. Whoever takes it out of the pending list, the reader with an
 // answer or the timer, is the one to send on or close its channel, so neither meets a closed one.
@@ -200,6 +229,26 @@ type Pending = { token: string; answer: Channel<Msg> };
 // A PING waiting for its PONG, and the subscriptions to end once it comes: the reader is their
 // only sender, and the server sends nothing for them past the UNSUB the PING follows.
 type Waiter = { pong: Channel<boolean>; ending: Channel<Msg>[] };
+type BufferedPublish = {
+  bytes: u8[];
+  done: Channel<string>;
+};
+type Lifecycle = {
+  connected: boolean;
+  closing: boolean;
+  closed: boolean;
+  buffer: BufferedPublish[];
+};
+type ReconnectConfig = {
+  enabled: boolean;
+  servers: Server[];
+  auth: Auth;
+  maxAttempts: i64;
+  delayMs: i64;
+  maxDelayMs: i64;
+  disconnectedPublish: DisconnectedPublish;
+  maxBufferedPublishes: i64;
+};
 type State = {
   subs: Lock<Sub[]>;
   pending: Lock<Pending[]>;
@@ -208,8 +257,33 @@ type State = {
   failure: Lock<string[]>;
   prefix: string;
   inboxSid: Atomic<i64>;
-  maxPayload: i64;
+  maxPayload: Atomic<i64>;
+  lifecycle: Lock<Lifecycle>;
+  reconnect: ReconnectConfig;
+  stateHandlers: Lock<
+    ((state: ConnectionState, info: ConnectionStateInfo) => void)[]
+  >;
+  cancel: AbortController;
 };
+
+function notifyState(
+  state: Ref<shared<State>>,
+  next: ConnectionState,
+  info: ConnectionStateInfo,
+): void {
+  const handlers = state.stateHandlers.update(
+    (hs): ((s: ConnectionState, i: ConnectionStateInfo) => void)[] => {
+      let out: ((s: ConnectionState, i: ConnectionStateInfo) => void)[] = [];
+      for (const h of hs) out.push(h.clone());
+      return out;
+    },
+  );
+  for (const h of handlers) h(next, info.clone());
+}
+
+function serverLabel(s: Ref<Server>): string {
+  return (s.tls ? "tls://" : "nats://") + s.host + ":" + String(s.port);
+}
 
 type Info = { tls_required?: boolean; max_payload?: i64 };
 type Server = {
@@ -295,25 +369,60 @@ export class NatsConnection {
   ): Promise<void> throws NatsError | IoError | AbortError {
     this.open();
     const bytes = payload(data);
-    if ((bytes.length as i64) > this.state.maxPayload)
+    const maxPayload = this.state.maxPayload.load();
+    if ((bytes.length as i64) > maxPayload)
       throw new NatsError(
         "the payload is " +
           String(bytes.length as i64) +
           " bytes, past the server's limit of " +
-          String(this.state.maxPayload),
+          String(maxPayload),
         "MAX_PAYLOAD_EXCEEDED",
       );
     const reply = options.reply;
     if (reply !== null && reply !== undefined) checked(reply, "reply subject");
-    await send(
-      this.writer,
-      publishBytes(
-        checked(subject, "subject"),
-        bytes,
-        reply ?? null,
-        options.headers ?? null,
-      ),
+    const wire = publishBytes(
+      checked(subject, "subject"),
+      bytes,
+      reply ?? null,
+      options.headers ?? null,
     );
+    const done = new Channel<string>(1);
+    const policy = this.state.reconnect.disconnectedPublish;
+    const maxBuf = this.state.reconnect.maxBufferedPublishes;
+    const decision = this.state.lifecycle.update((l): string => {
+      if (l.closed || l.closing) return "closed";
+      if (l.connected) return "connected";
+      if (policy === "reject") return "reject";
+      if ((l.buffer.length as i64) >= maxBuf) return "full";
+      l.buffer.push({ bytes: wire.clone(), done: done.clone() });
+      return "buffered";
+    });
+    if (decision === "connected") {
+      await send(this.writer, wire);
+      return;
+    }
+    if (decision === "reject")
+      throw new NatsError(
+        "cannot publish while the NATS connection is disconnected",
+        "DISCONNECTED",
+      );
+    if (decision === "full")
+      throw new NatsError(
+        "the NATS publish buffer is full (limit " + String(maxBuf) + ")",
+        "BUFFER_FULL",
+      );
+    if (decision === "closed") {
+      this.open();
+      throw new NatsError("the connection closed", "CONNECTION_CLOSED");
+    }
+    const err = await done.receive();
+    if (err === null || err.length > 0)
+      throw new NatsError(
+        err !== null && err.length > 0
+          ? err
+          : "the connection closed before the buffered publish could be sent",
+        "CONNECTION_CLOSED",
+      );
   }
 
   // Subscribes to a subject, wildcards allowed; read its messages with for await over messages().
@@ -328,20 +437,24 @@ export class NatsConnection {
     const inbox = new Channel<Msg>(256);
     const max = options.max ?? -1;
     const queue = options.queue;
-    const line =
+    const queueName =
       queue === null || queue === undefined
+        ? null
+        : checked(queue, "queue group");
+    const line =
+      queueName === null
         ? "SUB " + subject + " " + String(sid) + "\r\n"
-        : "SUB " +
-          subject +
-          " " +
-          checked(queue, "queue group") +
-          " " +
-          String(sid) +
-          "\r\n";
+        : "SUB " + subject + " " + queueName + " " + String(sid) + "\r\n";
     let text = line;
     if (max > 0) text += "UNSUB " + String(sid) + " " + String(max) + "\r\n";
     const permit = await this.writer.gate.acquire();
-    const sub: Sub = { sid: sid, inbox: inbox.clone(), left: max };
+    const sub: Sub = {
+      sid: sid,
+      subject: subject.clone(),
+      queue: queueName,
+      inbox: inbox.clone(),
+      left: max,
+    };
     this.state.subs.update((s) => s.push(sub));
     this.open();
     const kept = new Channel<boolean>(1);
@@ -459,7 +572,11 @@ export class NatsConnection {
 
   // Closes the connection; subscriptions' loops end and pending requests fail.
   async close(this: Ref<this>): Promise<void> throws IoError | AbortError {
-    this.writer.stream.shutdown("both");
+    this.state.lifecycle.update((l) => {
+      l.closing = true;
+    });
+    this.state.cancel.abort();
+    currentStream(this.writer).shutdown("both");
     await this.done.receive();
   }
 
@@ -730,10 +847,41 @@ export async function connect(
   for (const s of list) servers.push(server(s));
   if (servers.length === 0)
     throw new TypeError("connect needs at least one NATS server");
+  const delayMs = options.reconnectDelayMs ?? 100;
+  if (delayMs < 0) throw new TypeError("reconnectDelayMs must be non-negative");
+  const maxDelayMs = options.maxReconnectDelayMs ?? 5000;
+  if (maxDelayMs < 0)
+    throw new TypeError("maxReconnectDelayMs must be non-negative");
+  const maxBuffered = options.maxBufferedPublishes ?? 256;
+  if (maxBuffered < 0)
+    throw new TypeError("maxBufferedPublishes must be non-negative");
+  const reconnectEnabled =
+    options.reconnect === true ||
+    (options.reconnect !== false &&
+      (options.maxReconnectAttempts !== undefined ||
+        options.reconnectDelayMs !== undefined ||
+        options.maxReconnectDelayMs !== undefined ||
+        options.disconnectedPublish !== undefined ||
+        options.maxBufferedPublishes !== undefined));
+  const rc: ReconnectConfig = {
+    enabled: reconnectEnabled,
+    servers: servers.clone(),
+    auth: auth.clone(),
+    maxAttempts: options.maxReconnectAttempts ?? -1,
+    delayMs: delayMs,
+    maxDelayMs: maxDelayMs < delayMs ? delayMs : maxDelayMs,
+    disconnectedPublish: options.disconnectedPublish ?? "reject",
+    maxBufferedPublishes: maxBuffered,
+  };
+  let handlers: ((
+    state: ConnectionState,
+    info: ConnectionStateInfo,
+  ) => void)[] = [];
+  if (options.onStateChange !== undefined) handlers.push(options.onStateChange);
   let last = new IoError("no NATS server answered");
-  for (const s of servers) {
+  for (let i: usize = 0; i < servers.length; i++) {
     try {
-      return await opened(s, auth);
+      return await opened(servers[i], i, rc, handlers);
     } catch (e) {
       if (e instanceof IoError) last = e;
       else throw e;
@@ -743,11 +891,12 @@ export async function connect(
 }
 
 type Auth = { user: string; pass: string; token: string; name: string };
+type Dialed = { stream: TcpStream; buffer: ReadBuf; maxPayload: i64 };
 
-async function opened(
+async function dialNats(
   s: Ref<Server>,
   auth: Ref<Auth>,
-): Promise<NatsConnection> throws NatsError | IoError | AbortError {
+): Promise<Dialed> throws NatsError | IoError | AbortError {
   const stream = await TcpStream.connect(s.host, s.port);
   let buffer: ReadBuf = { bytes: [], at: 0 };
   const first = await line(stream, buffer);
@@ -794,14 +943,35 @@ async function opened(
     if (reply === "PONG") break;
     if (reply.startsWith("-ERR")) throw serverError(reply);
   }
+  return {
+    stream: stream,
+    buffer: buffer,
+    maxPayload: info.max_payload ?? 1048576,
+  };
+}
+
+async function opened(
+  s: Ref<Server>,
+  serverIdx: usize,
+  rc: Ref<ReconnectConfig>,
+  handlers: Ref<
+    ((state: ConnectionState, info: ConnectionStateInfo) => void)[]
+  >,
+): Promise<NatsConnection> throws NatsError | IoError | AbortError {
+  const dialed = await dialNats(s, rc.auth);
   const writer: Writer = shared({
     gate: new Semaphore(1),
-    stream: stream.clone(),
+    stream: new Lock<TcpStream[]>([dialed.stream.clone()]),
   });
   const subs: Sub[] = [];
   const pending: Pending[] = [];
   const pongs: Waiter[] = [];
   const failures: string[] = [];
+  let copiedHandlers: ((
+    state: ConnectionState,
+    info: ConnectionStateInfo,
+  ) => void)[] = [];
+  for (const h of handlers) copiedHandlers.push(h.clone());
   const state = shared<State>({
     subs: new Lock(subs),
     pending: new Lock(pending),
@@ -810,10 +980,29 @@ async function opened(
     failure: new Lock(failures),
     prefix: "_INBOX." + crypto.randomUUID().replaceAll("-", ""),
     inboxSid: new Atomic<i64>(0),
-    maxPayload: info.max_payload ?? 1048576,
+    maxPayload: new Atomic<i64>(dialed.maxPayload),
+    lifecycle: new Lock<Lifecycle>({
+      connected: true,
+      closing: false,
+      closed: false,
+      buffer: [],
+    }),
+    reconnect: rc.clone(),
+    stateHandlers: new Lock(copiedHandlers),
+    cancel: new AbortController(),
   });
+  notifyState(state, "connected", { server: serverLabel(s) });
   const done = new Channel<boolean>(1);
-  spawn(reading(stream, buffer, writer.clone(), state.clone(), done.clone()));
+  spawn(
+    reading(
+      dialed.stream,
+      dialed.buffer,
+      serverIdx,
+      writer.clone(),
+      state.clone(),
+      done.clone(),
+    ),
+  );
   return new NatsConnection(writer, state, done);
 }
 
@@ -908,25 +1097,173 @@ function parseHeaders(block: Ref<u8[]>): Record<string, string> {
   return out;
 }
 
+function replaySubsText(state: Ref<shared<State>>): string {
+  let out = "";
+  const inboxSid = state.inboxSid.load();
+  if (inboxSid !== 0)
+    out += "SUB " + state.prefix.clone() + ".* " + String(inboxSid) + "\r\n";
+  const snap = state.subs.update((s): Sub[] => {
+    let copy: Sub[] = [];
+    for (const sub of s) copy.push(sub.clone());
+    return copy;
+  });
+  for (const sub of snap) {
+    const q = sub.queue;
+    if (q === null) {
+      out += "SUB " + sub.subject + " " + String(sub.sid) + "\r\n";
+    } else {
+      out += "SUB " + sub.subject + " " + q + " " + String(sub.sid) + "\r\n";
+    }
+    if (sub.left > 0)
+      out += "UNSUB " + String(sub.sid) + " " + String(sub.left) + "\r\n";
+  }
+  return out;
+}
+
 async function reading(
-  stream: TcpStream,
-  buffer: ReadBuf,
+  initialStream: TcpStream,
+  initialBuffer: ReadBuf,
+  initialServerIdx: usize,
   writer: Writer,
   state: shared<State>,
   done: Channel<boolean>,
 ): Promise<void> {
+  let curStream = initialStream;
+  let curBuffer = initialBuffer;
+  let serverIdx = initialServerIdx;
   let failure = "";
-  try {
-    // A task of its own, so a panic over what the server sent still wakes everyone waiting.
-    failure = await spawn(
-      dispatch(stream.clone(), buffer, writer, state.clone()),
-    ).join();
-  } catch (e) {
-    failure = e.message;
-  } finally {
-    stream.shutdown("both");
+  while (true) {
+    failure = "";
+    try {
+      // A task of its own, so a panic over what the server sent still wakes everyone waiting.
+      failure = await spawn(
+        dispatch(
+          curStream.clone(),
+          curBuffer.clone(),
+          writer.clone(),
+          state.clone(),
+        ),
+      ).join();
+    } catch (e) {
+      failure = e.message;
+    } finally {
+      curStream.shutdown("both");
+    }
+    const closingNow = state.lifecycle.update((l): boolean => l.closing);
+    if (
+      closingNow ||
+      !state.reconnect.enabled ||
+      state.reconnect.maxAttempts === 0
+    ) {
+      break;
+    }
+    state.lifecycle.update((l) => {
+      l.connected = false;
+    });
+    endPongs(state);
+    const prevServer = state.reconnect.servers[serverIdx].clone();
+    notifyState(state, "disconnected", {
+      server: serverLabel(prevServer),
+      error: failure.length > 0 ? failure.clone() : "connection lost",
+    });
+
+    let attempt: i64 = 0;
+    let delay = state.reconnect.delayMs;
+    let reconnected = false;
+    while (true) {
+      if (state.lifecycle.update((l): boolean => l.closing)) break;
+      if (
+        state.reconnect.maxAttempts >= 0 &&
+        attempt >= state.reconnect.maxAttempts
+      )
+        break;
+      attempt += 1;
+      serverIdx = (serverIdx + 1) % state.reconnect.servers.length;
+      const target = state.reconnect.servers[serverIdx].clone();
+      notifyState(state, "reconnecting", {
+        server: serverLabel(target),
+        attempt: attempt,
+      });
+      if (delay > 0) {
+        try {
+          await sleep(delay, state.cancel.signal.clone());
+        } catch (_e) {
+          break;
+        }
+      }
+      delay =
+        delay * 2 > state.reconnect.maxDelayMs
+          ? state.reconnect.maxDelayMs
+          : delay * 2;
+      if (state.lifecycle.update((l): boolean => l.closing)) break;
+      try {
+        const auth = state.reconnect.auth.clone();
+        const dialed = await dialNats(target, auth);
+        const _permit = await writer.gate.acquire();
+        writer.stream.update((s) => {
+          s[0] = dialed.stream.clone();
+        });
+        state.maxPayload.store(dialed.maxPayload);
+        const replay = replaySubsText(state);
+        if (replay.length > 0) {
+          await dialed.stream.write(new TextEncoder().encode(replay));
+        }
+        const queued = state.lifecycle.update((l): BufferedPublish[] => {
+          l.connected = true;
+          return l.buffer.splice(0);
+        });
+        let flushErr = "";
+        for (const item of queued) {
+          if (flushErr.length > 0) {
+            item.done.trySend(flushErr.clone());
+            item.done.close();
+            continue;
+          }
+          try {
+            await dialed.stream.write(item.bytes.clone());
+            item.done.trySend("");
+            item.done.close();
+          } catch (we) {
+            flushErr = we.message;
+            item.done.trySend(flushErr.clone());
+            item.done.close();
+          }
+        }
+        if (flushErr.length > 0) {
+          state.lifecycle.update((l) => {
+            l.connected = false;
+          });
+          dialed.stream.shutdown("both");
+          failure = flushErr;
+          continue;
+        }
+        curStream = dialed.stream;
+        curBuffer.bytes = dialed.buffer.bytes;
+        curBuffer.at = dialed.buffer.at;
+        reconnected = true;
+        notifyState(state, "reconnected", {
+          server: serverLabel(target),
+          attempt: attempt,
+        });
+        break;
+      } catch (de) {
+        failure = de.message;
+      }
+    }
+    if (!reconnected) break;
   }
-  state.failure.update((f) => f.push(failure.length > 0 ? failure : "closed"));
+
+  const finalReason = failure.length > 0 ? failure : "closed";
+  const leftover = state.lifecycle.update((l): BufferedPublish[] => {
+    l.connected = false;
+    l.closed = true;
+    return l.buffer.splice(0);
+  });
+  for (const item of leftover) {
+    item.done.trySend("the connection closed: " + finalReason);
+    item.done.close();
+  }
+  state.failure.update((f) => f.push(finalReason.clone()));
   const subs = state.subs.update((s) => {
     let out: Channel<Msg>[] = [];
     while (s.length > 0) out.push(s.pop()!.inbox);
@@ -940,6 +1277,7 @@ async function reading(
   });
   for (const a of pending) a.close();
   endPongs(state);
+  notifyState(state, "closed", { error: finalReason });
   done.close();
 }
 

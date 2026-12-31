@@ -24,6 +24,28 @@ export type MessageProperties = {
   userId?: string;
   appId?: string;
 };
+export type ConnectionState =
+  "connected" | "reconnecting" | "reconnected" | "disconnected" | "closed";
+
+export type ConnectionStateInfo = {
+  server?: string;
+  attempt?: i64;
+  error?: string;
+};
+
+export type DisconnectedPublish = "buffer" | "reject";
+
+export type ConnectOptions = {
+  servers?: string[];
+  reconnect?: boolean;
+  maxReconnectAttempts?: i64;
+  reconnectDelayMs?: i64;
+  maxReconnectDelayMs?: i64;
+  disconnectedPublish?: DisconnectedPublish;
+  maxBufferedPublishes?: i64;
+  onStateChange?: (state: ConnectionState, info: ConnectionStateInfo) => void;
+};
+
 // Where a message came from: its delivery tag, which ack and nack name, and the exchange and
 // routing key it was published with. consumerTag is "" for a message from get.
 export type MessageFields = {
@@ -32,6 +54,7 @@ export type MessageFields = {
   exchange: string;
   routingKey: string;
   consumerTag: string;
+  epoch?: i64;
 };
 // A message delivered to a consumer or taken by get, as amqplib gives it.
 export type Message = {
@@ -172,6 +195,70 @@ type ConfirmBox = shared<{
   credits: shared<{ sem: Semaphore }> | null;
 }>;
 
+type ExchangeDecl = {
+  exchange: string;
+  type: string;
+  durable: boolean;
+  autoDelete: boolean;
+  internal: boolean;
+};
+
+type QueueDecl = {
+  queue: string;
+  durable: boolean;
+  exclusive: boolean;
+  autoDelete: boolean;
+};
+
+type BindingDecl = {
+  queue: string;
+  source: string;
+  pattern: string;
+};
+
+type ConsumerDecl = {
+  queue: string;
+  consumerTag: string;
+  noAck: boolean;
+  exclusive: boolean;
+};
+
+type ChannelTopology = {
+  isConfirm: boolean;
+  exchanges: ExchangeDecl[];
+  queues: QueueDecl[];
+  bindings: BindingDecl[];
+  prefetchCount: i64;
+  consumer: ConsumerDecl | null;
+};
+
+type BufferedPublish = {
+  channelId: i64;
+  serial: i64;
+  exchange: string;
+  routingKey: string;
+  content: u8[];
+  options: PublishOptions;
+  done: Channel<string>;
+};
+
+type Lifecycle = {
+  connected: boolean;
+  closing: boolean;
+  closed: boolean;
+  buffer: BufferedPublish[];
+};
+
+type ReconnectConfig = {
+  enabled: boolean;
+  servers: Config[];
+  maxAttempts: i64;
+  delayMs: i64;
+  maxDelayMs: i64;
+  disconnectedPublish: DisconnectedPublish;
+  maxBufferedPublishes: i64;
+};
+
 // A channel's queues, which the connection's reader fills: replies to its methods and deliveries
 // to its consumer, plus confirm state when the channel is in publisher-confirm mode.
 // serial tells a channel from a later one given its number.
@@ -182,17 +269,66 @@ type Route = {
   deliveries: Channel<Message>;
   turn: Turn;
   confirm: ConfirmBox | null;
+  topology: shared<{ inner: Lock<ChannelTopology> }>;
+  waitingReply: shared<{ count: Atomic<i64> }>;
 };
 
 // What a connection's handles share: its channels' routes, the turn to write a frame, the
 // largest frame the server takes, and, once the reader has ended, why.
 type Shared = {
+  stream: Lock<TcpStream[]>;
   routes: Lock<Route[]>;
   ended: Lock<Ended[]>;
   writing: Semaphore;
-  frameMax: i64;
+  frameMax: Atomic<i64>;
   serials: Atomic<i64>;
+  epoch: Atomic<i64>;
+  lifecycle: Lock<Lifecycle>;
+  reconnect: ReconnectConfig;
+  stateHandlers: Lock<
+    ((state: ConnectionState, info: ConnectionStateInfo) => void)[]
+  >;
+  cancel: AbortController;
+  done: Channel<boolean>;
 };
+
+function currentStream(state: Ref<shared<Shared>>): TcpStream {
+  return state.stream.update((s) => s[0].clone());
+}
+
+function serverLabel(c: Ref<Config>): string {
+  return (c.tls ? "amqps://" : "amqp://") + c.host + ":" + String(c.port);
+}
+
+function notifyState(
+  state: Ref<shared<Shared>>,
+  next: ConnectionState,
+  info: ConnectionStateInfo,
+): void {
+  const handlers = state.stateHandlers.update(
+    (hs): ((s: ConnectionState, i: ConnectionStateInfo) => void)[] => {
+      let out: ((s: ConnectionState, i: ConnectionStateInfo) => void)[] = [];
+      for (const h of hs) out.push(h.clone());
+      return out;
+    },
+  );
+  for (const h of handlers) h(next, info.clone());
+}
+
+function newTopology(
+  isConfirm: boolean,
+): shared<{ inner: Lock<ChannelTopology> }> {
+  return shared<{ inner: Lock<ChannelTopology> }>({
+    inner: new Lock<ChannelTopology>({
+      isConfirm: isConfirm,
+      exchanges: [],
+      queues: [],
+      bindings: [],
+      prefetchCount: 0,
+      consumer: null,
+    }),
+  });
+}
 
 // Why a connection ended: the server's code and text, or 0 when it was closed on purpose.
 type Ended = { code: i64; text: string };
@@ -371,12 +507,12 @@ function method(
 
 // Writes bytes whole, one writer at a time, so a message's frames aren't split by another's.
 async function send(
-  stream: Ref<TcpStream>,
   state: Ref<shared<Shared>>,
   bytes: u8[],
 ): Promise<void> throws IoError | AbortError {
   const turn = await state.writing.acquire();
-  await spawn(written(stream.clone(), bytes, turn));
+  const stream = currentStream(state);
+  await spawn(written(stream, bytes, turn));
 }
 
 // Ends the connection when a write stops part way, by a panic, as nothing sent after it could be read.
@@ -412,40 +548,43 @@ async function written(
 
 // Writes a channel's frames, unless the channel was closed, whose number another may have now.
 async function sendOn(
-  stream: Ref<TcpStream>,
   state: Ref<shared<Shared>>,
   serial: i64,
   bytes: u8[],
 ): Promise<void> throws IoError | AbortError {
   const open = state.routes.update((rs) => rs.some((r) => r.serial === serial));
   if (!open) throw new IoError("the AMQP channel is closed");
-  await send(stream, state, bytes);
+  await send(state, bytes);
 }
 
 // Sends a method and waits for its reply, with the channel's turn held. Replies are told apart only
 // by their order, so this runs in a task of its own: a caller that stops waiting leaves it to take
 // the reply, rather than the channel's next call.
 async function exchanged(
-  stream: Ref<TcpStream>,
   state: Ref<shared<Shared>>,
   route: Ref<Route>,
   bytes: u8[],
 ): Promise<Reply> throws AmqpError | IoError | AbortError {
-  await sendOn(stream, state, route.serial, bytes);
-  const reply = await route.replies.receive();
-  if (reply === null) throw new IoError("the AMQP channel is closed");
-  if (reply.code !== 0) throw new AmqpError(reply.text, reply.code);
-  return reply;
+  const wr = route.waitingReply.clone();
+  wr.count.add(1);
+  try {
+    await sendOn(state, route.serial, bytes);
+    const reply = await route.replies.receive();
+    if (reply === null) throw new IoError("the AMQP channel is closed");
+    if (reply.code !== 0) throw new AmqpError(reply.text, reply.code);
+    return reply;
+  } finally {
+    wr.count.sub(1);
+  }
 }
 
 async function called(
-  stream: TcpStream,
   state: shared<Shared>,
   route: Route,
   bytes: u8[],
   _turn: Permit,
 ): Promise<Reply> throws AmqpError | IoError | AbortError {
-  return await exchanged(stream, state, route, bytes);
+  return await exchanged(state, route, bytes);
 }
 
 // Closed as a call's scope ends. A call that got as far as handing its result over sends true first,
@@ -465,18 +604,16 @@ class Hold {
 // A get's reply, its message put back on the queue when the caller stopped waiting for it, as the
 // server would otherwise hold it for an acknowledgement until the channel closes.
 async function got(
-  stream: TcpStream,
   state: shared<Shared>,
   route: Route,
   bytes: u8[],
   turn: Permit,
   kept: Channel<boolean>,
 ): Promise<Reply> throws AmqpError | IoError | AbortError {
-  const reply = await exchanged(stream, state, route, bytes);
+  const reply = await exchanged(state, route, bytes);
   if (reply.message.length > 0)
     spawn(
       requeued(
-        stream,
         state,
         route.serial,
         nacked(route.id, reply.message[0].fields.deliveryTag, 2),
@@ -491,7 +628,6 @@ async function got(
 // Holds the channel's turn until the message has a taker or its nack is sent, so the next get finds
 // it, and settling, so an ack of every message up to a later one doesn't count it.
 async function requeued(
-  stream: TcpStream,
   state: shared<Shared>,
   serial: i64,
   nack: u8[],
@@ -502,7 +638,7 @@ async function requeued(
   const held = await kept.receive();
   if (held === true) return;
   try {
-    await sendOn(stream, state, serial, nack);
+    await sendOn(state, serial, nack);
   } catch (_e) {}
 }
 
@@ -529,26 +665,28 @@ async function abandoned(
 // Closes a channel and ends its route, as one task, so the route doesn't outlive a caller that stops
 // waiting for the server's answer.
 async function closed(
-  stream: TcpStream,
   state: shared<Shared>,
   route: Route,
 ): Promise<void> throws AmqpError | IoError | AbortError {
   const _turn = await route.turn.gate.acquire();
   const args = closing();
-  await exchanged(stream, state, route, method(route.id, 20, 40, args));
+  await exchanged(state, route, method(route.id, 20, 40, args));
   const gone = takeRoutes(state, route.id);
   await closeRoutes(gone, 0, "");
 }
 
 // Closes the connection, as a task of its own so a caller that stops waiting still closes it.
 async function quit(
-  stream: TcpStream,
   state: shared<Shared>,
 ): Promise<void> throws IoError | AbortError {
   const zero = routesOf(state, 0);
   const args = closing();
-  await send(stream, state, method(0, 10, 50, args));
-  for (const r of zero) await r.replies.receive();
+  try {
+    await send(state, method(0, 10, 50, args));
+    for (const r of zero) await r.replies.receive();
+  } catch (_e) {
+    currentStream(state).shutdown("both");
+  }
 }
 
 // A message's properties as a content header's flags and fields.
@@ -920,168 +1058,544 @@ function routesOf(state: Ref<shared<Shared>>, id: i64): Route[] {
   });
 }
 
+// Fails in-flight confirms from a dropped connection without permanently closing the confirm box,
+// and resets nextTag to 1 for the reconnected channel.
+function resetConfirmForReconnect(
+  confirm: Ref<ConfirmBox>,
+  code: i64,
+  text: string,
+): void {
+  const dropped = confirm.inner.update(
+    (
+      s,
+    ): {
+      pending: Channel<ConfirmResult>[];
+      waiters: Channel<ConfirmResult>[];
+    } => {
+      let pending: Channel<ConfirmResult>[] = [];
+      for (const p of s.pending) pending.push(p.done.clone());
+      s.pending = [];
+      let waiters: Channel<ConfirmResult>[] = [];
+      for (const w of s.waiters) waiters.push(w.done.clone());
+      s.waiters = [];
+      s.nextTag = 1;
+      return { pending: pending, waiters: waiters };
+    },
+  );
+  const res: ConfirmResult = { ok: false, code: code, text: text };
+  for (const ch of dropped.pending) {
+    ch.trySend(res.clone());
+    ch.close();
+  }
+  for (const ch of dropped.waiters) {
+    ch.trySend(res.clone());
+    ch.close();
+  }
+}
+
+type DialedAmqp = {
+  stream: TcpStream;
+  frames: Frames;
+  frameMax: i64;
+};
+
+async function dialAmqp(
+  c: Ref<Config>,
+): Promise<DialedAmqp> throws AmqpError | IoError | AbortError | TypeError {
+  const stream = await TcpStream.connect(c.host, c.port);
+  if (c.tls)
+    await __tlsClient(stream, c.host, "", new AbortController().signal);
+  await stream.write(new TextEncoder().encode("AMQP\u0000\u0000\u0009\u0001"));
+  let frames = new Frames();
+  let start = await handshake(stream, frames, 10, 10);
+  start.u8();
+  start.u8();
+  start.skipLong();
+  const mechanisms = start.long();
+  if (!mechanisms.split(" ").includes("PLAIN"))
+    throw new IoError(
+      "the AMQP server offers no login Fish speaks, only " + mechanisms,
+    );
+  let ok: u8[] = [];
+  const props: [string, string][] = [
+    ["product", "Fish"],
+    ["platform", "Fish"],
+  ];
+  putTable(ok, props);
+  putShort(ok, "PLAIN");
+  putLong(
+    ok,
+    new TextEncoder().encode("\u0000" + c.user + "\u0000" + c.password),
+  );
+  putShort(ok, "en_US");
+  await stream.write(method(0, 10, 11, ok));
+  let tune = await handshake(stream, frames, 10, 30);
+  const channelMax = tune.u16();
+  const offered = tune.u32();
+  const frameMax = offered === 0 || offered > 131072 ? 131072 : offered;
+  let tuned: u8[] = [];
+  put16(tuned, channelMax);
+  put32(tuned, frameMax);
+  put16(tuned, 0);
+  let open: u8[] = [];
+  putShort(open, c.vhost);
+  putShort(open, "");
+  open.push(0);
+  let both = method(0, 10, 31, tuned);
+  for (const b of method(0, 10, 40, open)) both.push(b);
+  await stream.write(both);
+  await handshake(stream, frames, 10, 41);
+  return { stream: stream, frames: frames, frameMax: frameMax };
+}
+
+async function replayRpc(
+  stream: Ref<TcpStream>,
+  frames: Mut<Frames>,
+  frameMax: i64,
+  channelId: i64,
+  classId: i64,
+  methodId: i64,
+  args: Ref<u8[]>,
+  answer: i64,
+  early: Mut<Frame[]>,
+): Promise<void> throws AmqpError | IoError | AbortError {
+  await stream.write(method(channelId, classId, methodId, args));
+  while (true) {
+    const fr = await frames.next(stream, frameMax + 8);
+    if (fr.kind === 8) continue;
+    if (fr.kind === 1 && fr.channel === 0) {
+      let a = new Args(fr.payload.clone());
+      const c = a.u16();
+      const m = a.u16();
+      if (c === 10 && m === 50) {
+        const code = a.u16();
+        const text = a.short();
+        throw new AmqpError(text, code);
+      }
+    }
+    if (fr.kind === 1 && fr.channel === channelId) {
+      let a = new Args(fr.payload.clone());
+      const c = a.u16();
+      const m = a.u16();
+      if (c === 20 && m === 40) {
+        const code = a.u16();
+        const text = a.short();
+        throw new AmqpError(text, code);
+      }
+      if (c === classId && m === answer) return;
+    }
+    early.push(fr);
+  }
+}
+
+async function replayChannel(
+  stream: Ref<TcpStream>,
+  frames: Mut<Frames>,
+  frameMax: i64,
+  r: Ref<Route>,
+  early: Mut<Frame[]>,
+): Promise<void> throws AmqpError | IoError | AbortError | TypeError {
+  const topoBox = r.topology.clone();
+  const topo = topoBox.inner.update((t): ChannelTopology => t.clone());
+  let openArgs: u8[] = [0];
+  await replayRpc(stream, frames, frameMax, r.id, 20, 10, openArgs, 11, early);
+  if (topo.isConfirm) {
+    let selArgs: u8[] = [0];
+    await replayRpc(stream, frames, frameMax, r.id, 85, 10, selArgs, 11, early);
+  }
+  for (const ex of topo.exchanges) {
+    let args: u8[] = [0, 0];
+    putShort(args, ex.exchange);
+    putShort(args, ex.type);
+    args.push(
+      ((ex.durable ? 2 : 0) |
+        (ex.autoDelete ? 4 : 0) |
+        (ex.internal ? 8 : 0)) as u8,
+    );
+    put32(args, 0);
+    await replayRpc(stream, frames, frameMax, r.id, 40, 10, args, 11, early);
+  }
+  for (const q of topo.queues) {
+    let args: u8[] = [0, 0];
+    putShort(args, q.queue);
+    args.push(
+      ((q.durable ? 2 : 0) |
+        (q.exclusive ? 4 : 0) |
+        (q.autoDelete ? 8 : 0)) as u8,
+    );
+    put32(args, 0);
+    await replayRpc(stream, frames, frameMax, r.id, 50, 10, args, 11, early);
+  }
+  for (const b of topo.bindings) {
+    let args: u8[] = [0, 0];
+    putShort(args, b.queue);
+    putShort(args, b.source);
+    putShort(args, b.pattern);
+    args.push(0);
+    put32(args, 0);
+    await replayRpc(stream, frames, frameMax, r.id, 50, 20, args, 21, early);
+  }
+  if (topo.prefetchCount > 0) {
+    let args: u8[] = [0, 0, 0, 0];
+    put16(args, topo.prefetchCount);
+    args.push(0);
+    await replayRpc(stream, frames, frameMax, r.id, 60, 10, args, 11, early);
+  }
+  const cons = topo.consumer;
+  if (cons !== null) {
+    let args: u8[] = [0, 0];
+    putShort(args, cons.queue);
+    putShort(args, cons.consumerTag);
+    args.push(((cons.noAck ? 2 : 0) | (cons.exclusive ? 4 : 0)) as u8);
+    put32(args, 0);
+    await replayRpc(stream, frames, frameMax, r.id, 60, 20, args, 21, early);
+  }
+}
+
 // The connection's reader: each frame handed to its channel's route, a message once its body is
 // whole, until the connection ends, when every channel is closed with why.
 async function reading(
-  stream: TcpStream,
-  frames: Frames,
+  initialStream: TcpStream,
+  initialFrames: Frames,
+  initialServerIdx: usize,
   state: shared<Shared>,
 ): Promise<void> {
-  let f = frames;
-  let pending = new Map<i64, Pending>();
+  let stream = initialStream;
+  let f = initialFrames;
+  let serverIdx = initialServerIdx;
+  let earlyFrames: Frame[] = [];
   let code: i64 = 320;
   let text = "the AMQP connection was lost";
-  try {
-    while (true) {
-      const fr = await f.next(stream, state.frameMax + 8);
-      if (fr.kind === 8) continue;
-      if (fr.kind === 1) {
-        let a = new Args(fr.payload.clone());
-        const classId = a.u16();
-        const methodId = a.u16();
-        if (
-          classId === 60 &&
-          (methodId === 60 || methodId === 71 || methodId === 50)
-        ) {
-          let fields: MessageFields = {
-            deliveryTag: 0,
-            redelivered: false,
-            exchange: "",
-            routingKey: "",
-            consumerTag: "",
-          };
-          let replyCode: i64 = 0;
-          let replyText = "";
-          if (methodId === 60) fields.consumerTag = a.short();
-          if (methodId === 50) {
-            replyCode = a.u16();
-            replyText = a.short();
-          } else {
-            fields.deliveryTag = a.u64();
-            fields.redelivered = a.u8() !== 0;
+
+  while (true) {
+    let pending = new Map<i64, Pending>();
+    code = 320;
+    text = "the AMQP connection was lost";
+    const curEpoch = state.epoch.load();
+    const curFrameMax = state.frameMax.load();
+    let gracefulClose = false;
+    try {
+      while (true) {
+        let fr: Frame = { kind: 0, channel: 0, payload: [] };
+        if (earlyFrames.length > 0) {
+          fr = earlyFrames.shift()!;
+        } else {
+          fr = await f.next(stream, curFrameMax + 8);
+        }
+        if (fr.kind === 8) continue;
+        if (fr.kind === 1) {
+          let a = new Args(fr.payload.clone());
+          const classId = a.u16();
+          const methodId = a.u16();
+          if (
+            classId === 60 &&
+            (methodId === 60 || methodId === 71 || methodId === 50)
+          ) {
+            let fields: MessageFields = {
+              deliveryTag: 0,
+              redelivered: false,
+              exchange: "",
+              routingKey: "",
+              consumerTag: "",
+              epoch: curEpoch,
+            };
+            let replyCode: i64 = 0;
+            let replyText = "";
+            if (methodId === 60) fields.consumerTag = a.short();
+            if (methodId === 50) {
+              replyCode = a.u16();
+              replyText = a.short();
+            } else {
+              fields.deliveryTag = a.u64();
+              fields.redelivered = a.u8() !== 0;
+            }
+            fields.exchange = a.short();
+            fields.routingKey = a.short();
+            pending.set(fr.channel, {
+              kind: methodId,
+              fields: fields,
+              replyCode: replyCode,
+              replyText: replyText,
+              size: 0,
+              properties: {},
+              body: [],
+              headed: false,
+            });
+            continue;
           }
-          fields.exchange = a.short();
-          fields.routingKey = a.short();
-          pending.set(fr.channel, {
-            kind: methodId,
-            fields: fields,
-            replyCode: replyCode,
-            replyText: replyText,
-            size: 0,
-            properties: {},
-            body: [],
-            headed: false,
-          });
-          continue;
-        }
-        if (classId === 60 && (methodId === 80 || methodId === 120)) {
-          const deliveryTag = a.u64();
-          const flags = a.u8();
-          const multiple = (flags & 1) !== 0;
-          const acked = methodId === 80;
-          for (const r of routesOf(state, fr.channel)) {
-            if (r.confirm !== null)
-              settleConfirms(r.confirm, deliveryTag, multiple, acked);
+          if (classId === 60 && (methodId === 80 || methodId === 120)) {
+            const deliveryTag = a.u64();
+            const flags = a.u8();
+            const multiple = (flags & 1) !== 0;
+            const acked = methodId === 80;
+            for (const r of routesOf(state, fr.channel)) {
+              if (r.confirm !== null)
+                settleConfirms(r.confirm, deliveryTag, multiple, acked);
+            }
+            continue;
           }
-          continue;
-        }
-        if (fr.channel === 0 && classId === 10 && methodId === 50) {
-          code = a.u16();
-          text = a.short();
-          const none: u8[] = [];
-          await send(stream, state, method(0, 10, 51, none));
-          break;
-        }
-        const id = fr.channel;
-        if (classId === 20 && methodId === 40) {
-          const why = a.u16();
-          const said = a.short();
-          const none: u8[] = [];
-          await send(stream, state, method(id, 20, 41, none));
-          const gone = takeRoutes(state, id);
-          await closeRoutes(gone, why, said);
-          continue;
-        }
-        const reply: Reply = {
-          classId: classId,
-          methodId: methodId,
-          args: fr.payload.slice(4),
-          message: [],
-          code: 0,
-          text: "",
-          settling: null,
-        };
-        for (const r of routesOf(state, id))
-          await r.replies.send(reply.clone());
-        if (fr.channel === 0 && classId === 10 && methodId === 51) {
-          code = 0;
-          break;
-        }
-        continue;
-      }
-      const p = pending.get(fr.channel);
-      if (p === null) continue;
-      let message = p;
-      if (fr.kind === 2) {
-        let a = new Args(fr.payload);
-        a.u16();
-        a.u16();
-        message.size = a.u64();
-        message.properties = readProperties(a);
-        message.headed = true;
-      } else if (fr.kind === 3)
-        for (const b of fr.payload) message.body.push(b);
-      if (!message.headed || (message.body.length as i64) < message.size) {
-        pending.set(fr.channel, message);
-        continue;
-      }
-      pending.delete(fr.channel);
-      // A mandatory message the server returned because no queue matched its routing key.
-      if (message.kind === 50) {
-        const returned: ReturnedMessage = {
-          replyCode: message.replyCode,
-          replyText: message.replyText,
-          exchange: message.fields.exchange,
-          routingKey: message.fields.routingKey,
-          properties: message.properties,
-          content: message.body,
-        };
-        for (const r of routesOf(state, fr.channel)) {
-          if (r.confirm !== null) deliverReturn(r.confirm, returned.clone());
-        }
-        continue;
-      }
-      const whole: Message = {
-        content: message.body,
-        fields: message.fields,
-        properties: message.properties,
-      };
-      const id = fr.channel;
-      for (const r of routesOf(state, id)) {
-        if (message.kind === 60) await r.deliveries.send(whole.clone());
-        else {
-          const permit = await r.turn.settled.acquire();
-          await r.replies.send({
-            classId: 60,
-            methodId: 71,
-            args: [],
-            message: [whole.clone()],
+          if (fr.channel === 0 && classId === 10 && methodId === 50) {
+            code = a.u16();
+            text = a.short();
+            const none: u8[] = [];
+            try {
+              await send(state, method(0, 10, 51, none));
+            } catch (_e) {}
+            break;
+          }
+          const id = fr.channel;
+          if (classId === 20 && methodId === 40) {
+            const why = a.u16();
+            const said = a.short();
+            const none: u8[] = [];
+            await send(state, method(id, 20, 41, none));
+            const gone = takeRoutes(state, id);
+            await closeRoutes(gone, why, said);
+            continue;
+          }
+          const reply: Reply = {
+            classId: classId,
+            methodId: methodId,
+            args: fr.payload.slice(4),
+            message: [],
             code: 0,
             text: "",
-            settling: shared<{ permit: Permit }>({ permit: permit }),
-          });
+            settling: null,
+          };
+          for (const r of routesOf(state, id))
+            await r.replies.send(reply.clone());
+          if (fr.channel === 0 && classId === 10 && methodId === 51) {
+            code = 0;
+            gracefulClose = true;
+            break;
+          }
+          continue;
+        }
+        const p = pending.get(fr.channel);
+        if (p === null) continue;
+        let message = p;
+        if (fr.kind === 2) {
+          let a = new Args(fr.payload);
+          a.u16();
+          a.u16();
+          message.size = a.u64();
+          message.properties = readProperties(a);
+          message.headed = true;
+        } else if (fr.kind === 3)
+          for (const b of fr.payload) message.body.push(b);
+        if (!message.headed || (message.body.length as i64) < message.size) {
+          pending.set(fr.channel, message);
+          continue;
+        }
+        pending.delete(fr.channel);
+        // A mandatory message the server returned because no queue matched its routing key.
+        if (message.kind === 50) {
+          const returned: ReturnedMessage = {
+            replyCode: message.replyCode,
+            replyText: message.replyText,
+            exchange: message.fields.exchange,
+            routingKey: message.fields.routingKey,
+            properties: message.properties,
+            content: message.body,
+          };
+          for (const r of routesOf(state, fr.channel)) {
+            if (r.confirm !== null) deliverReturn(r.confirm, returned.clone());
+          }
+          continue;
+        }
+        const whole: Message = {
+          content: message.body,
+          fields: message.fields,
+          properties: message.properties,
+        };
+        const id = fr.channel;
+        for (const r of routesOf(state, id)) {
+          if (message.kind === 60) await r.deliveries.send(whole.clone());
+          else {
+            const permit = await r.turn.settled.acquire();
+            await r.replies.send({
+              classId: 60,
+              methodId: 71,
+              args: [],
+              message: [whole.clone()],
+              code: 0,
+              text: "",
+              settling: shared<{ permit: Permit }>({ permit: permit }),
+            });
+          }
         }
       }
+    } catch (_e) {
+    } finally {
+      stream.shutdown("both");
     }
-  } catch (_e) {
-  } finally {
-    stream.shutdown("both");
+
+    const closingNow = state.lifecycle.update((l): boolean => l.closing);
+    if (
+      gracefulClose ||
+      closingNow ||
+      !state.reconnect.enabled ||
+      state.reconnect.maxAttempts === 0
+    ) {
+      break;
+    }
+
+    state.lifecycle.update((l) => {
+      l.connected = false;
+    });
+    const activeRoutes = state.routes.update((rs): Route[] => {
+      let copy: Route[] = [];
+      for (const r of rs) copy.push(r.clone());
+      return copy;
+    });
+    for (const r of activeRoutes) {
+      if (r.confirm !== null) resetConfirmForReconnect(r.confirm, code, text);
+      if (r.waitingReply.count.load() > 0) {
+        r.replies.trySend({
+          classId: 0,
+          methodId: 0,
+          args: [],
+          message: [],
+          code: code,
+          text: text.clone(),
+          settling: null,
+        });
+      }
+    }
+    const prevCfg = state.reconnect.servers[serverIdx].clone();
+    notifyState(state, "disconnected", {
+      server: serverLabel(prevCfg),
+      error: text.clone(),
+    });
+
+    let attempt: i64 = 0;
+    let delay = state.reconnect.delayMs;
+    let reconnected = false;
+    while (true) {
+      if (state.lifecycle.update((l): boolean => l.closing)) break;
+      if (
+        state.reconnect.maxAttempts >= 0 &&
+        attempt >= state.reconnect.maxAttempts
+      )
+        break;
+      attempt += 1;
+      serverIdx = (serverIdx + 1) % state.reconnect.servers.length;
+      const cfg = state.reconnect.servers[serverIdx].clone();
+      notifyState(state, "reconnecting", {
+        server: serverLabel(cfg),
+        attempt: attempt,
+      });
+      if (delay > 0) {
+        try {
+          await sleep(delay, state.cancel.signal.clone());
+        } catch (_e) {
+          break;
+        }
+      }
+      delay =
+        delay * 2 > state.reconnect.maxDelayMs
+          ? state.reconnect.maxDelayMs
+          : delay * 2;
+      if (state.lifecycle.update((l): boolean => l.closing)) break;
+      try {
+        const dialed = await dialAmqp(cfg);
+        const newStream = dialed.stream;
+        let newFrames = dialed.frames;
+        const newFrameMax = dialed.frameMax;
+        let nextEarly: Frame[] = [];
+        const _writeTurn = await state.writing.acquire();
+        state.epoch.add(1);
+        state.frameMax.store(newFrameMax);
+        state.stream.update((s) => {
+          s[0] = newStream.clone();
+        });
+        const channelsToRestore = state.routes.update((rs): Route[] => {
+          let copy: Route[] = [];
+          for (const r of rs) if (r.id > 0) copy.push(r.clone());
+          return copy;
+        });
+        for (const r of channelsToRestore) {
+          await replayChannel(newStream, newFrames, newFrameMax, r, nextEarly);
+        }
+        const queued = state.lifecycle.update((l): BufferedPublish[] => {
+          l.connected = true;
+          return l.buffer.splice(0);
+        });
+        let flushErr = "";
+        for (const item of queued) {
+          if (flushErr.length > 0) {
+            item.done.trySend(flushErr.clone());
+            item.done.close();
+            continue;
+          }
+          const open = state.routes.update((rs) =>
+            rs.some((r) => r.serial === item.serial),
+          );
+          if (!open) {
+            item.done.trySend("the AMQP channel is closed");
+            item.done.close();
+            continue;
+          }
+          try {
+            const bytes = buildPublishFrames(
+              item.channelId,
+              newFrameMax,
+              item.exchange,
+              item.routingKey,
+              item.content.clone(),
+              item.options,
+            );
+            await newStream.write(bytes);
+            item.done.trySend("");
+            item.done.close();
+          } catch (we) {
+            flushErr = we.message;
+            item.done.trySend(flushErr.clone());
+            item.done.close();
+          }
+        }
+        if (flushErr.length > 0) {
+          state.lifecycle.update((l) => {
+            l.connected = false;
+          });
+          newStream.shutdown("both");
+          text = flushErr;
+          continue;
+        }
+        stream = newStream;
+        f = newFrames;
+        earlyFrames = nextEarly;
+        reconnected = true;
+        notifyState(state, "reconnected", {
+          server: serverLabel(cfg),
+          attempt: attempt,
+        });
+        break;
+      } catch (de) {
+        text = de.message;
+      }
+    }
+    if (!reconnected) break;
   }
+
   // Before the routes go, so a channel made after this finds why.
+  const leftover = state.lifecycle.update((l): BufferedPublish[] => {
+    l.connected = false;
+    l.closed = true;
+    return l.buffer.splice(0);
+  });
+  for (const item of leftover) {
+    item.done.trySend(
+      text.length > 0 ? text.clone() : "the AMQP connection is closed",
+    );
+    item.done.close();
+  }
   const why: Ended = { code: code, text: text.clone() };
   state.ended.update((e) => e.push(why));
   const all = takeRoutes(state, -1);
   await closeRoutes(all, code, text);
+  notifyState(state, "closed", { error: code === 0 ? "" : text });
+  state.done.close();
 }
 
 type Config = {
@@ -1170,51 +1684,71 @@ async function handshake(
 // next write.
 export async function connect(
   url: string = "amqp://localhost",
+  options: ConnectOptions = {},
 ): Promise<Connection> throws AmqpError | IoError | AbortError | TypeError {
-  const c = config(url);
-  const stream = await TcpStream.connect(c.host, c.port);
-  if (c.tls)
-    await __tlsClient(stream, c.host, "", new AbortController().signal);
-  await stream.write(new TextEncoder().encode("AMQP\u0000\u0000\u0009\u0001"));
-  let frames = new Frames();
-  let start = await handshake(stream, frames, 10, 10);
-  start.u8();
-  start.u8();
-  start.skipLong();
-  const mechanisms = start.long();
-  if (!mechanisms.split(" ").includes("PLAIN"))
-    throw new IoError(
-      "the AMQP server offers no login Fish speaks, only " + mechanisms,
-    );
-  let ok: u8[] = [];
-  const props: [string, string][] = [
-    ["product", "Fish"],
-    ["platform", "Fish"],
-  ];
-  putTable(ok, props);
-  putShort(ok, "PLAIN");
-  putLong(
-    ok,
-    new TextEncoder().encode("\u0000" + c.user + "\u0000" + c.password),
-  );
-  putShort(ok, "en_US");
-  await stream.write(method(0, 10, 11, ok));
-  let tune = await handshake(stream, frames, 10, 30);
-  const channelMax = tune.u16();
-  const offered = tune.u32();
-  const frameMax = offered === 0 || offered > 131072 ? 131072 : offered;
-  let tuned: u8[] = [];
-  put16(tuned, channelMax);
-  put32(tuned, frameMax);
-  put16(tuned, 0);
-  let open: u8[] = [];
-  putShort(open, c.vhost);
-  putShort(open, "");
-  open.push(0);
-  let both = method(0, 10, 31, tuned);
-  for (const b of method(0, 10, 40, open)) both.push(b);
-  await stream.write(both);
-  await handshake(stream, frames, 10, 41);
+  let urls: string[] = [];
+  const givenServers = options.servers;
+  if (givenServers !== undefined && givenServers.length > 0) {
+    if (
+      url.length > 0 &&
+      url !== "amqp://localhost" &&
+      !givenServers.includes(url)
+    ) {
+      urls.push(url);
+    }
+    for (const s of givenServers) urls.push(s.clone());
+  } else {
+    urls.push(url);
+  }
+  let servers: Config[] = [];
+  for (const u of urls) servers.push(config(u));
+  if (servers.length === 0)
+    throw new TypeError("connect needs at least one AMQP server");
+  const delayMs = options.reconnectDelayMs ?? 100;
+  if (delayMs < 0) throw new TypeError("reconnectDelayMs must be non-negative");
+  const maxDelayMs = options.maxReconnectDelayMs ?? 5000;
+  if (maxDelayMs < 0)
+    throw new TypeError("maxReconnectDelayMs must be non-negative");
+  const maxBuffered = options.maxBufferedPublishes ?? 256;
+  if (maxBuffered < 0)
+    throw new TypeError("maxBufferedPublishes must be non-negative");
+  const reconnectEnabled =
+    options.reconnect === true ||
+    (options.reconnect !== false &&
+      (options.maxReconnectAttempts !== undefined ||
+        options.reconnectDelayMs !== undefined ||
+        options.maxReconnectDelayMs !== undefined ||
+        options.disconnectedPublish !== undefined ||
+        options.maxBufferedPublishes !== undefined));
+  const rc: ReconnectConfig = {
+    enabled: reconnectEnabled,
+    servers: servers.clone(),
+    maxAttempts: options.maxReconnectAttempts ?? -1,
+    delayMs: delayMs,
+    maxDelayMs: maxDelayMs < delayMs ? delayMs : maxDelayMs,
+    disconnectedPublish: options.disconnectedPublish ?? "reject",
+    maxBufferedPublishes: maxBuffered,
+  };
+  let handlers: ((
+    state: ConnectionState,
+    info: ConnectionStateInfo,
+  ) => void)[] = [];
+  if (options.onStateChange !== undefined) handlers.push(options.onStateChange);
+
+  let dialed: DialedAmqp | null = null;
+  let serverIdx: usize = 0;
+  let lastErr = new IoError("no AMQP server answered");
+  for (let i: usize = 0; i < servers.length; i++) {
+    try {
+      dialed = await dialAmqp(servers[i]);
+      serverIdx = i;
+      break;
+    } catch (e) {
+      if (e instanceof IoError) lastErr = e;
+      else throw e;
+    }
+  }
+  if (dialed === null) throw lastErr;
   const zero: Route = {
     id: 0,
     serial: 0,
@@ -1222,28 +1756,41 @@ export async function connect(
     deliveries: new Channel<Message>(1),
     turn: newTurn(),
     confirm: null,
+    topology: newTopology(false),
+    waitingReply: shared<{ count: Atomic<i64> }>({ count: new Atomic(0) }),
   };
   const routes: Route[] = [zero];
   const state = shared<Shared>({
+    stream: new Lock<TcpStream[]>([dialed.stream.clone()]),
     routes: new Lock<Route[]>(routes),
     ended: new Lock<Ended[]>([]),
     writing: new Semaphore(1),
-    frameMax: frameMax,
+    frameMax: new Atomic(dialed.frameMax),
     serials: new Atomic(0),
+    epoch: new Atomic(1),
+    lifecycle: new Lock<Lifecycle>({
+      connected: true,
+      closing: false,
+      closed: false,
+      buffer: [],
+    }),
+    reconnect: rc,
+    stateHandlers: new Lock(handlers),
+    cancel: new AbortController(),
+    done: new Channel<boolean>(1),
   });
-  spawn(reading(stream.clone(), frames, state.clone()));
-  return new Connection(stream, state);
+  notifyState(state, "connected", { server: serverLabel(servers[serverIdx]) });
+  spawn(reading(dialed.stream, dialed.frames, serverIdx, state.clone()));
+  return new Connection(state);
 }
 
 export type AmqpConnection = Connection;
 
 // A connection to a broker, carrying channels. Clones share it.
 export class Connection {
-  private stream: TcpStream;
   private state: shared<Shared>;
 
-  constructor(stream: TcpStream, state: shared<Shared>) {
-    this.stream = stream;
+  constructor(state: shared<Shared>) {
     this.state = state;
   }
 
@@ -1255,6 +1802,11 @@ export class Connection {
     const deliveries = new Channel<Message>(256);
     const serial = this.state.serials.add(1) + 1;
     const turn = newTurn();
+    const isConfirm = confirm !== null;
+    const topology = newTopology(isConfirm);
+    const waitingReply = shared<{ count: Atomic<i64> }>({
+      count: new Atomic(0),
+    });
     const route: Route = {
       id: 0,
       serial: serial,
@@ -1262,6 +1814,8 @@ export class Connection {
       deliveries: deliveries.clone(),
       turn: turn.clone(),
       confirm: confirm?.clone() ?? null,
+      topology: topology.clone(),
+      waitingReply: waitingReply.clone(),
     };
     const id = this.state.routes.update((rs) => {
       let n: i64 = 1;
@@ -1279,16 +1833,16 @@ export class Connection {
         throw new AmqpError(ended[0].text, ended[0].code);
       throw new IoError("the AMQP connection is closed");
     }
-    const isConfirm = confirm !== null;
     let ch = new AmqpChannel(
       id,
       serial,
-      this.stream.clone(),
       this.state.clone(),
       replies,
       deliveries,
       turn,
       confirm,
+      topology,
+      waitingReply,
     );
     const kept = new Channel<boolean>(1);
     using _hold = new Hold(kept.clone());
@@ -1352,14 +1906,23 @@ export class Connection {
   async close(
     this: Ref<this>,
   ): Promise<void> throws AmqpError | IoError | AbortError {
-    await spawn(quit(this.stream.clone(), this.state.clone()));
+    const wasConnected = this.state.lifecycle.update((l): boolean => {
+      l.closing = true;
+      return l.connected;
+    });
+    this.state.cancel.abort();
+    if (wasConnected) {
+      await spawn(quit(this.state.clone()));
+    } else {
+      currentStream(this.state).shutdown("both");
+    }
+    await this.state.done.receive();
   }
 }
 
 // Registers a delivery tag and writes a confirmed publish's frames as one task, so cancelling the
 // caller mid-write cannot leave the broker's sequence numbers out of step with ConfirmInner.
 async function publishedConfirmed(
-  stream: TcpStream,
   state: shared<Shared>,
   serial: i64,
   confirm: ConfirmBox,
@@ -1391,7 +1954,7 @@ async function publishedConfirmed(
   if (reg.closed) throw new AmqpError(reg.text, reg.code);
   held = null;
   try {
-    await sendOn(stream, state, serial, out);
+    await sendOn(state, serial, out);
   } catch (e) {
     const failText = e.message;
     failPendingTag(confirm, reg.tag, 0, failText);
@@ -1448,38 +2011,41 @@ function buildPublishFrames(
 export class AmqpChannel {
   readonly id: i64;
   private serial: i64;
-  private stream: TcpStream;
   private state: shared<Shared>;
   private replies: Channel<Reply>;
   private deliveries: Channel<Message>;
   private turn: Turn;
   private confirm: ConfirmBox | null;
+  private topology: shared<{ inner: Lock<ChannelTopology> }>;
+  private waitingReply: shared<{ count: Atomic<i64> }>;
 
   constructor(
     id: i64,
     serial: i64,
-    stream: TcpStream,
     state: shared<Shared>,
     replies: Channel<Reply>,
     deliveries: Channel<Message>,
     turn: Turn,
-    confirm: ConfirmBox | null = null,
+    confirm: ConfirmBox | null,
+    topology: shared<{ inner: Lock<ChannelTopology> }>,
+    waitingReply: shared<{ count: Atomic<i64> }>,
   ) {
     this.id = id;
     this.serial = serial;
-    this.stream = stream;
     this.state = state;
     this.replies = replies;
     this.deliveries = deliveries;
     this.turn = turn;
     this.confirm = confirm;
+    this.topology = topology;
+    this.waitingReply = waitingReply;
   }
 
   private async write(
     this: Ref<this>,
     bytes: u8[],
   ): Promise<void> throws IoError | AbortError {
-    await sendOn(this.stream, this.state, this.serial, bytes);
+    await sendOn(this.state, this.serial, bytes);
   }
 
   private route(this: Ref<this>): Route {
@@ -1490,6 +2056,8 @@ export class AmqpChannel {
       deliveries: this.deliveries.clone(),
       turn: this.turn.clone(),
       confirm: this.confirm?.clone() ?? null,
+      topology: this.topology.clone(),
+      waitingReply: this.waitingReply.clone(),
     };
   }
 
@@ -1511,7 +2079,6 @@ export class AmqpChannel {
     const mine = await turn.gate.acquire();
     const reply = await spawn(
       called(
-        this.stream.clone(),
         this.state.clone(),
         this.route(),
         method(this.id, classId, methodId, args),
@@ -1539,19 +2106,43 @@ export class AmqpChannel {
     options: AssertQueueOptions = {},
   ): Promise<AssertQueueReply> throws
     AmqpError | IoError | AbortError | TypeError {
+    const durable = options.durable === true;
+    const exclusive = options.exclusive === true;
+    const autoDelete = options.autoDelete === true;
     let args: u8[] = [0, 0];
     putShort(args, queue);
     args.push(
-      ((options.durable === true ? 2 : 0) |
-        (options.exclusive === true ? 4 : 0) |
-        (options.autoDelete === true ? 8 : 0)) as u8,
+      ((durable ? 2 : 0) | (exclusive ? 4 : 0) | (autoDelete ? 8 : 0)) as u8,
     );
     put32(args, 0);
     const reply = await this.call(50, 10, args, 11);
     let a = new Args(reply.args);
     const name = a.short();
     const messages = a.u32();
-    return { queue: name, messageCount: messages, consumerCount: a.u32() };
+    const consumers = a.u32();
+    this.topology.inner.update((t) => {
+      let updated = false;
+      for (let i: usize = 0; i < t.queues.length; i++) {
+        if (t.queues[i].queue === name) {
+          t.queues[i] = {
+            queue: name.clone(),
+            durable: durable,
+            exclusive: exclusive,
+            autoDelete: autoDelete,
+          };
+          updated = true;
+          break;
+        }
+      }
+      if (!updated)
+        t.queues.push({
+          queue: name.clone(),
+          durable: durable,
+          exclusive: exclusive,
+          autoDelete: autoDelete,
+        });
+    });
+    return { queue: name, messageCount: messages, consumerCount: consumers };
   }
 
   // Deletes a queue and gives how many messages it held.
@@ -1564,7 +2155,16 @@ export class AmqpChannel {
     args.push(0);
     const reply = await this.call(50, 40, args, 41);
     let a = new Args(reply.args);
-    return a.u32();
+    const count = a.u32();
+    this.topology.inner.update((t) => {
+      let keptQ: QueueDecl[] = [];
+      for (const q of t.queues) if (q.queue !== queue) keptQ.push(q.clone());
+      t.queues = keptQ;
+      let keptB: BindingDecl[] = [];
+      for (const b of t.bindings) if (b.queue !== queue) keptB.push(b.clone());
+      t.bindings = keptB;
+    });
+    return count;
   }
 
   // Declares an exchange of a type, "direct", "fanout", "topic" or "headers", made when it isn't there.
@@ -1574,16 +2174,41 @@ export class AmqpChannel {
     type: string,
     options: AssertExchangeOptions = {},
   ): Promise<void> throws AmqpError | IoError | AbortError | TypeError {
+    const durable = options.durable === true;
+    const autoDelete = options.autoDelete === true;
+    const internal = options.internal === true;
     let args: u8[] = [0, 0];
     putShort(args, exchange);
     putShort(args, type);
     args.push(
-      ((options.durable === true ? 2 : 0) |
-        (options.autoDelete === true ? 4 : 0) |
-        (options.internal === true ? 8 : 0)) as u8,
+      ((durable ? 2 : 0) | (autoDelete ? 4 : 0) | (internal ? 8 : 0)) as u8,
     );
     put32(args, 0);
     await this.call(40, 10, args, 11);
+    this.topology.inner.update((t) => {
+      let updated = false;
+      for (let i: usize = 0; i < t.exchanges.length; i++) {
+        if (t.exchanges[i].exchange === exchange) {
+          t.exchanges[i] = {
+            exchange: exchange.clone(),
+            type: type.clone(),
+            durable: durable,
+            autoDelete: autoDelete,
+            internal: internal,
+          };
+          updated = true;
+          break;
+        }
+      }
+      if (!updated)
+        t.exchanges.push({
+          exchange: exchange.clone(),
+          type: type.clone(),
+          durable: durable,
+          autoDelete: autoDelete,
+          internal: internal,
+        });
+    });
   }
 
   // Routes an exchange's messages whose routing key matches pattern to a queue.
@@ -1600,6 +2225,17 @@ export class AmqpChannel {
     args.push(0);
     put32(args, 0);
     await this.call(50, 20, args, 21);
+    this.topology.inner.update((t) => {
+      for (const b of t.bindings) {
+        if (b.queue === queue && b.source === source && b.pattern === pattern)
+          return;
+      }
+      t.bindings.push({
+        queue: queue.clone(),
+        source: source.clone(),
+        pattern: pattern.clone(),
+      });
+    });
   }
 
   // Limits how many messages the server sends this channel's consumer before they are acknowledged.
@@ -1611,6 +2247,9 @@ export class AmqpChannel {
     put16(args, count);
     args.push(0);
     await this.call(60, 10, args, 11);
+    this.topology.inner.update((t) => {
+      t.prefetchCount = count;
+    });
   }
 
   // Publishes a message to an exchange with a routing key; "" is the default exchange, which routes
@@ -1623,17 +2262,59 @@ export class AmqpChannel {
     content: string | u8[],
     options: PublishOptions = {},
   ): Promise<void> throws IoError | AbortError | TypeError {
+    const body: u8[] =
+      typeof content === "string"
+        ? new TextEncoder().encode(content)
+        : content.clone();
     const out = buildPublishFrames(
       this.id,
-      this.state.frameMax,
+      this.state.frameMax.load(),
       exchange,
       routingKey,
-      content,
+      body.clone(),
       options,
     );
-    const turn = this.turn.clone();
-    const _turn = await turn.gate.acquire();
-    await this.write(out);
+    const done = new Channel<string>(1);
+    const policy = this.state.reconnect.disconnectedPublish;
+    const maxBuf = this.state.reconnect.maxBufferedPublishes;
+    const decision = this.state.lifecycle.update((l): string => {
+      if (l.closed || l.closing) return "closed";
+      if (l.connected) return "connected";
+      if (policy === "reject") return "reject";
+      if ((l.buffer.length as i64) >= maxBuf) return "full";
+      l.buffer.push({
+        channelId: this.id,
+        serial: this.serial,
+        exchange: exchange.clone(),
+        routingKey: routingKey.clone(),
+        content: body.clone(),
+        options: options.clone(),
+        done: done.clone(),
+      });
+      return "buffered";
+    });
+    if (decision === "connected") {
+      const turn = this.turn.clone();
+      const _turn = await turn.gate.acquire();
+      await this.write(out);
+      return;
+    }
+    if (decision === "reject")
+      throw new IoError(
+        "cannot publish while the AMQP connection is disconnected",
+      );
+    if (decision === "full")
+      throw new IoError(
+        "the AMQP publish buffer is full (limit " + String(maxBuf) + ")",
+      );
+    if (decision === "closed") throw new IoError("the AMQP channel is closed");
+    const err = await done.receive();
+    if (err === null || err.length > 0)
+      throw new IoError(
+        err !== null && err.length > 0
+          ? err
+          : "the AMQP connection closed before the buffered publish could be sent",
+      );
   }
 
   // Publishes a message on a confirm-mode channel, assigning the next delivery tag in wire order
@@ -1648,7 +2329,7 @@ export class AmqpChannel {
   ): Promise<void> throws AmqpError | IoError | AbortError | TypeError {
     const out = buildPublishFrames(
       this.id,
-      this.state.frameMax,
+      this.state.frameMax.load(),
       exchange,
       routingKey,
       content,
@@ -1666,7 +2347,6 @@ export class AmqpChannel {
     const gate = await turn.gate.acquire();
     await spawn(
       publishedConfirmed(
-        this.stream.clone(),
         this.state.clone(),
         this.serial,
         confirm.clone(),
@@ -1698,15 +2378,23 @@ export class AmqpChannel {
     options: ConsumeOptions = {},
   ): AsyncGenerator<Message> throws
     AmqpError | IoError | AbortError | TypeError {
+    const consumerTag = options.consumerTag ?? "";
+    const noAck = options.noAck === true;
+    const exclusive = options.exclusive === true;
     let args: u8[] = [0, 0];
     putShort(args, queue);
-    putShort(args, options.consumerTag ?? "");
-    args.push(
-      ((options.noAck === true ? 2 : 0) |
-        (options.exclusive === true ? 4 : 0)) as u8,
-    );
+    putShort(args, consumerTag);
+    args.push(((noAck ? 2 : 0) | (exclusive ? 4 : 0)) as u8);
     put32(args, 0);
     await this.call(60, 20, args, 21);
+    this.topology.inner.update((t) => {
+      t.consumer = {
+        queue: queue.clone(),
+        consumerTag: consumerTag.clone(),
+        noAck: noAck,
+        exclusive: exclusive,
+      };
+    });
     while (true) {
       const m = await this.deliveries.receive();
       if (m === null) return;
@@ -1732,7 +2420,6 @@ export class AmqpChannel {
     if (options.noAck === true) kept.trySend(true);
     const reply = await spawn(
       got(
-        this.stream.clone(),
         this.state.clone(),
         this.route(),
         method(this.id, 60, 70, args),
@@ -1752,6 +2439,22 @@ export class AmqpChannel {
     message: Ref<Message>,
     allUpTo: boolean = false,
   ): Promise<void> throws IoError | AbortError {
+    const curEpoch = this.state.epoch.load();
+    const msgEpoch = message.fields.epoch;
+    if (msgEpoch !== undefined && msgEpoch !== curEpoch)
+      throw new IoError(
+        "cannot acknowledge delivery tag " +
+          String(message.fields.deliveryTag) +
+          " from a previous connection; the broker will redeliver it",
+      );
+    const isConnected = this.state.lifecycle.update(
+      (l): boolean => l.connected,
+    );
+    if (!isConnected)
+      throw new IoError(
+        "the AMQP connection is disconnected; cannot acknowledge delivery tag " +
+          String(message.fields.deliveryTag),
+      );
     let args: u8[] = [];
     put64(args, message.fields.deliveryTag);
     args.push(allUpTo ? 1 : 0);
@@ -1766,6 +2469,22 @@ export class AmqpChannel {
     allUpTo: boolean = false,
     requeue: boolean = true,
   ): Promise<void> throws IoError | AbortError {
+    const curEpoch = this.state.epoch.load();
+    const msgEpoch = message.fields.epoch;
+    if (msgEpoch !== undefined && msgEpoch !== curEpoch)
+      throw new IoError(
+        "cannot reject delivery tag " +
+          String(message.fields.deliveryTag) +
+          " from a previous connection; the broker will redeliver it",
+      );
+    const isConnected = this.state.lifecycle.update(
+      (l): boolean => l.connected,
+    );
+    if (!isConnected)
+      throw new IoError(
+        "the AMQP connection is disconnected; cannot reject delivery tag " +
+          String(message.fields.deliveryTag),
+      );
     if (allUpTo) await this.settled();
     await this.write(
       nacked(
@@ -1780,7 +2499,7 @@ export class AmqpChannel {
   async close(
     this: Ref<this>,
   ): Promise<void> throws AmqpError | IoError | AbortError {
-    await spawn(closed(this.stream.clone(), this.state.clone(), this.route()));
+    await spawn(closed(this.state.clone(), this.route()));
   }
 }
 
