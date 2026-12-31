@@ -12,7 +12,13 @@ import { stdReplacement } from "./deps.fsh";
 import { CompileError, locate, sourceOf } from "./diag.fsh";
 import { fixBuffers } from "./fix.fsh";
 import { findManifest } from "./manifest.fsh";
-import { fix, MARKER, type Edit } from "./migrate.fsh";
+import {
+  fix,
+  MARKER,
+  projectInterfaceScopes,
+  type Edit,
+  type InterfaceScope,
+} from "./migrate.fsh";
 import { forEachChild, type AnyNode } from "./nodes.fsh";
 import {
   parse,
@@ -87,12 +93,26 @@ export function portTests(dir: string, out: string | undefined): Port {
   return ported(dir, out, true);
 }
 
+function scopesForPaths(
+  paths: Ref<string[]>,
+): Map<string, InterfaceScope> {
+  let parsed: { path: string; program: Stmt[] }[] = [];
+  for (const path of paths) {
+    try {
+      const written = readFileSync(path, "utf8").replace(/^﻿/, "");
+      let ids: { last: usize } = { last: 0 };
+      parsed.push({ path: resolve(path), program: parse(written, ids) });
+    } catch (_e) {}
+  }
+  return projectInterfaceScopes(parsed);
+}
+
 /** @throws {Error | IoError} */
 function ported(dir: string, out: string | undefined, tests: boolean): Port {
-  let paths = sources(dir).filter(
-    (p) => isTestFile(relative(dir, p)) === tests,
-  );
+  const allSources = sources(dir);
+  let paths = allSources.filter((p) => isTestFile(relative(dir, p)) === tests);
   paths.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const scopes = scopesForPaths(allSources);
   let port: Port = { tests, files: paths.length, unparsed: [], skeletons: [] };
   let targets: string[] = [];
   for (const path of paths) {
@@ -113,7 +133,12 @@ function ported(dir: string, out: string | undefined, tests: boolean): Port {
       const suite: Suite = tests
         ? portSuite(written)
         : { text: written, rewritten: 0, guided: 0 };
-      const made = skeletonText(paths[i]!, suite.text);
+      const scope = scopes.get(resolve(paths[i]!));
+      const made = skeletonText(
+        paths[i]!,
+        suite.text,
+        scope === undefined ? undefined : scope.clone(),
+      );
       texts.set(targets[i]!, made.text);
       port.skeletons.push({
         file,
@@ -140,6 +165,7 @@ function ported(dir: string, out: string | undefined, tests: boolean): Port {
 export function skeletonText(
   path: string,
   written: string,
+  interfaces?: InterfaceScope,
 ): { text: string; fixed: usize; guided: usize } {
   let ids: { last: usize } = { last: 0 };
   const routes = migrateRoutes(written, parse(written, ids));
@@ -161,7 +187,7 @@ export function skeletonText(
   let text = src;
   for (const e of edits)
     text = text.slice(0, e.start as i64) + e.text + text.slice(e.end as i64);
-  const linted = fix(text, undefined, fixedRules());
+  const linted = fix(text, undefined, fixedRules(), undefined, interfaces);
   return { text: linted.text, fixed: fixed + linted.fixed, guided: pkgs.guided };
 }
 
@@ -895,10 +921,10 @@ export function convergePort(
   tests: boolean,
   maxSteps: usize = DEFAULT_CONVERGE_STEPS,
 ): ConvergeReport {
-  let paths = sources(dir).filter(
-    (p) => isTestFile(relative(dir, p)) === tests,
-  );
+  const allSources = sources(dir);
+  let paths = allSources.filter((p) => isTestFile(relative(dir, p)) === tests);
   paths.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const scopes = scopesForPaths(allSources);
 
   let report: ConvergeReport = {
     tests,
@@ -923,7 +949,12 @@ export function convergePort(
       const suite: Suite = tests
         ? portSuite(written)
         : { text: written, rewritten: 0, guided: 0 };
-      const made = skeletonText(path, suite.text);
+      const scope = scopes.get(resolve(path));
+      const made = skeletonText(
+        path,
+        suite.text,
+        scope === undefined ? undefined : scope.clone(),
+      );
       translated.set(to, made.text);
       const idx = port.skeletons.length;
       port.skeletons.push({
