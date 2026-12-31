@@ -3,7 +3,7 @@ import { rustClassOf } from "./rust.fsh";
 import { shownName } from "./classes.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
-import { binaryType } from "./operators.fsh";
+import { binaryType, operandSpan } from "./operators.fsh";
 import type { Expr, ObjectProp, PropertyName, TypeNode } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { fields } from "./resolve.fsh";
@@ -1658,10 +1658,19 @@ export class Operations<C extends Context> {
     } else {
       const widened = this.coercion().widen(e.value, assigned);
       const [a, b] = this.sameNumbers(place, target, e.value, widened);
-      type = binaryType(this.ctx.tables().typing, op, a, b, {
-        start: e.start,
-        end: e.end,
-      });
+      type = binaryType(
+        this.ctx.tables().typing,
+        op,
+        a,
+        b,
+        {
+          start: e.start,
+          end: e.end,
+        },
+        operandSpan(place),
+        operandSpan(e.value),
+        false,
+      );
     }
     // What a compound operator stores is its result, which only a check makes a brand's value,
     // however small the literal on its right is.

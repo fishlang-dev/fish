@@ -5,7 +5,12 @@ import { openParam } from "./typefns.fsh";
 import { unsatisfied } from "./interfaces.fsh";
 import { catalogued, CompileError, noted, withFixes } from "./diag.fsh";
 import { message as messageOf } from "./messages.fsh";
-import { binaryType, SUPPORTED_OPERATORS } from "./operators.fsh";
+import {
+  binaryType,
+  numericConversionFix,
+  operandSpan,
+  SUPPORTED_OPERATORS,
+} from "./operators.fsh";
 import type {
   BinaryOp,
   Expr,
@@ -4336,10 +4341,18 @@ export class Expressions<C extends Context> implements Union<C> {
     const compares =
       e.op === "<" || e.op === "<=" || e.op === ">" || e.op === ">=";
     const sides: [Type, Type] = compares ? this.besideNumber(e, a, b) : [a, b];
-    return binaryType(this.ctx.tables().typing, e.op, sides[0], sides[1], {
-      start: e.start,
-      end: e.end,
-    });
+    return binaryType(
+      this.ctx.tables().typing,
+      e.op,
+      sides[0],
+      sides[1],
+      {
+        start: e.start,
+        end: e.end,
+      },
+      operandSpan(e.left),
+      operandSpan(e.right),
+    );
   }
 
   // `<`, `<=`, `>` and `>=` between instances of a class with `compare`, as `@derive(Ord)` writes,
@@ -5210,14 +5223,17 @@ export class Expressions<C extends Context> implements Union<C> {
       this.ctx.types().set(e, to);
       return;
     }
-    if (isNumeric(type) && isNumeric(to))
-      throw catalogued(
+    if (isNumeric(type) && isNumeric(to)) {
+      const fixes = numericConversionFix(e, type, to);
+      const err = catalogued(
         "E0101",
         "expr.convertWithAs",
         [message, this.typing().show(to)],
         e.start,
         e.end,
       );
+      throw fixes.length > 0 ? withFixes(err, fixes) : err;
+    }
     // A brand is made from its base only by saying so.
     const brand = recOf(this.typing(), to);
     if (
