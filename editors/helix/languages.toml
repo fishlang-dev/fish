@@ -1,0 +1,23 @@
+# Helix language configuration for Fish Lang (.fsh).
+# Merge into ~/.config/helix/languages.toml (or .helix/languages.toml in a workspace).
+
+[language-server.fishc]
+command = "fishc"
+args = ["lsp"]
+
+[[language]]
+name = "fsh"
+scope = "source.fsh"
+injection-regex = "^(fsh|fishlang)$"
+file-types = ["fsh"]
+roots = ["fish.toml"]
+comment-token = "//"
+block-comment-tokens = { start = "/*", end = "*/" }
+language-servers = ["fishc"]
+grammar = "fsh"
+indent = { tab-width = 2, unit = "  " }
+auto-format = true
+
+[[grammar]]
+name = "fsh"
+source = { git = "https://github.com/fishlang-dev/fish", rev = "main", subpath = "editors/tree-sitter-fsh" }

@@ -1,0 +1,16 @@
+id = "fsh"
+name = "Fish Lang"
+version = "0.1.0"
+schema_version = 1
+authors = ["Fish Lang <dev@fishlang.dev>"]
+description = "Fish Lang (.fsh) support: syntax highlighting, indentation, outline, and the fishc language server"
+repository = "https://github.com/fishlang-dev/fish"
+
+[grammars.fsh]
+repository = "https://github.com/fishlang-dev/fish"
+rev = "main"
+path = "editors/tree-sitter-fsh"
+
+[language_servers.fishc]
+name = "fishc"
+languages = ["Fish Lang"]
