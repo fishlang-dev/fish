@@ -1,8 +1,8 @@
 // expect: argv_default: ok=true
 // expect: argv_net_port: ok=true
-// expect: refusals: count=16 docker_calls=0
-// expect: exec_stream: live=true out=chunk1|chunk2 err=err1|err2 code=7
-// expect: exec_timeout: timed_out=true
+// expect: refusals: count=22 docker_calls=0
+// expect: exec_stream: live=true has_i=true out=chunk1|chunk2 err=err1|err2 code=7
+// expect: exec_timeout: timed_out=true fast_out_ok=true fast_timed_out=false
 // expect: logs: text_ok=true flags_ok=true stream_ok=true
 // expect: dispose: close_rm=1 closed_exec_err=true using_rm=1 timeout_rm=1
 // Tests std:services startContainer(), Container.exec(), Container.logs(), Container.logsStream(),
@@ -43,7 +43,7 @@ case "$1" in
     shift
     while [ $# -gt 0 ]; do
       case "$1" in
-        --workdir=*|--user=*) shift ;;
+        -i|--workdir=*|--user=*) shift ;;
         -e) shift; shift ;;
         *) break ;;
       esac
@@ -166,11 +166,14 @@ async function main(): Promise<void> throws IoError | ServiceError | TypeError {
   const binDirCopy = binDir.clone();
   const fakeDockerCopy = fakeDocker.clone();
   const logFileCopy = logFile.clone();
+  const sockLink = `${dir}/sock-link`;
+  const sockLinkCopy = sockLink.clone();
   await spawnBlocking(() => {
     const _mk = spawnSync("mkdir", ["-p", binDirCopy]);
     writeFileSync(fakeDockerCopy, FAKE_DOCKER);
     writeFileSync(logFileCopy, "");
     const _ch = spawnSync("chmod", ["+x", fakeDockerCopy]);
+    const _ln = spawnSync("ln", ["-s", "/var/run/docker.sock", sockLinkCopy]);
   });
 
   process.env.FAKE_DOCKER_LOG = logFile;
@@ -252,6 +255,42 @@ async function main(): Promise<void> throws IoError | ServiceError | TypeError {
     refused +
     (await expectTypeError({
       image: "alpine:3",
+      mounts: [{ source: "/var/run", target: "/mnt" }],
+    }));
+  refused =
+    refused +
+    (await expectTypeError({
+      image: "alpine:3",
+      mounts: [{ source: "/var/run/", target: "/mnt" }],
+    }));
+  refused =
+    refused +
+    (await expectTypeError({
+      image: "alpine:3",
+      mounts: [{ source: "/run", target: "/mnt" }],
+    }));
+  refused =
+    refused +
+    (await expectTypeError({
+      image: "alpine:3",
+      mounts: [{ source: "/", target: "/mnt" }],
+    }));
+  refused =
+    refused +
+    (await expectTypeError({
+      image: "alpine:3",
+      mounts: [{ source: "/var/run/../run", target: "/mnt" }],
+    }));
+  refused =
+    refused +
+    (await expectTypeError({
+      image: "alpine:3",
+      mounts: [{ source: sockLink, target: "/mnt/sock" }],
+    }));
+  refused =
+    refused +
+    (await expectTypeError({
+      image: "alpine:3",
       mounts: [{ source: "/tmp/a:rw", target: "/work" }],
     }));
   refused =
@@ -297,16 +336,25 @@ async function main(): Promise<void> throws IoError | ServiceError | TypeError {
   }
   const errText = await errTask;
   const exitCode = await proc.exited;
+  const execLog = await readLog(logFile);
+  const hasI = execLog.includes(`EXEC: exec -i ${c4.id} stream-live`);
   const outLines = outParts.join("").trim().split("\n").join("|");
   const errLines = errText.trim().split("\n").join("|");
   console.log(
-    `exec_stream: live=${sawLive} out=${outLines} err=${errLines} code=${exitCode}`,
+    `exec_stream: live=${sawLive} has_i=${hasI} out=${outLines} err=${errLines} code=${exitCode}`,
   );
 
-  // 5. Exec timeout stops the process and sets timedOut.
+  // 5. Exec timeout stops the process and sets timedOut; fast exec with long timeout
+  //    where only stdout is drained does not leak the timer or falsely set timedOut.
   const slowProc = c4.exec("slow", [], { timeoutMs: 120 });
   const slowRes = await slowProc.collect();
-  console.log(`exec_timeout: timed_out=${slowRes.timedOut}`);
+  const fastProc = c4.exec("fast", [], { timeoutMs: 30000 });
+  let fastOut = "";
+  for await (const chunk of fastProc.stdout) fastOut = fastOut + chunk;
+  const fastOutOk = fastOut.includes(`ran:${c4.id}:fast`);
+  console.log(
+    `exec_timeout: timed_out=${slowRes.timedOut} fast_out_ok=${fastOutOk} fast_timed_out=${fastProc.timedOut}`,
+  );
 
   // 6. logs() and logsStream().
   await clearLog(logFile);

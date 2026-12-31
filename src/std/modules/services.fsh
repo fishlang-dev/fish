@@ -5,6 +5,7 @@ import {
   type ChildProcess,
   type StopOptions,
 } from "std:child_process";
+import { readlinkSync, realpathSync } from "std:fs";
 import { pid } from "std:process";
 
 // A service that couldn't be started: no container runtime or local install, an image that wouldn't
@@ -359,8 +360,62 @@ function hasWhitespace(value: string): boolean {
   );
 }
 
-function isDockerSocketPath(path: string): boolean {
-  return path.toLowerCase().includes("docker.sock");
+function normalizeMountPath(raw: string): string {
+  const isAbs = raw.startsWith("/");
+  let parts: string[] = [];
+  for (const seg of raw.split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") {
+      if (parts.length > 0 && parts[parts.length - 1]! !== "..") {
+        parts.pop();
+      } else if (!isAbs) {
+        parts.push("..");
+      }
+    } else {
+      parts.push(seg);
+    }
+  }
+  return (isAbs ? "/" : "") + parts.join("/");
+}
+
+function isForbiddenDockerPath(raw: string): boolean {
+  const lowerRaw = raw.toLowerCase();
+  if (lowerRaw.includes("docker.sock")) return true;
+  const norm = normalizeMountPath(raw).toLowerCase();
+  if (norm.includes("docker.sock")) return true;
+  return (
+    norm === "/" ||
+    norm === "/var" ||
+    norm === "/var/run" ||
+    norm === "/run" ||
+    norm === "/private" ||
+    norm === "/private/var" ||
+    norm === "/private/var/run"
+  );
+}
+
+function parentDirOf(path: string): string {
+  const idx = path.lastIndexOf("/");
+  if (idx < 0) return ".";
+  if (idx === 0) return "/";
+  return path.slice(0, idx);
+}
+
+function checkHostMountSymlinks(sources: string[]): boolean {
+  for (const src of sources) {
+    try {
+      const resolved = realpathSync(src);
+      if (isForbiddenDockerPath(resolved)) return true;
+    } catch (_e) {}
+    try {
+      const target = readlinkSync(src);
+      const full = target.startsWith("/")
+        ? target
+        : `${parentDirOf(src)}/${target}`;
+      if (isForbiddenDockerPath(full)) return true;
+    } catch (_e) {}
+  }
+  return false;
 }
 
 function isValidMemoryLimit(value: string): boolean {
@@ -504,8 +559,8 @@ function buildDockerRunArgs(
       if (mount.source.includes(":") || mount.target.includes(":"))
         throw new TypeError("mount source and target must not contain ':'");
       if (
-        isDockerSocketPath(mount.source) ||
-        isDockerSocketPath(mount.target)
+        isForbiddenDockerPath(mount.source) ||
+        isForbiddenDockerPath(mount.target)
       ) {
         throw new TypeError("mounting the Docker socket is not allowed");
       }
@@ -606,6 +661,11 @@ async function collectTextStream(
   return parts.join("");
 }
 
+async function waitChildExit(wait: Promise<i64>): Promise<boolean> {
+  const _ = await wait;
+  return true;
+}
+
 class ExecTimerState {
   readonly timedOut: Atomic<boolean> = new Atomic(false);
   readonly done: Atomic<boolean> = new Atomic(false);
@@ -614,6 +674,7 @@ class ExecTimerState {
 
 async function watchExecTimeout(
   timeoutMs: i64,
+  childExited: Promise<i64>,
   userSignal: AbortSignal | null,
   stopController: shared<AbortController>,
   state: shared<ExecTimerState>,
@@ -621,6 +682,7 @@ async function watchExecTimeout(
   if (state.done.load()) return;
   let shouldAbort = false;
   let timedOut = false;
+  let finished = false;
   if (userSignal !== null) {
     if (userSignal.aborted) {
       shouldAbort = true;
@@ -629,9 +691,12 @@ async function watchExecTimeout(
         const picked = await select([
           sleepThenFalse(timeoutMs),
           receiveCancel(state.cancel.clone()),
+          waitChildExit(childExited),
           userSignal,
         ]);
-        if (!picked.value) {
+        if (picked.value) {
+          finished = true;
+        } else {
           timedOut = true;
           shouldAbort = true;
         }
@@ -643,16 +708,48 @@ async function watchExecTimeout(
     const picked = await select([
       sleepThenFalse(timeoutMs),
       receiveCancel(state.cancel.clone()),
+      waitChildExit(childExited),
     ]);
-    if (!picked.value) {
+    if (picked.value) {
+      finished = true;
+    } else {
       timedOut = true;
       shouldAbort = true;
     }
+  }
+  if (finished) {
+    state.done.store(true);
+    return;
   }
   if (shouldAbort && !state.done.load()) {
     if (timedOut) state.timedOut.store(true);
     stopController.update((c) => c.abort());
   }
+}
+
+class ExitFuture {
+  readonly wait: Promise<i64>;
+  constructor(wait: Promise<i64>) {
+    this.wait = wait;
+  }
+}
+
+async function watchExecTimeoutBoxed(
+  timeoutMs: i64,
+  exitChan: Channel<ExitFuture>,
+  userSignal: AbortSignal | null,
+  stopController: shared<AbortController>,
+  state: shared<ExecTimerState>,
+): Promise<void> {
+  const future = exitChan.tryReceive();
+  if (future === null) return;
+  await watchExecTimeout(
+    timeoutMs,
+    future.wait,
+    userSignal,
+    stopController,
+    state,
+  );
 }
 
 async function finishExecWait(
@@ -819,7 +916,7 @@ export class Container {
     if (options.timeoutMs !== undefined && options.timeoutMs < 1)
       throw new TypeError("timeoutMs must be at least 1");
 
-    let execArgs: string[] = ["exec"];
+    let execArgs: string[] = ["exec", "-i"];
     if (options.workdir !== undefined) {
       if (options.workdir === "")
         throw new TypeError("workdir must not be empty");
@@ -850,14 +947,17 @@ export class Container {
         signal: stopSignal,
         stopGrace: 1000,
       });
+      const exitChan = new Channel<ExitFuture>(1);
+      const _sent = exitChan.trySend(new ExitFuture(child.exited));
       const userSig =
         options.signal !== undefined ? options.signal.clone() : null;
       const ms = options.timeoutMs;
       const watchState = timerState.clone();
       setTimeout(
         () =>
-          watchExecTimeout(
+          watchExecTimeoutBoxed(
             ms,
+            exitChan.clone(),
             userSig !== null ? userSig.clone() : null,
             stopController.clone(),
             watchState.clone(),
@@ -947,6 +1047,18 @@ export async function startContainer(
   options: StartContainerOptions,
 ): Promise<Container> throws ServiceError | TypeError {
   const args = buildDockerRunArgs(options);
+  let mountSources: string[] = [];
+  const mounts: Ref<ContainerMount[] | undefined> = options.mounts;
+  if (mounts !== undefined) {
+    for (const mount of mounts) mountSources.push(mount.source.clone());
+  }
+  if (mountSources.length > 0) {
+    const forbidden = await spawnBlocking(() =>
+      checkHostMountSymlinks(mountSources),
+    );
+    if (forbidden)
+      throw new TypeError("mounting the Docker socket is not allowed");
+  }
   const image = options.image.clone();
   const timeoutMs = options.timeoutMs;
   const id = await spawnBlocking(() => runDockerSync(args));
