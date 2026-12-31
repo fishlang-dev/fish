@@ -1,3 +1,5 @@
+import { error, info } from "std:log";
+import { logger } from "std:logger";
 import { Database, SqliteQueue } from "std:sqlite";
 import { ApiError, login, register, userOf } from "./auth.fsh";
 import { WELCOME } from "./jobs.fsh";
@@ -20,7 +22,9 @@ type Credentials = { email: string; password: string };
 // A handler throwing only ApiError answers with its status; any other error is logged here and
 // answered as a 500 that says nothing of it.
 export function routes(state: App): StateRouter<App> {
-  let app = new Router().state(state);
+  let router = new Router();
+  router.use(logger((line) => info(line)));
+  let app = router.state(state);
   app.get("/health", async (_req, _state) => Response.json({ ok: true }));
   app.post("/users", async (_req, state, body: Credentials) => {
     try {
@@ -30,7 +34,11 @@ export function routes(state: App): StateRouter<App> {
       return Response.json({ id }, { status: 201 });
     } catch (e) {
       if (e instanceof ApiError) throw e;
-      console.error(`POST /users: ${e.message}`);
+      error("request failed", {
+        method: "POST",
+        path: "/users",
+        error: e.message,
+      });
       throw new ApiError(500, "Internal Server Error");
     }
   });
@@ -45,7 +53,11 @@ export function routes(state: App): StateRouter<App> {
       return Response.json({ token });
     } catch (e) {
       if (e instanceof ApiError) throw e;
-      console.error(`POST /sessions: ${e.message}`);
+      error("request failed", {
+        method: "POST",
+        path: "/sessions",
+        error: e.message,
+      });
       throw new ApiError(500, "Internal Server Error");
     }
   });
@@ -60,7 +72,11 @@ export function routes(state: App): StateRouter<App> {
       return Response.json(user);
     } catch (e) {
       if (e instanceof ApiError) throw e;
-      console.error(`GET /me: ${e.message}`);
+      error("request failed", {
+        method: "GET",
+        path: "/me",
+        error: e.message,
+      });
       throw new ApiError(500, "Internal Server Error");
     }
   });
