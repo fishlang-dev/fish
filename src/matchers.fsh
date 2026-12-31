@@ -35,6 +35,9 @@ const MATCHERS = new Set<string>([
   "toBeDefined",
   "toThrow",
   "toMatchSnapshot",
+  "toHaveBeenCalled",
+  "toHaveBeenCalledTimes",
+  "toHaveBeenCalledWith",
 ]);
 const SHOW = "(x, v) => x.__shown(v)";
 
@@ -98,6 +101,7 @@ function helperCall(
   const given = args.length;
   let source = "";
   let passed = false;
+  let calledWith = false;
   const op = ORDERED.get(matcher);
   if (op !== undefined) {
     takes(e, matcher, 1, 1, "matchers.takesValue");
@@ -153,6 +157,16 @@ function helperCall(
   } else if (matcher === "toMatchSnapshot") {
     takes(e, matcher, 0, 0, "matchers.takesNothing");
     source = `R.__snapshot(${SHOW})`;
+  } else if (matcher === "toHaveBeenCalled") {
+    takes(e, matcher, 0, 0, "matchers.takesNothing");
+    source = `R.__called((m) => m.__callCount())`;
+  } else if (matcher === "toHaveBeenCalledTimes") {
+    takes(e, matcher, 1, 1, "matchers.takesCount");
+    source = `R.__calledTimes(A, (m) => m.__callCount())`;
+    passed = true;
+  } else if (matcher === "toHaveBeenCalledWith") {
+    source = `R.__calledWith((x, m) => m.__matchCall(m.__packArgs(), (a, b) => a === b, (v) => x.__shown(v), (v) => x.__shown(v)))`;
+    calledWith = given > 0;
   } else {
     takes(e, matcher, 0, 0, "matchers.takesNothing");
     const test =
@@ -170,9 +184,30 @@ function helperCall(
     source = `R.__satisfied((a) => ${test}, ${SHOW}, "${matcher}()", "${shown}")`;
   }
   let call: Expr = respanExpr(parseExpression(source, ids), e);
+  if (
+    matcher === "toHaveBeenCalled" ||
+    matcher === "toHaveBeenCalledTimes" ||
+    matcher === "toHaveBeenCalledWith"
+  ) {
+    receiver = cloneExpectArg(ids, receiver);
+  }
   if (call.kind === "call" && call.callee.kind === "member") {
     call.callee.object = receiver;
     if (passed) call.args[0] = cloneExpr(args[0]!);
+    if (calledWith) {
+      const outer: Mut<Expr> = call.args[0]!;
+      if (
+        outer.kind === "arrow" &&
+        !Array.isArray(outer.body) &&
+        outer.body.kind === "call" &&
+        outer.body.args.length > 0
+      ) {
+        const pack: Mut<Expr> = outer.body.args[0]!;
+        if (pack.kind === "call") {
+          for (const a of args) pack.args.push(cloneExpr(a));
+        }
+      }
+    }
   }
   return call;
 }
@@ -192,4 +227,42 @@ function takes(
 // A regex literal as written, to be parsed again in the helper's function.
 function regexText(e: Ref<Expr>): string | undefined {
   return e.kind === "regex" ? `/${e.pattern}/${e.flags}` : undefined;
+}
+
+// Clones the argument inside `expect(m)` (including under `expect(m).__negated()`) so call
+// matchers borrow a MockFn handle instead of moving the caller's variable.
+function cloneExpectArg(ids: Mut<Ids>, given: Expr): Expr {
+  let receiver = given;
+  if (receiver.kind !== "call") return receiver;
+  if (
+    receiver.callee.kind === "member" &&
+    receiver.callee.name === "__negated"
+  ) {
+    receiver.callee.object = cloneExpectArg(
+      ids,
+      cloneExpr(receiver.callee.object),
+    );
+    return receiver;
+  }
+  if (receiver.args.length === 1) {
+    const arg: Ref<Expr> = receiver.args[0]!;
+    const at = { start: arg.start, end: arg.end };
+    receiver.args[0] = {
+      id: nextId(ids),
+      kind: "call",
+      callee: {
+        id: nextId(ids),
+        kind: "member",
+        object: cloneExpr(arg),
+        name: "clone",
+        optional: false,
+        ...at,
+      },
+      typeArgs: [],
+      args: [],
+      optional: false,
+      ...at,
+    };
+  }
+  return receiver;
 }

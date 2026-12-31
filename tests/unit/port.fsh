@@ -345,10 +345,8 @@ describe("math", () => {
     expect(add(0, 0)).toBe(0);
   });
   it.todo("subtracts");
-  it("calls back", () => {
-    const fn = vi.fn();
-    fn(1);
-    expect(fn).toHaveBeenCalledWith(1);
+  it("mocks module", () => {
+    vi.mock("./math");
   });
   test("waits", async () => {
     await expect(Promise.resolve(add(2, 2))).resolves.toBe(4);
@@ -379,18 +377,14 @@ test("a Vitest file is rewritten as Fish tests, with guides where it mocks", () 
       t,
     );
     assert(t.includes(`test("subtracts", () => skip(`), t);
-    assert(
-      t.includes("// port: a mock function:") &&
-        t.includes("// port: a mock's calls:"),
-      t,
-    );
+    assert(t.includes("// port: a module mock:"), t);
     assert(
       t.includes("    expect(await Promise.resolve(add(2, 2))).toBe(4);"),
       t,
     );
     assert(t.includes("}, { timeout: 5000 });"), t);
     assert(
-      s.guided >= 3 && s.rewritten >= 8,
+      s.guided >= 2 && s.rewritten >= 8,
       `${s.guided} guides, ${s.rewritten} rewrites`,
     );
   } catch (e) {
@@ -471,8 +465,8 @@ test("fishc port --tests writes a project's suites as Fish tests that check, bes
     );
     const t = readFileSync(join(dir, "math.test.fsh"), "utf8");
     assert(t.includes(`from "std:test"`) && t.includes(`from "./math"`), t);
-    // The mocking test can't check, so its body is todo() with the original kept under it.
-    assert(t.includes("todo(") && t.includes("// const fn = vi.fn();"), t);
+    // The module-mocking test can't check, so its body is todo() with the original kept under it.
+    assert(t.includes("todo(") && t.includes(`// vi.mock("./math");`), t);
     const checked = checkedAsProgram(dir, "math.test.fsh");
     assert(checked.code === 0, checked.err);
     const again = fishc(root(), ["port", "--tests", dir]);

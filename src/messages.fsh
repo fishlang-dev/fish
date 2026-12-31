@@ -4856,6 +4856,7 @@ export const ENGLISH: Record<string, string> = {
   "matchers.spread": "'{0}' takes its arguments written out, not spread",
   "matchers.takesCloseTo":
     "'{0}' takes the number to be close to and, optionally, how many digits after the point must match",
+  "matchers.takesCount": "'{0}' takes the number of calls to expect",
   "matchers.takesElement": "'{0}' takes the element or the text to find",
   "matchers.takesLength": "'{0}' takes the length to have",
   "matchers.takesNothing": "'{0}' takes nothing",

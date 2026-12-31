@@ -43,6 +43,9 @@ export class Expectation<T> {
   toBeDefined(): void {}
   toThrow(_expected?: string): void {}
   toMatchSnapshot(): void {}
+  toHaveBeenCalled(): void {}
+  toHaveBeenCalledTimes(_expected: i64): void {}
+  toHaveBeenCalledWith(..._expected: unknown[]): void {}
 
   __negated(this: Own<this>): Expectation<T> {
     this.negated = !this.negated;
@@ -102,6 +105,36 @@ export class Expectation<T> {
     );
   }
 
+  // Mock call count and argument matchers.
+  __called(count: (value: Ref<T>) => usize): void {
+    const n = count(this.value);
+    if ((n > 0) !== this.negated) return;
+    panic(
+      `expect(received).${this.negated ? "not." : ""}toHaveBeenCalled()\n\nExpected number of calls: ${this.negated ? "0" : ">= 1"}\nReceived number of calls: ${n}`,
+    );
+  }
+
+  __calledTimes(expected: i64, count: (value: Ref<T>) => usize): void {
+    const n = count(this.value) as i64;
+    if ((n === expected) !== this.negated) return;
+    panic(
+      `expect(received).${this.negated ? "not." : ""}toHaveBeenCalledTimes(expected)\n\nExpected number of calls: ${this.negated ? "not " : ""}${expected}\nReceived number of calls: ${n}`,
+    );
+  }
+
+  __calledWith(
+    check: (
+      x: Ref<Expectation<T>>,
+      value: Ref<T>,
+    ) => { matched: boolean; expected: string; calls: string },
+  ): void {
+    const r = check(this, this.value);
+    if (r.matched !== this.negated) return;
+    panic(
+      `expect(received).${this.negated ? "not." : ""}toHaveBeenCalledWith(expected)\n\nExpected: ${this.negated ? "not " : ""}${r.expected}\nReceived calls: ${r.calls}`,
+    );
+  }
+
   #failed(call: string, expected: string, received: string): void {
     panic(
       `expect(received).${this.negated ? "not." : ""}${call}\n\nExpected: ${this.negated ? "not " : ""}${expected}\nReceived: ${received}`,
@@ -139,6 +172,160 @@ export class Expectation<T> {
 
 export function expect<T>(value: T): Expectation<T> {
   return new Expectation(value);
+}
+
+// Snapshot of a mock function's recorded calls and results.
+export type MockInfo<Args, R> = {
+  calls: Args[];
+  results: R[];
+};
+
+type MockState<Args extends unknown[], R> = {
+  calls: Args[];
+  results: R[];
+  impl: ((...args: Args) => R) | undefined;
+  returnValues: R[];
+};
+
+// A typed test function that records each call's arguments and result under a Lock so clones and
+// closures derived from it stay safe across tasks.
+export class MockFn<Args extends unknown[], R> {
+  #state: shared<{ lock: Lock<MockState<Args, R>> }>;
+
+  constructor(impl?: (...args: Args) => R) {
+    this.#state = shared({
+      lock: new Lock<MockState<Args, R>>({
+        calls: [],
+        results: [],
+        impl,
+        returnValues: [],
+      }),
+    });
+  }
+
+  // Calls the mock, recording its arguments and result atomically once the implementation returns.
+  call(this: Ref<this>, ...args: Args): R {
+    const captured = args.clone();
+    const impl: ((...args: Args) => R) | undefined = this.#state.lock.update(
+      (s) => (s.impl !== undefined ? s.impl!.clone() : undefined),
+    );
+    const res: R =
+      impl !== undefined ? impl(...args) : this.#fallbackReturn();
+    const recorded = res.clone();
+    this.#state.lock.update((s) => {
+      s.calls.push(captured);
+      s.results.push(recorded);
+    });
+    return res;
+  }
+
+  #fallbackReturn(this: Ref<this>): R {
+    const ret: R[] = this.#state.lock.update((s) => s.returnValues.clone());
+    if (ret.length > 0) return ret[0]!.clone();
+    return panic(
+      "mock function called with no implementation or return value",
+    );
+  }
+
+  // Recorded calls and results as a snapshot safe to read while other tasks may still call the mock.
+  get mock(): MockInfo<Args, R> {
+    return this.#state.lock.update((s): MockInfo<Args, R> => ({
+      calls: s.calls.clone(),
+      results: s.results.clone(),
+    }));
+  }
+
+  // Clears recorded calls and results while keeping the configured implementation or return value.
+  mockClear(this: Ref<this>): void {
+    this.#state.lock.update((s) => {
+      s.calls = [];
+      s.results = [];
+    });
+  }
+
+  // Clears recorded calls, results, implementation, and configured return value.
+  mockReset(this: Ref<this>): void {
+    this.#state.lock.update((s) => {
+      s.calls = [];
+      s.results = [];
+      s.impl = undefined;
+      s.returnValues = [];
+    });
+  }
+
+  // Configures a constant value returned by subsequent calls.
+  mockReturnValue(this: Ref<this>, value: R): void {
+    this.#state.lock.update((s) => {
+      s.impl = undefined;
+      s.returnValues = [value];
+    });
+  }
+
+  // Replaces the implementation invoked by subsequent calls.
+  mockImplementation(
+    this: Ref<this>,
+    impl: ((...args: Args) => R) | undefined,
+  ): void {
+    this.#state.lock.update((s) => {
+      s.impl = impl;
+      s.returnValues = [];
+    });
+  }
+
+  // Returns a handle sharing the same locked call log, safe to send into spawned tasks.
+  clone(this: Ref<this>): MockFn<Args, R> {
+    let copy = new MockFn<Args, R>();
+    copy.#state = this.#state.clone();
+    return copy;
+  }
+
+  // Internal helper used when coercing a MockFn into a stored callable without moving the mock.
+  __bind<F>(this: Ref<this>, make: (m: MockFn<Args, R>) => F): F {
+    return make(this.clone());
+  }
+
+  __callCount(this: Ref<this>): usize {
+    return this.#state.lock.update((s) => s.calls.length);
+  }
+
+  __calls(this: Ref<this>): Args[] {
+    return this.#state.lock.update((s) => s.calls.clone());
+  }
+
+  __packArgs(this: Ref<this>, ...args: Args): Args {
+    return args;
+  }
+
+  __matchCall(
+    this: Ref<this>,
+    expected: Args,
+    eq: (a: Ref<Args>, b: Ref<Args>) => boolean,
+    showArg: (v: Ref<Args>) => string,
+    showCalls: (v: Ref<Args[]>) => string,
+  ): { matched: boolean; expected: string; calls: string } {
+    const box: Args[] = [expected];
+    const matched = this.#state.lock.update((s) => {
+      for (const e of box) {
+        for (const c of s.calls) {
+          if (eq(c, e)) return true;
+        }
+      }
+      return false;
+    });
+    let expectedShown = "";
+    for (const e of box) expectedShown = showArg(e);
+    return {
+      matched,
+      expected: expectedShown,
+      calls: showCalls(this.__calls()),
+    };
+  }
+}
+
+export function fn<Args extends unknown[] = [], R = void>(
+  impl?: (...args: Args) => R,
+): MockFn<Args, R> {
+  return new MockFn<Args, R>(impl);
 }
 
 function lines(mark: string, text: string): string {

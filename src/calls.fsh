@@ -1249,6 +1249,72 @@ export class Calls<C extends Context> {
         return this.receivers().callMade(made);
       }
     }
+    // std:test's `fn()` / `fn<[Args]>()` with no implementation defaults to a void no-op mock.
+    if (
+      e.args.length === 0 &&
+      e.typeArgs.length <= 1 &&
+      /^fn(-fsh\d+)?$/.test(target.name) &&
+      stdModuleAt(this.ctx.tables().files, target.start) === "std:test"
+    ) {
+      const tb = this.ctx.tables();
+      const at = { start: e.start, end: e.end };
+      let params: Param[] = [];
+      if (e.typeArgs.length === 1) {
+        params.push({
+          ...at,
+          id: nextId(tb.ids),
+          pattern: {
+            id: nextId(tb.ids),
+            kind: "ident",
+            name: "_args",
+            ...at,
+          },
+          type: cloneTypeNode(e.typeArgs[0]!),
+          optional: false,
+          rest: true,
+          default: undefined,
+          modifiers: [],
+          decorators: [],
+          comptime: false,
+        });
+      }
+      const voidType: TypeNode = {
+        id: nextId(tb.ids),
+        kind: "ref",
+        name: "void",
+        args: [],
+        ...at,
+      };
+      const noop: Expr = {
+        id: nextId(tb.ids),
+        kind: "arrow",
+        move: false,
+        async: false,
+        typeParams: [],
+        params,
+        returnType: voidType,
+        throws: undefined,
+        body: [],
+        ...at,
+      };
+      let typeArgs: TypeNode[] = [];
+      if (e.typeArgs.length === 1) {
+        typeArgs.push(cloneTypeNode(e.typeArgs[0]!));
+        typeArgs.push({
+          id: nextId(tb.ids),
+          kind: "ref",
+          name: "void",
+          args: [],
+          ...at,
+        });
+      }
+      const made = tb.rewrites.replace(e, {
+        ...callNode(e),
+        typeArgs,
+        args: [noop],
+      });
+      return this.receivers().callMade(made);
+    }
     if (target.variadic === true) return this.variadicCall(e, target.bodyId);
     if (
       target.params.length > 0 &&
@@ -2765,6 +2831,23 @@ export class Calls<C extends Context> {
       );
     if (this.expecting().isCallable(through))
       return this.interop().callableCall(e, callee, through as DynType);
+    if (this.expecting().isMockFn(through)) {
+      const tb = this.ctx.tables();
+      const method: Expr = {
+        id: nextId(tb.ids),
+        kind: "member",
+        object: cloneExpr(callee),
+        name: "call",
+        optional: false,
+        start: callee.start,
+        end: callee.end,
+      };
+      const made = tb.rewrites.replace(e, {
+        ...callNode(e),
+        callee: method,
+      });
+      return this.receivers().callMade(made);
+    }
     // A parameter of a function type calls it through its signature; its instance, the
     // closure it was given.
     const bound = boundFunction(this.typing(), held);
