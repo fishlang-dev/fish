@@ -1013,15 +1013,19 @@ function __queryJson(
 // UTF-8 text. Any other content type, or a malformed body, is a TypeError.
 // ponytail: the delimiter is found by a byte-at-a-time search; a body of hundreds of megabytes
 // would want a two-way search.
-function __formData(type: string, body: Ref<u8[]>): FormData throws TypeError {
+function __urlFormData(text: Ref<string>): FormData {
   let form = new FormData();
+  const pairs = __urlFormPairs(text);
+  for (let i: usize = 0; i + 1 < pairs.length; i += 2)
+    form.append(pairs[i], pairs[i + 1]);
+  return form;
+}
+
+function __formData(type: string, body: Ref<u8[]>): FormData throws TypeError {
   const essence = type.split(";")[0].trim().toLowerCase();
-  if (essence === "application/x-www-form-urlencoded") {
-    const pairs = __urlFormPairs(new TextDecoder().decode(body));
-    for (let i: usize = 0; i + 1 < pairs.length; i += 2)
-      form.append(pairs[i], pairs[i + 1]);
-    return form;
-  }
+  if (essence === "application/x-www-form-urlencoded")
+    return __urlFormData(new TextDecoder().decode(body));
+  let form = new FormData();
   if (essence !== "multipart/form-data")
     throw new TypeError(
       "formData() reads an application/x-www-form-urlencoded or multipart/form-data body, but the content type is " +
@@ -1595,6 +1599,13 @@ class Request {
   // The body as form data: URL-encoded fields, or multipart/form-data fields and files.
   async formData(): Promise<FormData> throws TypeError {
     const type = this.headers.get("content-type") ?? "";
+    const bytes = await this.__formBytes();
+    return __formData(type, bytes);
+  }
+
+  // The body's raw bytes for form parsing, reading a stream once and surfacing stream errors as
+  // TypeError.
+  async __formBytes(): Promise<u8[]> throws TypeError {
     const given = this.#bytes.s.update((s) => s.pop());
     if (given !== null) {
       this.#bytes.taken.store(1);
@@ -1605,7 +1616,7 @@ class Request {
       if (read.broken !== null)
         throw new TypeError("the body's stream failed: " + read.broken);
       this.keep(read.bytes);
-      return __formData(type, read.bytes);
+      return read.bytes;
     }
     const broken = __streamBroken(this.#origin);
     if (broken !== null)
@@ -1613,7 +1624,7 @@ class Request {
     if (this.kept() === null && this.#bytes.taken.load() !== 0)
       throw new TypeError("this Request's body was already read");
     const bytes = await this.bytes();
-    return __formData(type, bytes);
+    return bytes;
   }
 
   // The cookies of every Cookie header the request has.
@@ -5338,31 +5349,77 @@ function __routerUnsupported(req: Ref<Request>, forms: boolean): Response {
 // kind (s a string, n a number, b a boolean, in upper case an array of them), then its key. A
 // string is taken as given, a number or boolean parsed, an array takes every value its key has, and
 // a field the form leaves out is left out. A file is left out too, as T has no field to hold one.
+// When a URL-encoded form fails to parse as T and its raw text begins as a JSON object, as
+// `curl -d '{...}'` labels it, say that the content type should be application/json.
 async function __routerForm<T>(
   req: Ref<Request>,
   shape: string,
 ): Promise<T> throws JsonError {
+  const type = req.headers.get("content-type") ?? "";
+  const essence = type.split(";")[0].trim().toLowerCase();
   let form: FormData;
+  let raw = "";
   try {
-    form = await req.formData();
+    const bytes = await req.__formBytes();
+    if (essence === "application/x-www-form-urlencoded") {
+      raw = new TextDecoder().decode(bytes);
+      form = __urlFormData(raw);
+    } else {
+      form = __formData(type, bytes);
+    }
   } catch (e) {
     throw new JsonError(e.message);
   }
-  let parts: string[] = [];
-  for (const line of shape.split("\n")) {
-    if (line.length === 0) continue;
-    const kind = line.slice(0, 1);
-    const name = line.slice(1);
-    const one = kind.toLowerCase();
-    let values: string[] = [];
-    for (const v of form.getAll(name))
-      if (typeof v === "string") values.push(__routerFormValue(one, name, v));
-    if (kind !== one)
-      parts.push(JSON.stringify(name) + ":[" + values.join(",") + "]");
-    else if (values.length > 0)
-      parts.push(JSON.stringify(name) + ":" + values[0]);
+  let failed: string | null = null;
+  try {
+    let parts: string[] = [];
+    for (const line of shape.split("\n")) {
+      if (line.length === 0) continue;
+      const kind = line.slice(0, 1);
+      const name = line.slice(1);
+      const one = kind.toLowerCase();
+      let values: string[] = [];
+      for (const v of form.getAll(name))
+        if (typeof v === "string") values.push(__routerFormValue(one, name, v));
+      if (kind !== one)
+        parts.push(JSON.stringify(name) + ":[" + values.join(",") + "]");
+      else if (values.length > 0)
+        parts.push(JSON.stringify(name) + ":" + values[0]);
+    }
+    return JSON.parse<T>("{" + parts.join(",") + "}");
+  } catch (e) {
+    failed = e.message;
   }
-  return JSON.parse<T>("{" + parts.join(",") + "}");
+  if (
+    essence === "application/x-www-form-urlencoded" &&
+    __routerStartsJsonObject(raw)
+  )
+    throw new JsonError(
+      "the body looks like JSON sent with Content-Type: application/x-www-form-urlencoded; send Content-Type: application/json instead",
+    );
+  throw new JsonError(failed!);
+}
+
+// Whether `text` begins as a JSON object (`{` followed, after optional JSON whitespace, by `"` or
+// `}`).
+function __routerStartsJsonObject(text: Ref<string>): boolean {
+  let i: usize = 0;
+  const n = text.length;
+  while (i < n) {
+    const c = text.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13) i++;
+    else break;
+  }
+  if (i >= n || text.charCodeAt(i) !== 123) return false;
+  i++;
+  while (i < n) {
+    const c = text.charCodeAt(i);
+    if (c === 32 || c === 9 || c === 10 || c === 13) i++;
+    else break;
+  }
+  if (i >= n) return false;
+  const next = text.charCodeAt(i);
+  return next === 34 || next === 125;
 }
 
 // One form value as JSON, by its field's kind. A checkbox's "on" is true; a whole number keeps its
