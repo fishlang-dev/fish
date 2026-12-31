@@ -928,8 +928,12 @@ export const STD_MODULES: Record<string, string> = {
   // Throwaway Postgres, Redis and other containers started for a test's scope, torn down when
   // dropped or when the process is gone, imported as std:services.
   services: readText("src/std/modules/services.fsh"),
-  // proxyTo(url), a handler forwarding requests to another service, imported as std:proxy.
-  proxy: readText("src/std/modules/proxy.fsh"),
+  // proxyTo(target, options), a handler forwarding requests to one or more services, and
+  // shadowTo(router, url, report), imported as std:proxy.
+  proxy:
+    readText("src/std/modules/proxy-pool.fsh") +
+    "\n" +
+    readText("src/std/modules/proxy.fsh"),
   // Signed single-binary self-updater, imported as std:updater: manifest checking, Ed25519
   // signature verification and atomic replacement of process.execPath.
   updater: readText("src/std/modules/updater.fsh"),
