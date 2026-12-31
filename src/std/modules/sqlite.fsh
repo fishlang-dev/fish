@@ -19,14 +19,18 @@ import {
   type MigrationError,
 } from "std:migrations";
 import {
+  __clampListLimit,
   __jobSettings,
+  __jobState,
   __queueSettings,
   __retryDelay,
   __LEASE_LAPSED,
   __claimToken,
+  type __RawJobRow,
   type DeadJob,
   type EnqueueOptions,
   type Job,
+  type JobSummary,
   type QueueOptions,
   type QueueSettings,
 } from "std:jobs";
@@ -1684,6 +1688,11 @@ export class SqliteQueue {
     return new SqliteQueue(db, s);
   }
 
+  // Another handle on the same database and queue settings.
+  clone(this: Ref<this>): SqliteQueue {
+    return new SqliteQueue(this.db.clone(), this.options.clone());
+  }
+
   // Adds a job to queue and gives its id.
   async enqueue(
     this: Ref<this>,
@@ -1744,14 +1753,14 @@ export class SqliteQueue {
   ): Promise<boolean> throws SqliteError {
     if (job.attempts >= job.maxAttempts) {
       const out = await this.db.run(
-        "UPDATE fish_jobs SET state = 'dead', last_error = ? WHERE id = ? AND attempts = ? AND state = 'ready'",
+        "UPDATE fish_jobs SET state = 'dead', claim = NULL, last_error = ? WHERE id = ? AND attempts = ? AND state = 'ready'",
         [error, job.id, job.attempts],
       );
       return out.changes > 0;
     }
     const due = Date.now() + __retryDelay(this.options.backoff, job.attempts);
     const out = await this.db.run(
-      "UPDATE fish_jobs SET run_at = ?, last_error = ? WHERE id = ? AND attempts = ? AND state = 'ready'",
+      "UPDATE fish_jobs SET run_at = ?, claim = NULL, last_error = ? WHERE id = ? AND attempts = ? AND state = 'ready'",
       [due, error, job.id, job.attempts],
     );
     return out.changes > 0;
@@ -1768,14 +1777,82 @@ export class SqliteQueue {
     );
   }
 
-  // Puts a dead letter back in its queue, due now with its attempts reset. False when id names
-  // no dead job.
-  async retry(this: Ref<this>, id: i64): Promise<boolean> throws SqliteError {
+  // Puts a dead letter (including a lapsed last-attempt lease) back in its queue, due now with
+  // its attempts reset. When queue is given, refuses to retry a job in another queue.
+  async retry(
+    this: Ref<this>,
+    id: i64,
+    queue?: string,
+  ): Promise<boolean> throws SqliteError {
+    const now = Date.now();
+    if (queue !== undefined && queue.length > 0) {
+      const out = await this.db.run(
+        "UPDATE fish_jobs SET state = 'ready', attempts = 0, run_at = ?, claim = NULL, last_error = NULL WHERE id = ? AND queue = ? AND (state = 'dead' OR (state = 'ready' AND attempts >= max_attempts AND run_at <= ?))",
+        [now, id, queue, now],
+      );
+      return out.changes > 0;
+    }
     const out = await this.db.run(
-      "UPDATE fish_jobs SET state = 'ready', attempts = 0, run_at = ?, last_error = NULL WHERE id = ? AND state = 'dead'",
-      [Date.now(), id],
+      "UPDATE fish_jobs SET state = 'ready', attempts = 0, run_at = ?, claim = NULL, last_error = NULL WHERE id = ? AND (state = 'dead' OR (state = 'ready' AND attempts >= max_attempts AND run_at <= ?))",
+      [now, id, now],
     );
     return out.changes > 0;
+  }
+
+  // Lists waiting, running, and dead jobs (optionally filtered to one queue), oldest first,
+  // bounded by limit (default 200, max 1000).
+  async listJobs(
+    this: Ref<this>,
+    queue?: string,
+    limit?: i64,
+  ): Promise<JobSummary[] | Error> {
+    try {
+      const now = Date.now();
+      const cap = __clampListLimit(limit);
+      const baseSql =
+        "SELECT id, queue, payload, CASE WHEN state = 'dead' OR (state = 'ready' AND attempts >= max_attempts AND run_at <= ?) THEN 'dead' WHEN state = 'ready' AND claim IS NOT NULL AND run_at > ? THEN 'running' ELSE 'waiting' END AS state, attempts, max_attempts AS maxAttempts, run_at AS runAt, coalesce(last_error, '') AS lastError FROM fish_jobs";
+      let rows: __RawJobRow[] = [];
+      if (queue !== undefined && queue.length > 0) {
+        rows = await this.db.query<__RawJobRow>(
+          baseSql + " WHERE queue = ? ORDER BY id LIMIT ?",
+          [now, now, queue, cap],
+        );
+      } else {
+        rows = await this.db.query<__RawJobRow>(
+          baseSql + " ORDER BY id LIMIT ?",
+          [now, now, cap],
+        );
+      }
+      let out: JobSummary[] = [];
+      for (const r of rows) {
+        out.push({
+          id: r.id,
+          queue: r.queue.clone(),
+          payload: r.payload.clone(),
+          state: __jobState(r.state),
+          attempts: r.attempts,
+          maxAttempts: r.maxAttempts,
+          runAt: r.runAt,
+          lastError: r.lastError.clone(),
+        });
+      }
+      return out;
+    } catch (e) {
+      return new Error(e.message);
+    }
+  }
+
+  // Retries a dead job by id through this queue's own retry method, optionally scoped to queue.
+  async retryJob(
+    this: Ref<this>,
+    id: i64,
+    queue?: string,
+  ): Promise<boolean | Error> {
+    try {
+      return await this.retry(id, queue);
+    } catch (e) {
+      return new Error(e.message);
+    }
   }
 }
 
