@@ -1346,6 +1346,13 @@ export class Expressions<C extends Context> implements Union<C> {
         e,
         callee.name === "toPrecision" ? "toPrecision" : "toExponential",
       );
+    if (
+      callee.kind === "member" &&
+      callee.name === "toLocaleString" &&
+      receiver !== undefined &&
+      isNumeric(this.ctx.tables().typing.lower(receiver))
+    )
+      return this.library().toLocaleString(e, callee);
     // A timer's id is an i64, and TypeScript's number has none of Node's Timeout methods, so on
     // an i64 they are the timer's.
     if (

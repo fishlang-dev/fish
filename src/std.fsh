@@ -116,6 +116,7 @@ const STREAM_NAMES = [
 // std's names a program may declare its own of, which std's own code then reaches under another.
 const HIDDEN_NAMES = [
   ...URL_NAMES,
+  ...INTL_CORE_MEMBERS.map((m) => memberPath("Intl", m)),
   "RawJSON",
   "WebSocket",
   "EventSource",
@@ -1696,12 +1697,14 @@ export function stdFor(
     "__cronNextIn",
     "__cronCheckZone",
   ]);
-  const intlUsed = uses(
-    compilation,
-    seen,
-    intl,
-    INTL_CORE_MEMBERS.map((m) => memberPath("Intl", m)),
-  );
+  const intlUsed =
+    seen.localeString ||
+    uses(
+      compilation,
+      seen,
+      intl,
+      INTL_CORE_MEMBERS.map((m) => memberPath("Intl", m)),
+    );
   const intlPluralsUsed = uses(
     compilation,
     seen,
@@ -1924,6 +1927,7 @@ function renameOf(
   if (renaming.kind === "own")
     return (kind === "class" ||
       kind === "function" ||
+      kind === "typeAlias" ||
       kind === "ident" ||
       kind === "ref") &&
       renaming.names.has(name)
@@ -2022,6 +2026,7 @@ function renamed(statements: Mut<Stmt[]>, renaming: Ref<Renaming>): void {
 type Seen = {
   names: Set<string>;
   encoder: boolean;
+  localeString: boolean;
   pattern: boolean;
   typedArray: boolean;
   zoned: boolean;
@@ -2034,6 +2039,7 @@ type Seen = {
 function seenIn(written: Ref<Stmt[]>): Seen {
   let names = new Set<string>();
   let encoder = false;
+  let localeString = false;
   let pattern = false;
   let zoned = false;
   let sockets = false;
@@ -2050,6 +2056,7 @@ function seenIn(written: Ref<Stmt[]>): Seen {
     if (n.of === "expr" && n.node.kind === "member") {
       const m = n.node;
       if (m.name === "ws" || m.name === "channel") sockets = true;
+      if (m.name === "toLocaleString") localeString = true;
       if (
         m.name === "now" &&
         m.object.kind === "ident" &&
@@ -2072,6 +2079,7 @@ function seenIn(written: Ref<Stmt[]>): Seen {
   return {
     names,
     encoder,
+    localeString,
     pattern,
     typedArray,
     zoned,
@@ -2092,6 +2100,7 @@ export function needsOtherStd(
   const has = seenIn(after);
   if (
     (has.encoder && !had.encoder) ||
+    (has.localeString && !had.localeString) ||
     (has.pattern && !had.pattern) ||
     (has.zoned && !had.zoned) ||
     (has.sockets && !had.sockets) ||
