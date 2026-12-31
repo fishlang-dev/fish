@@ -635,6 +635,7 @@ function diagnostic(
     const fix = anywhere
       ? undefined
       : (implementQuick(lines, path, text, e.sources, uri, e) ??
+        matchQuick(lines, path, text, e.sources, uri, e) ??
         quickFix(lines, text, d));
     if (fix !== undefined) d.data = fix;
     return withRelated(d, related);
@@ -718,6 +719,28 @@ function implementQuick(
       newText: made!.text,
     },
   };
+}
+
+// Converts a fill-in-missing-match-arms Fix on an E0607 diagnostic into an LSP Quick fix.
+function matchQuick(
+  lines: Mut<Lines>,
+  path: string,
+  text: string,
+  sources: Ref<Source[]>,
+  uri: string,
+  e: Ref<CompileError>,
+): Quick | undefined {
+  for (const f of e.fixes) {
+    if (f.kind !== "match" || f.edits.length !== 1) continue;
+    const ed: Ref<TextEdit> = f.edits[0]!;
+    const at = located(lines, path, text, sources, ed.start, ed.end);
+    if (at === undefined || at.uri !== uri) continue;
+    return {
+      title: f.message,
+      edit: { range: at.range, newText: ed.text },
+    };
+  }
+  return undefined;
 }
 
 // The quick fix of a diagnostic of the document `text`: an unused name renamed to start with `_`,

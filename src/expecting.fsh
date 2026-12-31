@@ -9,7 +9,7 @@ import {
   shownName,
   wholeOf,
 } from "./classes.fsh";
-import { catalogued, CompileError } from "./diag.fsh";
+import { catalogued, CompileError, withFixes } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
 import type {
   BinaryOp,
@@ -31,7 +31,10 @@ import {
   bindings,
   literalOf,
   made,
+  matchArmsFix,
+  matchArmStyle,
   missing,
+  missingPatterns,
   objectFields,
   uncovered,
   type PatternTest,
@@ -1733,14 +1736,44 @@ export class Expecting<C extends Context> {
       [subject],
       tb.arenas.instanceOf(checking).patterns,
     );
-    if (example !== undefined)
-      throw missing(
+    if (example !== undefined) {
+      const err = missing(
         this.ctx.tables().typing,
         example[0]!,
         subject,
         e.start,
         e.subject.end + 1,
       );
+      const style = matchArmStyle(e.arms);
+      let missRows: Pattern[][] = [];
+      for (const a of e.arms)
+        if (a.guard === undefined) missRows.push([clonePattern(a.pattern)]);
+      const inScope = this.ctx.names(e.start);
+      const tbNow = this.ctx.tables();
+      const file = tbNow.files.find(
+        (f) =>
+          f.std !== true &&
+          f.made === undefined &&
+          e.start >= f.base &&
+          e.end <= f.base + f.src.length,
+      );
+      if (file !== undefined) {
+        const fileSrc = file!.src.clone();
+        const fileBase = file!.base;
+        const pats = missingPatterns(
+          tbNow.typing,
+          tbNow.ids,
+          missRows,
+          subject,
+          tbNow.arenas.instanceOf(checking).patterns,
+          inScope,
+          style,
+        );
+        const fix = matchArmsFix(fileSrc, fileBase, e, pats);
+        if (fix !== undefined) throw withFixes(err, [fix]);
+      }
+      throw err;
+    }
     if (!wanted) return "void";
     // Arms that only throw give nothing, so some other arm has to.
     if (given.length === 0)
