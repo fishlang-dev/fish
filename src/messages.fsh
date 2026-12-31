@@ -15,6 +15,9 @@ export const ENGLISH: Record<string, string> = {
     "multiple consecutive numeric separators are not permitted",
   "lexer.separatorHere": "numeric separators are not allowed here",
   "lexer.hexDigit": "hexadecimal digit expected",
+  "lexer.hexFloatExponent": "hexadecimal float literal requires a 'p' exponent",
+  "lexer.hexFloatCompat":
+    "hexadecimal float literals are a Fish extension and aren't allowed in the TS-compat edition",
   "lexer.octalDigit": "octal digit expected",
   "lexer.binaryDigit": "binary digit expected",
   "lexer.digit": "digit expected",
@@ -5147,6 +5150,8 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' is a '.fsh' file, which Bun doesn't load; rename it to end in '.ts', mark it '// @fish-edition native', and import it by that name",
   "portable.fishPackage":
     "'{0}' is a Fish package this package depends on, which Bun can't load, as it isn't in node_modules; depend on an npm package instead, or copy the code into a '.ts' file",
+  "portable.hexFloat":
+    "a hexadecimal float literal is Fish's own syntax, which Bun doesn't parse; write it as a decimal float instead",
   "migrate.counterAtomic":
     "the top-level counter becomes 'const {0} = new Atomic({1})', updated with 'add' and 'sub' and read with 'load()'",
   "migrate.directive":

@@ -5645,7 +5645,7 @@ function lintPaths(
         }
       } else {
         let parsing: Ids = { last: 0 };
-        parse(src, parsing);
+        parse(src, parsing, true);
         const ts = configOf(path, src);
         if (fixing) {
           const to =
