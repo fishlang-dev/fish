@@ -5564,6 +5564,31 @@ function __routerFailed<E>(_error: E): Response {
   return res;
 }
 
+// Converts a synchronous handler or middleware returning Response into an async one at the call
+// site, so Router, StateRouter and serve keep one compiled signature.
+function __routerSyncHandler(h: (req: Request) => Response): ServeHandler {
+  return async (req: Request) => h(req);
+}
+
+function __routerSyncMiddleware(
+  h: (req: Request, next: __routerNext) => Response,
+): __routerMiddleware {
+  return async (req: Request, next: __routerNext) => h(req, next);
+}
+
+function __routerSyncStateHandler<S>(
+  h: (req: Request, state: S) => Response,
+): (req: Request, state: S) => Promise<Response> {
+  return async (req: Request, state: S) => h(req, state);
+}
+
+function __routerSyncStateMiddleware<S>(
+  h: (req: Request, state: S, next: __routerNext) => Response,
+): (req: Request, state: S, next: __routerNext) => Promise<Response> {
+  return async (req: Request, state: S, next: __routerNext) =>
+    h(req, state, next);
+}
+
 // What Router.static takes beside its prefix and root: the Cache-Control its files are served
 // with, the file a directory gives in place of index.html, and the file below root a path no file
 // answers gets instead of a 404, as a single-page app serves its index.html for every route.
