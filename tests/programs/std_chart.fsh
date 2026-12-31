@@ -11,6 +11,7 @@
 // expect: validation:7
 // expect: png:line:480x300 bar:400x260 area:360x240 scatter:320x240
 // expect: png:themes:light=255,255,255 dark=15,23,42
+// expect: edge:ok
 // expect: email:ok
 import {
   chart,
@@ -336,7 +337,105 @@ function main() {
         String(areaImg.pixels[2]!),
     );
 
-    // 9. Email cid: attachment pattern with std:email.
+    // 9. Edge cases: identical y-values, single point, huge/extreme values, and
+    // out-of-bounds points with explicit yMin/yMax in PNG rasterization.
+    const flatSvg = renderChartSvg({
+      kind: "line",
+      series: [{ name: "Flat", values: [42.0, 42.0, 42.0] }],
+    });
+    assert(
+      flatSvg.startsWith("<svg ") &&
+        !flatSvg.includes("NaN") &&
+        !flatSvg.includes("Infinity"),
+      "flat values svg",
+    );
+
+    const singleSvg = renderChartSvg({
+      kind: "line",
+      series: [{ name: "One", values: [7.5] }],
+    });
+    assert(
+      singleSvg.includes("<circle ") && !singleSvg.includes("NaN"),
+      "single point svg",
+    );
+
+    const hugeSvg = renderChartSvg({
+      kind: "line",
+      series: [{ name: "Huge", values: [1e26, 2e26, 3e26] }],
+    });
+    assert(
+      hugeSvg.startsWith("<svg ") &&
+        !hugeSvg.includes("NaN") &&
+        !hugeSvg.includes("Infinity"),
+      "1e26 values svg",
+    );
+
+    const extremeSvg = renderChartSvg({
+      kind: "line",
+      series: [{ name: "Extreme", values: [-1e308, 0.0, 1e308] }],
+    });
+    assert(
+      extremeSvg.startsWith("<svg ") &&
+        !extremeSvg.includes("NaN") &&
+        !extremeSvg.includes("Infinity"),
+      "-1e308..1e308 values svg",
+    );
+
+    const oobLinePng = renderChartPng({
+      kind: "line",
+      width: 240,
+      height: 160,
+      yMin: 0.0,
+      yMax: 100.0,
+      series: [{ name: "OOB", values: [-1e12, 50.0, 1e12] }],
+    });
+    const oobAreaPng = renderChartPng({
+      kind: "area",
+      width: 240,
+      height: 160,
+      yMin: 0.0,
+      yMax: 100.0,
+      series: [{ name: "OOB", values: [-1e12, 50.0, 1e12] }],
+    });
+    const oobBarPng = renderChartPng({
+      kind: "bar",
+      width: 240,
+      height: 160,
+      yMin: 0.0,
+      yMax: 100.0,
+      series: [{ name: "OOB", values: [-1e12, 50.0, 1e12] }],
+    });
+    const oobScatterPng = renderChartPng({
+      kind: "scatter",
+      width: 240,
+      height: 160,
+      xMin: 0.0,
+      xMax: 10.0,
+      yMin: 0.0,
+      yMax: 100.0,
+      series: [
+        {
+          name: "OOB",
+          points: [
+            { x: -1e9, y: -1e12 },
+            { x: 5.0, y: 50.0 },
+            { x: 1e9, y: 1e12 },
+          ],
+        },
+      ],
+    });
+    assert(
+      hasPngHeader(oobLinePng) &&
+        hasPngHeader(oobAreaPng) &&
+        hasPngHeader(oobBarPng) &&
+        hasPngHeader(oobScatterPng),
+      "out-of-bounds PNGs valid",
+    );
+    const oobImg = Image.decode(oobLinePng);
+    assert(oobImg.width === 240 && oobImg.height === 160, "oob png dims");
+    console.log("edge:ok");
+
+    // 10. Email cid: attachment pattern with std:email.
     const mail = renderEmail(
       Email({
         children: Body({

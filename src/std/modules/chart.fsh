@@ -270,42 +270,69 @@ function __computeAxisScale(
     lo = hi;
     hi = tmp;
   }
-  if (hi - lo < 1e-12) {
+  const rawSpan = hi - lo;
+  if (!Number.isFinite(rawSpan)) {
+    const ticks: f64[] = lo < 0.0 && hi > 0.0 ? [lo, 0.0, hi] : [lo, hi];
+    return { min: lo, max: hi, step: 1.0, ticks };
+  }
+  if (rawSpan < 1e-12) {
     if (Math.abs(lo) < 1e-12) {
       lo = 0.0;
       hi = 1.0;
     } else {
       const pad = Math.abs(lo) * 0.1;
-      if (!lockMin) lo = lo - pad;
-      if (!lockMax) hi = hi + pad;
-      if (hi - lo < 1e-12) hi = lo + 1.0;
+      if (!lockMin && Number.isFinite(lo - pad)) lo = lo - pad;
+      if (!lockMax && Number.isFinite(hi + pad)) hi = hi + pad;
+      if (!Number.isFinite(hi - lo) || hi - lo < 1e-12) {
+        if (Number.isFinite(lo + 1.0)) hi = lo + 1.0;
+      }
     }
   }
+  const span = hi - lo;
+  if (!Number.isFinite(span) || span <= 0.0) {
+    const ticks: f64[] = lo < 0.0 && hi > 0.0 ? [lo, 0.0, hi] : [lo, hi];
+    return { min: lo, max: hi, step: 1.0, ticks };
+  }
   const desired = targetTicks < 2 ? 2 : targetTicks;
-  const niceRange = __niceNum(hi - lo, false);
+  const niceRange = __niceNum(span, false);
   const step = __niceNum(niceRange / ((desired - 1) as f64), true);
-  const tickMin = lockMin ? lo : Math.floor(lo / step) * step;
-  const tickMax = lockMax ? hi : Math.ceil(hi / step) * step;
+  if (!Number.isFinite(step) || step <= 0.0) {
+    const ticks: f64[] = lo < 0.0 && hi > 0.0 ? [lo, 0.0, hi] : [lo, hi];
+    return { min: lo, max: hi, step: 1.0, ticks };
+  }
+  const candMin = lockMin ? lo : Math.floor(lo / step) * step;
+  const candMax = lockMax ? hi : Math.ceil(hi / step) * step;
+  const tickMin = Number.isFinite(candMin) ? candMin : lo;
+  const tickMax = Number.isFinite(candMax) ? candMax : hi;
 
   let ticks: f64[] = [];
   const start = Math.ceil((tickMin - step * 1e-9) / step) * step;
-  let cur = start;
-  let guard: i64 = 0;
-  while (cur <= tickMax + step * 1e-9 && guard < 32) {
-    const val = Math.abs(cur) < step * 1e-9 ? 0.0 : cur;
-    ticks.push(val);
-    cur += step;
-    guard += 1;
+  if (Number.isFinite(start)) {
+    let cur = start;
+    let guard: i64 = 0;
+    while (Number.isFinite(cur) && cur <= tickMax + step * 1e-9 && guard < 32) {
+      const val = Math.abs(cur) < step * 1e-9 ? 0.0 : cur;
+      ticks.push(val);
+      cur += step;
+      guard += 1;
+    }
   }
   if (ticks.length < 2) {
-    ticks = [tickMin, tickMax];
+    ticks =
+      tickMin < 0.0 && tickMax > 0.0
+        ? [tickMin, 0.0, tickMax]
+        : [tickMin, tickMax];
   }
   return { min: tickMin, max: tickMax, step, ticks };
 }
 
 function __formatNumber(v: f64, step: f64): string {
+  if (!Number.isFinite(v)) return "0";
   const cleaned = Math.abs(v) < 1e-12 ? 0.0 : v;
   const absV = Math.abs(cleaned);
+  if (absV >= 1e15) {
+    return String(cleaned);
+  }
   if (absV >= 1000000000.0) {
     return __formatFixed(cleaned / 1000000000.0, 2) + "B";
   }
@@ -323,14 +350,19 @@ function __formatNumber(v: f64, step: f64): string {
 }
 
 function __formatFixed(v: f64, maxDecimals: i64): string {
+  if (!Number.isFinite(v)) return "0";
   const neg = v < 0.0;
   const absV = neg ? -v : v;
   if (maxDecimals <= 0) {
+    if (absV >= 9e15) return String(v);
     const n = Math.round(absV) as i64;
     if (n === 0) return "0";
     return (neg ? "-" : "") + String(n);
   }
   const scale = Math.pow(10.0, maxDecimals as f64);
+  if (!Number.isFinite(absV * scale) || absV * scale >= 9e15) {
+    return String(v);
+  }
   const rounded = Math.round(absV * scale) as i64;
   if (rounded === 0) return "0";
   const div = Math.round(scale) as i64;
@@ -739,13 +771,29 @@ function __computeLayout(
 
 function __mapY(layout: Ref<__ChartLayout>, y: f64): f64 {
   const span = layout.yScale.max - layout.yScale.min;
-  const frac = span > 0.0 ? (y - layout.yScale.min) / span : 0.0;
+  let frac = 0.0;
+  if (Number.isFinite(span)) {
+    frac = span > 0.0 ? (y - layout.yScale.min) / span : 0.0;
+  } else {
+    const halfSpan = layout.yScale.max * 0.5 - layout.yScale.min * 0.5;
+    if (Number.isFinite(halfSpan) && halfSpan > 0.0) {
+      frac = (y * 0.5 - layout.yScale.min * 0.5) / halfSpan;
+    }
+  }
   return layout.plotY + layout.plotH - frac * layout.plotH;
 }
 
 function __mapNumericX(layout: Ref<__ChartLayout>, x: f64): f64 {
   const span = layout.xScale.max - layout.xScale.min;
-  const frac = span > 0.0 ? (x - layout.xScale.min) / span : 0.5;
+  let frac = 0.5;
+  if (Number.isFinite(span)) {
+    frac = span > 0.0 ? (x - layout.xScale.min) / span : 0.5;
+  } else {
+    const halfSpan = layout.xScale.max * 0.5 - layout.xScale.min * 0.5;
+    if (Number.isFinite(halfSpan) && halfSpan > 0.0) {
+      frac = (x * 0.5 - layout.xScale.min * 0.5) / halfSpan;
+    }
+  }
   return layout.plotX + frac * layout.plotW;
 }
 
@@ -1437,6 +1485,71 @@ function __drawLine(
   }
 }
 
+// Clip line segment to [-radius, w - 1 + radius] x [-radius, h - 1 + radius] in f64
+// (Liang-Barsky) before rounding to i64 and rasterizing.
+function __drawLineClipped(
+  pixels: Mut<u8[]>,
+  w: i64,
+  h: i64,
+  x0: f64,
+  y0: f64,
+  x1: f64,
+  y1: f64,
+  radius: i64,
+  rgba: Ref<u8[]>,
+): void {
+  if (
+    !Number.isFinite(x0) ||
+    !Number.isFinite(y0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1)
+  ) {
+    return;
+  }
+  const radF = (radius > 0 ? radius : 0) as f64;
+  const minX = -radF;
+  const maxX = ((w - 1) as f64) + radF;
+  const minY = -radF;
+  const maxY = ((h - 1) as f64) + radF;
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  let t0 = 0.0;
+  let t1 = 1.0;
+  const ps: f64[] = [-dx, dx, -dy, dy];
+  const qs: f64[] = [x0 - minX, maxX - x0, y0 - minY, maxY - y0];
+  for (let i: usize = 0; i < 4; i++) {
+    const p = ps[i]!;
+    const q = qs[i]!;
+    if (p === 0.0) {
+      if (q < 0.0) return;
+    } else {
+      const r = q / p;
+      if (p < 0.0) {
+        if (r > t1) return;
+        if (r > t0) t0 = r;
+      } else {
+        if (r < t0) return;
+        if (r < t1) t1 = r;
+      }
+    }
+  }
+  const cx0 = x0 + t0 * dx;
+  const cy0 = y0 + t0 * dy;
+  const cx1 = x0 + t1 * dx;
+  const cy1 = y0 + t1 * dy;
+  __drawLine(
+    pixels,
+    w,
+    h,
+    Math.round(cx0) as i64,
+    Math.round(cy0) as i64,
+    Math.round(cx1) as i64,
+    Math.round(cy1) as i64,
+    radius,
+    rgba,
+  );
+}
+
 function __fillAreaSegment(
   pixels: Mut<u8[]>,
   w: i64,
@@ -1448,6 +1561,15 @@ function __fillAreaSegment(
   baseY: f64,
   rgba: Ref<u8[]>,
 ): void {
+  if (
+    !Number.isFinite(x0) ||
+    !Number.isFinite(y0) ||
+    !Number.isFinite(x1) ||
+    !Number.isFinite(y1) ||
+    !Number.isFinite(baseY)
+  ) {
+    return;
+  }
   let ax = x0;
   let ay = y0;
   let bx = x1;
@@ -1460,16 +1582,25 @@ function __fillAreaSegment(
     bx = tx;
     by = ty;
   }
-  const ix0 = Math.round(ax) as i64;
-  const ix1 = Math.round(bx) as i64;
+  const maxXf = (w - 1) as f64;
+  const maxYf = (h - 1) as f64;
+  if (bx < 0.0 || ax > maxXf) return;
+  const xStartF = ax < 0.0 ? 0.0 : ax;
+  const xEndF = bx > maxXf ? maxXf : bx;
+  const ix0 = Math.round(xStartF) as i64;
+  const ix1 = Math.round(xEndF) as i64;
   const span = bx - ax;
-  const ibase = Math.round(baseY) as i64;
   for (let x = ix0; x <= ix1; x++) {
     const t = span > 1e-6 ? ((x as f64) - ax) / span : 0.0;
     const tc = t < 0.0 ? 0.0 : t > 1.0 ? 1.0 : t;
-    const iy = Math.round(ay + (by - ay) * tc) as i64;
-    const top = iy < ibase ? iy : ibase;
-    const bot = iy > ibase ? iy : ibase;
+    const yf = ay + (by - ay) * tc;
+    let topF = yf < baseY ? yf : baseY;
+    let botF = yf > baseY ? yf : baseY;
+    if (botF < 0.0 || topF > maxYf) continue;
+    if (topF < 0.0) topF = 0.0;
+    if (botF > maxYf) botF = maxYf;
+    const top = Math.round(topF) as i64;
+    const bot = Math.round(botF) as i64;
     for (let y = top; y <= bot; y++) {
       __blendPixel(pixels, w, h, x, y, rgba);
     }
@@ -1700,8 +1831,15 @@ function __renderChartPngRef(
           slotLeft + (si as f64) * (safeBarW + innerGap),
         ) as i64;
         const vy = __mapY(layout, s.ys[i as usize]!);
-        const top = Math.round(vy < baselineY ? vy : baselineY) as i64;
-        const bh = Math.round(Math.abs(baselineY - vy)) as i64;
+        const hf = h as f64;
+        let topF = vy < baselineY ? vy : baselineY;
+        let botF = vy > baselineY ? vy : baselineY;
+        if (botF < 0.0 || topF > hf) continue;
+        if (topF < 0.0) topF = 0.0;
+        if (botF > hf) botF = hf;
+        const top = Math.round(topF) as i64;
+        const bot = Math.round(botF) as i64;
+        const bh = bot - top;
         __fillRect(
           pixels,
           w,
@@ -1747,26 +1885,31 @@ function __renderChartPngRef(
         }
       }
       for (let i: i64 = 0; i + 1 < (pxs.length as i64); i++) {
-        __drawLine(
+        __drawLineClipped(
           pixels,
           w,
           h,
-          Math.round(pxs[i as usize]!) as i64,
-          Math.round(pys[i as usize]!) as i64,
-          Math.round(pxs[(i + 1) as usize]!) as i64,
-          Math.round(pys[(i + 1) as usize]!) as i64,
+          pxs[i as usize]!,
+          pys[i as usize]!,
+          pxs[(i + 1) as usize]!,
+          pys[(i + 1) as usize]!,
           1,
           lineRgba,
         );
       }
       if (layout.showPoints || pxs.length === 1) {
+        const wf = (w - 1 + 3) as f64;
+        const hf = (h - 1 + 3) as f64;
         for (let i: i64 = 0; i < (pxs.length as i64); i++) {
+          const pxF = pxs[i as usize]!;
+          const pyF = pys[i as usize]!;
+          if (pxF < -3.0 || pxF > wf || pyF < -3.0 || pyF > hf) continue;
           __fillCircle(
             pixels,
             w,
             h,
-            Math.round(pxs[i as usize]!) as i64,
-            Math.round(pys[i as usize]!) as i64,
+            Math.round(pxF) as i64,
+            Math.round(pyF) as i64,
             3,
             lineRgba,
           );
@@ -1775,6 +1918,8 @@ function __renderChartPngRef(
     }
   } else {
     // scatter
+    const wf = (w - 1 + 4) as f64;
+    const hf = (h - 1 + 4) as f64;
     for (let si: i64 = 0; si < numSeries; si++) {
       const s: Ref<__NormSeries> = layout.series[si as usize]!;
       const rgba = __parseRgba(
@@ -1782,9 +1927,18 @@ function __renderChartPngRef(
         220,
       );
       for (let i: i64 = 0; i < (s.ys.length as i64); i++) {
-        const px = Math.round(__mapNumericX(layout, s.xs[i as usize]!)) as i64;
-        const py = Math.round(__mapY(layout, s.ys[i as usize]!)) as i64;
-        __fillCircle(pixels, w, h, px, py, 4, rgba);
+        const pxF = __mapNumericX(layout, s.xs[i as usize]!);
+        const pyF = __mapY(layout, s.ys[i as usize]!);
+        if (pxF < -4.0 || pxF > wf || pyF < -4.0 || pyF > hf) continue;
+        __fillCircle(
+          pixels,
+          w,
+          h,
+          Math.round(pxF) as i64,
+          Math.round(pyF) as i64,
+          4,
+          rgba,
+        );
       }
     }
   }
