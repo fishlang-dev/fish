@@ -937,7 +937,9 @@ export class Library<C extends Context> {
         );
       // Sorting a copy would leave the place under a wrapper, or the one just assigned, unsorted.
       this.receivers().wrappedPlace(callee.object, `call '${callee.name}' on`);
+      const bareReceiver = this.expecting().bare(callee.object);
       if (
+        this.ctx.copiesOut().has(bareReceiver) ||
         this.receivers().wrapsPlace(callee.object) ||
         this.receivers().assigned(callee.object, false) ||
         (copy === undefined && this.receivers().linked(callee))

@@ -341,6 +341,32 @@ function main(): void {
 `,
     "assign",
   );
+
+  expectError(
+    "every_narrowed_sort_rejected",
+    `
+function main(): void {
+  let xs: (string | null)[] = ["b", "a"];
+  if (xs.every((e) => e !== null)) {
+    xs.sort();
+  }
+}
+`,
+    "changes its array",
+  );
+
+  expectError(
+    "every_narrowed_reverse_rejected",
+    `
+function main(): void {
+  let xs: (string | null)[] = ["b", "a"];
+  if (xs.every((e) => e !== null)) {
+    xs.reverse();
+  }
+}
+`,
+    "changes its array",
+  );
 });
 
 test("union of arrays preserves distinct array members across branch joins", () => {
