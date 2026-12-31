@@ -1595,6 +1595,7 @@ const __GRPC_H2_INIT_STREAM_WIN: i64 = 65535;
 const __GRPC_H2_CONN_WIN_TARGET: i64 = 1048576;
 const __GRPC_H2_WIN_UPDATE_THRESHOLD: i64 = 32768;
 const __GRPC_H2_MAX_MESSAGE_BYTES: i64 = 16777216;
+const __GRPC_H2_MAX_CONCURRENT_STREAMS: i64 = 100;
 
 type __GrpcH2Windows = {
   sizes: Map<i64, i64>;
@@ -1879,6 +1880,7 @@ async function __grpcH2Reader(conn: __GrpcH2Conn): Promise<void> {
   let continuingEnds = false;
   let fragments: u8[] = [];
   let connOwed: i64 = 0;
+  let lastStreamId: i64 = 0;
   let failReason = "gRPC HTTP/2 connection closed";
 
   const readSig = conn.readStopper.signal;
@@ -5465,7 +5467,12 @@ async function __grpcH2SrvHandleStream(
         false,
         ctxSignal,
       );
-      if (sentFirst) {
+      if (!sentFirst) {
+        if (ctx.deadlineExceeded) {
+          code = GrpcStatus.DEADLINE_EXCEEDED;
+          message = "deadline exceeded";
+        }
+      } else {
         while (true) {
           const step = await grpcNextOrAbort(replies, ctxSignal);
           if (step.kind === 0) break;
@@ -5493,7 +5500,13 @@ async function __grpcH2SrvHandleStream(
             false,
             ctxSignal,
           );
-          if (!sent) break;
+          if (!sent) {
+            if (ctx.deadlineExceeded) {
+              code = GrpcStatus.DEADLINE_EXCEEDED;
+              message = "deadline exceeded";
+            }
+            break;
+          }
         }
       }
     }
@@ -5549,7 +5562,7 @@ async function __grpcH2ServeConn(
   let sizes = new Map<i64, i64>();
   sizes.set(0, 65535);
   let opening: u8[] = [];
-  const settingsPairs: i64[] = [3, 100, 6, 65536];
+  const settingsPairs: i64[] = [3, __GRPC_H2_MAX_CONCURRENT_STREAMS, 6, 65536];
   for (const b of Http2.settings(settingsPairs)) opening.push(b);
   const connWinBoost = __GRPC_H2_CONN_WIN_TARGET - 65535;
   for (const b of Http2.windowUpdate(0, connWinBoost)) opening.push(b);
@@ -5583,6 +5596,7 @@ async function __grpcH2ServeConn(
   let continuingEnds = false;
   let fragments: u8[] = [];
   let connOwed: i64 = 0;
+  let lastStreamId: i64 = 0;
 
   while (true) {
     if (readSig.aborted) break;
@@ -5714,6 +5728,9 @@ async function __grpcH2ServeConn(
         continue;
       }
 
+      if ((sid & 1) === 0 || sid <= lastStreamId) break;
+      lastStreamId = sid;
+
       let method = "";
       let path = "";
       let reqHeaders = new Headers();
@@ -5738,9 +5755,15 @@ async function __grpcH2ServeConn(
         cancel: new AbortController(),
       });
       if (ends) st.reqWake.close();
-      srvConn.streams.update((m) => {
+      const admitted = srvConn.streams.update((m): boolean => {
+        if ((m.size as i64) >= __GRPC_H2_MAX_CONCURRENT_STREAMS) return false;
         m.set(sid, st.clone());
+        return true;
       });
+      if (!admitted) {
+        __grpcH2SrvEnqueue(srvConn, Http2.reset(sid, 7));
+        continue;
+      }
       const initWin = srvConn.initialWindow.load();
       srvConn.windows.update((w) => {
         w.sizes.set(sid, initWin);
@@ -5762,47 +5785,54 @@ async function __grpcH2ServeConn(
       const ends = (f.flags & 1) !== 0;
       const piece = Http2.unpadded(f.payload, f.flags, false);
       if (piece === null) break;
+      const st = srvConn.streams.update((m): __GrpcH2SrvStream | null => {
+        const found = m.get(sid);
+        return found !== null ? found.clone() : null;
+      });
+      if (st === null) {
+        if ((sid & 1) === 0 || sid > lastStreamId) break;
+        connOwed += length;
+        if (connOwed >= __GRPC_H2_WIN_UPDATE_THRESHOLD) {
+          __grpcH2SrvEnqueue(srvConn, Http2.windowUpdate(0, connOwed));
+          connOwed = 0;
+        }
+        continue;
+      }
       connOwed += length;
       if (connOwed >= __GRPC_H2_WIN_UPDATE_THRESHOLD) {
         __grpcH2SrvEnqueue(srvConn, Http2.windowUpdate(0, connOwed));
         connOwed = 0;
       }
-      const st = srvConn.streams.update((m): __GrpcH2SrvStream | null => {
-        const found = m.get(sid);
-        return found !== null ? found.clone() : null;
-      });
-      if (st !== null) {
-        const hasBytes = piece.length > 0;
-        const pushed = st.reqQueue.update(
-          (q): { wake: boolean; flowErr: boolean } => {
-            if (q.ended || q.aborted) return { wake: false, flowErr: false };
-            q.recvRoom -= length;
-            if (q.recvRoom < 0) {
-              q.aborted = true;
-              return { wake: false, flowErr: true };
-            }
-            if (hasBytes || length > 0) {
-              q.chunks.push({ data: piece, frameLen: length });
-            }
-            if (ends) q.ended = true;
-            return { wake: hasBytes || length > 0, flowErr: false };
-          },
-        );
-        if (pushed.flowErr) {
-          srvConn.streams.update((m) => {
-            m.delete(sid);
-          });
-          __grpcH2SrvForgetWindow(srvConn, sid);
-          st.reqDone.store(1);
-          st.reqWake.close();
-          st.cancel.abort();
-          __grpcH2SrvEnqueue(srvConn, Http2.reset(sid, 3));
-        } else if (ends) {
-          st.reqDone.store(1);
-          st.reqWake.close();
-        } else if (pushed.wake) {
-          st.reqWake.trySend(true);
-        }
+      const hasBytes = piece.length > 0;
+      const pushed = st.reqQueue.update(
+        (q): { wake: boolean; flowErr: boolean } => {
+          if (q.ended || q.aborted) return { wake: false, flowErr: false };
+          q.recvRoom -= length;
+          if (q.recvRoom < 0) {
+            q.aborted = true;
+            return { wake: false, flowErr: true };
+          }
+          if (hasBytes || length > 0) {
+            q.chunks.push({ data: piece, frameLen: length });
+          }
+          if (ends) q.ended = true;
+          return { wake: hasBytes || length > 0, flowErr: false };
+        },
+      );
+      if (pushed.flowErr) {
+        srvConn.streams.update((m) => {
+          m.delete(sid);
+        });
+        __grpcH2SrvForgetWindow(srvConn, sid);
+        st.reqDone.store(1);
+        st.reqWake.close();
+        st.cancel.abort();
+        __grpcH2SrvEnqueue(srvConn, Http2.reset(sid, 3));
+      } else if (ends) {
+        st.reqDone.store(1);
+        st.reqWake.close();
+      } else if (pushed.wake) {
+        st.reqWake.trySend(true);
       }
     }
   }

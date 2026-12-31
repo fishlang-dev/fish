@@ -419,6 +419,7 @@ async function main(): Promise<void> throws GrpcError | IoError | AbortError {
 // expect: ClientStream true false
 // expect: BidiStream true true
 // expect: oversized request status: 8
+// expect: idle data closed conn: true
 import {
   message,
   service,
@@ -547,6 +548,39 @@ async function main(): Promise<void> throws GrpcError | IoError | AbortError {
   const status = await sendOversizedClientFrame(port);
   console.log("oversized request status:", status);
 
+  const idleClosed = await sendIdleStreamData(port);
+  console.log("idle data closed conn:", idleClosed);
+
   stop.abort();
   await srv;
+}
+
+async function sendIdleStreamData(
+  port: i64,
+): Promise<boolean> throws IoError | AbortError {
+  const conn = await TcpStream.connect("127.0.0.1", port);
+  let opening = Http2.preface();
+  const settingsPairs: i64[] = [2, 0];
+  for (const b of Http2.settings(settingsPairs)) opening.push(b);
+  // Send a DATA frame on idle stream 1 before any HEADERS frame.
+  const payload: u8[] = [1, 2, 3];
+  for (const b of Http2.frame(0, 1, 1, payload)) opening.push(b);
+  await conn.write(opening);
+  const stop = new AbortController();
+  const sig = stop.signal;
+  let closed = false;
+  for (let i = 0; i < 16; i++) {
+    try {
+      const got = await conn.read(4096, sig.clone());
+      if (got.length === 0) {
+        closed = true;
+        break;
+      }
+    } catch (_e) {
+      closed = true;
+      break;
+    }
+  }
+  conn.shutdown("both");
+  return closed;
 }
