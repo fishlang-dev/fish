@@ -22,6 +22,48 @@ async function attemptClientCredentials(
   }
 }
 
+async function attemptClientCredentialsToken(
+  c: Ref<OAuthClient>,
+): Promise<string> {
+  try {
+    const t = await c.clientCredentials();
+    return t.accessToken;
+  } catch (e) {
+    return "ERR:" + e.code;
+  }
+}
+
+async function attemptClientCredentialsWithSignal(
+  c: Ref<OAuthClient>,
+  sig: AbortSignal,
+): Promise<string> {
+  try {
+    const t = await c.clientCredentials({ signal: sig });
+    return t.accessToken;
+  } catch (e) {
+    return "ERR:" + e.code;
+  }
+}
+
+async function delayedClientCredentialsToken(
+  c: Ref<OAuthClient>,
+  delayMs: i64,
+): Promise<string> {
+  await sleep(delayMs);
+  return await attemptClientCredentialsToken(c);
+}
+
+async function delayedClearTokenCache(
+  c: Ref<OAuthClient>,
+  gate: Channel<boolean>,
+  delayMs: i64,
+): Promise<string> {
+  await sleep(delayMs);
+  c.clearTokenCache();
+  gate.close();
+  return "cleared";
+}
+
 async function startServer(app: Router): Promise<HttpServer> {
   try {
     return await serve({ port: 0, hostname: "127.0.0.1" }, app.handler());
@@ -600,6 +642,158 @@ test("device grant error paths: access_denied, expired_token, local deadline, an
     elapsed < 1000,
     "AbortSignal should cancel promptly, took " + String(elapsed) + "ms",
   );
+
+  await stopServer(srv);
+}, { leaks: false });
+
+test("clearTokenCache invalidates in-flight request so stale token does not repopulate cache", async () => {
+  const gate = new Channel<boolean>(1);
+  const srvGate = gate.clone();
+  const state = shared({ calls: new Atomic(0) });
+  const srvState = state.clone();
+  let app = new Router();
+  app.post("/token", async (_req) => {
+    const n = srvState.calls.add(1) + 1;
+    if (n === 1) {
+      await srvGate.receive();
+    }
+    return Response.json({
+      access_token: "clear-tok-" + String(n),
+      token_type: "Bearer",
+      expires_in: 3600,
+    });
+  });
+
+  let srv = await startServer(app);
+  const base = "http://127.0.0.1:" + String(srv.port);
+  const client = new OAuthClient({
+    provider: { tokenEndpoint: base + "/token" },
+    clientId: "clear-client",
+    clientSecret: "clear-secret",
+  });
+
+  try {
+    const [staleTok, _cleared] = await Promise.all([
+      attemptClientCredentialsToken(client),
+      delayedClearTokenCache(client, gate, 40),
+    ]);
+    same(staleTok, "clear-tok-1", "in-flight caller still receives its own response");
+
+    // Cache must NOT have been repopulated with clear-tok-1; next call must fetch clear-tok-2.
+    const fresh = await client.clientCredentials();
+    same(fresh.accessToken, "clear-tok-2", "post-clear call fetches fresh token");
+    assert(state.calls.load() === 2, "two token requests made");
+  } catch (e) {
+    await stopServer(srv);
+    throw new Error(e.code + ": " + e.message);
+  }
+
+  await stopServer(srv);
+}, { leaks: false });
+
+test("authorize throws OAuthError when authorizationEndpoint is omitted", async () => {
+  const client = new OAuthClient({
+    provider: { tokenEndpoint: "https://auth.example/token" },
+    clientId: "svc-only",
+  });
+  let errCode = "";
+  try {
+    client.authorize();
+  } catch (e) {
+    errCode = e.code;
+  }
+  same(errCode, "authorize", "missing authorizationEndpoint throws OAuthError");
+});
+
+test("leader AbortSignal cancels leader without poisoning concurrent non-aborted waiter", async () => {
+  const state = shared({ calls: new Atomic(0) });
+  const srvState = state.clone();
+  let app = new Router();
+  app.post("/token", async (_req) => {
+    const n = srvState.calls.add(1) + 1;
+    if (n === 1) {
+      await sleep(300);
+    }
+    return Response.json({
+      access_token: "leader-abort-tok-" + String(n),
+      token_type: "Bearer",
+      expires_in: 3600,
+    });
+  });
+
+  let srv = await startServer(app);
+  const base = "http://127.0.0.1:" + String(srv.port);
+  const client = new OAuthClient({
+    provider: { tokenEndpoint: base + "/token" },
+    clientId: "abort-client",
+    clientSecret: "abort-secret",
+  });
+
+  const controller = new AbortController();
+  const aborter = controller.clone();
+  const abortTask = spawn(async () => {
+    await sleep(60);
+    aborter.abort();
+  });
+
+  const [leaderRes, waiterRes] = await Promise.all([
+    attemptClientCredentialsWithSignal(client, controller.signal),
+    delayedClientCredentialsToken(client, 20),
+  ]);
+  await abortTask;
+
+  same(leaderRes, "ERR:aborted", "aborted leader fails with aborted");
+  same(
+    waiterRes,
+    "leader-abort-tok-2",
+    "non-aborted waiter retries as new leader and succeeds",
+  );
+  assert(state.calls.load() === 2, "second request sent for non-aborted waiter");
+
+  await stopServer(srv);
+}, { leaks: false });
+
+test("clientAuth basic encodes special characters per RFC 6749", async () => {
+  const state = shared({ lastAuth: new Lock<StrBox>({ val: "" }) });
+  const srvState = state.clone();
+  let app = new Router();
+  app.post("/token", async (req) => {
+    const auth = req.headers.get("authorization") ?? "";
+    srvState.lastAuth.update((b) => {
+      b.val = auth.clone();
+    });
+    return Response.json({
+      access_token: "basic-special-tok",
+      token_type: "Bearer",
+      expires_in: 3600,
+    });
+  });
+
+  let srv = await startServer(app);
+  const base = "http://127.0.0.1:" + String(srv.port);
+  const client = new OAuthClient({
+    provider: { tokenEndpoint: base + "/token" },
+    clientId: "id with:space+100%",
+    clientSecret: "sec:ret+val%20 !",
+    clientAuth: "basic",
+  });
+
+  try {
+    const tok = await client.clientCredentials();
+    same(tok.accessToken, "basic-special-tok", "token received");
+    const expectedRaw =
+      "id+with%3Aspace%2B100%25:sec%3Aret%2Bval%2520+%21";
+    const expectedHeader =
+      "Basic " + new TextEncoder().encode(expectedRaw).toBase64();
+    same(
+      state.lastAuth.update((b) => b.val.clone()),
+      expectedHeader,
+      "Basic header encodes spaces, colons, plus, and percent per form-urlencoded",
+    );
+  } catch (e) {
+    await stopServer(srv);
+    throw new Error(e.code + ": " + e.message);
+  }
 
   await stopServer(srv);
 }, { leaks: false });

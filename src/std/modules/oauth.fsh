@@ -146,12 +146,14 @@ type __oauthFlightResult = {
 
 type __oauthInFlight = shared<{
   gen: i64;
+  clearGen: i64;
   done: Channel<boolean>;
   result: Lock<__oauthFlightResult[]>;
 }>;
 
 type __oauthTokenCache = {
   gen: i64;
+  clearGen: i64;
   entries: __oauthCachedToken[];
   inflight: Map<string, __oauthInFlight>;
 };
@@ -202,6 +204,7 @@ export class OAuthClient {
     this.#cache = shared({
       state: new Lock<__oauthTokenCache>({
         gen: 0,
+        clearGen: 0,
         entries: [],
         inflight: new Map<string, __oauthInFlight>(),
       }),
@@ -209,7 +212,13 @@ export class OAuthClient {
   }
 
   // The URL to send the user to, with a fresh state and PKCE verifier to keep until they return.
-  authorize(options?: AuthorizeOptions): AuthorizationRequest {
+  authorize(options?: AuthorizeOptions): AuthorizationRequest throws OAuthError {
+    const base = this.#options.provider.authorizationEndpoint;
+    if (base === null || base.length === 0)
+      throw new OAuthError(
+        "authorize",
+        "the provider has no authorizationEndpoint",
+      );
     const state = __oauthRandom();
     const verifier = __oauthRandom();
     const challenge = sha256(verifier).toBase64({
@@ -233,7 +242,6 @@ export class OAuthClient {
     const params = options?.params;
     if (params !== null)
       for (const name of Object.keys(params)) query.set(name, params[name]!);
-    const base = this.#options.provider.authorizationEndpoint ?? "";
     return {
       url: base + (base.includes("?") ? "&" : "?") + query.toString(),
       state: state,
@@ -318,6 +326,8 @@ export class OAuthClient {
     const signal = options?.signal;
 
     while (true) {
+      if (signal !== null && signal!.aborted)
+        throw new OAuthError("aborted", "the OAuth request was cancelled");
       const now = Date.now();
       const decision = this.#cache.state.update(
         (
@@ -348,6 +358,7 @@ export class OAuthClient {
           c.gen += 1;
           const flight: __oauthInFlight = shared({
             gen: c.gen,
+            clearGen: c.clearGen,
             done: new Channel<boolean>(1),
             result: new Lock<__oauthFlightResult[]>([]),
           });
@@ -377,7 +388,9 @@ export class OAuthClient {
           const fetched = await this.__oauthTokenWithTtl(form, signal);
           const kept = fetched.tokens.clone();
           const ttlMs = fetched.ttlMs;
+          const flightClearGen = flight.clearGen;
           this.#cache.state.update((c) => {
+            if (c.clearGen !== flightClearGen) return;
             for (let i = (c.entries.length as i64) - 1; i >= 0; i--)
               if (c.entries[i as usize].key === key) c.entries.splice(i, 1);
             c.entries.push({
@@ -395,20 +408,32 @@ export class OAuthClient {
           });
           return fetched.tokens;
         } catch (e) {
-          const code = e.code.clone();
-          const msg = e.message.clone();
-          flight.result.update((r) => {
-            r.push({
-              tokens: null,
-              errorCode: code.clone(),
-              errorMessage: msg.clone(),
+          // Do not poison unrelated non-aborted waiters if this leader was cancelled via its own signal.
+          if (e.code !== "aborted") {
+            const code = e.code.clone();
+            const msg = e.message.clone();
+            flight.result.update((r) => {
+              r.push({
+                tokens: null,
+                errorCode: code.clone(),
+                errorMessage: msg.clone(),
+              });
             });
-          });
+          }
           throw e;
         }
       }
 
-      await flight.done.receive();
+      if (signal !== null) {
+        const woke = await Promise.race([
+          __oauthWaitChannel(flight.done.clone()),
+          __oauthWaitAbort(signal!.clone()),
+        ]);
+        if (!woke)
+          throw new OAuthError("aborted", "the OAuth request was cancelled");
+      } else {
+        await flight.done.receive();
+      }
       const settled = flight.result.update(
         (r): __oauthFlightResult | null =>
           r.length > 0 ? r[0].clone() : null,
@@ -420,14 +445,17 @@ export class OAuthClient {
           settled.errorMessage ?? "the token request failed",
         );
       }
-      // The leader was dropped before settling; loop to check cache or become the new leader.
+      // The leader was aborted or dropped before settling; loop to check cache or become the new leader.
     }
   }
 
-  // Drops all cached client credentials tokens.
+  // Drops all cached client credentials tokens and detaches any pre-clear in-flight requests
+  // so stale tokens cannot repopulate the cache.
   clearTokenCache(): void {
     this.#cache.state.update((c) => {
+      c.clearGen += 1;
       c.entries = [];
+      c.inflight = new Map<string, __oauthInFlight>();
     });
   }
 
@@ -669,6 +697,23 @@ function __oauthFormEncode(value: string): string {
   let p = new URLSearchParams();
   p.set("v", value.clone());
   return p.toString().slice(2);
+}
+
+async function __oauthWaitChannel(ch: Channel<boolean>): Promise<boolean> {
+  await ch.receive();
+  return true;
+}
+
+async function __oauthWaitAbort(signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return false;
+  while (!signal.aborted) {
+    try {
+      await sleep(60000, signal.clone());
+    } catch (_e) {
+      return false;
+    }
+  }
+  return false;
 }
 
 async function __oauthPost(
