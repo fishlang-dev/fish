@@ -1570,10 +1570,14 @@ async function moveObject(
     throw new TypeError(
       "S3Client needs a bucket: pass { bucket } or set S3_BUCKET",
     );
-  objectUrl(c, srcKey);
+  const srcBucket = options.sourceBucket ?? c.bucket;
+  if (srcBucket.length === 0 || hasDotSegment(srcBucket))
+    throw new TypeError("not a valid S3 bucket name: " + srcBucket);
+  let srcConfig = c.clone();
+  srcConfig.bucket = srcBucket;
+  objectUrl(srcConfig, srcKey);
   objectUrl(c, dstKey);
-  const sameBucket =
-    options.sourceBucket === undefined || options.sourceBucket === c.bucket;
+  const sameBucket = srcConfig.bucket === c.bucket;
   if (sameBucket && srcKey === dstKey) {
     if (
       options.metadataDirective === "REPLACE" ||
@@ -1585,7 +1589,7 @@ async function moveObject(
   }
   const result = await copyObject(c, srcKey, dstKey, options);
   const none: Record<string, string> = {};
-  await send(c, "DELETE", srcKey, "", [], "", none);
+  await send(srcConfig, "DELETE", srcKey, "", [], "", none);
   return result;
 }
 
@@ -1742,7 +1746,35 @@ async function streamBodyTask(
           );
         }
         at = line + 2;
-        if (size === 0) break;
+        if (size === 0) {
+          const trailerStart = at;
+          for (;;) {
+            let tLine = Http1.lineEnd(buf, at);
+            while (tLine < 0) {
+              if ((buf.length as i64) - trailerStart > 65536) {
+                throw new IoError(
+                  "the response's chunked trailers are over 64 KiB",
+                );
+              }
+              const from = (buf.length as i64) - 1;
+              const got = await Http1.more(
+                conn,
+                signal,
+                "the response's chunked trailers ended",
+              );
+              for (const b of got) buf.push(b);
+              tLine = Http1.lineEnd(buf, from < at ? at : from);
+            }
+            if (tLine - trailerStart > 65536) {
+              throw new IoError(
+                "the response's chunked trailers are over 64 KiB",
+              );
+            }
+            if (tLine === at) break;
+            at = tLine + 2;
+          }
+          break;
+        }
         let rem = size;
         while (rem > 0) {
           if (at >= (buf.length as i64)) {
@@ -1900,6 +1932,10 @@ async function openStream(
       "S3 stream chunkSize must be 1 or greater, not " + String(chunkSize),
     );
   const parsed = new URL(url);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
+    throw new TypeError(
+      "S3 endpoint must use http: or https:, not " + parsed.protocol,
+    );
   const secure = parsed.protocol === "https:";
   const host = parsed.hostname;
   const port =

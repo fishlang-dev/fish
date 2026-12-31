@@ -325,8 +325,10 @@ function buildMockHandler(state: shared<MockState>): (req: Request) => Promise<R
     }
     const path = url.pathname;
     const secondSlash = path.indexOf("/", 1);
+    const bucket = secondSlash >= 0 ? percentDecoded(path.slice(1, secondSlash)) : percentDecoded(path.slice(1));
     const hasKey = secondSlash >= 0 && (secondSlash + 1) < (path.length as i64);
     const key = hasKey ? percentDecoded(path.slice(secondSlash + 1)) : "";
+    const storeKey = bucket + "/" + key;
     const q = url.searchParams.clone();
 
     // POST /<bucket>?delete -> Batch DeleteObjects
@@ -356,7 +358,7 @@ function buildMockHandler(state: shared<MockState>): (req: Request) => Promise<R
             xmlEscape(k) +
             "</Message></Error>";
         } else {
-          state.objects.update((objs) => { objs.delete(k); });
+          state.objects.update((objs) => { objs.delete(bucket + "/" + k); });
           reply += "<Deleted><Key>" + xmlEscape(k) + "</Key></Deleted>";
         }
       }
@@ -423,7 +425,7 @@ function buildMockHandler(state: shared<MockState>): (req: Request) => Promise<R
         }
         const etag = '"mp-' + String(state.nextId.add(1) + 1) + '"';
         state.objects.update((objs) => {
-          objs.set(key, {
+          objs.set(storeKey, {
             body: assembled,
             etag: etag.clone(),
             contentType: contentType,
@@ -478,9 +480,11 @@ function buildMockHandler(state: shared<MockState>): (req: Request) => Promise<R
         }
         const stripped = copySource.startsWith("/") ? copySource.slice(1) : copySource;
         const slash = stripped.indexOf("/");
+        const srcBucket = slash >= 0 ? percentDecoded(stripped.slice(0, slash)) : "";
         const srcKey = slash >= 0 ? percentDecoded(stripped.slice(slash + 1)) : "";
+        const srcStoreKey = srcBucket + "/" + srcKey;
         const src = state.objects.update((objs): StoredObj | null => {
-          const found = objs.get(srcKey);
+          const found = objs.get(srcStoreKey);
           return found !== undefined ? found.clone() : null;
         });
         if (src === null) {
@@ -518,7 +522,7 @@ function buildMockHandler(state: shared<MockState>): (req: Request) => Promise<R
             metadata: src.metadata,
           };
         }
-        state.objects.update((objs) => { objs.set(key, dstObj); });
+        state.objects.update((objs) => { objs.set(storeKey, dstObj); });
         return new Response(
           '<?xml version="1.0" encoding="UTF-8"?><CopyObjectResult><LastModified>' +
             lastMod +
@@ -532,7 +536,7 @@ function buildMockHandler(state: shared<MockState>): (req: Request) => Promise<R
       const body = await req.bytes();
       const etag = '"put-' + String(state.nextId.add(1) + 1) + '"';
       state.objects.update((objs) => {
-        objs.set(key, {
+        objs.set(storeKey, {
           body: body,
           etag: etag.clone(),
           contentType: req.headers.get("content-type") ?? "application/octet-stream",
@@ -552,7 +556,7 @@ function buildMockHandler(state: shared<MockState>): (req: Request) => Promise<R
     if (req.method === "HEAD" && hasKey) {
       state.headCalls.add(1);
       const found = state.objects.update((objs): StoredObj | null => {
-        const v = objs.get(key);
+        const v = objs.get(storeKey);
         return v !== undefined ? v.clone() : null;
       });
       if (found === null) {
@@ -579,7 +583,7 @@ function buildMockHandler(state: shared<MockState>): (req: Request) => Promise<R
     if (req.method === "GET" && hasKey) {
       state.getCalls.add(1);
       const found = state.objects.update((objs): StoredObj | null => {
-        const v = objs.get(key);
+        const v = objs.get(storeKey);
         return v !== undefined ? v.clone() : null;
       });
       if (found === null) {
@@ -632,7 +636,7 @@ function buildMockHandler(state: shared<MockState>): (req: Request) => Promise<R
     // DELETE /<bucket>/<key>
     if (req.method === "DELETE" && hasKey) {
       state.deleteCalls.add(1);
-      state.objects.update((objs) => { objs.delete(key); });
+      state.objects.update((objs) => { objs.delete(storeKey); });
       return new Response(null, { status: 204 });
     }
 
@@ -755,6 +759,24 @@ async function main(): Promise<void> throws S3Error | IoError | AbortError | Typ
   await s3.move("docs/moved.txt", "docs/moved.txt");
   assert(state.deleteCalls.load() === delBeforeSelf, "self-move must not delete");
   assert(await s3.exists("docs/moved.txt"), "self-move target still exists");
+
+  // 8. Cross-bucket move deletes source from sourceBucket and leaves dest/srcKey untouched
+  const otherS3 = new S3Client({
+    endpoint: "http://127.0.0.1:" + String(state.port.load()),
+    region: "us-east-1",
+    bucket: "other",
+    accessKeyId: "id",
+    secretAccessKey: "secret",
+  });
+  await otherS3.write("shared.txt", "from-other-bucket");
+  await s3.write("shared.txt", "keep-in-dest-bucket");
+  await s3.move("shared.txt", "arrived.txt", { sourceBucket: "other" });
+  assert(!(await otherS3.exists("shared.txt")), "other/shared.txt should be deleted after cross-bucket move");
+  assert(await s3.exists("shared.txt"), "mybucket/shared.txt must remain untouched");
+  const fDestKeep = s3.file("shared.txt");
+  assert((await fDestKeep.text()) === "keep-in-dest-bucket", "mybucket/shared.txt content intact");
+  const fArrived = s3.file("arrived.txt");
+  assert((await fArrived.text()) === "from-other-bucket", "mybucket/arrived.txt received other bucket bytes");
 
   ctl.abort();
   await server;
@@ -1093,3 +1115,114 @@ async function main(): Promise<void> throws S3Error | IoError | AbortError | Typ
   },
   { timeout: 120_000 },
 );
+
+test(
+  "stream() detects truncated Content-Length and chunked bodies, accepts chunked trailers, and rejects non-HTTP schemes",
+  () => {
+    const out = runCompiled(
+      "s3_stream_framing",
+      `
+import { S3Client, S3Error } from "std:s3";
+
+async function readAll(stream: ReadableStream<u8[]>): Promise<string> throws Error | TypeError {
+  let reader = stream.getReader();
+  let out: u8[] = [];
+  for (;;) {
+    const step = await reader.read();
+    if (step.done) break;
+    for (const b of step.value) out.push(b);
+  }
+  reader.releaseLock();
+  return new TextDecoder().decode(out);
+}
+
+async function serveRawResponses(
+  listener: TcpListener,
+  responses: string[],
+): Promise<void> {
+  for (const raw of responses) {
+    try {
+      const conn = await listener.accept();
+      // Read request headers before replying.
+      let reqBuf: u8[] = [];
+      for (;;) {
+        const chunk = await conn.read(4096);
+        if (chunk.length === 0) break;
+        for (const b of chunk) reqBuf.push(b);
+        const text = new TextDecoder().decode(reqBuf);
+        if (text.includes("\\r\\n\\r\\n")) break;
+      }
+      await conn.write(new TextEncoder().encode(raw));
+    } catch (_e) {}
+  }
+}
+
+async function main(): Promise<void> throws S3Error | IoError | AbortError | TypeError | Error {
+  const listener = await TcpListener.bind("127.0.0.1", 0);
+  const port = listener.port;
+  const responses: string[] = [
+    "HTTP/1.1 200 OK\\r\\nContent-Length: 20\\r\\n\\r\\nhello",
+    "HTTP/1.1 200 OK\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n5\\r\\nhello\\r\\n0\\r\\n",
+    "HTTP/1.1 200 OK\\r\\nTransfer-Encoding: chunked\\r\\n\\r\\n5\\r\\nhello\\r\\n6\\r\\n world\\r\\n0\\r\\nX-Trailer: ok\\r\\nX-Count: 2\\r\\n\\r\\n",
+  ];
+  const srv = spawn(serveRawResponses(listener, responses));
+
+  const s3 = new S3Client({
+    endpoint: "http://127.0.0.1:" + String(port),
+    region: "us-east-1",
+    bucket: "test",
+    accessKeyId: "id",
+    secretAccessKey: "secret",
+  });
+
+  // 1. Truncated Content-Length must fail instead of returning clean EOF
+  let clFailed = false;
+  try {
+    const s1 = await s3.stream("trunc-cl.bin", { chunkSize: 16 });
+    await readAll(s1);
+  } catch (e) {
+    if (e.message.includes("connection closed")) clFailed = true;
+  }
+  assert(clFailed, "truncated Content-Length stream must throw");
+
+  // 2. Truncated chunked stream (missing terminating CRLF after 0\\r\\n) must fail
+  let chunkedFailed = false;
+  try {
+    const s2 = await s3.stream("trunc-chunked.bin", { chunkSize: 16 });
+    await readAll(s2);
+  } catch (e) {
+    if (e.message.includes("connection closed")) chunkedFailed = true;
+  }
+  assert(chunkedFailed, "truncated chunked stream must throw");
+
+  // 3. Chunked stream with trailer headers succeeds cleanly
+  const s3Stream = await s3.stream("with-trailers.bin", { chunkSize: 16 });
+  const got = await readAll(s3Stream);
+  assert(got === "hello world", "expected 'hello world' from chunked stream with trailers, got: " + got);
+
+  // 4. Non-HTTP/HTTPS scheme is rejected with TypeError
+  const ftpS3 = new S3Client({
+    endpoint: "ftp://127.0.0.1:" + String(port),
+    region: "us-east-1",
+    bucket: "test",
+    accessKeyId: "id",
+    secretAccessKey: "secret",
+  });
+  let badScheme = false;
+  try {
+    await ftpS3.stream("any.bin");
+  } catch (e) {
+    if (e instanceof TypeError) badScheme = true;
+  }
+  assert(badScheme, "non-http/https scheme must throw TypeError");
+
+  await srv;
+  console.log("ok");
+}
+`,
+    );
+    same(out.trim(), "ok", "s3_stream_framing");
+  },
+  { timeout: 120_000 },
+);
+
