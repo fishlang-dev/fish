@@ -8,7 +8,7 @@ import {
   writeFileAtomicSync,
   writeFileSync,
 } from "std:fs";
-import { dirname, join } from "std:path";
+import { dirname, join as __replicateJoin } from "std:path";
 import { S3Client, S3Error, type S3Options } from "std:s3";
 import { Database, SqliteError } from "std:sqlite";
 
@@ -289,7 +289,7 @@ async function storePut(
 ): Promise<void> throws SqliteError {
   validateRelKey(relKey);
   if (target.scheme === "file") {
-    const dest = join(target.baseDir, relKey);
+    const dest = __replicateJoin(target.baseDir, relKey);
     try {
       await spawnBlocking(() => {
         mkdirSync(dirname(dest), { recursive: true });
@@ -321,7 +321,7 @@ async function storeGet(
 ): Promise<u8[] | null> throws SqliteError {
   validateRelKey(relKey);
   if (target.scheme === "file") {
-    const src = join(target.baseDir, relKey);
+    const src = __replicateJoin(target.baseDir, relKey);
     try {
       return await spawnBlocking((): u8[] | null => {
         if (!existsSync(src)) return null;

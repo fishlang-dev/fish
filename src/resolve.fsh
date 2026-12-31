@@ -1677,7 +1677,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
             e.end,
           );
         }
-        const lowered = this.host.tables.typing.lower(many);
+        const lowered = this.host.tables.typing.lowerKeepingBrands(many);
         if (this.host.tables.typing.isTuple(lowered)) {
           const xt = lowered as ObjectType;
           const xr = this.host.tables.typing.rec(xt);

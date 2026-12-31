@@ -2009,6 +2009,7 @@ function callRules(e: Ref<Extract<Expr, { kind: "call" }>>, s: Mut<Scan>) {
       namespaced: false,
       std: false,
       names: [],
+      types: undefined,
     });
     if (isBuiltin(required)) use(s, builtinModule(required), undefined);
   }
@@ -2229,6 +2230,7 @@ function stmtRules(st: Ref<Stmt>, s: Mut<Scan>, ambient: boolean) {
         namespaced: false,
         std: false,
         names: [],
+        types: undefined,
       });
       break;
     case "exportNamed":

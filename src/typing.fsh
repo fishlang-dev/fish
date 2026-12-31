@@ -9715,15 +9715,6 @@ export class Typing {
       return undefined;
     }
     if (tr.kind !== "object" && tr.kind !== "interface") return undefined;
-    if (
-      fr.kind === "object" &&
-      fr.tuple === true &&
-      tr.kind === "object" &&
-      tr.tuple === true &&
-      this.readonlyTuple(from as ObjectType) &&
-      !this.readonlyTuple(to as ObjectType)
-    )
-      return path === "" ? "elements" : path;
     for (const f of tr.fields) {
       const found = this.field(from, f.name);
       if (found === undefined) continue;
@@ -9737,6 +9728,15 @@ export class Typing {
       );
       if (deeper !== undefined) return deeper;
     }
+    if (
+      fr.kind === "object" &&
+      fr.tuple === true &&
+      tr.kind === "object" &&
+      tr.tuple === true &&
+      this.readonlyTuple(from as ObjectType) &&
+      !this.readonlyTuple(to as ObjectType)
+    )
+      return path === "" ? "elements" : path;
     return undefined;
   }
 
