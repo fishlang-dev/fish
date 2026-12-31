@@ -61,7 +61,7 @@ import { quietPlace } from "./bodies.fsh";
 import { STD_BASE } from "./std.fsh";
 import { parseExpression } from "./parser.fsh";
 import type { BodyId, Body, ClassId } from "./arenas.fsh";
-import type { Route } from "./compilation.fsh";
+import type { Route, RouterAuth, RouterAuthSpec } from "./compilation.fsh";
 import { formShape } from "./openapi.fsh";
 import type { LocalId } from "./ids.fsh";
 import { nextId, respanExpr, Rewrites, walk, walkWhile } from "./nodes.fsh";
@@ -2427,6 +2427,190 @@ export class Interop<C extends Context> {
     });
   }
 
+  // Inspects a middleware argument passed to `router.use(mw)` or assigned to a local variable
+  // and classifies it as a built-in auth scheme, authorization guard, or known non-auth std
+  // middleware. Returns undefined for custom/opaque middleware the compiler can't inspect.
+  classifyMiddleware(
+    this: Mut<this>,
+    arg: Ref<Expr>,
+  ): RouterAuthSpec[] | undefined {
+    if (arg.kind === "ident") {
+      const localId = this.ctx.lookup(arg.name, undefined);
+      if (localId === undefined) return undefined;
+      const bound = this.ctx.view().middlewareBindings.get(localId!);
+      if (bound === undefined) return undefined;
+      let copy: RouterAuthSpec[] = [];
+      for (const s of bound!) copy.push({ ...s });
+      return copy;
+    }
+    if (arg.kind !== "call") return undefined;
+    const callee: Ref<Expr> = arg.callee;
+    if (callee.kind === "ident") {
+      const body = this.ctx
+        .view()
+        .arenas.bodyOf(this.ctx.byName().get(callee.name));
+      if (body === undefined) return undefined;
+      const mod = stdModuleAt(this.ctx.view().files, body!.start);
+      if (mod === undefined) return undefined;
+      if (mod === "std:auth") {
+        if (body!.name === "bearerAuth") return [{ kind: "bearer" }];
+        if (body!.name === "basicAuth") return [{ kind: "basic" }];
+        if (body!.name === "apiKeyAuth") {
+          const hdr =
+            arg.args.length >= 2
+              ? objectStringProp(arg.args[1]!, "header")
+              : undefined;
+          const qry =
+            arg.args.length >= 2
+              ? objectStringProp(arg.args[1]!, "query")
+              : undefined;
+          if (hdr !== undefined && qry !== undefined)
+            return [
+              { kind: "apiKeyHeader", name: hdr! },
+              { kind: "apiKeyQuery", name: qry! },
+            ];
+          if (qry !== undefined) return [{ kind: "apiKeyQuery", name: qry! }];
+          return [{ kind: "apiKeyHeader", name: hdr ?? "X-API-Key" }];
+        }
+        if (body!.name === "requireRole") return [{ kind: "authz" }];
+      }
+      if (mod === "std:session" && body!.name === "session") {
+        const cookieName =
+          arg.args.length >= 1
+            ? objectStringProp(arg.args[0]!, "name")
+            : undefined;
+        return [{ kind: "session", name: cookieName ?? "sid" }];
+      }
+      if (
+        mod === "std:cors" ||
+        mod === "std:ratelimit" ||
+        mod === "std:logger" ||
+        mod === "std:compress" ||
+        mod === "std:security" ||
+        mod === "std:csrf" ||
+        mod === "std:etag" ||
+        mod === "std:timeout" ||
+        mod === "std:httpcache" ||
+        mod === "std:sentry" ||
+        mod === "std:idempotency" ||
+        mod === "std:faults"
+      )
+        return [{ kind: "none" }];
+      return undefined;
+    }
+    if (
+      callee.kind === "member" &&
+      callee.name === "require" &&
+      callee.object.kind === "ident"
+    ) {
+      const localId = this.ctx.lookup(callee.object.name, undefined);
+      if (localId !== undefined) {
+        const localType = this.ctx.view().arenas.localOf(localId!).type;
+        if (
+          typeof localType !== "string" &&
+          this.typing().kindOf(localType) === "class"
+        ) {
+          const rec = this.typing().rec(localType as ClassType);
+          if (
+            rec.name === "Permissions" ||
+            (rec.generic !== undefined && rec.generic!.name === "Permissions")
+          ) {
+            try {
+              const classId = this.ctx.classOf(localType as ClassType);
+              const methodId = this.ctx
+                .view()
+                .arenas.classOf(classId)
+                .methods.get("require");
+              if (methodId !== undefined) {
+                const b = this.ctx.view().arenas.bodyOf(methodId!);
+                if (stdModuleAt(this.ctx.view().files, b.start) === "std:auth")
+                  return [{ kind: "authz" }];
+              }
+            } catch (_e) {}
+          }
+        }
+      }
+    }
+    return undefined;
+  }
+
+  // Parses explicit `{ security: ... }` passed as the second argument of `router.use(mw, options)`.
+  private parseManualSecurity(arg: Ref<Expr>): RouterAuthSpec[] | undefined {
+    if (arg.kind !== "object") return undefined;
+    let sec: Ref<Expr> | undefined = undefined;
+    for (const p of arg.props) {
+      if (
+        p.kind === "property" &&
+        typeof p.key === "string" &&
+        p.key === "security"
+      ) {
+        sec = p.value;
+        break;
+      }
+    }
+    if (sec === undefined) return undefined;
+    const s: Ref<Expr> = sec!;
+    if (s.kind === "string") {
+      if (s.value === "bearer") return [{ kind: "bearer" }];
+      if (s.value === "basic") return [{ kind: "basic" }];
+      if (s.value === "session") return [{ kind: "session", name: "sid" }];
+      if (s.value === "none") return [{ kind: "none" }];
+      return undefined;
+    }
+    if (s.kind === "object") {
+      const kind = objectStringProp(s, "type");
+      if (kind === "http") {
+        const scheme = objectStringProp(s, "scheme");
+        const customName = objectStringProp(s, "name");
+        if (scheme === "bearer")
+          return [{ kind: "bearer", scheme: customName }];
+        if (scheme === "basic") return [{ kind: "basic", scheme: customName }];
+      } else if (kind === "apiKey") {
+        const where = objectStringProp(s, "in");
+        const keyName = objectStringProp(s, "name");
+        const customScheme = objectStringProp(s, "scheme");
+        if (keyName === undefined) return undefined;
+        if (where === "header")
+          return [
+            { kind: "apiKeyHeader", name: keyName!, scheme: customScheme },
+          ];
+        if (where === "query")
+          return [
+            { kind: "apiKeyQuery", name: keyName!, scheme: customScheme },
+          ];
+        if (where === "cookie")
+          return [{ kind: "session", name: keyName!, scheme: customScheme }];
+      }
+    }
+    return undefined;
+  }
+
+  // Records auth or opaque middleware attached via `router.use(...)` for OpenAPI generation.
+  private recordRouterUse(
+    this: Mut<this>,
+    e: Ref<Call>,
+    router: LocalId | undefined,
+  ): void {
+    if (router === undefined || this.ctx.view().routerAuth.has(e.id)) return;
+    let specs: RouterAuthSpec[] | undefined =
+      e.args.length >= 2 ? this.parseManualSecurity(e.args[1]!) : undefined;
+    if (specs === undefined && e.args.length >= 1)
+      specs = this.classifyMiddleware(e.args[0]!);
+    if (specs === undefined) specs = [{ kind: "opaque" }];
+    let entries: RouterAuth[] = [];
+    for (const s of specs!) {
+      entries.push({
+        router: router!,
+        kind: s.kind,
+        name: s.name,
+        scheme: s.scheme,
+        start: e.start,
+        end: e.end,
+      });
+    }
+    this.ctx.tables().routerAuth.set(e.id, entries);
+  }
+
   // The arguments of a route added to std's Router or StateRouter whose handler says its body's
   // type or what it answers with, can throw, or is async: the handler becomes a plain one,
   // `handler |> (async (req) => ...)`, whose arrow reads the body as JSON or a form, answers 400
@@ -2442,7 +2626,11 @@ export class Interop<C extends Context> {
     const callee: Ref<Expr> = e.callee;
     if (callee.kind !== "member" || e.start >= STD_BASE) return undefined;
     const added = ROUTE_METHODS.includes(callee.name) && e.args.length === 2;
-    const mounted = callee.name === "route" && e.args.length === 2;
+    const used =
+      callee.name === "use" && (e.args.length === 1 || e.args.length === 2);
+    const mounted =
+      (callee.name === "route" || callee.name === "mount") &&
+      e.args.length === 2;
     if (callee.name === "channel") {
       this.channelRoute(e, found);
       return undefined;
@@ -2460,6 +2648,7 @@ export class Interop<C extends Context> {
         e.args[2]!.kind === "function");
     if (
       !added &&
+      !used &&
       !mounted &&
       !versioned &&
       !swapped &&
@@ -2473,6 +2662,15 @@ export class Interop<C extends Context> {
     const named = this.typing().rec(owner).name;
     const state = routerState(this.typing(), owner);
     if (named !== "Router" && state === undefined) return undefined;
+    if (used) {
+      const router =
+        callee.object.kind === "ident"
+          ? this.ctx.lookup(callee.object.name, undefined)
+          : undefined;
+      this.recordRouterUse(e, router);
+      return undefined;
+    }
+    if (callee.name === "mount" && state === undefined) return undefined;
     if (versioned) return named === "Router" ? this.versionArgs(e) : undefined;
     if (serves) {
       const at: Ref<Expr> = e.args[0]!;
@@ -7832,4 +8030,19 @@ function namesAny(t: Ref<TypeNode>, names: Ref<Set<string>>): boolean {
       hits.add(n.node.name);
   });
   return hits.size > 0;
+}
+
+// Extracts a string literal property value from an object literal expression.
+function objectStringProp(obj: Ref<Expr>, key: string): string | undefined {
+  if (obj.kind !== "object") return undefined;
+  for (const p of obj.props) {
+    if (
+      p.kind === "property" &&
+      typeof p.key === "string" &&
+      p.key === key &&
+      p.value.kind === "string"
+    )
+      return p.value.value;
+  }
+  return undefined;
 }

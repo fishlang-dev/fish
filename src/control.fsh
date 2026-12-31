@@ -1377,6 +1377,11 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         const declaredHere = this.host.locals().get(s);
         if (this.host.cx.tables.nestedFunctions.has(d.init))
           this.host.cx.tables.nestedBindings.add(declaredHere!);
+        if (declaredHere !== undefined && d.init.kind === "call") {
+          const mw = this.exprs().interop().classifyMiddleware(d.init);
+          if (mw !== undefined)
+            this.host.cx.tables.middlewareBindings.set(declaredHere!, mw);
+        }
         return undefined;
       }
       case "if":

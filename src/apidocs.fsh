@@ -92,9 +92,25 @@ function objectOf(schema: Ref<Json>): string {
   return fields.length === 0 ? "{}" : `{ ${fields.join("; ")} }`;
 }
 
-// One operation's section: its method and path, then what it reads and answers with.
+// One operation's section: its method and path, security requirements, then what it reads and
+// answers with.
 function operationOf(method: string, path: string, op: Ref<Json>): string {
   let out = `<section id="${escaped(`${method}-${path}`)}">\n<h2><span class="method">${escaped(method)}</span> <code>${escaped(path)}</code></h2>\n`;
+  const security = member(op, "security");
+  if (security !== undefined && Array.isArray(security) && security.length > 0) {
+    let reqs: string[] = [];
+    for (const req of security) {
+      if (!(req instanceof Map)) continue;
+      let names: string[] = [];
+      for (const [name, _scopes] of req)
+        names.push(
+          `<code><a href="#scheme-${escaped(name)}">${escaped(name)}</a></code>`,
+        );
+      if (names.length > 0) reqs.push(names.join(" + "));
+    }
+    if (reqs.length > 0)
+      out += `<h3>Security</h3>\n<p>${reqs.join(" or ")}</p>\n`;
+  }
   const params = member(op, "parameters");
   if (params !== undefined && Array.isArray(params) && params.length > 0) {
     out += "<h3>Parameters</h3>\n<table>\n";
@@ -158,6 +174,23 @@ export function docsPage(document: string): string {
     body += "<h2>Schemas</h2>\n";
     for (const [name, s] of schemas)
       body += `<section id="${schemaId(name)}">\n<h3><code>${escaped(name)}</code></h3>\n<pre>${typeOf(s)}</pre>\n</section>\n`;
+  }
+  const schemes = dig(doc, "components securitySchemes");
+  if (schemes !== undefined && schemes instanceof Map && schemes.size > 0) {
+    body += "<h2>Security Schemes</h2>\n";
+    for (const [name, s] of schemes) {
+      const kind = text(member(s, "type"));
+      let detail = escaped(kind);
+      if (kind === "http") {
+        const scheme = text(member(s, "scheme"));
+        if (scheme !== "") detail += ` (${escaped(scheme)})`;
+      } else if (kind === "apiKey") {
+        const where = text(member(s, "in"));
+        const keyName = text(member(s, "name"));
+        detail += ` (${escaped(where)}: <code>${escaped(keyName)}</code>)`;
+      }
+      body += `<section id="scheme-${escaped(name)}">\n<h3><code>${escaped(name)}</code></h3>\n<p>${detail}</p>\n</section>\n`;
+    }
   }
   return page(title === "" ? "API" : title, version, body);
 }

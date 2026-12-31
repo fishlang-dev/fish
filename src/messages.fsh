@@ -5135,6 +5135,8 @@ export const ENGLISH: Record<string, string> = {
     "this route is left out of the document: its router is mounted under a prefix that isn't written as a string, or in a router that isn't held in a local variable",
   "openapi.leftOutDocumentRouter":
     "this route is left out of the document: its router isn't held in a local variable",
+  "openapi.opaqueMiddleware":
+    "'{0} {1}' sits behind a middleware the compiler can't inspect for auth; mark its security with router.use(mw, { security: ... }) or { security: \"none\" }",
   "refcounted.cycle":
     "'{0}.{1}' can lead back to a '{0}', and reference-counted objects that hold each other in a cycle are never freed; make one link of the cycle a 'Weak'",
   "migrate.arrowFunction":

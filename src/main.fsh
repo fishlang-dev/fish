@@ -520,9 +520,11 @@ import {
   infoOf,
   jsonSchemaOf,
   leftOutWarning,
+  opaqueAuthWarning,
   openapiOf,
   operationsOf,
   type LeftOut,
+  type OpaqueMiddleware,
 } from "./openapi.fsh";
 import { mockDocument, mockServer, unservable } from "./mock.fsh";
 import {
@@ -8404,6 +8406,7 @@ function openapiFile(
     );
     let text = "";
     let left: LeftOut[] = [];
+    let opaque: OpaqueMiddleware[] = [];
     let changes: string[] = [];
     if (client) {
       const made = clientOf(kept.checked.tables, basename(file));
@@ -8417,6 +8420,7 @@ function openapiFile(
       );
       text = asked.pretty ? indented(made.document) : made.document;
       left = made.left;
+      opaque = made.opaque;
       if (baseline !== undefined) {
         try {
           changes = breakingChanges(saved, made.document);
@@ -8434,6 +8438,14 @@ function openapiFile(
         kept.loaded.sources,
       );
       console.error(painted(skipped, file, src, "warning"));
+    }
+    for (const o of opaque) {
+      const note = sourced(
+        opaqueAuthWarning(o),
+        undefined,
+        kept.loaded.sources,
+      );
+      console.error(painted(note, file, src, "warning"));
     }
     if (out !== undefined) writeFileSync(out!, `${text}\n`);
     if (baseline === undefined) {
@@ -8519,6 +8531,14 @@ function loadOpenapiInput(
           kept.loaded.sources,
         );
         warnings.push(painted(skipped, file, raw, "warning"));
+      }
+      for (const o of made.opaque) {
+        const note = sourced(
+          opaqueAuthWarning(o),
+          undefined,
+          kept.loaded.sources,
+        );
+        warnings.push(painted(note, file, raw, "warning"));
       }
       return { doc: JSON.parse(made.document), warnings };
     } catch (e) {
