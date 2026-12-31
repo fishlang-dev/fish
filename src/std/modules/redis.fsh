@@ -1,3 +1,5 @@
+declare function fsh_rt_random_fill(at: MutPtr<u8>, count: usize): void;
+
 // A reply as the server gives it: a status or bulk string, an integer, an array, or nil.
 export type RedisReply = null | string | i64 | RedisReply[];
 
@@ -1304,6 +1306,307 @@ export class RedisClient {
       while (cs.length > 0) cs.pop();
     });
   }
+}
+
+// Raised by withRedisLock when the lock is held and wait is false, or when timeoutMs elapses.
+export class RedisLockBusyError extends Error {
+  lockName: string;
+  constructor(message: string, lockName: string) {
+    super(message);
+    this.name = "RedisLockBusyError";
+    this.lockName = lockName;
+  }
+}
+
+// Options for withRedisLock and tryWithRedisLock.
+// ttlMs defaults to 30000; renewEveryMs defaults to ttlMs / 3 (minimum 1).
+// wait defaults to true; retryDelayMs defaults to 50; keyPrefix defaults to "lock:".
+// timeoutMs bounds how long acquisition retries when wait is true (0 or omitted means no limit).
+export type RedisLockOptions = {
+  ttlMs?: i64;
+  renewEveryMs?: i64;
+  wait?: boolean;
+  timeoutMs?: i64;
+  retryDelayMs?: i64;
+  keyPrefix?: string;
+  signal?: AbortSignal;
+};
+
+// Atomic compare-and-pexpire script: extends TTL only if the lock key still holds our token.
+const REDIS_LOCK_RENEW_LUA =
+  'if redis.call("GET", KEYS[1]) == ARGV[1] then return redis.call("PEXPIRE", KEYS[1], ARGV[2]) else return 0 end';
+
+// Atomic compare-and-del script: deletes the lock key only if it still holds our token.
+const REDIS_LOCK_RELEASE_LUA =
+  'if redis.call("GET", KEYS[1]) == ARGV[1] then return redis.call("DEL", KEYS[1]) else return 0 end';
+
+function randomLockToken(): string {
+  let bytes: u8[] = new Array(16).fill(0 as u8);
+  unsafe {
+    fsh_rt_random_fill(mutPtrOf(bytes[0]), 16 as usize);
+  }
+  return bytes.toHex();
+}
+
+type ValidatedRedisLock = {
+  key: string;
+  ttlMs: i64;
+  renewEveryMs: i64;
+  wait: boolean;
+  timeoutMs: i64;
+  retryDelayMs: i64;
+};
+
+function validateRedisLockOptions(
+  name: string,
+  options: Ref<RedisLockOptions>,
+  forceNoWait: boolean,
+): ValidatedRedisLock throws TypeError {
+  if (name.length === 0)
+    throw new TypeError("Redis lock name must not be empty");
+  const ttlMs = options.ttlMs ?? 30000;
+  if (ttlMs < 1)
+    throw new TypeError(
+      "ttlMs must be at least 1 millisecond, not " + String(ttlMs),
+    );
+  const defaultRenew: i64 = ttlMs >= 3 ? ttlMs / 3 : 1;
+  const renewEveryMs = options.renewEveryMs ?? defaultRenew;
+  if (renewEveryMs < 1)
+    throw new TypeError(
+      "renewEveryMs must be at least 1 millisecond, not " +
+        String(renewEveryMs),
+    );
+  if (options.renewEveryMs !== undefined && renewEveryMs >= ttlMs)
+    throw new TypeError(
+      "renewEveryMs (" +
+        String(renewEveryMs) +
+        ") must be less than ttlMs (" +
+        String(ttlMs) +
+        ")",
+    );
+  const timeoutMs = options.timeoutMs ?? 0;
+  if (timeoutMs < 0)
+    throw new TypeError(
+      "timeoutMs must be a non-negative number of milliseconds, not " +
+        String(timeoutMs),
+    );
+  const retryDelayMs = options.retryDelayMs ?? 50;
+  if (retryDelayMs < 1)
+    throw new TypeError(
+      "retryDelayMs must be at least 1 millisecond, not " +
+        String(retryDelayMs),
+    );
+  const prefix = options.keyPrefix ?? "lock:";
+  return {
+    key: prefix + name,
+    ttlMs: ttlMs,
+    renewEveryMs: renewEveryMs,
+    wait: forceNoWait ? false : options.wait !== false,
+    timeoutMs: timeoutMs,
+    retryDelayMs: retryDelayMs,
+  };
+}
+
+async function renewRedisLock(
+  client: RedisClient,
+  key: string,
+  token: string,
+  ttlMs: i64,
+  renewEveryMs: i64,
+  stop: AbortSignal,
+  lockAbort: AbortController,
+): Promise<void> {
+  while (!stop.aborted) {
+    try {
+      await sleep(renewEveryMs, stop.clone());
+    } catch (_e) {
+      return;
+    }
+    if (stop.aborted) return;
+    try {
+      const reply = await client.sendCommand([
+        "EVAL",
+        REDIS_LOCK_RENEW_LUA,
+        "1",
+        key.clone(),
+        token.clone(),
+        String(ttlMs),
+      ]);
+      if (stop.aborted) return;
+      if (typeof reply !== "number" || reply !== 1) {
+        lockAbort.abort("Redis lock '" + key + "' was lost before renewal");
+        return;
+      }
+    } catch (e) {
+      if (stop.aborted) return;
+      lockAbort.abort("Redis lock renewal failed: " + e.message);
+      return;
+    }
+  }
+}
+
+async function acquireRedisLockToken(
+  client: Ref<RedisClient>,
+  cfg: Ref<ValidatedRedisLock>,
+  token: string,
+  callerSignal: Ref<AbortSignal | undefined>,
+): Promise<boolean> throws RedisError | IoError | AbortError {
+  const deadline: i64 = cfg.timeoutMs > 0 ? Date.now() + cfg.timeoutMs : 0;
+  while (true) {
+    if (callerSignal !== undefined && callerSignal.aborted) {
+      throw new AbortError(callerSignal.reason ?? "aborted");
+    }
+    const setReply = await client.set(cfg.key.clone(), token.clone(), {
+      NX: true,
+      PX: cfg.ttlMs,
+    });
+    if (setReply === "OK") return true;
+    if (!cfg.wait) return false;
+    let delay = cfg.retryDelayMs;
+    if (deadline > 0) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return false;
+      if (remaining < delay) delay = remaining;
+    }
+    if (callerSignal !== undefined) {
+      await sleep(delay, callerSignal.clone());
+    } else {
+      await sleep(delay);
+    }
+  }
+}
+
+async function releaseRedisLockKey(
+  client: Ref<RedisClient>,
+  key: string,
+  token: string,
+): Promise<void> {
+  try {
+    await client.sendCommand(["EVAL", REDIS_LOCK_RELEASE_LUA, "1", key, token]);
+  } catch (_e) {
+    // Best-effort release: if Redis is unreachable, TTL expires the key.
+  }
+}
+
+async function runUnderRedisLock<T, E = never>(
+  client: Ref<RedisClient>,
+  key: string,
+  token: string,
+  ttlMs: i64,
+  renewEveryMs: i64,
+  fn: (signal: AbortSignal) => Promise<T> throws E,
+  callerSignal: Ref<AbortSignal | undefined>,
+): Promise<T> throws E {
+  const stopRenew = new AbortController();
+  const lockAbort = new AbortController();
+  const lockSignal = lockAbort.signal.clone();
+  const renewer = spawn(
+    renewRedisLock(
+      client.clone(),
+      key.clone(),
+      token.clone(),
+      ttlMs,
+      renewEveryMs,
+      stopRenew.signal.clone(),
+      lockAbort,
+    ),
+  );
+  const fnSignal =
+    callerSignal !== undefined
+      ? AbortSignal.any([lockSignal, callerSignal.clone()])
+      : lockSignal;
+  try {
+    const value = await fn(fnSignal);
+    stopRenew.abort();
+    await renewer;
+    await releaseRedisLockKey(client, key, token);
+    return value;
+  } catch (e) {
+    stopRenew.abort();
+    await renewer;
+    await releaseRedisLockKey(client, key, token);
+    throw e;
+  }
+}
+
+// Runs fn while holding a TTL-based distributed lock in Redis.
+// Acquires atomically via SET key token NX PX ttlMs with a random 128-bit token, renews the
+// TTL in the background via atomic Lua compare-and-pexpire (aborting fn's AbortSignal if
+// renewal fails or the token is lost), and releases in finally via atomic Lua compare-and-del
+// so another holder's lock is never deleted.
+//
+// Consistency note: Redis TTL locks provide a weaker guarantee than Postgres session advisory
+// locks (std:postgres withLock). A process pause or network partition longer than ttlMs can
+// allow the key to expire while fn is still running, letting another server acquire the lock
+// before this holder observes the failed renewal. Prefer Postgres advisory locks when strict
+// session-bound mutual exclusion is needed, or pair Redis locks with idempotent operations.
+export async function withRedisLock<T, E = never>(
+  client: Ref<RedisClient>,
+  name: string,
+  fn: (signal: AbortSignal) => Promise<T> throws E,
+  options: RedisLockOptions = {},
+): Promise<T> throws
+  E | RedisLockBusyError | RedisError | IoError | AbortError | TypeError {
+  const cfg = validateRedisLockOptions(name, options, false);
+  const token = randomLockToken();
+  const acquired = await acquireRedisLockToken(
+    client,
+    cfg,
+    token,
+    options.signal,
+  );
+  if (!acquired) {
+    if (cfg.wait && cfg.timeoutMs > 0) {
+      throw new RedisLockBusyError(
+        "timed out after " +
+          String(cfg.timeoutMs) +
+          "ms waiting for Redis lock '" +
+          name +
+          "'",
+        name,
+      );
+    }
+    throw new RedisLockBusyError(
+      "Redis lock '" + name + "' is already held",
+      name,
+    );
+  }
+  return await runUnderRedisLock<T, E>(
+    client,
+    cfg.key,
+    token,
+    cfg.ttlMs,
+    cfg.renewEveryMs,
+    fn,
+    options.signal,
+  );
+}
+
+// Non-blocking variant of withRedisLock: attempts SET NX PX once and returns null if busy.
+export async function tryWithRedisLock<T, E = never>(
+  client: Ref<RedisClient>,
+  name: string,
+  fn: (signal: AbortSignal) => Promise<T> throws E,
+  options: RedisLockOptions = {},
+): Promise<T | null> throws E | RedisError | IoError | AbortError | TypeError {
+  const cfg = validateRedisLockOptions(name, options, true);
+  const token = randomLockToken();
+  const acquired = await acquireRedisLockToken(
+    client,
+    cfg,
+    token,
+    options.signal,
+  );
+  if (!acquired) return null;
+  return await runUnderRedisLock<T, E>(
+    client,
+    cfg.key,
+    token,
+    cfg.ttlMs,
+    cfg.renewEveryMs,
+    fn,
+    options.signal,
+  );
 }
 
 export function createClient(
