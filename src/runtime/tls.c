@@ -175,6 +175,7 @@ static const char *fsh_tls_code(long verify) {
     case X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN: return "SELF_SIGNED_CERT_IN_CHAIN";
     case X509_V_ERR_CERT_HAS_EXPIRED: return "CERT_HAS_EXPIRED";
     case X509_V_ERR_CERT_NOT_YET_VALID: return "CERT_NOT_YET_VALID";
+    case X509_V_ERR_INVALID_PURPOSE: return "ERR_TLS_CERT_INVALID_PURPOSE";
     default: return "EPROTO";
   }
 }
@@ -592,11 +593,64 @@ fsh_str *fsh_rt_tls_protocol(fsh_socket *s) {
   return fsh_tls_said(text);
 }
 
-// A server context for the PEM certificate chain in cert and its private key in key, or NULL with
-// why it can't be made in *why.
-static SSL_CTX *fsh_tls_server(fsh_str *cert, fsh_str *key, const char **why) {
+static void fsh_tls_x509_san(BIO *out, const X509 *cert);
+
+static void fsh_tls_x509_san_entries(BIO *out, const X509 *cert) {
+  GENERAL_NAMES *sans = (GENERAL_NAMES *)X509_get_ext_d2i(cert, NID_subject_alt_name, NULL, NULL);
+  if (!sans) return;
+  int count = sk_GENERAL_NAME_num(sans);
+  BIO *tmp = BIO_new(BIO_s_mem());
+  if (tmp) {
+    int emitted = 0;
+    for (int i = 0; i < count; i++) {
+      GENERAL_NAME *gn = sk_GENERAL_NAME_value(sans, i);
+      if (!gn) continue;
+      (void)BIO_reset(tmp);
+      GENERAL_NAME_print(tmp, gn);
+      char *text = NULL;
+      long n = BIO_get_mem_data(tmp, &text);
+      if (!text || n <= 0) continue;
+      if (emitted > 0) BIO_write(out, "\002", 1);
+      for (long j = 0; j < n; j++) {
+        unsigned char ch = (unsigned char)text[j];
+        if (ch == 1 || ch == 2) BIO_write(out, " ", 1);
+        else BIO_write(out, &text[j], 1);
+      }
+      emitted++;
+    }
+    BIO_free(tmp);
+  }
+  GENERAL_NAMES_free(sans);
+}
+
+// A server context for the PEM certificate chain in cert and its private key in packed_key, or
+// NULL with why it can't be made in *why. packed_key may hold optional client-auth settings after
+// 0x01 separators (which PEM never contains): key\001mode\001ca where mode is "0" (none), "1"
+// (optional), or "2" (require), and ca is the PEM CA bundle trusted for client certificates.
+static SSL_CTX *fsh_tls_server(fsh_str *cert, fsh_str *packed_key, const char **why) {
+  char *key_buf = fsh_rt_str_cstring(packed_key);
+  if (!key_buf) {
+    *why = "the TLS options hold a NUL byte";
+    return NULL;
+  }
+  char *mode_str = strchr(key_buf, 1);
+  char *ca_str = NULL;
+  int client_auth = 0;
+  if (mode_str) {
+    *mode_str++ = 0;
+    ca_str = strchr(mode_str, 1);
+    if (ca_str) *ca_str++ = 0;
+    if (mode_str[0] == '1' && mode_str[1] == 0) client_auth = 1;
+    else if (mode_str[0] == '2' && mode_str[1] == 0) client_auth = 2;
+    else if (mode_str[0] != 0 && !(mode_str[0] == '0' && mode_str[1] == 0)) {
+      fsh_rt_free(key_buf);
+      *why = "invalid TLS clientAuth mode";
+      return NULL;
+    }
+  }
   SSL_CTX *ctx = fsh_tls_context(1);
   if (!ctx) {
+    fsh_rt_free(key_buf);
     *why = "can't set up TLS";
     return NULL;
   }
@@ -611,13 +665,49 @@ static SSL_CTX *fsh_tls_server(fsh_str *cert, fsh_str *key, const char **why) {
   }
   BIO_free(bio);
   if (!*why) {
-    bio = fsh_tls_bio(key);
+    bio = BIO_new_mem_buf(key_buf, -1);
     EVP_PKEY *pkey = bio ? PEM_read_bio_PrivateKey(bio, NULL, NULL, NULL) : NULL;
     BIO_free(bio);
     if (!pkey || !SSL_CTX_use_PrivateKey(ctx, pkey)) *why = "the TLS 'key' holds no PEM private key";
     else if (!SSL_CTX_check_private_key(ctx)) *why = "the TLS 'key' isn't the private key of the 'cert' certificate";
     EVP_PKEY_free(pkey);
   }
+  if (!*why) {
+    int has_ca = ca_str && ca_str[0];
+    if (client_auth > 0 && !has_ca) {
+      *why = "client certificate verification requires a non-empty 'ca' PEM bundle";
+    } else if (has_ca) {
+      int trusted = 0;
+      STACK_OF(X509_NAME) *ca_list = sk_X509_NAME_new_null();
+      BIO *ca_bio = BIO_new_mem_buf(ca_str, -1);
+      X509 *one;
+      while (ca_bio && (one = PEM_read_bio_X509(ca_bio, NULL, NULL, NULL))) {
+        X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx), one);
+        ERR_clear_error();
+        if (ca_list) {
+          X509_NAME *subj = X509_NAME_dup((X509_NAME *)X509_get_subject_name(one));
+          if (subj && !sk_X509_NAME_push(ca_list, subj)) X509_NAME_free(subj);
+        }
+        X509_free(one);
+        trusted++;
+      }
+      BIO_free(ca_bio);
+      ERR_clear_error();
+      if (!trusted) {
+        if (ca_list) sk_X509_NAME_pop_free(ca_list, X509_NAME_free);
+        *why = "the TLS 'ca' holds no PEM certificate";
+      } else if (client_auth > 0) {
+        if (ca_list) SSL_CTX_set_client_CA_list(ctx, ca_list);
+        int verify_mode = SSL_VERIFY_PEER;
+        if (client_auth == 2) verify_mode |= SSL_VERIFY_FAIL_IF_NO_PEER_CERT;
+        SSL_CTX_set_verify(ctx, verify_mode, NULL);
+        SSL_CTX_set_purpose(ctx, X509_PURPOSE_SSL_CLIENT);
+      } else {
+        if (ca_list) sk_X509_NAME_pop_free(ca_list, X509_NAME_free);
+      }
+    }
+  }
+  fsh_rt_free(key_buf);
   ERR_clear_error();
   if (*why) {
     SSL_CTX_free(ctx);
@@ -671,6 +761,23 @@ fsh_str *fsh_rt_tls_session(fsh_socket *s) {
     if (X509_digest(peer, EVP_sha256(), md, &length)) {
       for (unsigned int i = 0; i < length; i++) BIO_printf(out, i == 0 ? "%02X" : ":%02X", md[i]);
     }
+    BIO_write(out, "\001", 1);
+    fsh_tls_x509_san(out, peer);
+    BIO_write(out, "\001", 1);
+    const ASN1_INTEGER *serial = X509_get0_serialNumber(peer);
+    BIGNUM *bn = serial ? ASN1_INTEGER_to_BN(serial, NULL) : NULL;
+    if (bn) {
+      char *hex = BN_bn2hex(bn);
+      if (hex) {
+        BIO_puts(out, hex);
+        OPENSSL_free(hex);
+      }
+      BN_free(bn);
+    }
+    BIO_write(out, "\001", 1);
+    BIO_write(out, SSL_get_verify_result(t->ssl) == X509_V_OK ? "1" : "0", 1);
+    BIO_write(out, "\001", 1);
+    fsh_tls_x509_san_entries(out, peer);
     BIO_write(out, "\001", 1);
   }
   pthread_mutex_unlock(&t->lock);

@@ -1308,6 +1308,9 @@ class Request {
   // The client's address as serve saw it: the peer's, or with trustProxy the one X-Forwarded-For
   // names past the trusted proxies; "" for a request made in the program or over a unix socket.
   remoteAddr: string = "";
+  // The verified client certificate presented during the TLS handshake, or null when none was
+  // presented or the connection is plain HTTP.
+  clientCertificate: ClientCertificate | null = null;
   // What fetch does with a redirect: follows it, returns it, or fails.
   redirect: "follow" | "manual" | "error" = "follow";
   // The session std:session's session middleware opened for the request.
@@ -1437,6 +1440,8 @@ class Request {
     copy.path = this.path;
     copy.params = this.params.clone();
     copy.remoteAddr = this.remoteAddr;
+    copy.clientCertificate =
+      this.clientCertificate !== null ? this.clientCertificate.clone() : null;
     copy.redirect = this.redirect;
     copy.session = this.session.clone();
     copy.#user = this.#user.clone();
@@ -1501,7 +1506,8 @@ class Request {
       if (kept !== null) this.#body = kept;
       return;
     }
-    const bytes = (await __streamBytes(ReadableStream.from(__streamDyn(given)))) ?? [];
+    const bytes =
+      (await __streamBytes(ReadableStream.from(__streamDyn(given)))) ?? [];
     this.keep(bytes);
     this.#body = bytes;
   }
@@ -2471,8 +2477,7 @@ async function __streamBytes(
   const limit = maxBytes ?? 0;
   let out: u8[] = [];
   for await (const chunk of stream.__values()) {
-    if (limit > 0 && ((out.length + chunk.length) as i64) > limit)
-      return null;
+    if (limit > 0 && ((out.length + chunk.length) as i64) > limit) return null;
     for (const b of chunk) out.push(b);
   }
   return out;
@@ -2626,7 +2631,14 @@ type ServeOptions = {
   port?: i64;
   hostname?: string;
   unix?: string;
-  tls?: { cert: string; key: string };
+  tls?: {
+    cert: string;
+    key: string;
+    ca?: string | u8[];
+    clientAuth?: TlsClientAuth;
+    requestCert?: boolean;
+    rejectUnauthorized?: boolean;
+  };
   listener?: TlsListener;
   signal?: AbortSignal;
   onListen?: (info: ServeInfo) => void;
@@ -2660,6 +2672,7 @@ type __serveLimits = {
   idleTimeout: i64;
   writeTimeout: i64;
   secure: boolean;
+  clientCert: ClientCertificate | null;
   trace: boolean;
   trustProxy: __ipRange[];
   peer: string;
@@ -2820,17 +2833,52 @@ class HttpServer {
   port: i64;
   #stopper: AbortController;
   #ended: Channel<boolean>;
+  #listeners: Lock<TlsListener[]>;
 
-  constructor(port: i64, stopper: AbortController, ended: Channel<boolean>) {
+  constructor(
+    port: i64,
+    stopper: AbortController,
+    ended: Channel<boolean>,
+    listeners?: TlsListener[],
+  ) {
     this.port = port;
     this.#stopper = stopper;
     this.#ended = ended;
+    this.#listeners = new Lock<TlsListener[]>(listeners ?? []);
   }
 
   // Stops the server as a shutdown signal would: nothing new is accepted, requests in flight are
   // answered and idle connections close. It returns at once; finished settles once that is done.
   stop(): void {
+    this.#listeners.update((list) => {
+      list.splice(0);
+    });
     this.#stopper.abort();
+  }
+
+  // Reloads the TLS certificate, key, and/or client-verification CA bundle atomically on all
+  // active listeners for subsequent handshakes without dropping existing connections.
+  reloadTls(
+    certOrOptions: string | TlsReloadOptions,
+    key?: string,
+    options?: TlsReloadOptions,
+  ): void throws IoError {
+    const active = this.#listeners.read((list): TlsListener[] => {
+      let out: TlsListener[] = [];
+      for (const l of list) out.push(l.clone());
+      return out;
+    });
+    for (const l of active) {
+      if (typeof certOrOptions === "string") {
+        if (options !== null && options !== undefined) {
+          l.reload(certOrOptions.clone(), (key ?? "").clone(), options.clone());
+        } else {
+          l.reload(certOrOptions.clone(), (key ?? "").clone());
+        }
+      } else {
+        l.reload(certOrOptions.clone());
+      }
+    }
   }
 
   // Sends a message to every WebSocket connection subscribed to the room, giving how many it went
@@ -2968,6 +3016,7 @@ async function serve(
       "milliseconds, or 0 for no timeout",
     ),
     secure: options.tls !== null || ready !== null,
+    clientCert: null,
     trace: options.trace !== false,
     trustProxy: __ipRanges(options.trustProxy),
     peer: "",
@@ -3007,10 +3056,19 @@ async function serve(
   let names: string[] = [];
   let cert = "";
   let key = "";
+  let ca = "";
+  let clientAuthMode = "0";
   const tls = options.tls;
   if (tls !== null) {
     cert = tls.cert;
     key = tls.key;
+    ca = __tlsCaPem(tls.ca);
+    clientAuthMode = __tlsClientAuthMode(
+      tls.clientAuth,
+      tls.requestCert,
+      tls.rejectUnauthorized,
+      ca,
+    );
   }
   let unixIno: i64[] | null = null;
   if (ready !== null) {
@@ -3027,7 +3085,15 @@ async function serve(
       } catch (e) {
         throw __listenBindError(name, targetPort, e);
       }
-      listeners.push(__serveTls(made, cert.clone(), key.clone()));
+      listeners.push(
+        __serveTls(
+          made,
+          cert.clone(),
+          key.clone(),
+          ca.clone(),
+          clientAuthMode.clone(),
+        ),
+      );
       names.push(name);
     }
   } else {
@@ -3045,9 +3111,19 @@ async function serve(
         throw __listenBindError(hostname, port, e);
       }
     }
-    listeners.push(__serveTls(made, cert.clone(), key.clone()));
+    listeners.push(
+      __serveTls(
+        made,
+        cert.clone(),
+        key.clone(),
+        ca.clone(),
+        clientAuthMode.clone(),
+      ),
+    );
     names.push(hostname);
   }
+  let serverListeners: TlsListener[] = [];
+  for (const l of listeners) serverListeners.push(l.clone());
   let ports: i64[] = [];
   const listen = options.onListen;
   for (let i: usize = 0; i < listeners.length; i++) {
@@ -3098,7 +3174,7 @@ async function serve(
     socket = null;
     socketIno = null;
   }
-  return new HttpServer(bound, stopper, ended);
+  return new HttpServer(bound, stopper, ended, serverListeners);
 }
 
 declare function fsh_rt_tcp_reuse_port(): i32;
@@ -3357,20 +3433,23 @@ function __panicWrite(req: Ref<__PanicRequest>, panic: Ref<string>): void {
     );
 }
 
-// A listener serving TLS with serve's tls option's PEM certificate chain and key, when cert isn't
-// "", failing when they can't be used.
+// A listener serving TLS with serve's tls option's PEM certificate chain, key, and optional
+// client-verification CA and mode, when cert isn't "", failing when they can't be used.
 function __serveTls(
   made: TcpListener,
   cert: string,
   key: string,
+  ca: string,
+  mode: string,
 ): TlsListener throws IoError {
   let listener = made;
   if (cert.length > 0) {
-    const why = listener.listenTls(cert, key);
+    const packed = __tlsPackServerKey(key.clone(), mode.clone(), ca.clone());
+    const why = listener.listenTls(cert.clone(), packed);
     if (why.length > 0)
       throw new IoError("serve can't use its tls option: " + why);
   }
-  return new TlsListener(shared({ listener: listener }));
+  return __tlsListenerOf(listener, cert, key, ca, mode);
 }
 
 // A handler answering every request with a 308 to the same path and query over HTTPS on port, 443
@@ -3696,6 +3775,9 @@ async function serveConnection(
       ),
     );
     if (opening === null || opening.length === 0) return;
+    if (limits.secure) {
+      limits.clientCert = __tlsClientCert(conn);
+    }
     buffer = opening;
     if (Http2.prefaceSoFar(buffer)) {
       await Http2.serve(conn, buffer, handler, host, stop, limits);
@@ -3839,6 +3921,8 @@ async function serveConnection(
         req.headers,
         limits.trustProxy,
       );
+      req.clientCertificate =
+        limits.clientCert !== null ? limits.clientCert.clone() : null;
       // The request's span is current only while the handler's task is made, which so starts
       // under it: this task goes on to the connection's next request.
       let traced: __traceRecord[] = [];
@@ -4147,11 +4231,7 @@ class Router {
 
   // Wraps every route and the 404, whenever it is added; the first added runs outermost.
   // `options.security` marks the OpenAPI security scheme a custom middleware enforces, or "none".
-  use(
-    this: Mut<this>,
-    middleware: __routerMiddleware,
-    _options?: UseOptions,
-  ) {
+  use(this: Mut<this>, middleware: __routerMiddleware, _options?: UseOptions) {
     this.table.middleware.update((m) => {
       m.push(middleware);
     });

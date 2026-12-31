@@ -31,10 +31,13 @@ declare function fsh_rt_tls_validate_context(
 declare function fsh_rt_crypto_missing(): Ptr<u8>;
 
 // serverName is the name the certificate must be for, when it isn't host; ca is PEM certificates
-// trusted in place of the system's.
+// trusted in place of the system's; cert and key are the client's PEM certificate chain and
+// private key for mutual TLS.
 export type ConnectOptions = {
   serverName?: string;
   ca?: string;
+  cert?: string;
+  key?: string;
   signal?: AbortSignal;
 };
 
@@ -46,7 +49,11 @@ export async function connect(
   const given = options.signal;
   const signal = given ?? new AbortController().signal;
   const conn = await TcpStream.connect(host, port, signal.clone());
-  await __tlsClient(conn, options.serverName ?? host, options.ca ?? "", signal);
+  let packed = options.ca ?? "";
+  if (options.cert !== undefined && options.cert.length > 0) {
+    packed = packed + "\x01" + options.cert + "\x01" + (options.key ?? "");
+  }
+  await __tlsClient(conn, options.serverName ?? host, packed, signal);
   return conn;
 }
 
@@ -60,6 +67,11 @@ export type PeerCertificate = {
   validTo: string;
   fingerprint256: string;
   subjectAltName?: string;
+  subjectAltNames?: string[];
+  serialNumber?: string;
+  notBefore?: string;
+  notAfter?: string;
+  valid?: boolean;
 };
 
 // version is as "TLSv1.3" and cipher OpenSSL's name for the suite. alpnProtocol is null when ALPN
@@ -78,14 +90,32 @@ export function sessionInfo(conn: Ref<TcpStream>): SessionInfo throws IoError {
   const fields = __tlsSession(conn);
   const alpn = fields[2].clone();
   let peer: PeerCertificate | null = null;
-  if (fields.length >= 8)
+  if (fields.length >= 8) {
+    const validFrom = fields[5].clone();
+    const validTo = fields[6].clone();
+    const sanStr = fields.length >= 9 ? fields[8].clone() : "";
+    const serial = fields.length >= 10 ? fields[9].clone() : "";
+    const valid = fields.length >= 11 ? fields[10] === "1" : true;
+    let names: string[] = [];
+    if (fields.length >= 12 && fields[11].length > 0) {
+      for (const entry of fields[11].split("\x02")) {
+        if (entry.length > 0) names.push(entry);
+      }
+    }
     peer = {
       subject: fields[3].clone(),
       issuer: fields[4].clone(),
-      validFrom: fields[5].clone(),
-      validTo: fields[6].clone(),
+      validFrom: validFrom.clone(),
+      validTo: validTo.clone(),
       fingerprint256: fields[7].clone(),
+      subjectAltName: sanStr.length > 0 ? sanStr : undefined,
+      subjectAltNames: names,
+      serialNumber: serial,
+      notBefore: validFrom,
+      notAfter: validTo,
+      valid: valid,
     };
+  }
   return {
     version: fields[0].clone(),
     cipher: fields[1].clone(),
@@ -94,8 +124,30 @@ export function sessionInfo(conn: Ref<TcpStream>): SessionInfo throws IoError {
   };
 }
 
-// cert is a PEM certificate chain and key its private key.
-export type ListenOptions = { cert: string; key: string };
+// The verified peer certificate on a TLS stream after handshake, or null when none was presented.
+export function peerCertificate(
+  conn: Ref<TcpStream>,
+): ClientCertificate | null {
+  return __tlsClientCert(conn);
+}
+
+// Alias for peerCertificate on a server-side TLS connection.
+export function clientCertificate(
+  conn: Ref<TcpStream>,
+): ClientCertificate | null {
+  return __tlsClientCert(conn);
+}
+
+// cert is a PEM certificate chain and key its private key; ca is a PEM CA bundle for verifying
+// client certificates when clientAuth is "optional" or "require" (or requestCert is true).
+export type ListenOptions = {
+  cert: string;
+  key: string;
+  ca?: string | u8[];
+  clientAuth?: TlsClientAuth;
+  requestCert?: boolean;
+  rejectUnauthorized?: boolean;
+};
 
 // A TLS server's listener on host and port; port 0 takes any free port.
 export async function listen(
@@ -103,7 +155,14 @@ export async function listen(
   port: i64,
   options: ListenOptions,
 ): Promise<TlsListener> throws IoError {
-  return await __tlsListen(host, port, options.cert, options.key);
+  const caPem = __tlsCaPem(options.ca);
+  const mode = __tlsClientAuthMode(
+    options.clientAuth,
+    options.requestCert,
+    options.rejectUnauthorized,
+    caPem,
+  );
+  return await __tlsListen(host, port, options.cert, options.key, caPem, mode);
 }
 
 function __tlsBytesOf(input: Ref<string | u8[]>): u8[] {
@@ -189,9 +248,7 @@ export class X509Certificate {
     const len = outLen[0];
     if (len < 0) {
       const why =
-        len === -1
-          ? __tlsOpenSslMissing()
-          : __tlsTakeString(handle, -len);
+        len === -1 ? __tlsOpenSslMissing() : __tlsTakeString(handle, -len);
       throw new Error(
         "ERR_CRYPTO_INVALID_X509: " +
           (why.length > 0 ? why : "invalid X.509 certificate"),
@@ -379,13 +436,11 @@ function __parseIpv6Groups(part: string): i64[] | undefined {
       let val: i64 = 0;
       for (let i: usize = 0; i < item.length; i++) {
         const ch = item.charCodeAt(i) as i64;
-        if (
-          !(
-            (ch >= 48 && ch <= 57) ||
-            (ch >= 65 && ch <= 70) ||
-            (ch >= 97 && ch <= 102)
-          )
-        )
+        if (!(
+          (ch >= 48 && ch <= 57) ||
+          (ch >= 65 && ch <= 70) ||
+          (ch >= 97 && ch <= 102)
+        ))
           return undefined;
         val = (val << 4) | __tlsHexNibble(ch);
       }
@@ -518,7 +573,12 @@ function __matchDnsPattern(hostLower: string, patternLower: string): boolean {
   if (!pat.includes("*")) return hostLower === pat;
   if (!pat.startsWith("*.")) return false;
   const rest = pat.slice(2);
-  if (rest.includes("*") || !rest.includes(".") || rest.startsWith(".") || rest.includes(".."))
+  if (
+    rest.includes("*") ||
+    !rest.includes(".") ||
+    rest.startsWith(".") ||
+    rest.includes("..")
+  )
     return false;
   const dot = hostLower.indexOf(".");
   if (dot <= 0) return false;
@@ -672,7 +732,10 @@ export class SecureContext {
   }
 }
 
-function __parseTlsVersion(version: string | undefined, label: string): i64 throws Error {
+function __parseTlsVersion(
+  version: string | undefined,
+  label: string,
+): i64 throws Error {
   if (version === undefined) return 0;
   if (version === "TLSv1") return 1;
   if (version === "TLSv1.1") return 2;

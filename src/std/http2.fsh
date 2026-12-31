@@ -1499,7 +1499,10 @@ class Http2 {
         } else if (!continuingEnds) {
           code = 1;
           break;
-        } else if (!streams[at as usize].ended && !Http2.validTrailers(fields)) {
+        } else if (
+          !streams[at as usize].ended &&
+          !Http2.validTrailers(fields)
+        ) {
           streams[at as usize].ended = true;
           Http2.forget(state, f.id);
           await Http2.queue(out, Http2.reset(f.id, 1), gone);
@@ -1582,12 +1585,14 @@ class Http2 {
       } else if (f.kind === 8) {
         const n = Http2.u32(f.payload, 0) & 2147483647;
         const id = f.id;
-        const res = state.windows.update((w): { now: i64; existed: boolean } => {
-          const had = w.sizes.get(id);
-          if (had === null) return { now: 0, existed: false };
-          w.sizes.set(id, had + n);
-          return { now: had + n, existed: true };
-        });
+        const res = state.windows.update(
+          (w): { now: i64; existed: boolean } => {
+            const had = w.sizes.get(id);
+            if (had === null) return { now: 0, existed: false };
+            w.sizes.set(id, had + n);
+            return { now: had + n, existed: true };
+          },
+        );
         if (res.now > 2147483647) {
           code = 3;
           break;
@@ -1725,6 +1730,8 @@ class Http2 {
     }
     req.__setBody(streams[at as usize].body.splice(0));
     req.remoteAddr = __clientAddr(limits.peer, req.headers, limits.trustProxy);
+    req.clientCertificate =
+      limits.clientCert !== null ? limits.clientCert.clone() : null;
     state.active.add(1);
     spawn(
       Http2.respond(
@@ -1797,7 +1804,12 @@ class Http2 {
       res = await running.join();
       __errorsEndRequest(errScope);
     } catch (e) {
-      __errorsPanickedIn(errScope, e.message.clone(), method.clone(), path.clone());
+      __errorsPanickedIn(
+        errScope,
+        e.message.clone(),
+        method.clone(),
+        path.clone(),
+      );
       res = await Http1.panicked(error, e);
     }
     unsafe {
