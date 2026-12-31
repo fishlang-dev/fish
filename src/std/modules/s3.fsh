@@ -28,6 +28,47 @@ export type WriteOptions = {
   queueSize?: i64;
   concurrency?: i64;
   retries?: i64;
+  metadata?: Record<string, string>;
+  cacheControl?: string;
+  contentDisposition?: string;
+  contentEncoding?: string;
+};
+export type CopyOptions = {
+  sourceBucket?: string;
+  metadataDirective?: "COPY" | "REPLACE";
+  type?: string;
+  metadata?: Record<string, string>;
+  cacheControl?: string;
+  contentDisposition?: string;
+  contentEncoding?: string;
+};
+export type S3CopyResult = {
+  etag: string;
+  lastModified: string;
+};
+export type StreamOptions = {
+  start?: i64;
+  end?: i64;
+  chunkSize?: i64;
+};
+export type S3Stat = {
+  size: i64;
+  etag: string;
+  contentType: string;
+  lastModified: string;
+  cacheControl: string | null;
+  contentDisposition: string | null;
+  contentEncoding: string | null;
+  metadata: Record<string, string>;
+};
+export type S3DeleteError = {
+  key: string;
+  code: string;
+  message: string;
+};
+export type S3DeleteManyResult = {
+  deleted: string[];
+  errors: S3DeleteError[];
 };
 export type S3WriteData =
   | string
@@ -383,6 +424,200 @@ function xmlEscape(text: string): string {
     .replaceAll("'", "&apos;");
 }
 
+function validateHeaderValue(
+  name: string,
+  value: string,
+): void throws TypeError {
+  for (const b of new TextEncoder().encode(value)) {
+    if ((b < 32 && b !== 9) || b === 127)
+      throw new TypeError(
+        "S3 header '" +
+          name +
+          "' can't contain control characters or line breaks",
+      );
+  }
+}
+
+function isHeaderToken(name: string): boolean {
+  if (name.length === 0) return false;
+  for (const b of new TextEncoder().encode(name)) {
+    const ok =
+      (b >= 48 && b <= 57) ||
+      (b >= 65 && b <= 90) ||
+      (b >= 97 && b <= 122) ||
+      b === 33 ||
+      b === 35 ||
+      b === 36 ||
+      b === 37 ||
+      b === 38 ||
+      b === 39 ||
+      b === 42 ||
+      b === 43 ||
+      b === 45 ||
+      b === 46 ||
+      b === 94 ||
+      b === 95 ||
+      b === 96 ||
+      b === 124 ||
+      b === 126;
+    if (!ok) return false;
+  }
+  return true;
+}
+
+function buildObjectHeaders(
+  cacheControl: string | undefined,
+  contentDisposition: string | undefined,
+  contentEncoding: string | undefined,
+  metadata: Ref<Record<string, string> | undefined>,
+): Record<string, string> throws TypeError {
+  let out: Record<string, string> = {};
+  if (cacheControl !== undefined) {
+    validateHeaderValue("cache-control", cacheControl);
+    out["cache-control"] = cacheControl;
+  }
+  if (contentDisposition !== undefined) {
+    validateHeaderValue("content-disposition", contentDisposition);
+    out["content-disposition"] = contentDisposition;
+  }
+  if (contentEncoding !== undefined) {
+    validateHeaderValue("content-encoding", contentEncoding);
+    out["content-encoding"] = contentEncoding;
+  }
+  if (metadata !== undefined) {
+    for (const [k, v] of Object.entries(metadata)) {
+      if (!isHeaderToken(k))
+        throw new TypeError(
+          "S3 metadata key isn't a valid HTTP header token: " + k,
+        );
+      const name = "x-amz-meta-" + k.toLowerCase();
+      validateHeaderValue(name, v);
+      out[name] = v;
+    }
+  }
+  return out;
+}
+
+function formatRangeHeader(
+  start: i64,
+  end: i64 | null,
+): string throws TypeError {
+  if (start < 0)
+    throw new TypeError(
+      "S3 range start must be 0 or greater, not " + String(start),
+    );
+  if (end !== null) {
+    if (end < start)
+      throw new TypeError(
+        "S3 range end (" +
+          String(end) +
+          ") must be greater than or equal to start (" +
+          String(start) +
+          ")",
+      );
+    return "bytes=" + String(start) + "-" + String(end);
+  }
+  return "bytes=" + String(start) + "-";
+}
+
+const MD5_S: i64[] = [
+  7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+  5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+  4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+  6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+];
+
+const MD5_K: i64[] = [
+  0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee,
+  0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+  0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be,
+  0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+  0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa,
+  0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+  0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed,
+  0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+  0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c,
+  0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+  0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05,
+  0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+  0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039,
+  0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+  0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1,
+  0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+];
+
+function md5Bytes(data: Ref<u8[]>): u8[] {
+  const origLen = data.length as i64;
+  let buf: u8[] = [];
+  buf.reserve(origLen + 72);
+  for (const b of data) buf.push(b);
+  buf.push(0x80 as u8);
+  while ((buf.length as i64) % 64 !== 56) buf.push(0 as u8);
+  const bitLen = origLen * 8;
+  for (let i: i64 = 0; i < 8; i++) {
+    buf.push(((bitLen >> (i * 8)) & 0xff) as u8);
+  }
+  let a0: i64 = 0x67452301;
+  let b0: i64 = 0xefcdab89;
+  let c0: i64 = 0x98badcfe;
+  let d0: i64 = 0x10325476;
+  const total = buf.length as i64;
+  let m: i64[] = new Array(16).fill(0);
+  for (let offset: i64 = 0; offset < total; offset += 64) {
+    for (let i: i64 = 0; i < 16; i++) {
+      const idx = (offset + i * 4) as usize;
+      m[i as usize] =
+        (buf[idx] as i64) |
+        ((buf[idx + 1] as i64) << 8) |
+        ((buf[idx + 2] as i64) << 16) |
+        ((buf[idx + 3] as i64) << 24);
+    }
+    let a = a0;
+    let b = b0;
+    let c = c0;
+    let d = d0;
+    for (let i: i64 = 0; i < 64; i++) {
+      let f: i64;
+      let g: i64;
+      if (i < 16) {
+        f = ((b & c) | ((~b & 0xffffffff) & d)) & 0xffffffff;
+        g = i;
+      } else if (i < 32) {
+        f = ((d & b) | ((~d & 0xffffffff) & c)) & 0xffffffff;
+        g = (5 * i + 1) % 16;
+      } else if (i < 48) {
+        f = (b ^ c ^ d) & 0xffffffff;
+        g = (3 * i + 5) % 16;
+      } else {
+        f = (c ^ (b | (~d & 0xffffffff))) & 0xffffffff;
+        g = (7 * i) % 16;
+      }
+      const sum = (a + f + MD5_K[i as usize] + m[g as usize]) & 0xffffffff;
+      const shift = MD5_S[i as usize];
+      const rot = ((sum << shift) | (sum >> (32 - shift))) & 0xffffffff;
+      const next = (b + rot) & 0xffffffff;
+      a = d;
+      d = c;
+      c = b;
+      b = next;
+    }
+    a0 = (a0 + a) & 0xffffffff;
+    b0 = (b0 + b) & 0xffffffff;
+    c0 = (c0 + c) & 0xffffffff;
+    d0 = (d0 + d) & 0xffffffff;
+  }
+  let out: u8[] = [];
+  out.reserve(16);
+  const words: i64[] = [a0, b0, c0, d0];
+  for (const w of words) {
+    out.push((w & 0xff) as u8);
+    out.push(((w >> 8) & 0xff) as u8);
+    out.push(((w >> 16) & 0xff) as u8);
+    out.push(((w >> 24) & 0xff) as u8);
+  }
+  return out;
+}
+
 async function send(
   c: Ref<Config>,
   method: S3Method | "POST",
@@ -390,6 +625,7 @@ async function send(
   query: string,
   body: u8[],
   type: string,
+  extra: Ref<Record<string, string>>,
 ): Promise<Response> throws S3Error | IoError | AbortError | TypeError {
   if (c.bucket.length === 0)
     throw new TypeError(
@@ -405,7 +641,13 @@ async function send(
   };
   if (c.sessionToken.length > 0)
     headers["x-amz-security-token"] = c.sessionToken;
-  if (type.length > 0) headers["content-type"] = type;
+  if (type.length > 0) {
+    validateHeaderValue("content-type", type);
+    headers["content-type"] = type;
+  }
+  for (const [n, v] of Object.entries(extra)) {
+    headers[n.toLowerCase()] = v;
+  }
   const signed = signRequest({
     method: method,
     url: url,
@@ -464,6 +706,7 @@ type WriteConfig = {
   partSize: i64;
   concurrency: i64;
   retries: i64;
+  headers: Record<string, string>;
 };
 
 type PartTask = {
@@ -506,10 +749,19 @@ function parseWriteConfig(options: Ref<WriteOptions>): WriteConfig throws TypeEr
     throw new TypeError(
       "S3 retries must be 0 or greater, not " + String(retries),
     );
+  const headers = buildObjectHeaders(
+    options.cacheControl,
+    options.contentDisposition,
+    options.contentEncoding,
+    options.metadata,
+  );
+  if (options.type !== undefined && options.type.length > 0)
+    validateHeaderValue("content-type", options.type);
   return {
     partSize: partSize,
     concurrency: concurrency,
     retries: retries,
+    headers: headers,
   };
 }
 
@@ -582,9 +834,10 @@ async function initiateMultipart(
   c: Ref<Config>,
   key: string,
   type: string,
+  extra: Ref<Record<string, string>>,
 ): Promise<string> throws UploadFailure {
   const empty: u8[] = [];
-  const res = await send(c, "POST", key, "uploads", empty, type);
+  const res = await send(c, "POST", key, "uploads", empty, type, extra);
   const xml = await res.text();
   const uploadId = textOf(xml, "UploadId");
   if (uploadId.length === 0)
@@ -610,10 +863,11 @@ async function uploadPartWithRetry(
     String(partNumber) +
     "&uploadId=" +
     uriEncode(uploadId, false);
+  const none: Record<string, string> = {};
   let attempt: i64 = 0;
   for (;;) {
     try {
-      const res = await send(c, "PUT", key, query, body.clone(), "");
+      const res = await send(c, "PUT", key, query, body.clone(), "", none);
       const etag = res.headers.get("etag") ?? "";
       if (etag.length === 0)
         throw new S3Error(
@@ -659,6 +913,7 @@ async function completeMultipart(
   }
   xml += "</CompleteMultipartUpload>";
   const query = "uploadId=" + uriEncode(uploadId, false);
+  const none: Record<string, string> = {};
   const res = await send(
     c,
     "POST",
@@ -666,6 +921,7 @@ async function completeMultipart(
     query,
     new TextEncoder().encode(xml),
     "application/xml",
+    none,
   );
   const reply = await res.text();
   const errCode = textOf(reply, "Code");
@@ -690,6 +946,7 @@ async function abortMultipart(
 ): Promise<void> {
   try {
     const empty: u8[] = [];
+    const none: Record<string, string> = {};
     await send(
       c,
       "DELETE",
@@ -697,6 +954,7 @@ async function abortMultipart(
       "uploadId=" + uriEncode(uploadId, false),
       empty,
       "",
+      none,
     );
   } catch (_e) {}
 }
@@ -837,11 +1095,11 @@ async function writeBytes(
 ): Promise<i64> throws UploadFailure {
   const total = bytes.length as i64;
   if (total <= cfg.partSize) {
-    await send(c, "PUT", key, "", bytes, type);
+    await send(c, "PUT", key, "", bytes, type, cfg.headers);
     return total;
   }
   checkPartLimit(total, cfg.partSize);
-  const uploadId = await initiateMultipart(c, key, type);
+  const uploadId = await initiateMultipart(c, key, type, cfg.headers);
   const ch = new Channel<PartTask>(1);
   const stop = new Channel<boolean>(1);
   const state = newMultipartState();
@@ -895,11 +1153,11 @@ async function writeBlob(
   if (total <= cfg.partSize) {
     const body = await blob.bytes();
     const n = body.length as i64;
-    await send(c, "PUT", key, "", body, type);
+    await send(c, "PUT", key, "", body, type, cfg.headers);
     return n;
   }
   checkPartLimit(total, cfg.partSize);
-  const uploadId = await initiateMultipart(c, key, type);
+  const uploadId = await initiateMultipart(c, key, type, cfg.headers);
   const ch = new Channel<PartTask>(1);
   const stop = new Channel<boolean>(1);
   const state = newMultipartState();
@@ -998,7 +1256,7 @@ async function writeFromFilePath(
     }
     await closeFdQuietly(fd);
     const n = body.length as i64;
-    await send(c, "PUT", key, "", body, type);
+    await send(c, "PUT", key, "", body, type, cfg.headers);
     return n;
   }
   try {
@@ -1009,7 +1267,7 @@ async function writeFromFilePath(
   }
   let uploadId = "";
   try {
-    uploadId = await initiateMultipart(c, key, type);
+    uploadId = await initiateMultipart(c, key, type, cfg.headers);
   } catch (e) {
     await closeFdQuietly(fd);
     throw e;
@@ -1133,12 +1391,12 @@ async function writeStream(
   if (ended) {
     reader.releaseLock();
     const n = pending.length as i64;
-    await send(c, "PUT", key, "", pending, type);
+    await send(c, "PUT", key, "", pending, type, cfg.headers);
     return n;
   }
   let uploadId = "";
   try {
-    uploadId = await initiateMultipart(c, key, type);
+    uploadId = await initiateMultipart(c, key, type, cfg.headers);
   } catch (e) {
     try {
       await reader.cancel("S3 multipart initiation failed");
@@ -1204,31 +1462,673 @@ async function writeData(
   return await writeBytes(c, key, data, options.type ?? "", cfg);
 }
 
+const MAX_DELETE_KEYS: i64 = 1000;
+const DEFAULT_STREAM_CHUNK_SIZE: i64 = 65536;
+
+async function statObject(
+  c: Ref<Config>,
+  key: string,
+): Promise<S3Stat> throws S3Error | IoError | AbortError | TypeError {
+  const none: Record<string, string> = {};
+  const res = await send(c, "HEAD", key, "", [], "", none);
+  const size = Number.parseInt(res.headers.get("content-length") ?? "0") ?? 0;
+  let metadata: Record<string, string> = {};
+  for (const [name, value] of res.headers.entries()) {
+    if (name.startsWith("x-amz-meta-")) {
+      metadata[name.slice(11)] = value;
+    }
+  }
+  return {
+    size: size,
+    etag: res.headers.get("etag") ?? "",
+    contentType: res.headers.get("content-type") ?? "",
+    lastModified: res.headers.get("last-modified") ?? "",
+    cacheControl: res.headers.get("cache-control"),
+    contentDisposition: res.headers.get("content-disposition"),
+    contentEncoding: res.headers.get("content-encoding"),
+    metadata: metadata,
+  };
+}
+
+function hasCopyMetadataOverrides(options: Ref<CopyOptions>): boolean {
+  return (
+    options.type !== undefined ||
+    options.metadata !== undefined ||
+    options.cacheControl !== undefined ||
+    options.contentDisposition !== undefined ||
+    options.contentEncoding !== undefined
+  );
+}
+
+async function copyObject(
+  c: Ref<Config>,
+  srcKey: string,
+  dstKey: string,
+  options: Ref<CopyOptions>,
+): Promise<S3CopyResult> throws S3Error | IoError | AbortError | TypeError {
+  if (c.bucket.length === 0)
+    throw new TypeError(
+      "S3Client needs a bucket: pass { bucket } or set S3_BUCKET",
+    );
+  const srcBucket = options.sourceBucket ?? c.bucket;
+  if (srcBucket.length === 0 || hasDotSegment(srcBucket))
+    throw new TypeError("not a valid S3 bucket name: " + srcBucket);
+  if (srcKey.length === 0)
+    throw new TypeError(
+      "an S3 key can't be empty: the request would act on the bucket itself",
+    );
+  if (hasDotSegment(srcKey))
+    throw new TypeError(
+      "an S3 key can't have a '.' or '..' path segment, which would reach another object: " +
+        srcKey,
+    );
+  objectUrl(c, dstKey);
+  let extra = buildObjectHeaders(
+    options.cacheControl,
+    options.contentDisposition,
+    options.contentEncoding,
+    options.metadata,
+  );
+  extra["x-amz-copy-source"] =
+    "/" + uriEncode(srcBucket, false) + "/" + uriEncode(srcKey, true);
+  if (options.metadataDirective !== undefined) {
+    extra["x-amz-metadata-directive"] = options.metadataDirective;
+  } else if (hasCopyMetadataOverrides(options)) {
+    extra["x-amz-metadata-directive"] = "REPLACE";
+  }
+  const type = options.type ?? "";
+  if (type.length > 0) validateHeaderValue("content-type", type);
+  const empty: u8[] = [];
+  const res = await send(c, "PUT", dstKey, "", empty, type, extra);
+  const xml = await res.text();
+  const errCode = textOf(xml, "Code");
+  if (
+    errCode.length > 0 &&
+    textOf(xml, "ETag").length === 0 &&
+    !xml.includes("<CopyObjectResult")
+  ) {
+    const errMsg = textOf(xml, "Message");
+    throw new S3Error(
+      errCode,
+      errMsg.length > 0 ? errMsg : "S3 CopyObject failed: " + errCode,
+      res.status,
+    );
+  }
+  return {
+    etag: textOf(xml, "ETag"),
+    lastModified: textOf(xml, "LastModified"),
+  };
+}
+
+async function moveObject(
+  c: Ref<Config>,
+  srcKey: string,
+  dstKey: string,
+  options: Ref<CopyOptions>,
+): Promise<S3CopyResult> throws S3Error | IoError | AbortError | TypeError {
+  if (c.bucket.length === 0)
+    throw new TypeError(
+      "S3Client needs a bucket: pass { bucket } or set S3_BUCKET",
+    );
+  const srcBucket = options.sourceBucket ?? c.bucket;
+  if (srcBucket.length === 0 || hasDotSegment(srcBucket))
+    throw new TypeError("not a valid S3 bucket name: " + srcBucket);
+  let srcConfig = c.clone();
+  srcConfig.bucket = srcBucket;
+  objectUrl(srcConfig, srcKey);
+  objectUrl(c, dstKey);
+  const sameBucket = srcConfig.bucket === c.bucket;
+  if (sameBucket && srcKey === dstKey) {
+    if (
+      options.metadataDirective === "REPLACE" ||
+      hasCopyMetadataOverrides(options)
+    ) {
+      return await copyObject(c, srcKey, dstKey, options);
+    }
+    return { etag: "", lastModified: "" };
+  }
+  const result = await copyObject(c, srcKey, dstKey, options);
+  const none: Record<string, string> = {};
+  await send(srcConfig, "DELETE", srcKey, "", [], "", none);
+  return result;
+}
+
+async function deleteManyObjects(
+  c: Ref<Config>,
+  keys: Ref<string[]>,
+): Promise<S3DeleteManyResult> throws S3Error | IoError | AbortError | TypeError {
+  if (c.bucket.length === 0)
+    throw new TypeError(
+      "S3Client needs a bucket: pass { bucket } or set S3_BUCKET",
+    );
+  objectUrl(c, null);
+  for (const k of keys) {
+    if (k.length === 0)
+      throw new TypeError(
+        "an S3 key can't be empty: the request would act on the bucket itself",
+      );
+    if (hasDotSegment(k))
+      throw new TypeError(
+        "an S3 key can't have a '.' or '..' path segment, which would reach another object: " +
+          k,
+      );
+  }
+  let deleted: string[] = [];
+  let errors: S3DeleteError[] = [];
+  const total = keys.length as i64;
+  let offset: i64 = 0;
+  while (offset < total) {
+    const end =
+      offset + MAX_DELETE_KEYS < total ? offset + MAX_DELETE_KEYS : total;
+    let xml = '<?xml version="1.0" encoding="UTF-8"?><Delete>';
+    for (let i = offset; i < end; i++) {
+      xml += "<Object><Key>" + xmlEscape(keys[i as usize]) + "</Key></Object>";
+    }
+    xml += "</Delete>";
+    const body = new TextEncoder().encode(xml);
+    const md5 = md5Bytes(body).toBase64();
+    let extra: Record<string, string> = { "content-md5": md5 };
+    const res = await send(
+      c,
+      "POST",
+      null,
+      "delete",
+      body,
+      "application/xml",
+      extra,
+    );
+    const reply = await res.text();
+    let at: i64 = 0;
+    for (;;) {
+      const item = tagged(reply, "Deleted", at);
+      if (item === null) break;
+      at = item[1];
+      deleted.push(textOf(item[0], "Key"));
+    }
+    at = 0;
+    for (;;) {
+      const item = tagged(reply, "Error", at);
+      if (item === null) break;
+      at = item[1];
+      errors.push({
+        key: textOf(item[0], "Key"),
+        code: textOf(item[0], "Code"),
+        message: textOf(item[0], "Message"),
+      });
+    }
+    offset = end;
+  }
+  return { deleted: deleted, errors: errors };
+}
+
+async function readErrorBody(
+  conn: Ref<TcpStream>,
+  headers: Ref<Headers>,
+  rest: u8[],
+  signal: Ref<AbortSignal>,
+): Promise<string> {
+  try {
+    const limit: i64 = 65536;
+    const coding = headers.get("transfer-encoding");
+    if (coding !== null && Http1.hasToken(coding, "chunked")) {
+      const body = await Http1.chunked(conn, rest, signal, limit);
+      return new TextDecoder().decode(body);
+    }
+    if (coding === null && headers.has("content-length")) {
+      const length = Http1.contentLength(headers);
+      const want = length > limit ? limit : length;
+      let buf = rest;
+      while ((buf.length as i64) < want) {
+        const got = await conn.read(16384, signal.clone());
+        if (got.length === 0) break;
+        for (const b of got) buf.push(b);
+      }
+      if ((buf.length as i64) > want) buf.splice(want);
+      return new TextDecoder().decode(buf);
+    }
+    let buf = rest;
+    while ((buf.length as i64) < limit) {
+      const got = await conn.read(16384, signal.clone());
+      if (got.length === 0) break;
+      for (const b of got) buf.push(b);
+    }
+    return new TextDecoder().decode(buf);
+  } catch (_e) {
+    return "";
+  }
+}
+
+async function streamBodyTask(
+  conn: TcpStream,
+  headers: Headers,
+  rest: u8[],
+  chunkSize: i64,
+  ctrlCh: Channel<ReadableStreamDefaultController<u8[]>>,
+  demand: Channel<boolean>,
+  signal: AbortSignal,
+): Promise<void> {
+  const controller = await ctrlCh.receive();
+  if (controller === null || signal.aborted) return;
+  try {
+    let haveDemand = false;
+    const coding = headers.get("transfer-encoding");
+    const isChunked = coding !== null && Http1.hasToken(coding, "chunked");
+    if (isChunked) {
+      let buf = rest;
+      let at: i64 = 0;
+      for (;;) {
+        let line = Http1.lineEnd(buf, at);
+        while (line < 0) {
+          if ((buf.length as i64) - at > 1024) {
+            throw new IoError("the response's chunk size line is over 1 KiB");
+          }
+          const from = (buf.length as i64) - 1;
+          const got = await Http1.more(
+            conn,
+            signal,
+            "the response's chunked body ended",
+          );
+          for (const b of got) buf.push(b);
+          line = Http1.lineEnd(buf, from < at ? at : from);
+        }
+        if (line - at > 1024) {
+          throw new IoError("the response's chunk size line is over 1 KiB");
+        }
+        let sizeText = new TextDecoder().decode(Http1.take(buf, at, line));
+        const ext = sizeText.indexOf(";");
+        if (ext >= 0) sizeText = sizeText.slice(0, ext);
+        const size = Http1.hex(sizeText.trim());
+        if (size < 0) {
+          throw new IoError(
+            "the response's chunk size '" +
+              sizeText +
+              "' isn't a hexadecimal number",
+          );
+        }
+        at = line + 2;
+        if (size === 0) {
+          const trailerStart = at;
+          for (;;) {
+            let tLine = Http1.lineEnd(buf, at);
+            while (tLine < 0) {
+              if ((buf.length as i64) - trailerStart > 65536) {
+                throw new IoError(
+                  "the response's chunked trailers are over 64 KiB",
+                );
+              }
+              const from = (buf.length as i64) - 1;
+              const got = await Http1.more(
+                conn,
+                signal,
+                "the response's chunked trailers ended",
+              );
+              for (const b of got) buf.push(b);
+              tLine = Http1.lineEnd(buf, from < at ? at : from);
+            }
+            if (tLine - trailerStart > 65536) {
+              throw new IoError(
+                "the response's chunked trailers are over 64 KiB",
+              );
+            }
+            if (tLine === at) break;
+            at = tLine + 2;
+          }
+          break;
+        }
+        let rem = size;
+        while (rem > 0) {
+          if (at >= (buf.length as i64)) {
+            buf = [];
+            at = 0;
+            if (!haveDemand) {
+              const ok = await demand.receive();
+              if (ok === null || signal.aborted) return;
+              haveDemand = true;
+            }
+            const want = rem < chunkSize ? rem : chunkSize;
+            const got = await conn.read(want, signal.clone());
+            if (got.length === 0) {
+              throw new IoError(
+                "the connection closed before the response's chunked body ended",
+              );
+            }
+            buf = got;
+            at = 0;
+          }
+          const avail = (buf.length as i64) - at;
+          const maxTake = rem < chunkSize ? rem : chunkSize;
+          const take = avail < maxTake ? avail : maxTake;
+          if (!haveDemand) {
+            const ok = await demand.receive();
+            if (ok === null || signal.aborted) return;
+            haveDemand = true;
+          }
+          controller.enqueue(buf.slice(at, at + take));
+          haveDemand = false;
+          at += take;
+          rem -= take;
+        }
+        while ((buf.length as i64) - at < 2) {
+          const got = await Http1.more(
+            conn,
+            signal,
+            "the response's chunked body ended",
+          );
+          for (const b of got) buf.push(b);
+        }
+        if (buf[at as usize] !== 13 || buf[(at + 1) as usize] !== 10) {
+          throw new IoError(
+            "the response's chunk of " +
+              String(size) +
+              " bytes isn't followed by CR LF",
+          );
+        }
+        at += 2;
+        if (at > 0) {
+          buf = buf.slice(at);
+          at = 0;
+        }
+      }
+      controller.close();
+      return;
+    }
+    if (coding === null && headers.has("content-length")) {
+      let remaining = Http1.contentLength(headers);
+      if (remaining < 0) {
+        throw new IoError("the response's Content-Length isn't a number");
+      }
+      let offset: i64 = 0;
+      const restLen = rest.length as i64;
+      while (offset < restLen && remaining > 0) {
+        const avail = restLen - offset;
+        const maxTake = remaining < chunkSize ? remaining : chunkSize;
+        const take = avail < maxTake ? avail : maxTake;
+        if (!haveDemand) {
+          const ok = await demand.receive();
+          if (ok === null || signal.aborted) return;
+          haveDemand = true;
+        }
+        controller.enqueue(rest.slice(offset, offset + take));
+        haveDemand = false;
+        offset += take;
+        remaining -= take;
+      }
+      while (remaining > 0) {
+        if (!haveDemand) {
+          const ok = await demand.receive();
+          if (ok === null || signal.aborted) return;
+          haveDemand = true;
+        }
+        const toRead = remaining < chunkSize ? remaining : chunkSize;
+        const got = await conn.read(toRead, signal.clone());
+        if (got.length === 0) {
+          throw new IoError(
+            "the connection closed before the response's body ended",
+          );
+        }
+        const piece =
+          (got.length as i64) > remaining ? got.slice(0, remaining) : got;
+        remaining -= piece.length as i64;
+        controller.enqueue(piece);
+        haveDemand = false;
+      }
+      controller.close();
+      return;
+    }
+    let offset: i64 = 0;
+    const restLen = rest.length as i64;
+    while (offset < restLen) {
+      const avail = restLen - offset;
+      const take = avail < chunkSize ? avail : chunkSize;
+      if (!haveDemand) {
+        const ok = await demand.receive();
+        if (ok === null || signal.aborted) return;
+        haveDemand = true;
+      }
+      controller.enqueue(rest.slice(offset, offset + take));
+      haveDemand = false;
+      offset += take;
+    }
+    for (;;) {
+      if (!haveDemand) {
+        const ok = await demand.receive();
+        if (ok === null || signal.aborted) return;
+        haveDemand = true;
+      }
+      const got = await conn.read(chunkSize, signal.clone());
+      if (got.length === 0) break;
+      controller.enqueue(got);
+      haveDemand = false;
+    }
+    controller.close();
+  } catch (e) {
+    if (!signal.aborted) {
+      controller.error(new Error(e.message));
+    }
+  }
+}
+
+async function openStream(
+  c: Ref<Config>,
+  key: string,
+  start: i64 | null,
+  end: i64 | null,
+  chunkSizeOpt: i64 | undefined,
+): Promise<ReadableStream<u8[]>> throws S3Error | IoError | AbortError | TypeError {
+  if (c.bucket.length === 0)
+    throw new TypeError(
+      "S3Client needs a bucket: pass { bucket } or set S3_BUCKET",
+    );
+  const url = objectUrl(c, key);
+  let range = "";
+  if (start !== null) {
+    range = formatRangeHeader(start, end);
+  } else if (end !== null) {
+    throw new TypeError("S3 stream end requires start to be specified");
+  }
+  const chunkSize = chunkSizeOpt ?? DEFAULT_STREAM_CHUNK_SIZE;
+  if (chunkSize < 1)
+    throw new TypeError(
+      "S3 stream chunkSize must be 1 or greater, not " + String(chunkSize),
+    );
+  const parsed = new URL(url);
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
+    throw new TypeError(
+      "S3 endpoint must use http: or https:, not " + parsed.protocol,
+    );
+  const secure = parsed.protocol === "https:";
+  const host = parsed.hostname;
+  const port =
+    parsed.port.length > 0
+      ? (Number.parseInt(parsed.port) ?? (secure ? 443 : 80))
+      : secure
+        ? 443
+        : 80;
+  const authority = parsed.host;
+  const path = parsed.pathname + parsed.search;
+  const date = new Date();
+  let headers: Record<string, string> = {
+    "x-amz-content-sha256": EMPTY_SHA256,
+    "x-amz-date": amzDateOf(date),
+  };
+  if (c.sessionToken.length > 0)
+    headers["x-amz-security-token"] = c.sessionToken;
+  if (range.length > 0) headers["range"] = range;
+  const signed = signRequest({
+    method: "GET",
+    url: url,
+    headers: headers.clone(),
+    payloadHash: EMPTY_SHA256,
+    accessKeyId: c.accessKeyId,
+    secretAccessKey: c.secretAccessKey,
+    region: c.region,
+    date: date,
+  });
+  let sentHeaders = new Headers();
+  for (const [n, v] of Object.entries(headers)) sentHeaders.set(n, v);
+  sentHeaders.set("authorization", signed.authorization);
+  const req = new Request(url, { method: "GET", headers: sentHeaders });
+  const reqBytes = Http1.requestBytes(req, authority, path, false, false);
+  const cancelCtl = new AbortController();
+  const signal = cancelCtl.signal.clone();
+  let conn = await TcpStream.connect(host, port, signal.clone());
+  if (secure) {
+    await __tlsClient(conn, host, "", signal.clone());
+  }
+  await conn.write(reqBytes, signal.clone());
+  const h = await Http1.receiveHead(conn, signal.clone(), []);
+  if (h.status < 200 || h.status >= 300) {
+    const xml = await readErrorBody(conn, h.headers, h.rest, signal);
+    const code = textOf(xml, "Code");
+    const message = textOf(xml, "Message");
+    throw new S3Error(
+      code.length > 0
+        ? code
+        : h.status === 404
+          ? "NoSuchKey"
+          : "HTTP" + String(h.status),
+      message.length > 0
+        ? message
+        : "S3 answered GET " + key + " with status " + String(h.status),
+      h.status,
+    );
+  }
+  if (h.status === 204 || h.status === 304) {
+    return new ReadableStream<u8[]>({
+      start: (controller) => {
+        controller.close();
+      },
+    });
+  }
+  const ctrlCh = new Channel<ReadableStreamDefaultController<u8[]>>(1);
+  const ctrlStart = ctrlCh.clone();
+  const ctrlCancel = ctrlCh.clone();
+  const demand = new Channel<boolean>(1);
+  const demandPull = demand.clone();
+  const demandCancel = demand.clone();
+  spawn(
+    streamBodyTask(
+      conn,
+      h.headers,
+      h.rest,
+      chunkSize,
+      ctrlCh,
+      demand,
+      signal,
+    ),
+  );
+  return new ReadableStream<u8[]>({
+    start: (controller) => {
+      ctrlStart.trySend(controller);
+    },
+    pull: (_controller) => {
+      demandPull.trySend(true);
+    },
+    cancel: (_reason) => {
+      cancelCtl.abort();
+      ctrlCancel.close();
+      demandCancel.close();
+    },
+  });
+}
+
 // An object in a bucket, by its key; nothing is fetched until it is read.
 export class S3File {
   config: Config;
   key: string;
-  constructor(config: Config, key: string) {
+  rangeStart: i64 | null;
+  rangeEnd: i64 | null;
+  constructor(
+    config: Config,
+    key: string,
+    rangeStart: i64 | null = null,
+    rangeEnd: i64 | null = null,
+  ) {
     this.config = config;
     this.key = key;
+    this.rangeStart = rangeStart;
+    this.rangeEnd = rangeEnd;
+  }
+  slice(this: Ref<this>, start: i64, end?: i64): S3File throws TypeError {
+    formatRangeHeader(start, end ?? null);
+    return new S3File(
+      this.config.clone(),
+      this.key.clone(),
+      start,
+      end ?? null,
+    );
   }
   async bytes(
     this: Ref<this>,
   ): Promise<u8[]> throws S3Error | IoError | AbortError | TypeError {
-    const res = await send(this.config, "GET", this.key, "", [], "");
+    let extra: Record<string, string> = {};
+    if (this.rangeStart !== null)
+      extra["range"] = formatRangeHeader(this.rangeStart, this.rangeEnd);
+    const res = await send(this.config, "GET", this.key, "", [], "", extra);
     return await res.bytes();
   }
   async text(
     this: Ref<this>,
   ): Promise<string> throws S3Error | IoError | AbortError | TypeError {
-    const res = await send(this.config, "GET", this.key, "", [], "");
+    let extra: Record<string, string> = {};
+    if (this.rangeStart !== null)
+      extra["range"] = formatRangeHeader(this.rangeStart, this.rangeEnd);
+    const res = await send(this.config, "GET", this.key, "", [], "", extra);
     return await res.text();
+  }
+  async readRange(
+    this: Ref<this>,
+    start: i64,
+    end?: i64,
+  ): Promise<u8[]> throws S3Error | IoError | AbortError | TypeError {
+    const range = formatRangeHeader(start, end ?? null);
+    let extra: Record<string, string> = { range: range };
+    const res = await send(this.config, "GET", this.key, "", [], "", extra);
+    return await res.bytes();
+  }
+  async stream(
+    this: Ref<this>,
+    options: StreamOptions = {},
+  ): Promise<ReadableStream<u8[]>> throws S3Error | IoError | AbortError | TypeError {
+    const start =
+      options.start !== undefined ? options.start : this.rangeStart;
+    const end =
+      options.start !== undefined
+        ? (options.end ?? null)
+        : (options.end ?? this.rangeEnd);
+    return await openStream(
+      this.config,
+      this.key,
+      start,
+      end,
+      options.chunkSize,
+    );
+  }
+  async stat(
+    this: Ref<this>,
+  ): Promise<S3Stat> throws S3Error | IoError | AbortError | TypeError {
+    return await statObject(this.config, this.key);
+  }
+  async copyTo(
+    this: Ref<this>,
+    dstKey: string,
+    options: CopyOptions = {},
+  ): Promise<S3CopyResult> throws S3Error | IoError | AbortError | TypeError {
+    return await copyObject(this.config, this.key, dstKey, options);
+  }
+  async moveTo(
+    this: Ref<this>,
+    dstKey: string,
+    options: CopyOptions = {},
+  ): Promise<S3CopyResult> throws S3Error | IoError | AbortError | TypeError {
+    return await moveObject(this.config, this.key, dstKey, options);
   }
   async exists(
     this: Ref<this>,
   ): Promise<boolean> throws S3Error | IoError | AbortError | TypeError {
+    const none: Record<string, string> = {};
     try {
-      await send(this.config, "HEAD", this.key, "", [], "");
+      await send(this.config, "HEAD", this.key, "", [], "", none);
       return true;
     } catch (e) {
       if (e instanceof S3Error && e.status === 404) return false;
@@ -1264,7 +2164,8 @@ export class S3File {
   async delete(
     this: Ref<this>,
   ): Promise<void> throws S3Error | IoError | AbortError | TypeError {
-    await send(this.config, "DELETE", this.key, "", [], "");
+    const none: Record<string, string> = {};
+    await send(this.config, "DELETE", this.key, "", [], "", none);
   }
   presign(
     this: Ref<this>,
@@ -1301,11 +2202,62 @@ export class S3Client {
     const f = this.file(key);
     return await f.writeFile(path, options);
   }
+  async readRange(
+    this: Ref<this>,
+    key: string,
+    start: i64,
+    end?: i64,
+  ): Promise<u8[]> throws S3Error | IoError | AbortError | TypeError {
+    const f = this.file(key);
+    return await f.readRange(start, end);
+  }
+  async stream(
+    this: Ref<this>,
+    key: string,
+    options: StreamOptions = {},
+  ): Promise<ReadableStream<u8[]>> throws S3Error | IoError | AbortError | TypeError {
+    return await openStream(
+      this.config,
+      key,
+      options.start ?? null,
+      options.end ?? null,
+      options.chunkSize,
+    );
+  }
+  async stat(
+    this: Ref<this>,
+    key: string,
+  ): Promise<S3Stat> throws S3Error | IoError | AbortError | TypeError {
+    return await statObject(this.config, key);
+  }
+  async copy(
+    this: Ref<this>,
+    srcKey: string,
+    dstKey: string,
+    options: CopyOptions = {},
+  ): Promise<S3CopyResult> throws S3Error | IoError | AbortError | TypeError {
+    return await copyObject(this.config, srcKey, dstKey, options);
+  }
+  async move(
+    this: Ref<this>,
+    srcKey: string,
+    dstKey: string,
+    options: CopyOptions = {},
+  ): Promise<S3CopyResult> throws S3Error | IoError | AbortError | TypeError {
+    return await moveObject(this.config, srcKey, dstKey, options);
+  }
   async delete(
     this: Ref<this>,
     key: string,
   ): Promise<void> throws S3Error | IoError | AbortError | TypeError {
-    await send(this.config, "DELETE", key, "", [], "");
+    const none: Record<string, string> = {};
+    await send(this.config, "DELETE", key, "", [], "", none);
+  }
+  async deleteMany(
+    this: Ref<this>,
+    keys: Ref<string[]>,
+  ): Promise<S3DeleteManyResult> throws S3Error | IoError | AbortError | TypeError {
+    return await deleteManyObjects(this.config, keys);
   }
   async exists(
     this: Ref<this>,
@@ -1338,7 +2290,8 @@ export class S3Client {
       query += "&prefix=" + uriEncode(options.prefix, false);
     if (options.startAfter !== undefined)
       query += "&start-after=" + uriEncode(options.startAfter, false);
-    const res = await send(this.config, "GET", null, query, [], "");
+    const none: Record<string, string> = {};
+    const res = await send(this.config, "GET", null, query, [], "", none);
     const xml = await res.text();
     let contents: S3ListObject[] = [];
     let at: i64 = 0;
