@@ -298,7 +298,9 @@ test("fishc port --skeleton writes Koa and @koa/router routes and ctx handlers a
       koa,
     );
     assert(
-      koa.includes(`await serve({ port: 3000 }, app().handler());`),
+      koa.includes(`parseInt(process.env.PORT ?? "", 10) ?? 3000`) &&
+        koa.includes(`await serve({ port }, app().handler())`) &&
+        koa.includes(`await server.finished;`),
       koa,
     );
     const checkedKoa = fishc(root(), ["check", join(dir, "koa.fsh")]);
