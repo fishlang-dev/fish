@@ -393,6 +393,7 @@ function hitsIn(
   let hits = rejectsIn(f, dictionary);
   append(hits, autoFixes(f, parsed.comments, answers, interfaces, dictionary.scopes));
   append(hits, guided(f));
+  append(hits, intDivisions(f, dictionary.scopes));
   if (typescript)
     append(hits, objectEqualityNotes(f, dictionary.scopes, objectTypes(f)));
   if (ts !== undefined) append(hits, configured(f, dictionary, ts));
@@ -3694,6 +3695,173 @@ function counts(f: Ref<File>, scopes: Ref<Scopes>): Hit[] {
     }
   }
   return hits;
+}
+
+// G15: a `/` whose result is then used as a decimal - formatted with `toFixed`, `toPrecision` or
+// `toExponential`, converted with `as number`/`as f64`/`as f32`, passed to `Math.round`/`Math.ceil`,
+// or scaled (`*`) on the way to any of those or `Math.floor`. Skips divisions where either side is
+// already a float.
+const DECIMAL_METHODS = new Set(["toFixed", "toPrecision", "toExponential"]);
+const FLOAT_MATH = new Set([
+  "random",
+  "sqrt",
+  "sin",
+  "cos",
+  "tan",
+  "log",
+  "exp",
+  "pow",
+  "hypot",
+]);
+
+function intDivisions(f: Ref<File>, scopes: Ref<Scopes>): Hit[] {
+  let seen = new Set<usize>();
+  let hits: Hit[] = [];
+  for (const n of f.order) {
+    const x: Ref<Item> = f.items[n]!;
+    if (
+      x.kind === "as" &&
+      (typeName(f, x.type, "number") ||
+        typeName(f, x.type, "f64") ||
+        typeName(f, x.type, "f32"))
+    ) {
+      const div = findTsDiv(f, scopes, x.expr, false, 0);
+      if (div !== undefined && !seen.has(div.node)) {
+        seen.add(div.node);
+        hits.push(
+          guide("G15", f.items[div.node]!.start, f.items[div.node]!.end),
+        );
+      }
+      continue;
+    }
+    const callee = x.callee;
+    if (x.kind !== "call" || x.of !== "expr" || callee === undefined) continue;
+    const ce: Ref<Item> = f.items[callee]!;
+    if (ce.kind !== "member") continue;
+    const name = ce.name ?? "";
+    if (DECIMAL_METHODS.has(name)) {
+      const div = findTsDiv(f, scopes, ce.object, false, 0);
+      if (div !== undefined && !seen.has(div.node)) {
+        seen.add(div.node);
+        hits.push(
+          guide("G15", f.items[div.node]!.start, f.items[div.node]!.end),
+        );
+      }
+      continue;
+    }
+    if (
+      named(f, ce.object, "Math") &&
+      x.args.length === 1 &&
+      (name === "round" || name === "ceil" || name === "floor")
+    ) {
+      const div = findTsDiv(f, scopes, x.args[0]!, false, 0);
+      if (
+        div !== undefined &&
+        (name !== "floor" || div.scaled) &&
+        !seen.has(div.node)
+      ) {
+        seen.add(div.node);
+        hits.push(
+          guide("G15", f.items[div.node]!.start, f.items[div.node]!.end),
+        );
+      }
+    }
+  }
+  return hits;
+}
+
+function findTsDiv(
+  f: Ref<File>,
+  scopes: Ref<Scopes>,
+  e: usize | undefined,
+  scaled: boolean,
+  depth: usize,
+): { node: usize; scaled: boolean } | undefined {
+  if (e === undefined || depth > 3) return undefined;
+  const x: Ref<Item> = f.items[e]!;
+  if (x.kind === "unsafe" || x.kind === "comptime" || x.kind === "nonNull")
+    return findTsDiv(f, scopes, x.expr, scaled, depth);
+  if (x.kind === "unary" && (x.op === "+" || x.op === "-"))
+    return findTsDiv(f, scopes, x.operand, scaled, depth);
+  if (x.kind === "ident") {
+    const init = initOf(f, scopes, e);
+    return init !== undefined
+      ? findTsDiv(f, scopes, init, scaled, depth + 1)
+      : undefined;
+  }
+  if (x.kind === "binary" && x.op === "/") {
+    if (
+      isKnownFloat(f, scopes, x.left, 0) ||
+      isKnownFloat(f, scopes, x.right, 0)
+    )
+      return undefined;
+    return { node: e, scaled };
+  }
+  if (x.kind === "binary" && x.op === "*") {
+    const left = findTsDiv(f, scopes, x.left, true, depth);
+    if (left !== undefined) return left;
+    return findTsDiv(f, scopes, x.right, true, depth);
+  }
+  return undefined;
+}
+
+function isKnownFloat(
+  f: Ref<File>,
+  scopes: Ref<Scopes>,
+  e: usize | undefined,
+  depth: usize,
+): boolean {
+  if (e === undefined || depth > 3) return false;
+  const x: Ref<Item> = f.items[e]!;
+  if (x.kind === "float") return true;
+  if (x.kind === "unary" && (x.op === "+" || x.op === "-"))
+    return isKnownFloat(f, scopes, x.operand, depth);
+  if (x.kind === "nonNull") return isKnownFloat(f, scopes, x.expr, depth);
+  if (x.kind === "as")
+    return (
+      typeName(f, x.type, "f64") ||
+      typeName(f, x.type, "f32") ||
+      typeName(f, x.type, "number")
+    );
+  if (x.kind === "ident") {
+    const b = resolve(f, scopes, e);
+    if (b === undefined) return false;
+    if (b.kind === "param")
+      return (
+        typeName(f, f.items[b.param]!.type, "f64") ||
+        typeName(f, f.items[b.param]!.type, "f32")
+      );
+    if (b.kind === "let") {
+      const d: Ref<Item> = f.items[b.declarator]!;
+      if (typeName(f, d.type, "f64") || typeName(f, d.type, "f32")) return true;
+      return isKnownFloat(f, scopes, d.init, depth + 1);
+    }
+    return false;
+  }
+  if (x.kind === "call" && x.callee !== undefined) {
+    if (named(f, x.callee, "parseFloat") || named(f, x.callee, "Number"))
+      return true;
+    const ce: Ref<Item> = f.items[x.callee]!;
+    if (
+      ce.kind === "member" &&
+      named(f, ce.object, "Number") &&
+      ce.name === "parseFloat"
+    )
+      return true;
+    if (
+      ce.kind === "member" &&
+      named(f, ce.object, "Math") &&
+      FLOAT_MATH.has(ce.name ?? "")
+    )
+      return true;
+    if (
+      ce.kind === "member" &&
+      named(f, ce.object, "performance") &&
+      ce.name === "now"
+    )
+      return true;
+  }
+  return false;
 }
 
 const VALUES = new Set(["object", "array", "new", "call"]);
