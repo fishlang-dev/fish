@@ -5195,16 +5195,42 @@ class JsEmitter {
     return `$fsh.stringify(${this.expr(x)}, ${[`${this.shape(type, type)}`, ...rest].join(", ")})`;
   }
 
-  // `Math.min`, `max`, `abs` or `sign` of what JavaScript holds as BigInts, which its own refuse.
+  // `Math.min`, `max`, `abs` or `sign` of what JavaScript holds as BigInts, which its own refuse,
+  // `Math.floor`, `trunc`, `round` or `ceil` of an integer (already whole), and float `Math` calls
+  // taking a BigInt-held integer.
   /** @throws {CompileError} */
   bigMath(
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "call" }>>,
   ): string | undefined {
-    const t = this.integer(this.typeOf(e));
-    if (t === undefined || heldAs(t) !== "big" || e.callee.kind !== "member")
-      return undefined;
+    if (e.callee.kind !== "member") return undefined;
     const name = e.callee.name;
+    const t = this.integer(this.typeOf(e));
+    if (
+      t !== undefined &&
+      (name === "floor" ||
+        name === "ceil" ||
+        name === "round" ||
+        name === "trunc")
+    )
+      return `(${this.value(e.args[0]!)})`;
+    if (
+      t === undefined &&
+      this.plain(this.typeOf(e)) === "f64" &&
+      e.args.some((a) => {
+        const at = this.integer(this.typeOf(a));
+        return at !== undefined && heldAs(at!) === "big";
+      })
+    ) {
+      const converted = e.args.map((a) => {
+        const at = this.integer(this.typeOf(a));
+        return at !== undefined && heldAs(at!) === "big"
+          ? `Number(${this.value(a)})`
+          : this.value(a);
+      });
+      return `Math.${name}(${converted.join(", ")})`;
+    }
+    if (t === undefined || heldAs(t) !== "big") return undefined;
     const args = this.args(e.args);
     if (name === "min" || name === "max")
       return `[${args}].reduce(($a, $b) => ($b ${name === "max" ? ">" : "<"} $a ? $b : $a))`;

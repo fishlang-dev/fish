@@ -4557,8 +4557,10 @@ export class Library<C extends Context> {
   }
 
   // `Math.abs`, `sign`, `min`, `max`, `imul` and `clz32` keep the numeric type they are given, a
-  // literal taking the type of the numbers beside it as with an operator; the rest take and give
-  // `f64`.
+  // literal taking the type of the numbers beside it as with an operator; `floor`, `trunc`,
+  // `round` and `ceil` keep an integer in its own type (refusing `ceil` and `round` straight over
+  // integer division, whose decimals were already dropped); the rest take `f64` or an integer as
+  // `f64` and give `f64`.
   /** @throws {CompileError} */
   mathCall(
     this: Mut<this>,
@@ -4625,10 +4627,51 @@ export class Library<C extends Context> {
           e.start,
           e.end,
         );
+      if (
+        name === "floor" ||
+        name === "trunc" ||
+        name === "round" ||
+        name === "ceil"
+      ) {
+        const a: Ref<Expr> = e.args[0]!;
+        const read = this.ctx.read(a);
+        const t = brandBase(this.typing(), read);
+        if (t === "f64" || this.ctx.adapt(a, "f64")) {
+          this.ctx.tables().maths.addId(e.id);
+          return { type: "f64", what };
+        }
+        if (isInteger(t)) {
+          if ((name === "ceil" || name === "round") && isIntDivision(a))
+            throw catalogued(
+              "E0111",
+              "expr.mathIntDivision",
+              [what, this.typing().show(t), `Math.${name}`],
+              a.start,
+              a.end,
+            );
+          this.ctx.tables().maths.addId(e.id);
+          return { type: t, what };
+        }
+        throw isNumeric(t)
+          ? catalogued(
+              "E0111",
+              "expr.mathTakesF64",
+              [what, this.typing().show("f64"), this.typing().show(t)],
+              a.start,
+              a.end,
+            )
+          : catalogued(
+              "E0111",
+              "expr.callTakesNumber",
+              [what, this.typing().show(t)],
+              a.start,
+              a.end,
+            );
+      }
       for (const a of e.args) {
         const read = this.ctx.read(a);
         const t = brandBase(this.typing(), read);
-        if (t === "f64" || this.ctx.adapt(a, "f64")) continue;
+        if (t === "f64" || this.ctx.adapt(a, "f64") || isInteger(t)) continue;
         throw isNumeric(t)
           ? catalogued(
               "E0111",
@@ -5363,4 +5406,14 @@ function namedPath(e: Ref<Expr>): boolean {
   )
     return namedPath(e.expr);
   return e.kind === "ident" || e.kind === "this";
+}
+
+// Whether an expression is straight over a division, looking through unary signs and blockless
+// wrappers.
+function isIntDivision(e: Ref<Expr>): boolean {
+  if (e.kind === "unsafe" || e.kind === "comptime")
+    return isIntDivision(e.expr);
+  if (e.kind === "unary" && (e.op === "+" || e.op === "-"))
+    return isIntDivision(e.operand);
+  return e.kind === "binary" && e.op === "/";
 }
