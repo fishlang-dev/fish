@@ -105,6 +105,11 @@ import {
   type Graph,
   type Package as FishPackage,
 } from "./dependencies.fsh";
+import {
+  checkVendored,
+  defaultVendorDir,
+  vendorDependencies,
+} from "./vendor.fsh";
 import { validCrate } from "./rust.fsh";
 import {
   auditLoaded,
@@ -11049,6 +11054,7 @@ async function main(): Promise<void> {
           "no-keychain": { type: "boolean" },
           yes: { type: "boolean" },
           check: { type: "boolean" },
+          dir: { type: "string" },
           exclude: { type: "string", multiple: true },
           range: { type: "string" },
           fix: { type: "boolean" },
@@ -13827,6 +13833,43 @@ async function main(): Promise<void> {
       fail(`fishc capabilities: ${(e as { message: string }).message}`);
     }
     process.exit(0);
+  }
+  if (command === "vendor") {
+    if (
+      positionals.length > 1 ||
+      flags.some((k) => k !== "panic" && k !== "dir" && k !== "check")
+    )
+      fail(usageOf("vendor"));
+    try {
+      const found = findManifest(process.cwd());
+      const rootDir =
+        found !== undefined
+          ? (workspaceOf(dirname(found!))?.dir ?? dirname(found!))
+          : process.cwd();
+      const vendorDir =
+        values.dir !== undefined
+          ? resolve(values.dir!)
+          : defaultVendorDir(rootDir);
+      if (values.check === true) {
+        const result = checkVendored(rootDir, vendorDir);
+        if (!result.ok) {
+          for (const problem of result.problems)
+            console.error(`fishc vendor: ${problem}`);
+          process.exit(1);
+        }
+        console.log(
+          `verified ${result.checked} vendored ${result.checked === 1 ? "dependency" : "dependencies"} in ${result.vendorDir}`,
+        );
+        process.exit(0);
+      }
+      const result = vendorDependencies(rootDir, vendorDir);
+      console.log(
+        `vendored ${result.entries.length} ${result.entries.length === 1 ? "dependency" : "dependencies"} into ${result.vendorDir}`,
+      );
+      process.exit(0);
+    } catch (e) {
+      fail(`fishc vendor: ${(e as { message: string }).message}`);
+    }
   }
   if (command === "licenses") {
     if (

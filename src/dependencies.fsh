@@ -67,6 +67,13 @@ import {
   resolveRegistryToken,
   sanitizeUrl,
 } from "./registry_auth.fsh";
+import {
+  activeVendorDir,
+  checksumOf,
+  vendoredFishDir,
+} from "./vendor.fsh";
+
+export { checksumOf } from "./vendor.fsh";
 
 // A Fish package of a program: its manifest, its real directory, the packages its dependencies
 // name, by the names it imports them under, each by its directory, and for one from git, the
@@ -138,6 +145,8 @@ class Resolver {
   wanted: Wanted[] = [];
   // Where fish.lock is: the workspace's root, or the package's own directory.
   lockDir: string = "";
+  // Active vendor directory when `vendor/vendor.toml` exists for this workspace/package.
+  vendorDir: string | undefined = undefined;
   // `--offline`: what isn't in the cache is refused rather than fetched.
   offline = false;
   // The directories of the program's own packages: the one built and its workspace's members.
@@ -172,9 +181,20 @@ class Resolver {
     let git: { url: string; commit: string } | undefined = undefined;
     if ("path" in dep) dir = located(fromDir, dep, blame);
     else if ("git" in dep) {
-      const [d, g] = fetched(dep, blame, this.offline);
-      dir = d;
-      git = g;
+      if (this.vendorDir !== undefined) {
+        const [d, g] = fromVendoredGit(
+          this.lockDir,
+          this.vendorDir!,
+          dep,
+          blame,
+        );
+        dir = d;
+        git = g;
+      } else {
+        const [d, g] = fetched(dep, blame, this.offline);
+        dir = d;
+        git = g;
+      }
     } else
       throw new Error(
         `'${dep.name}' from the workspace reached resolution unreplaced`,
@@ -354,11 +374,19 @@ class Resolver {
       for (const name of update) lockedHere.delete(name);
     let pinned = new Map<string, string>();
     for (const [name, l] of lockedHere) pinned.set(name, l.version);
-    // The lock and the cache answer a build on their own whenever they can, so it needs no network.
-    const cached =
-      update !== undefined
-        ? undefined
-        : fromLock(url, roots, lockedHere, versionOverrides, skipRegistry);
+    // When a vendor directory is active, read every registry package from it and verify checksums
+    // against fish.lock instead of consulting the global cache or the network.
+    const vendorDir = this.vendorDir;
+    let cached: Chosen[] | undefined = undefined;
+    if (vendorDir !== undefined && update === undefined) {
+      try {
+        cached = fromVendor(vendorDir!, roots, lockedHere);
+      } catch (e) {
+        throw blamed(first, e, undefined);
+      }
+    } else if (update === undefined) {
+      cached = fromLock(url, roots, lockedHere, versionOverrides, skipRegistry);
+    }
     if (cached === undefined && this.offline)
       throw blamed(
         first,
@@ -697,6 +725,7 @@ function resolved(
     devDeps: new Map<string, string>(),
   });
   r.byName.set(name, root);
+  r.vendorDir = activeVendorDir(r.lockDir);
   let own = new Set<string>([dir]);
   if (ws !== undefined) for (const m of ws.members) own.add(m.dir);
   r.own = own.clone();
@@ -934,7 +963,9 @@ function lock(
       `\n[[package]]\nname = "${e.name}"${version}\nsource = ${JSON.stringify(e.source)}${sum}${e.unsafe ? "\nunsafe = true" : ""}${e.overridden ? "\noverridden = true" : ""}`,
     );
   }
-  const text = lines.join("\n") + "\n";
+  const preserved = extraLockSections(had);
+  const text =
+    lines.join("\n") + (preserved !== "" ? `\n\n${preserved}` : "") + "\n";
   if (text === had || locking.dryRun === true) return { file, had, text };
   if (locking.locked)
     throw inManifest(
@@ -1528,57 +1559,124 @@ function isOne(v: Ref<TomlValue>): boolean {
   return typeof v === "number" && v === 1;
 }
 
-// A fetched package's files, by their paths inside it. A `local` package, one being worked on, is
-// read without its hidden entries, its build output and its node_modules, and without the packages
-// nested in it.
-/** @throws {IoError} */
-function filesUnder(dir: string, at: string, local = false): string[] {
-  let out: string[] = [];
-  for (const name of readdirSync(join(dir, at))) {
-    const path = at !== "" ? `${at}/${name}` : name;
-    // A link is hashed as where it points, so adding or changing one changes the sum.
-    const isDir = lstatSync(join(dir, path)).isDirectory();
-    if (
-      local &&
-      (name.startsWith(".") ||
-        (isDir &&
-          (name === "target" ||
-            name === "node_modules" ||
-            existsSync(join(dir, path, MANIFEST)))))
-    )
-      continue;
-    if (isDir) out = out.concat(filesUnder(dir, path, local));
-    else out.push(path);
+// Preserves any `[[npm]]`, `[[rust]]`, or `[[crate]]` sections already in `fish.lock` when
+// rewriting the `[[package]]` entries.
+function extraLockSections(had: string | undefined): string {
+  if (had === undefined || had === "") return "";
+  let kept: string[] = [];
+  let inExtra = false;
+  for (const line of had.split("\n")) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("[[")) {
+      inExtra =
+        trimmed === "[[npm]]" ||
+        trimmed === "[[rust]]" ||
+        trimmed === "[[crate]]";
+    } else if (trimmed.startsWith("[")) {
+      inExtra = false;
+    }
+    if (inExtra) kept.push(line);
+  }
+  return kept.join("\n").trim();
+}
+
+// Resolves registry packages strictly from an active vendor directory, verifying each package's
+// checksum against `fish.lock` without touching the global cache or the network.
+/** @throws {CompileError | Error | IoError} */
+function fromVendor(
+  vendorDir: string,
+  roots: Ref<Map<string, Request[]>>,
+  pinned: Ref<
+    Map<string, { version: string; checksum: string; unsafe: boolean }>
+  >,
+): Chosen[] {
+  let chosen = new Map<string, string>();
+  let queue: { name: string; ranges: string[] }[] = [];
+  for (const [name, rs] of roots)
+    queue.push({ name, ranges: rs.map((r) => r.range) });
+  while (queue.length > 0) {
+    const { name, ranges } = queue.pop()!;
+    const held = pinned.get(name);
+    if (held === undefined)
+      throw new Error(
+        `registry package '${name}' is not recorded in ${LOCKFILE}; run 'fishc build' and 'fishc vendor'`,
+      );
+    const version = parseVersion(held.version);
+    if (version === undefined)
+      throw new Error(
+        `'${name}' has invalid locked version '${held.version}' in ${LOCKFILE}`,
+      );
+    for (const r of ranges)
+      if (!satisfies(version, parseRange(r)!))
+        throw new Error(
+          `locked version '${held.version}' of '${name}' in ${LOCKFILE} does not satisfy '${r}'`,
+        );
+    if (chosen.has(name)) continue;
+    const dir = vendoredFishDir(vendorDir, name, held.version, held.checksum);
+    chosen.set(name, dir);
+    const listed = loadManifest(join(dir, MANIFEST)).dependencies;
+    for (const d of listed) {
+      if (!("version" in d))
+        throw new Error(
+          `vendored registry package '${name}' depends on '${d.name}' by path or git`,
+        );
+      queue.push({ name: d.name, ranges: [d.version] });
+    }
+  }
+  let out: Chosen[] = [];
+  for (const [name, dir] of chosen) {
+    const held = pinned.get(name)!;
+    out.push({ name, text: held.version, unsafe: held.unsafe, dir });
   }
   return out;
 }
 
-// The sha256 of every file of a fetched package, by sorted relative path: it is a copy nothing
-// should change, so any change to anything a build could read from it changes the sum. A `local`
-// package's is of its files as `filesUnder` reads them.
-/** @throws {IoError} */
-export function checksumOf(dir: string, local = false): string {
-  let hash = createHash("sha256");
-  let paths = filesUnder(dir, "", local);
-  paths.sort();
-  for (const path of paths) {
-    const at = join(dir, path);
-    const link = linkTarget(at);
-    hash
-      .update(path)
-      .update("\0")
-      .update(link === undefined ? readFileSync(at) : `-> ${link}`)
-      .update("\0");
-  }
-  return hash.digest("hex");
-}
-
-// Where a symbolic link at `at` points, or undefined when it isn't one.
-function linkTarget(at: string): string | undefined {
+// Resolves a git dependency from an active vendor directory using the commit and checksum in `fish.lock`.
+/** @throws {CompileError | IoError} */
+function fromVendoredGit(
+  rootDir: string,
+  vendorDir: string,
+  dep: Ref<Extract<Dependency, { git: string }>>,
+  blame: Ref<Blame>,
+): [string, { url: string; commit: string }] {
+  const file = join(rootDir, LOCKFILE);
+  if (!existsSync(file))
+    throw failure(
+      blame,
+      `there is no ${LOCKFILE} in '${rootDir}' to verify vendored git dependency '${dep.name}'`,
+    );
+  const entries = locked(file, readFileSync(file, "utf8"));
+  const entry = entries.get(dep.name);
+  if (entry === undefined)
+    throw failure(
+      blame,
+      `git dependency '${dep.name}' is not recorded in ${LOCKFILE}; run 'fishc build' and 'fishc vendor'`,
+    );
+  const source = stringAt(entry, "source") ?? "";
+  const checksum = stringAt(entry, "checksum");
+  const prefix = `git+${dep.git}#`;
+  if (!source.startsWith(prefix))
+    throw failure(
+      blame,
+      `git dependency '${dep.name}' in ${LOCKFILE} has source '${source}', which does not match '${dep.git}'`,
+    );
+  const commit = source.slice(prefix.length as i64);
+  if (!commit.startsWith(dep.rev))
+    throw failure(
+      blame,
+      `git dependency '${dep.name}' in ${LOCKFILE} is pinned to '${commit}', which does not match rev '${dep.rev}'`,
+    );
+  if (checksum === undefined)
+    throw failure(
+      blame,
+      `git dependency '${dep.name}' in ${LOCKFILE} has no checksum`,
+    );
   try {
-    return readlinkSync(at);
-  } catch (_e) {
-    return undefined;
+    const dir = vendoredFishDir(vendorDir, dep.name, undefined, checksum);
+    return [dir, { url: dep.git, commit }];
+  } catch (e) {
+    if (e instanceof Error) throw failure(blame, e.message);
+    throw e;
   }
 }
 

@@ -30,6 +30,8 @@ import {
 } from "./rust.fsh";
 import { cacheDir } from "./target.fsh";
 import { typeParamsOf } from "./generics.fsh";
+import { vendoredRustMap } from "./vendor.fsh";
+import { workspaceOf } from "./workspace.fsh";
 
 // Rust functions reach Fish through a shim crate fishc generates: one `extern "C"` function per
 // Rust function the program declares, which catches a panic and hands its message back to the
@@ -67,8 +69,17 @@ export function rustShim(
     throw new Error(
       "this program calls Rust, which needs cargo to build, and cargo isn't on PATH; install Rust with rustup, from https://rustup.rs",
     );
+  let vendored: Map<string, string> | undefined = undefined;
+  if (crates.length > 0) {
+    let rootDir = crates[0]!.dir;
+    try {
+      const ws = workspaceOf(crates[0]!.dir);
+      if (ws !== undefined) rootDir = ws.dir;
+    } catch (_e) {}
+    vendored = vendoredRustMap(rootDir);
+  }
   const files: [string, string][] = [
-    ["Cargo.toml", manifest(crates)],
+    ["Cargo.toml", manifestWithVendored(crates, vendored)],
     ["src/lib.rs", source(tables, called)],
   ];
   let h = createHash("sha256");
@@ -89,7 +100,8 @@ export function rustShim(
     }
   }
   const record = join(dir, "links.json");
-  const offline = tables.session.locking.offline === true;
+  const offline =
+    tables.session.locking.offline === true || vendored !== undefined;
   let built = settledBuild(cargo, dir, offline);
   // rustc names the system libraries only when it compiles the shim, which a build before this
   // one did; without that build's record, the shim is compiled again to learn them.
@@ -242,21 +254,37 @@ type CargoMessage = {
 // paths taken from the package. A renamed crate keeps its alias as the key, so the shim's calls
 // name it as the package's declarations do.
 export function manifest(crates: Ref<RustCrate[]>): string {
+  return manifestWithVendored(crates, undefined);
+}
+
+export function manifestWithVendored(
+  crates: Ref<RustCrate[]>,
+  vendored: Ref<Map<string, string> | undefined>,
+): string {
   let lines = new Map<string, string>();
   for (const c of crates) {
     const d: Ref<RustDependency> = c.dependency;
     let fields: string[] = [];
+    const crateKey = d.package ?? d.name;
+    const vendoredDir =
+      vendored !== undefined
+        ? (vendored.get(crateKey) ?? vendored.get(d.name))
+        : undefined;
     if (d.package !== undefined)
       fields.push(`package = ${JSON.stringify(d.package)}`);
-    if (d.version !== undefined)
-      fields.push(`version = ${JSON.stringify(d.version)}`);
-    if (d.path !== undefined)
-      fields.push(`path = ${JSON.stringify(resolve(c.dir, d.path))}`);
-    if (d.git !== undefined) fields.push(`git = ${JSON.stringify(d.git)}`);
-    if (d.rev !== undefined) fields.push(`rev = ${JSON.stringify(d.rev)}`);
-    if (d.tag !== undefined) fields.push(`tag = ${JSON.stringify(d.tag)}`);
-    if (d.branch !== undefined)
-      fields.push(`branch = ${JSON.stringify(d.branch)}`);
+    if (vendoredDir !== undefined) {
+      fields.push(`path = ${JSON.stringify(vendoredDir!)}`);
+    } else {
+      if (d.version !== undefined)
+        fields.push(`version = ${JSON.stringify(d.version)}`);
+      if (d.path !== undefined)
+        fields.push(`path = ${JSON.stringify(resolve(c.dir, d.path))}`);
+      if (d.git !== undefined) fields.push(`git = ${JSON.stringify(d.git)}`);
+      if (d.rev !== undefined) fields.push(`rev = ${JSON.stringify(d.rev)}`);
+      if (d.tag !== undefined) fields.push(`tag = ${JSON.stringify(d.tag)}`);
+      if (d.branch !== undefined)
+        fields.push(`branch = ${JSON.stringify(d.branch)}`);
+    }
     if (d.features !== undefined)
       fields.push(
         `features = [${d.features.map((f) => JSON.stringify(f)).join(", ")}]`,

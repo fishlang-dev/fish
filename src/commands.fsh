@@ -106,6 +106,12 @@ export const COMMANDS: Command[] = [
     usage: ["fishc update [<name>] [--dry-run]"],
   },
   {
+    name: "vendor",
+    summary:
+      "copy every Fish, npm and Rust dependency in fish.lock into a local directory, or check that it matches fish.lock",
+    usage: ["fishc vendor [--dir <path>] [--check]"],
+  },
+  {
     name: "search",
     summary: "find registry packages by name and description",
     usage: ["fishc search <query>... [--limit <n>]"],
