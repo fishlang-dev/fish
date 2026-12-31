@@ -1238,11 +1238,13 @@ test("--check-rules reports a rule whose feature the plan lacks or has done, and
 test("every survey rule naming a feature is checked, Node built-ins' planned equivalents by module", () => {
   const rules = ruleFeatures().map((r) => r.rule);
   assert(
-    rules.includes("forIn") && rules.includes("nodeBuiltins (node:events)"),
+    rules.includes("forIn") && rules.includes("nodeBuiltins (node:tls)"),
     rules.join(", "),
   );
   assert(
-    !rules.includes("R1") && !rules.includes("nodeBuiltins (node:fs)"),
+    !rules.includes("R1") &&
+      !rules.includes("nodeBuiltins (node:fs)") &&
+      !rules.includes("nodeBuiltins (node:events)"),
     rules.join(", "),
   );
 });
@@ -2264,13 +2266,13 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
   const dir = project([
     [
       "a.ts",
-      'import { Console } from "node:console";\nimport { EventEmitter } from "node:events";\n',
+      'import { Console } from "node:console";\nimport { connect } from "node:tls";\n',
     ],
     ["b.ts", 'import { setTimeout } from "node:timers/promises";\n'],
     ["c.ts", 'import vm from "vm";\nimport d = require("console");\n'],
     [
       "plan.md",
-      "- [ ] 1. **The rest of console**\n- [ ] 2. **EventTarget and EventEmitter**\n",
+      "- [ ] 1. **The rest of console**\n- [ ] 2. **node:tls**\n",
     ],
   ]);
   // `timers/promises` is std's own, so b.ts waits on nothing.
@@ -2280,7 +2282,7 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
         .filter((f) => f.file.endsWith(".ts"))
         .map((f) => featuresOf(f)),
     ),
-    '[["EventTarget and EventEmitter","The rest of console"],[],["Node built-ins","The rest of console"]]',
+    '[["The rest of console","node:tls"],[],["Node built-ins","The rest of console"]]',
     "the features",
   );
   const r = ranked([dir], undefined, planOf(join(dir, "plan.md")));
@@ -2289,8 +2291,8 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
     [
       "The rest of console: 1 false nodeBuiltins",
       // Each frees one 2-line file, so the tie goes by name.
-      "EventTarget and EventEmitter: 2 false nodeBuiltins",
       "Node built-ins: null nodeBuiltins",
+      "node:tls: 2 false nodeBuiltins",
     ],
     "the steps",
   );
@@ -2299,7 +2301,7 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
     s.waiting[rule(s, "nodeBuiltins", true)]!.examples.map(
       (e) => e.module ?? "undefined",
     ).join(", "),
-    "console, events, vm",
+    "console, tls, vm",
     "the modules",
   );
   done(dir);
@@ -2387,9 +2389,9 @@ test("the report lists each Node built-in with its files and what replaces it", 
     builtinsOf(r),
     [
       "tls 2 node:tls true",
-      "events 1 EventTarget and EventEmitter true",
       "vm 1",
       "dgram 0 std:dgram, for createSocket and Socket over UdpSocket false",
+      "events 0 std:events, for EventEmitter with on, once, emit, emitAsync, listenerCount and removeAllListeners false",
       "http 0 std:http, for createServer with writeHead, setHeader, write and end, and listen, close and address false",
       "net 0 std:net, for createServer, Server, connect, createConnection, Socket, BlockList, isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream false",
     ],
@@ -2571,7 +2573,7 @@ test("std's random functions and hash make Math.random, crypto imports of them, 
     ],
     [
       "b.ts",
-      'import { randomUUID, createHash } from "crypto";\nimport { EventEmitter } from "node:events";\n',
+      'import { randomUUID, createHash } from "crypto";\nimport { connect } from "node:tls";\n',
     ],
     ["package.json", '{"dependencies":{"uuid":"1","nanoid":"1"}}'],
   ]);
@@ -2581,7 +2583,7 @@ test("std's random functions and hash make Math.random, crypto imports of them, 
         .filter((f) => f.file.endsWith(".ts"))
         .map((f) => featuresOf(f)),
     ),
-    '[[],["EventTarget and EventEmitter"]]',
+    '[[],["node:tls"]]',
     "the features",
   );
   list(
@@ -3505,4 +3507,28 @@ test("each file is sorted by role, and the grade and the ranking leave out what 
     "a Node tsconfig",
   );
   done(node);
+});
+
+test("events and eventemitter3 port to std:events", () => {
+  const dir = project([
+    ["a.ts", 'import { EventEmitter } from "node:events";\n'],
+    ["b.ts", 'import EventEmitter from "events";\n'],
+    ["package.json", '{"dependencies":{"eventemitter3":"5"}}'],
+  ]);
+  same(features(dir), "[[],[]]", "events waits on nothing");
+  list(
+    builtinsOf(survey(dir)),
+    [
+      "events 0 std:events, for EventEmitter with on, once, emit, emitAsync, listenerCount and removeAllListeners false",
+    ],
+    "events builtin",
+  );
+  list(
+    described(depsOf(dir)),
+    [
+      "eventemitter3: std std:events's EventEmitter, with on, once, emit, emitAsync, listenerCount and removeAllListeners false",
+    ],
+    "eventemitter3 dependency",
+  );
+  done(dir);
 });

@@ -829,7 +829,12 @@ const BUILTINS = new Map<string, Equivalent>([
       "std:child_process, for spawn, spawnSync, exec, execFile, execFileSync and execSync",
     ),
   ],
-  ["events", PLANNED("EventTarget and EventEmitter")],
+  [
+    "events",
+    STD(
+      "std:events, for EventEmitter with on, once, emit, emitAsync, listenerCount and removeAllListeners",
+    ),
+  ],
   [
     "url",
     STD(

@@ -559,6 +559,12 @@ export class Calls<C extends Context> {
     if (asserting === "ok") return this.assertion(e);
     if (asserting === "fail") return this.assertFail(e);
     if (asserting === "__errText") return this.assertErrText(e);
+    if (
+      target !== undefined &&
+      stdModuleAt(this.ctx.tables().files, target.start) === "std:events" &&
+      target.name.replace(/-fsh\d+$/, "") === "__errorMessage"
+    )
+      return this.eventEmitterErrorMessage(e);
     // Helpers `throws` and `rejects` lower to are ordinary calls.
     if (
       asserting !== undefined &&
@@ -1628,6 +1634,16 @@ export class Calls<C extends Context> {
       targetBody.start >= STD_BASE &&
       targetBody.name.startsWith("EventTarget<") &&
       targetBody.name.endsWith(".addEventListener");
+    const isEventEmitterListen =
+      stdModuleAt(this.ctx.view().files, targetBody.start) === "std:events" &&
+      (targetBody.name.startsWith("EventEmitter<") ||
+        targetBody.name.startsWith("EventEmitter-fsh")) &&
+      (targetBody.name.endsWith(".on") || targetBody.name.endsWith(".once"));
+    const isEventEmitterOnce =
+      isEventEmitterListen && targetBody.name.endsWith(".once");
+    const eventEmitterOwner = isEventEmitterListen
+      ? targetBody.owner
+      : undefined;
     const canStoreCallable =
       targetBody.foreign !== true && targetBody.js === undefined;
     if (isEventTargetAdd && e.args.length >= 2) {
@@ -1668,11 +1684,35 @@ export class Calls<C extends Context> {
     for (const t of given) argTypes.push(t!);
     if (isEventTargetAdd && e.args.length >= 2 && argTypes.length >= 2)
       this.checkEventTargetListener(e.args[1]!, argTypes[1]!);
+    let activeTargetId = targetId;
+    if (isEventEmitterListen && e.args.length >= 2 && argTypes.length >= 2) {
+      const isAsync = this.checkEventEmitterListener(
+        e.args[1]!,
+        argTypes[1]!,
+        isEventEmitterOnce,
+      );
+      const siblingName = isEventEmitterOnce
+        ? isAsync
+          ? "__onceAsync"
+          : "__onceSync"
+        : isAsync
+          ? "__onAsync"
+          : "__onSync";
+      if (eventEmitterOwner !== undefined) {
+        const sibling = this.expecting().inheritedOf(
+          eventEmitterOwner,
+          "methods",
+          siblingName,
+        );
+        if (sibling !== undefined) activeTargetId = sibling.bodyId;
+      }
+    }
     const target = {
-      name: this.ctx.view().arenas.bodyOf(targetId).name,
-      js: this.ctx.view().arenas.bodyOf(targetId).js !== undefined,
-      async: this.ctx.view().arenas.bodyOf(targetId).async === true,
-      generator: this.ctx.view().arenas.bodyOf(targetId).generator === true,
+      name: this.ctx.view().arenas.bodyOf(activeTargetId).name,
+      js: this.ctx.view().arenas.bodyOf(activeTargetId).js !== undefined,
+      async: this.ctx.view().arenas.bodyOf(activeTargetId).async === true,
+      generator:
+        this.ctx.view().arenas.bodyOf(activeTargetId).generator === true,
     };
     // The array iterators clone elements: a generic body's instance checks the real element.
     if (
@@ -1715,7 +1755,7 @@ export class Calls<C extends Context> {
     if (!target.js) {
       let mutArgs: usize[] = [];
       {
-        const bodyParams = this.ctx.view().arenas.bodyOf(targetId).params;
+        const bodyParams = this.ctx.view().arenas.bodyOf(activeTargetId).params;
         let offset: usize = 0;
         if (bodyParams.length > 0) {
           const firstPat = bodyParams[0]!.pattern.clone();
@@ -1741,7 +1781,7 @@ export class Calls<C extends Context> {
           argTypes[i] = kept;
         }
       }
-      const implicitBounds = this.ctx.implicitOf(targetId);
+      const implicitBounds = this.ctx.implicitOf(activeTargetId);
       for (let i: usize = 0; i < e.args.length && i < argTypes.length; i++) {
         const bound = implicitBounds.get(i);
         if (bound === undefined || e.args[i]!.kind !== "object") continue;
@@ -1749,7 +1789,7 @@ export class Calls<C extends Context> {
       }
     }
     const instance = this.ctx.instantiate(
-      targetId,
+      activeTargetId,
       e.typeArgs,
       e.args,
       argTypes.slice(),
@@ -1846,14 +1886,19 @@ export class Calls<C extends Context> {
       ret = c.returns;
       throws = c.throws;
     }
-    if (!isAsync && ret !== undefined) {
+    if (ret !== undefined) {
       const lowered = this.ctx.tables().typing.lower(ret);
       const rr = recOf(this.typing(), lowered);
       if (
         rr?.kind === "future" ||
         (rr?.kind === "dyn" && this.typing().promiseElement(rr.of) !== undefined)
-      )
+      ) {
         isAsync = true;
+        if (throws === undefined) {
+          if (rr.kind === "future") throws = rr.throws;
+          else throws = this.typing().promiseThrows(lowered);
+        }
+      }
     }
     if (isAsync)
       throw catalogued(
@@ -1871,6 +1916,56 @@ export class Calls<C extends Context> {
         listenerExpr.start,
         listenerExpr.end,
       );
+  }
+
+  /** @throws {CompileError} */
+  private checkEventEmitterListener(
+    this: Mut<this>,
+    listenerExpr: Ref<Expr>,
+    listenerType: Type,
+    isOnce: boolean,
+  ): boolean {
+    const c = recOf(this.typing(), listenerType);
+    let ret: Type | undefined = undefined;
+    let throws: Type | undefined = undefined;
+    let isAsync = false;
+    if (c?.kind === "closure") {
+      const body = this.ctx.closureBody(listenerType as ClosureType);
+      const closureBody = this.ctx.view().arenas.instanceOf(body).body;
+      isAsync = this.ctx.view().arenas.bodyOf(closureBody).async === true;
+      ret = c.returns;
+      throws = c.throws;
+    } else if (c?.kind === "dyn" && this.typing().callableOf.has(c.of)) {
+      const fn = this.typing().rec(this.typing().callableOf.get(c.of)!);
+      ret = fn.returns;
+      throws = fn.throws;
+    } else if (c?.kind === "function") {
+      ret = c.returns;
+      throws = c.throws;
+    }
+    if (ret !== undefined) {
+      const lowered = this.ctx.tables().typing.lower(ret);
+      const rr = recOf(this.typing(), lowered);
+      if (
+        rr?.kind === "future" ||
+        (rr?.kind === "dyn" && this.typing().promiseElement(rr.of) !== undefined)
+      ) {
+        isAsync = true;
+        if (throws === undefined) {
+          if (rr.kind === "future") throws = rr.throws;
+          else throws = this.typing().promiseThrows(lowered);
+        }
+      }
+    }
+    if (throws !== undefined)
+      throw catalogued(
+        "E0602",
+        "expr.eventEmitterThrowingListener",
+        [isOnce ? "once" : "on", this.typing().show(throws)],
+        listenerExpr.start,
+        listenerExpr.end,
+      );
+    return isAsync;
   }
 
   /** @throws {CompileError} */
@@ -3516,6 +3611,142 @@ export class Calls<C extends Context> {
     };
     const made = this.ctx.tables().rewrites.replace(e, member);
     return { type: this.ctx.read(made), what: "'rejects'" };
+  }
+
+  /** @throws {CompileError} */
+  private eventEmitterErrorMessage(
+    this: Mut<this>,
+    e: Ref<Call>,
+  ): { type: Type; what: string } {
+    const arg: Ref<Expr> = e.args[0]!;
+    let raw: Type | undefined = undefined;
+    if (arg.kind === "ident") {
+      const local = this.ctx.lookup(arg.name, undefined);
+      if (local !== undefined)
+        raw = this.ctx.view().arenas.localOf(local).type;
+    }
+    const bare =
+      raw !== undefined && isRefType(this.typing(), raw)
+        ? this.typing().rec(raw as RefType).to
+        : raw;
+    const lowered =
+      bare !== undefined ? this.ctx.tables().typing.lower(bare) : undefined;
+    if (
+      lowered !== undefined &&
+      (lowered === "string" || stringLike(this.typing(), lowered))
+    ) {
+      const cloneCall: Expr = {
+        id: 0,
+        kind: "call",
+        callee: {
+          id: 0,
+          kind: "member",
+          object: cloneExpr(arg),
+          name: "clone",
+          optional: false,
+          start: arg.start,
+          end: arg.end,
+        },
+        typeArgs: [],
+        args: [],
+        optional: false,
+        start: e.start,
+        end: e.end,
+      };
+      const made = this.ctx.tables().rewrites.replace(e, cloneCall);
+      return { type: this.ctx.read(made), what: "'__errorMessage'" };
+    }
+    if (
+      lowered !== undefined &&
+      (kindOf(this.typing(), lowered) === "class" ||
+        kindOf(this.typing(), lowered) === "object")
+    ) {
+      const msgField = this.typing().field(
+        lowered as ClassType | ObjectType,
+        "message",
+      )?.type;
+      if (
+        msgField !== undefined &&
+        (msgField === "string" || stringLike(this.typing(), msgField))
+      ) {
+        const cloneMsg: Expr = {
+          id: 0,
+          kind: "call",
+          callee: {
+            id: 0,
+            kind: "member",
+            object: {
+              id: 0,
+              kind: "member",
+              object: cloneExpr(arg),
+              name: "message",
+              optional: false,
+              start: arg.start,
+              end: arg.end,
+            },
+            name: "clone",
+            optional: false,
+            start: arg.start,
+            end: arg.end,
+          },
+          typeArgs: [],
+          args: [],
+          optional: false,
+          start: e.start,
+          end: e.end,
+        };
+        const made = this.ctx.tables().rewrites.replace(e, cloneMsg);
+        return { type: this.ctx.read(made), what: "'__errorMessage'" };
+      }
+    }
+    if (
+      lowered !== undefined &&
+      typeof lowered === "string" &&
+      [
+        "i64",
+        "i32",
+        "i16",
+        "i8",
+        "u64",
+        "u32",
+        "u16",
+        "u8",
+        "usize",
+        "isize",
+        "f64",
+        "f32",
+        "boolean",
+        "bigint",
+      ].includes(lowered)
+    ) {
+      const strCall: Expr = {
+        id: 0,
+        kind: "call",
+        callee: {
+          id: 0,
+          kind: "ident",
+          name: "String",
+          start: e.start,
+          end: e.end,
+        },
+        typeArgs: [],
+        args: [cloneExpr(arg)],
+        optional: false,
+        start: e.start,
+        end: e.end,
+      };
+      const made = this.ctx.tables().rewrites.replace(e, strCall);
+      return { type: this.ctx.read(made), what: "'__errorMessage'" };
+    }
+    const fallback: Expr = {
+      id: 0,
+      kind: "string",
+      value: "Unhandled 'error' event",
+      start: e.start,
+      end: e.end,
+    };
+    const made = this.ctx.tables().rewrites.replace(e, fallback);
+    return { type: this.ctx.read(made), what: "'__errorMessage'" };
   }
 
   // `assert.fail(message?)`: unconditionally panics at the call site, typed `never`.

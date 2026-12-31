@@ -658,6 +658,8 @@ export const STD_MODULES: Record<string, string> = {
   // Idempotency keys for a Router, imported as std:idempotency: first responses stored in process
   // memory and replayed.
   idempotency: readText("src/std/modules/idempotency.fsh"),
+  // node:events's EventEmitter typed by an event map, with sync and async listeners.
+  events: readText("src/std/modules/events.fsh"),
   // node:http's createServer, its requests answered by serve.
   http: readText("src/std/modules/http.fsh"),
   // node:https's createServer, request, and get over tls.listen, serve, and HTTPS fetch.
