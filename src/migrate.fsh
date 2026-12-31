@@ -5038,6 +5038,14 @@ function dateParseEdits(
       uses.push(u);
     }
   }
+  for (const u of f.order) {
+    const it: Ref<Item> = f.items[u]!;
+    if (it.of !== "objectProp" || it.kind !== "shorthand" || it.name !== dName)
+      continue;
+    const b = resolve(f, scopes, u);
+    if (b !== undefined && b.kind === "let" && b.declarator === decl)
+      uses.push(u);
+  }
 
   const nextItem: Ref<Item> = f.items[nextStmt]!;
   const argText = f.src.slice(

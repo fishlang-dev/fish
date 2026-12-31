@@ -277,3 +277,66 @@ function main() {
     `expected no W0026 warnings, got: ${codes.join(",")}`,
   );
 });
+
+test("A14 --fix handles object shorthand { d }, dMs name collisions, and non-exiting guards safely", () => {
+  const shorthandAfter = `function wrap(input: string): { d: Date } | null {
+  const d = new Date(input);
+  if (isNaN(d.getTime())) return null;
+  return { d };
+}
+function main() {
+  const w = wrap("2026-01-01T00:00:00Z");
+  if (w !== null) console.log(w.d.toISOString());
+}
+`;
+  const fixedAfter = fixed(shorthandAfter);
+  assert(
+    fixedAfter.includes("const dMs = Date.parse(input);") &&
+      fixedAfter.includes("const d = new Date(dMs);") &&
+      fixedAfter.includes("return { d };"),
+    `expected { d } shorthand to preserve Date binding:\n${fixedAfter}`,
+  );
+  checkClean(fixedAfter);
+
+  const shorthandInInvalidBranch = `function badBranch(input: string): { d: Date } | null {
+  const d = new Date(input);
+  if (isNaN(d.getTime())) return { d };
+  return null;
+}
+`;
+  const badHits = tsHits(shorthandInInvalidBranch);
+  same(`${badHits.length}`, "1", "shorthand inside invalid branch still reports A14");
+  same(badHits[0]!.action, "guided", "shorthand inside invalid branch falls back to guided");
+  assert(badHits[0]!.edits === undefined, "guided hit has no edits");
+
+  const collision = `function withCollision(input: string, dMs: i64): string | null {
+  const d = new Date(input);
+  if (isNaN(d.getTime())) return null;
+  return d.toISOString() + String(dMs);
+}
+function main() {
+  console.log(withCollision("2026-01-01T00:00:00Z", 1) ?? "none");
+}
+`;
+  const fixedCollision = fixed(collision);
+  assert(
+    fixedCollision.includes("const dMs2 = Date.parse(input);") &&
+      fixedCollision.includes("if (dMs2 === null) return null;") &&
+      fixedCollision.includes("const d = new Date(dMs2);"),
+    `expected dMs2 when dMs is already in scope:\n${fixedCollision}`,
+  );
+  checkClean(fixedCollision);
+
+  const nonExiting = `function logOnly(input: string): string {
+  const d = new Date(input);
+  if (isNaN(d.getTime())) {
+    console.log("bad");
+  }
+  return d.toISOString();
+}
+`;
+  const nonExitHits = tsHits(nonExiting);
+  same(`${nonExitHits.length}`, "1", "non-exiting guard still reports A14");
+  same(nonExitHits[0]!.action, "guided", "non-exiting guard with later use falls back to guided");
+  assert(nonExitHits[0]!.edits === undefined, "non-exiting guard has no edits");
+});
