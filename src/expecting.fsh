@@ -3754,7 +3754,7 @@ export class Expecting<C extends Context> {
 
   // The dictionary an object literal written where `t` is expected makes: t's own, or an
   // optional field's.
-  private literalDict(this: Mut<this>, given: Type): MapType | undefined {
+  literalDict(this: Mut<this>, given: Type): MapType | undefined {
     let t = this.ctx.tables().typing.unfolded(given);
     if (isRefType(this.typing(), t))
       t = this.ctx.tables().typing.unfolded(this.typing().rec(t).to);
