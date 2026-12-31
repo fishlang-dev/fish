@@ -291,4 +291,88 @@ function main(): void {
 `,
     "is not assignable to type 'i64[]'",
   );
+
+  expectError(
+    "negated_inexact_predicate_not_narrowed",
+    `
+function main(): void {
+  const xs: (string | null)[] = ["", null, "a"];
+  const bad: null[] = xs.filter((e) => !(e !== null && e.length > 0));
+  console.log(bad.length);
+}
+`,
+    "is not assignable to type 'null[]'",
+  );
+
+  expectError(
+    "or_inexact_predicate_not_narrowed",
+    `
+function main(): void {
+  const xs: (string | null)[] = ["", null, "a"];
+  const bad: null[] = xs.filter((e) => e === null || e.length === 0);
+  console.log(bad.length);
+}
+`,
+    "is not assignable to type 'null[]'",
+  );
+
+  expectError(
+    "every_narrowed_push_rejected",
+    `
+function main(): void {
+  let xs: (string | null)[] = ["a", "b"];
+  if (xs.every((e) => e !== null)) {
+    xs.push("c");
+  }
+}
+`,
+    "changes its array",
+  );
+
+  expectError(
+    "every_narrowed_index_assign_rejected",
+    `
+function main(): void {
+  let xs: (string | null)[] = ["a", "b"];
+  if (xs.every((e) => e !== null)) {
+    xs[0] = "z";
+  }
+}
+`,
+    "assign",
+  );
+});
+
+test("union of arrays preserves distinct array members across branch joins", () => {
+  const out = runProgram(
+    "union_of_arrays_join",
+    `
+function isStrArr(x: Ref<string[] | i64[] | boolean[]>): x is string[] {
+  return match (x) {
+    case _: string[] => true,
+    case _ => false,
+  };
+}
+function isNumArr(x: Ref<string[] | i64[] | boolean[]>): x is i64[] {
+  return match (x) {
+    case _: i64[] => true,
+    case _ => false,
+  };
+}
+function describe(x: string[] | i64[] | boolean[]): usize {
+  if (isStrArr(x) || isNumArr(x)) {
+    const joined: string[] | i64[] = x;
+    return match (joined) {
+      case s: string[] => s.length,
+      case n: i64[] => n.length,
+    };
+  }
+  return x.length;
+}
+function main(): void {
+  console.log(describe(["a", "b"]), describe([1, 2, 3]), describe([true]));
+}
+`,
+  );
+  same(out, "2 3 1\n", "union_of_arrays_join stdout");
 });

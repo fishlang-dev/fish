@@ -1370,7 +1370,7 @@ export class Library<C extends Context> {
         kept = element0;
     }
     if (kept !== element0) {
-      if (name === "every") {
+      if (name === "every" && this.typing().rec(array).typed === undefined) {
         const narrowArray = this.ctx.tables().typing.arrayType(kept);
         let instance = this.ctx.instance();
         if (instance.everyNarrows === undefined)
@@ -1610,7 +1610,6 @@ export class Library<C extends Context> {
       x.kind === "ident" && x.name === param;
     const narrowField = (
       discName: string,
-      discOpt: boolean,
       lit: string | bigint | boolean,
       wantEq: boolean,
     ): Type[] | undefined => {
@@ -1623,7 +1622,7 @@ export class Library<C extends Context> {
             : this.typing()
                 .fieldsOf(held)
                 .find((x) => x.name === discName);
-        if (f === undefined) return discOpt ? !wantEq : !wantEq;
+        if (f === undefined) return true;
         const r = recOf(this.typing(), f.type);
         if (r?.kind === "literal") {
           const same = r.value === lit;
@@ -1665,7 +1664,7 @@ export class Library<C extends Context> {
         return false;
       };
       if (t !== undefined && isBool(t))
-        return narrowField(e.name, e.optional, true, positive);
+        return narrowField(e.name, true, positive);
       return undefined;
     }
     if (e.kind === "call" && e.args.length === 1 && isParam(e.args[0]!)) {
@@ -1742,19 +1741,16 @@ export class Library<C extends Context> {
         return wantEq ? cat === kind : cat !== kind;
       });
     let discName: string | undefined = undefined;
-    let discOpt = false;
     let lit: string | bigint | boolean | undefined = undefined;
     if (e.left.kind === "member" && isParam(e.left.object)) {
       discName = e.left.name;
-      discOpt = e.left.optional;
       lit = literalValue(e.right);
     } else if (e.right.kind === "member" && isParam(e.right.object)) {
       discName = e.right.name;
-      discOpt = e.right.optional;
       lit = literalValue(e.left);
     }
     if (discName !== undefined && lit !== undefined)
-      return narrowField(discName, discOpt, lit, wantEq);
+      return narrowField(discName, lit, wantEq);
     const paramLit = isParam(e.left)
       ? literalValue(e.right)
       : isParam(e.right)

@@ -314,11 +314,16 @@ export function guard<H extends GuardHost>(
     const narrowed = host.everyNarrow(e);
     if (narrowed !== undefined && e.callee.object.kind === "ident") {
       const localId = host.localRead(e.callee.object);
-      if (localId !== undefined && host.narrowableId(localId))
+      if (localId !== undefined && host.narrowableId(localId)) {
+        const k = bindingKey(localId);
         return {
-          yes: new Map([[bindingKey(localId), narrowed]]),
+          yes: new Map<string, Type>([
+            [k, narrowed],
+            [everyKey(k), "void"],
+          ]),
           no: new Map(),
         };
+      }
     }
   }
   // `pet.isFish()` on a union of classes whose methods say `this is Fish` is a match on pet, and
@@ -1578,6 +1583,7 @@ export const goneKey = (key: string): string => `${key}.!`;
 const definedKey = (key: string): string => `${key}.=`;
 const argumentKey = (key: string): string => `${key}.&`;
 const restKey = (key: string): string => `${key}.%`;
+const everyKey = (key: string): string => `${key}.*`;
 const suspectKey = (key: string, side: string): string => `${key}.?${side}`;
 // What an `unknown` may be read as where the type it is narrowed to doesn't fit: the type the
 // predicate that narrowed it named, and what it was read as before. Each tells of the value only
@@ -2190,7 +2196,7 @@ function nothing(): Guard {
 export function meet(typing: Mut<Typing>, x: Ref<Facts>, y: Ref<Facts>): Facts {
   let out: Facts = new Map([...x, ...y]);
   for (const [key, t] of x) {
-    if (isOther(key)) continue;
+    if (isOther(key) || key.endsWith(".*")) continue;
     const other = y.get(key);
     if (other !== undefined && key.endsWith(".&")) continue;
     // Either fact alone holds; a reference's members are left as the first check gave them,
@@ -2210,7 +2216,14 @@ export function meet(typing: Mut<Typing>, x: Ref<Facts>, y: Ref<Facts>): Facts {
     }
     const tArr = typing.recOf(t);
     const oArr = typing.recOf(other);
-    if (tArr?.kind === "array" && oArr?.kind === "array") {
+    if (
+      x.has(everyKey(key)) &&
+      y.has(everyKey(key)) &&
+      tArr?.kind === "array" &&
+      tArr.typed === undefined &&
+      oArr?.kind === "array" &&
+      oArr.typed === undefined
+    ) {
       const theirElems = new TypeSet<Type>(membersOf(typing, oArr.element));
       const keptElems = membersOf(typing, tArr.element).filter((m) =>
         theirElems.has(m),
@@ -2539,7 +2552,14 @@ export function either(
     } else {
       const tArr = typing.recOf(t);
       const oArr = typing.recOf(other);
-      if (tArr?.kind === "array" && oArr?.kind === "array") {
+      if (
+        x.has(everyKey(local)) &&
+        y.has(everyKey(local)) &&
+        tArr?.kind === "array" &&
+        tArr.typed === undefined &&
+        oArr?.kind === "array" &&
+        oArr.typed === undefined
+      ) {
         const elem = joined(typing, tArr.element, oArr.element);
         out.set(local, typing.arrayType(elem));
         continue;
