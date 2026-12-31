@@ -411,6 +411,10 @@ function normalizeSasl(
       throw new TypeError(
         "Kafka SASL PLAIN requires TLS (ssl: true); set allowInsecurePlain: true to send plaintext credentials without TLS",
       );
+    if (sasl.username.includes("\x00") || sasl.password.includes("\x00"))
+      throw new TypeError(
+        "Kafka SASL PLAIN username and password must not contain NUL bytes",
+      );
     return shared<SaslState>({
       mechanism: "plain",
       username: sasl.username,
@@ -442,6 +446,10 @@ function normalizeSasl(
       extensions: exts,
     });
   }
+  if (sasl.username.includes("\x00") || sasl.password.includes("\x00"))
+    throw new TypeError(
+      "Kafka SASL SCRAM username and password must not contain NUL bytes",
+    );
   return shared<SaslState>({
     mechanism: sasl.mechanism,
     username: sasl.username,
@@ -1025,7 +1033,7 @@ export class Kafka {
     );
   }
 
-  consumer(this: Ref<this>, config: ConsumerConfig): Consumer {
+  consumer(this: Ref<this>, config: ConsumerConfig): Consumer throws TypeError {
     return new Consumer(new Cluster(this.settings.clone()), config);
   }
 }
@@ -1399,12 +1407,22 @@ function assignmentBytes(assigned: Ref<Assigned[]>): u8[] {
 export class Consumer {
   private cluster: Cluster;
   private config: ConsumerConfig;
-  private topics: string[] = [];
-  private fromBeginning: boolean = false;
+  private topics: string[];
+  private fromBeginning: boolean;
 
-  constructor(cluster: Cluster, config: ConsumerConfig) {
+  constructor(cluster: Cluster, config: ConsumerConfig) throws TypeError {
+    if (
+      config.maxDecompressedBytes !== undefined &&
+      config.maxDecompressedBytes <= 0
+    )
+      throw new TypeError(
+        "maxDecompressedBytes must be positive, not " +
+          String(config.maxDecompressedBytes),
+      );
     this.cluster = cluster;
     this.config = config;
+    this.topics = [];
+    this.fromBeginning = false;
   }
 
   async connect(
@@ -1950,7 +1968,7 @@ function decompressSnappyBlock(
     if ((b & 128) === 0) break;
     shift += 7;
   }
-  if (uncompressedLen < 0 || (out.length as i64) + uncompressedLen > limit)
+  if (uncompressedLen < 0 || uncompressedLen > limit - (out.length as i64))
     throw new KafkaError(
       "snappy record batch exceeds maxDecompressedBytes limit of " +
         String(limit) +
@@ -1979,9 +1997,9 @@ function decompressSnappyBlock(
       }
       if (
         litLen <= 0 ||
-        pos + litLen > end ||
-        written + litLen > uncompressedLen ||
-        (out.length as i64) + litLen > limit
+        litLen > end - pos ||
+        litLen > uncompressedLen - written ||
+        litLen > limit - (out.length as i64)
       )
         throw new KafkaError("corrupt snappy literal exceeds bounds", 2);
       for (let i: i64 = 0; i < litLen; i++) out.push(data[(pos + i) as usize]);
@@ -2014,8 +2032,9 @@ function decompressSnappyBlock(
       if (
         offset <= 0 ||
         offset > written ||
-        written + copyLen > uncompressedLen ||
-        (out.length as i64) + copyLen > limit
+        copyLen <= 0 ||
+        copyLen > uncompressedLen - written ||
+        copyLen > limit - (out.length as i64)
       )
         throw new KafkaError("corrupt snappy copy exceeds bounds", 2);
       for (let i: i64 = 0; i < copyLen; i++) {
@@ -2103,7 +2122,7 @@ function decompressLz4Frame(
       pos += 8;
       if (
         expectedFrameSize < 0 ||
-        (out.length as i64) + expectedFrameSize > limit
+        expectedFrameSize > limit - (out.length as i64)
       )
         throw new KafkaError(
           "lz4 record batch exceeds maxDecompressedBytes limit of " +
@@ -2127,11 +2146,11 @@ function decompressLz4Frame(
       if (rawSize === 0) break;
       const uncompressed = (rawSize & 0x80000000) !== 0;
       const blockSize = rawSize & 0x7fffffff;
-      if (blockSize < 0 || pos + blockSize > len)
+      if (blockSize < 0 || blockSize > len - pos)
         throw new KafkaError("corrupt lz4 block size", 2);
       const blockEnd = pos + blockSize;
       if (uncompressed) {
-        if ((out.length as i64) + blockSize > limit)
+        if (blockSize > limit - (out.length as i64))
           throw new KafkaError(
             "lz4 record batch exceeds maxDecompressedBytes limit of " +
               String(limit) +
@@ -2154,20 +2173,20 @@ function decompressLz4Frame(
                 throw new KafkaError("corrupt lz4 literal length", 2);
               const extra = data[bpos as usize] as i64;
               bpos += 1;
-              litLen += extra;
-              if ((out.length as i64) + litLen > limit)
+              if (extra > limit - (out.length as i64) - litLen)
                 throw new KafkaError(
                   "lz4 record batch exceeds maxDecompressedBytes limit of " +
                     String(limit) +
                     " bytes",
                   2,
                 );
+              litLen += extra;
               if (extra !== 255) break;
             }
           }
-          if (bpos + litLen > blockEnd)
+          if (litLen < 0 || litLen > blockEnd - bpos)
             throw new KafkaError("corrupt lz4 literal length", 2);
-          if ((out.length as i64) + litLen > limit)
+          if (litLen > limit - (out.length as i64))
             throw new KafkaError(
               "lz4 record batch exceeds maxDecompressedBytes limit of " +
                 String(limit) +
@@ -2196,18 +2215,18 @@ function decompressLz4Frame(
                 throw new KafkaError("corrupt lz4 match length", 2);
               const extra = data[bpos as usize] as i64;
               bpos += 1;
-              matchLen += extra;
-              if ((out.length as i64) + matchLen > limit)
+              if (extra > limit - (out.length as i64) - matchLen)
                 throw new KafkaError(
                   "lz4 record batch exceeds maxDecompressedBytes limit of " +
                     String(limit) +
                     " bytes",
                   2,
                 );
+              matchLen += extra;
               if (extra !== 255) break;
             }
           }
-          if ((out.length as i64) + matchLen > limit)
+          if (matchLen > limit - (out.length as i64))
             throw new KafkaError(
               "lz4 record batch exceeds maxDecompressedBytes limit of " +
                 String(limit) +

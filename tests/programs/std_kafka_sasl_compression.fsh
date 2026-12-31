@@ -14,6 +14,10 @@
 // expect: bomb snappy: rejected
 // expect: bomb lz4: rejected
 // expect: bomb zstd: rejected
+// expect: plain nul: rejected
+// expect: scram nul: rejected
+// expect: consumer limit: rejected
+// expect: lz4 overflow: rejected
 // Tests std:kafka SASL authentication (PLAIN TLS guard, PLAIN, SCRAM-SHA-256, SCRAM-SHA-512,
 // MITM server-signature check, OAUTHBEARER) and record batch compression/decompression
 // (gzip produce+fetch, snappy/lz4/zstd fetch, and maxDecompressedBytes bomb rejection).
@@ -832,7 +836,7 @@ async function readOne(
   groupId: string,
   maxBytes?: i64,
 ): Promise<{ value: string; hdr: string }> throws
-  KafkaError | IoError | AbortError {
+  KafkaError | IoError | AbortError | TypeError {
   let c = kafka.consumer({
     groupId: groupId,
     maxWaitTimeInMs: 50,
@@ -1080,5 +1084,65 @@ async function main(): Promise<void> throws
         console.log("bomb " + name + ": rejected");
       else console.log("bomb " + name + ": wrong error " + e.message);
     }
+  }
+
+  // 14. SASL PLAIN and SCRAM reject NUL bytes in username or password.
+  try {
+    new Kafka({
+      brokers: [brokerAddr],
+      sasl: {
+        mechanism: "plain",
+        username: "al\x00ice",
+        password: "secret",
+        allowInsecurePlain: true,
+      },
+    });
+    console.log("plain nul: UNEXPECTEDLY ALLOWED");
+  } catch (e) {
+    console.log("plain nul: rejected");
+  }
+  try {
+    new Kafka({
+      brokers: [brokerAddr],
+      sasl: {
+        mechanism: "scram-sha-256",
+        username: "alice",
+        password: "sec\x00ret",
+      },
+    });
+    console.log("scram nul: UNEXPECTEDLY ALLOWED");
+  } catch (e) {
+    console.log("scram nul: rejected");
+  }
+
+  // 15. Consumer rejects non-positive maxDecompressedBytes.
+  try {
+    scram256.consumer({ groupId: "g-bad-limit", maxDecompressedBytes: 0 });
+    console.log("consumer limit: UNEXPECTEDLY ALLOWED");
+  } catch (e) {
+    console.log("consumer limit: rejected");
+  }
+
+  // 16. LZ4 multi-frame overflow guard: frame 1 produces 1 byte, frame 2 declares i64::MAX.
+  let lz4Overflow: u8[] = encodeLz4Frame([65 as u8]);
+  // Frame 2: magic + FLG(0x68: C.Size) + BD(0x40) + 8-byte LE i64::MAX + HC(0) + EndMark
+  const f2: u8[] = [
+    0x04, 0x22, 0x4d, 0x18, 0x68, 0x40, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0x7f, 0x00, 0x00, 0x00, 0x00, 0x00,
+  ];
+  for (const b of f2) lz4Overflow.push(b);
+  const lz4OverflowBatch = makeCompressedBatch(0, 3, lz4Overflow);
+  server.broker.update((b) => {
+    const log = logOf(b, "bomb-lz4-overflow", 0);
+    b.logs[log].batches.push(lz4OverflowBatch.clone());
+    b.logs[log].next = 1;
+  });
+  try {
+    await readOne(scram256, "bomb-lz4-overflow", "g-bomb-overflow", 64);
+    console.log("lz4 overflow: UNEXPECTEDLY ALLOWED");
+  } catch (e) {
+    if (e instanceof KafkaError && e.message.includes("maxDecompressedBytes"))
+      console.log("lz4 overflow: rejected");
+    else console.log("lz4 overflow: wrong error " + e.message);
   }
 }
