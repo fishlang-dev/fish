@@ -491,7 +491,7 @@ static void fsh_sqlite_put_i64(fsh_sqlite_stmt *s, int64_t value) {
 }
 
 static void fsh_sqlite_put_text(fsh_sqlite_stmt *s, const unsigned char *text, size_t n) {
-  static const char hex[16] = "0123456789abcdef";
+  static const char hex[] = "0123456789abcdef";
   fsh_sqlite_reserve(s, n + 2);
   s->row[s->length++] = '"';
   size_t i = 0;
@@ -592,4 +592,173 @@ int64_t fsh_rt_sqlite_changes(int64_t handle) {
 
 int64_t fsh_rt_sqlite_last_insert_rowid(int64_t handle) {
   return sqlite3_last_insert_rowid(fsh_sqlite_stmt_of(handle)->db->db);
+}
+
+// An online backup copying pages from src to a separate destination connection dst, counted like a
+// statement so a cancelled caller never frees it while a blocking step is still running.
+typedef struct {
+  fsh_sqlite_db *src;
+  sqlite3 *dst;
+  sqlite3_backup *backup;
+  int64_t refs;
+  int64_t remaining;
+  int64_t total;
+  char error[512];
+} fsh_sqlite_backup;
+
+static fsh_sqlite_backup *fsh_sqlite_backup_of(int64_t handle) {
+  return (fsh_sqlite_backup *)(intptr_t)handle;
+}
+
+static void fsh_sqlite_backup_set_error(fsh_sqlite_backup *bk, const char *msg) {
+  if (!msg) msg = "SQLite backup failed";
+  snprintf(bk->error, sizeof bk->error, "%s", msg);
+}
+
+int64_t fsh_rt_sqlite_backup_new(int64_t handle) {
+  fsh_sqlite_backup *bk = fsh_sqlite_grow(NULL, sizeof *bk);
+  memset(bk, 0, sizeof *bk);
+  bk->src = fsh_sqlite_db_of(handle);
+  bk->refs = 1;
+  fsh_rt_sqlite_retain(handle);
+  return (int64_t)(intptr_t)bk;
+}
+
+void fsh_rt_sqlite_backup_retain(int64_t handle) {
+  __atomic_add_fetch(&fsh_sqlite_backup_of(handle)->refs, 1, __ATOMIC_RELAXED);
+}
+
+int64_t fsh_rt_sqlite_backup_init(int64_t handle, const char *dest_path) {
+  fsh_sqlite_backup *bk = fsh_sqlite_backup_of(handle);
+  fsh_sqlite_db *d = bk->src;
+  bk->error[0] = '\0';
+  pthread_mutex_lock(&d->lock);
+  fsh_sqlite_sweep(d);
+  int closed = (d->db == NULL);
+  fsh_sqlite_give(d);
+  if (closed) {
+    fsh_sqlite_backup_set_error(bk, "the database is closed; open it again with Database.open");
+    return SQLITE_MISUSE;
+  }
+  int rc = sqlite3_open_v2(
+    dest_path,
+    &bk->dst,
+    SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
+    NULL
+  );
+  if (rc != SQLITE_OK) {
+    fsh_sqlite_backup_set_error(bk, bk->dst ? sqlite3_errmsg(bk->dst) : sqlite3_errstr(rc));
+    if (bk->dst) {
+      sqlite3_close(bk->dst);
+      bk->dst = NULL;
+    }
+    return rc & 0xff;
+  }
+  pthread_mutex_lock(&d->lock);
+  fsh_sqlite_sweep(d);
+  if (!d->db) {
+    fsh_sqlite_backup_set_error(bk, "the database is closed; open it again with Database.open");
+    fsh_sqlite_give(d);
+    sqlite3_close(bk->dst);
+    bk->dst = NULL;
+    return SQLITE_MISUSE;
+  }
+  bk->backup = sqlite3_backup_init(bk->dst, "main", d->db, "main");
+  if (!bk->backup) {
+    int err = sqlite3_errcode(bk->dst);
+    fsh_sqlite_backup_set_error(bk, sqlite3_errmsg(bk->dst));
+    fsh_sqlite_give(d);
+    sqlite3_close(bk->dst);
+    bk->dst = NULL;
+    return (err ? err : SQLITE_ERROR) & 0xff;
+  }
+  bk->remaining = sqlite3_backup_remaining(bk->backup);
+  bk->total = sqlite3_backup_pagecount(bk->backup);
+  fsh_sqlite_give(d);
+  return SQLITE_OK;
+}
+
+int64_t fsh_rt_sqlite_backup_step(int64_t handle, int64_t pages) {
+  fsh_sqlite_backup *bk = fsh_sqlite_backup_of(handle);
+  fsh_sqlite_db *d = bk->src;
+  bk->error[0] = '\0';
+  pthread_mutex_lock(&d->lock);
+  fsh_sqlite_sweep(d);
+  if (!d->db) {
+    fsh_sqlite_backup_set_error(bk, "the database is closed; open it again with Database.open");
+    fsh_sqlite_give(d);
+    return SQLITE_MISUSE;
+  }
+  if (!bk->backup) {
+    fsh_sqlite_backup_set_error(bk, "the backup is not active");
+    fsh_sqlite_give(d);
+    return SQLITE_MISUSE;
+  }
+  int n = pages > INT_MAX ? INT_MAX : (int)pages;
+  int rc = sqlite3_backup_step(bk->backup, n);
+  bk->remaining = sqlite3_backup_remaining(bk->backup);
+  bk->total = sqlite3_backup_pagecount(bk->backup);
+  if (rc != SQLITE_OK && rc != SQLITE_DONE && rc != SQLITE_BUSY && rc != SQLITE_LOCKED) {
+    fsh_sqlite_backup_set_error(bk, bk->dst ? sqlite3_errmsg(bk->dst) : sqlite3_errstr(rc));
+  }
+  fsh_sqlite_give(d);
+  return rc & 0xff;
+}
+
+int64_t fsh_rt_sqlite_backup_remaining(int64_t handle) {
+  return fsh_sqlite_backup_of(handle)->remaining;
+}
+
+int64_t fsh_rt_sqlite_backup_total(int64_t handle) {
+  return fsh_sqlite_backup_of(handle)->total;
+}
+
+const char *fsh_rt_sqlite_backup_error(int64_t handle) {
+  fsh_sqlite_backup *bk = fsh_sqlite_backup_of(handle);
+  return bk->error[0] ? bk->error : "SQLite backup failed";
+}
+
+int64_t fsh_rt_sqlite_backup_finish(int64_t handle) {
+  fsh_sqlite_backup *bk = fsh_sqlite_backup_of(handle);
+  fsh_sqlite_db *d = bk->src;
+  int rc = SQLITE_OK;
+  if (bk->backup) {
+    pthread_mutex_lock(&d->lock);
+    fsh_sqlite_sweep(d);
+    rc = sqlite3_backup_finish(bk->backup);
+    bk->backup = NULL;
+    if (rc != SQLITE_OK && bk->dst) {
+      fsh_sqlite_backup_set_error(bk, sqlite3_errmsg(bk->dst));
+    }
+    fsh_sqlite_give(d);
+  }
+  if (bk->dst) {
+    // A WAL-mode source copies WAL header bytes onto page 1 of dst; switch the finished standalone
+    // copy back to DELETE journal mode so readonly connections can open it without creating -shm.
+    if (rc == SQLITE_OK && bk->remaining == 0 && bk->total > 0) {
+      int mode_rc = sqlite3_exec(bk->dst, "PRAGMA journal_mode = delete", NULL, NULL, NULL);
+      if (mode_rc != SQLITE_OK) {
+        rc = mode_rc;
+        fsh_sqlite_backup_set_error(bk, sqlite3_errmsg(bk->dst));
+      }
+    }
+    int close_rc = sqlite3_close(bk->dst);
+    if (close_rc != SQLITE_OK) {
+      if (rc == SQLITE_OK) {
+        rc = close_rc;
+        fsh_sqlite_backup_set_error(bk, sqlite3_errmsg(bk->dst));
+      }
+      sqlite3_close_v2(bk->dst);
+    }
+    bk->dst = NULL;
+  }
+  return rc & 0xff;
+}
+
+void fsh_rt_sqlite_backup_release(int64_t handle) {
+  fsh_sqlite_backup *bk = fsh_sqlite_backup_of(handle);
+  if (__atomic_sub_fetch(&bk->refs, 1, __ATOMIC_ACQ_REL) != 0) return;
+  if (bk->backup || bk->dst) fsh_rt_sqlite_backup_finish(handle);
+  fsh_rt_sqlite_release((int64_t)(intptr_t)bk->src);
+  free(bk);
 }
