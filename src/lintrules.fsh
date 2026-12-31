@@ -27,10 +27,10 @@ count += 1;`,
   {
     id: "A2",
     kind: "auto",
-    title: "null, undefined and optional '?' become Option",
-    text: `Fish has one way to say a value may be absent: 'Option<T>', written 'T | null' or 'T | undefined' as in TypeScript. A union with both, and an optional parameter or property, become an Option of the other members.`,
+    title: "null and undefined unions become Option",
+    text: `Fish has one way to say a value may be absent: 'Option<T>', written 'T | null' or 'T | undefined' as in TypeScript. A union with null or undefined becomes an Option of the other members, while optional '?' on parameters and fields stays optional so callers can omit them.`,
     example: `function greet(title: string | null | undefined, name?: string) {}`,
-    fixed: `function greet(title: Option<string>, name: Option<string>) {}`,
+    fixed: `function greet(title: Option<string>, name?: string) {}`,
   },
   {
     id: "A3",

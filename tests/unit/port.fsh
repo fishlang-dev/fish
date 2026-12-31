@@ -59,7 +59,7 @@ test("fishc port --skeleton writes .fsh files that check, with the fixes, borrow
     const report = formatPort(p);
     assert(p.unparsed.length === 0 && p.skeletons.length === 2, report);
     const a = readFileSync(join(dir, "a.fsh"), "utf8");
-    assert(a.includes("nick: Option<string>"), a);
+    assert(a.includes("nick?: string"), a);
     assert(a.includes("user: Mut<User> /* fish: review */"), a);
     assert(a.includes("let n"), a);
     assert(a.includes("todo("), a);

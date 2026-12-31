@@ -1915,16 +1915,6 @@ function autoFixes(f: Ref<File>, answers: Ref<Map<string, string>>): Hit[] {
       const hit = optionHit(f, n);
       if (hit !== undefined) hits.push(hit);
     }
-    let optionals: { start: usize; type: usize | undefined }[] = [];
-    for (const p of x.params)
-      if (f.items[p]!.optional)
-        optionals.push({ start: f.items[p]!.start, type: f.items[p]!.type });
-    if ((x.kind === "property" || x.kind === "field") && x.optional)
-      optionals.push({ start: x.start, type: x.type });
-    for (const p of optionals) {
-      const hit = optionalHit(f, p.start, p.type);
-      if (hit !== undefined) hits.push(hit);
-    }
     if (isFunction(x.kind) && x.kind !== "constructor" && x.hasBody)
       append(hits, ownership(f, n, objects, changes.params.get(n)));
     // A class's method has modifiers; an object literal's doesn't, and its `this` is the object.
@@ -2001,44 +1991,6 @@ function importHit(
     module,
     fshName,
   ]);
-}
-
-// A2 on an optional parameter or property: the `?` goes, and the type becomes an Option unless it
-// is one already.
-function optionalHit(
-  f: Ref<File>,
-  start: usize,
-  type: usize | undefined,
-): Hit | undefined {
-  if (type === undefined || kindAt(f, type) === "") return undefined;
-  const written = annotation(f, start, type);
-  if (written === undefined) return undefined;
-  const question = previous(f, f.tokens[written.colon]!.start);
-  if (question === undefined || !isToken(f.tokens[question]!, "?"))
-    return undefined;
-  const t: Ref<Item> = f.items[type]!;
-  const wrapped =
-    (t.kind === "union" && t.types.some((m) => nullish(f, m))) ||
-    (t.kind === "ref" && t.name === "Option");
-  const shown = text(f, written.type);
-  const q: Ref<Token> = f.tokens[question]!;
-  let edits: Edit[] = [{ start: q.start, end: q.end, text: "" }];
-  if (!wrapped) {
-    edits.push({
-      start: written.type.start,
-      end: written.type.start,
-      text: "Option<",
-    });
-    edits.push({ start: written.type.end, end: written.type.end, text: ">" });
-  }
-  return autoHit(
-    "A2",
-    q.start,
-    written.type.end,
-    wrapped ? "migrate.optionalWrapped" : "migrate.optionalBecomesOption",
-    wrapped ? [] : [shown],
-    edits,
-  );
 }
 
 // A1: a `var` becomes `const` when nothing assigns it again, else `let`, but only where `var`'s

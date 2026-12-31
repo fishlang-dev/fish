@@ -140,8 +140,8 @@ test(
     );
     const newText = changes[1]!.edits![0]!.newText;
     assert(
-      newText.includes("nick: Option<string>"),
-      `ported type missing Option<string>:\n${newText}`,
+      newText.includes("nick?: string"),
+      `ported type missing nick?: string:\n${newText}`,
     );
     assert(
       newText.includes("user: Mut<User> /* fish: review */"),

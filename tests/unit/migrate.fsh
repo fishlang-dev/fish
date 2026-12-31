@@ -429,17 +429,17 @@ test("A10 renames a relative .ts import to .fsh, and leaves other specifiers", (
   );
 });
 
-test("A2 makes nullable types and optional properties and parameters Options, leaving ?. and ?? as written", () => {
+test("A2 makes nullable unions Options while keeping optional properties and parameters, ?. and ?? as written", () => {
   const src =
     'interface U {\n  a: string | null;\n  b?: number;\n  c: undefined | Date | null;\n}\nfunction f(x?: string, y?: number | undefined, z: (string | undefined)[] = []): string {\n  return x?.trim() ?? y?.toString() ?? z[0] ?? "";\n}\n';
   same(
     fixed(src),
-    'interface U {\n  a: Option<string>;\n  b: Option<number>;\n  c: Option<Date>;\n}\nfunction f(x: Option<string>, y: Option<number>, z: (Option<string>)[] = []): string {\n  return x?.trim() ?? y?.toString() ?? z[0] ?? "";\n}\n',
+    'interface U {\n  a: Option<string>;\n  b?: number;\n  c: Option<Date>;\n}\nfunction f(x?: string, y?: Option<number>, z: (Option<string>)[] = []): string {\n  return x?.trim() ?? y?.toString() ?? z[0] ?? "";\n}\n',
     "fixed",
   );
   same(
     fixed("function g(p?: (A | B)[]) {}\n"),
-    "function g(p: Option<(A | B)[]>) {}\n",
+    "function g(p?: (A | B)[]) {}\n",
     "an optional array",
   );
   same(
