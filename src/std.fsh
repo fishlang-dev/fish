@@ -578,6 +578,7 @@ const BUN_PASSWORD_RAW = readText("src/std/modules/bun-password.fsh");
 const LLM = readText("src/std/modules/llm.fsh");
 const FLAGS = readText("src/std/modules/flags.fsh");
 const QR = readText("src/std/modules/qr.fsh");
+const CHART = readText("src/std/modules/chart.fsh");
 const BUN_PASSWORD_MARKER = 'from "std:crypto";';
 const BUN_PASSWORD_AT = BUN_PASSWORD_RAW.indexOf(BUN_PASSWORD_MARKER);
 const BUN_PASSWORD =
@@ -920,6 +921,9 @@ export const STD_MODULES: Record<string, string> = {
   // QR Code Model 2 encoder rendering to SVG, PNG (via std:image) or terminal half-block lines,
   // imported as std:qr.
   qr: QR,
+  // Simple line, bar, area, and scatter charts rendered to accessible SVG, Html, or PNG, imported
+  // as std:chart.
+  chart: CHART,
   // WebAssembly plugins, imported as std:wasm: core modules loaded into the vendored WAMR
   // interpreter, their exports called with i32, i64, f32 and f64 values under a memory cap and a
   // per-call fuel bound.
@@ -971,11 +975,7 @@ export const STD_MODULES: Record<string, string> = {
   // bcrypt), each as Bun 1.4.3 gives it for the shapes here. Bun.build isn't here. spawnSync's
   // stdout and stderr are u8[], empty when not piped, where Bun gives a Buffer, or undefined.
   Bun:
-    readText("src/std/modules/bun.fsh") +
-    "\n" +
-    BUN_GLOB +
-    "\n" +
-    BUN_PASSWORD,
+    readText("src/std/modules/bun.fsh") + "\n" + BUN_GLOB + "\n" + BUN_PASSWORD,
   // Bun's synchronous SQLite API over std:sqlite's binding, reached only as bun:sqlite.
   "bun:sqlite": readText("src/std/modules/bun-sqlite.fsh"),
 };
@@ -1109,6 +1109,7 @@ export const STD_ONLY = new Set<string>([
   "load",
   "image",
   "qr",
+  "chart",
   "search",
   "intl",
   "i18n",
@@ -1730,7 +1731,10 @@ export function stdFor(
     ].map((m) => memberPath("Intl", m)),
   );
   const dated =
-    httpUsed || scheduled || intlUsed || uses(compilation, seen, dates, ["Date"]);
+    httpUsed ||
+    scheduled ||
+    intlUsed ||
+    uses(compilation, seen, dates, ["Date"]);
   // serve takes a TlsListener.
   const secure =
     fetchUsed ||

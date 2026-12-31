@@ -184,6 +184,16 @@ test("a value's display data adds HTML, a table or an image to the text console.
     "Html as markup",
   );
   same(
+    displayed("Chart", "svg\n<svg></svg>"),
+    `{"text/plain":"Chart","image/svg+xml":"<svg></svg>","text/html":"<svg></svg>"}`,
+    "SVG chart as image/svg+xml and text/html",
+  );
+  same(
+    displayed("Html", "html\n<svg></svg>"),
+    `{"text/plain":"Html","image/svg+xml":"<svg></svg>","text/html":"<svg></svg>"}`,
+    "Html wrapping an SVG also emits image/svg+xml",
+  );
+  same(
     displayed("[...]", `table\n["a","b"]\n["1","x<y"]`),
     `{"text/plain":"[...]","text/html":"<table>\\n<thead><tr><th>a</th><th>b</th></tr></thead>\\n<tbody>\\n<tr><td>1</td><td>x&lt;y</td></tr>\\n</tbody>\\n</table>"}`,
     "rows as a table, escaped",
