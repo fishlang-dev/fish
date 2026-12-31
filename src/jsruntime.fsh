@@ -643,7 +643,7 @@ const VALUES: string[] = [
   "    const same = (a, b, by) => {",
   "      if (by === 1) by = all;",
   "      if (a === null || a === undefined || b === null || b === undefined) return (a ?? null) === (b ?? null);",
-  '      if (typeof a !== "object" || typeof b !== "object") return (floats === "same" && typeof a === "number" ? G.Object.is(a, b) : a === b) || (floats === "zero" && a !== a && b !== b) || (typeof a !== typeof b && (typeof a === "bigint" || typeof b === "bigint") && typeof a !== "string" && typeof b !== "string" && a == b);',
+  '      if (typeof a !== "object" || typeof b !== "object") return (floats === "same" && typeof a === "number" ? G.Object.is(a, b) : a === b) || (floats === "zero" && a !== a && b !== b) || (((typeof a === "bigint" && typeof b === "number") || (typeof a === "number" && typeof b === "bigint")) && a == b);',
   "      if (G.Array.isArray(a)) return G.Array.isArray(b) && $fsh.array?.(a) === $fsh.array?.(b) && a.length === b.length && a.every((x, i) => same(x, b[i], by ? by[0] : 0));",
   '      if (!plain(a)) return a.constructor === b.constructor && (typeof a.equals === "function" ? a.equals(b) : a === b);',
   "      return by !== 2 && plain(b) && (by ? G.Object.keys(by) : [...G.Object.keys(a), ...G.Object.keys(b)]).every((k) => same(a[k], b[k], by ? by[k] : 0));",

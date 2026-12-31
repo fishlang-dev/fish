@@ -104,6 +104,15 @@ export function binaryType(
   }
   if (op === "===" || op === "!==") {
     if (left === right) return "boolean";
+    // Any two integer types compare by mathematical value; two different literals still have no overlap.
+    if (
+      !(
+        typing.kindOf(left) === "literal" && typing.kindOf(right) === "literal"
+      ) &&
+      isInteger(typing.plainOf(left)) &&
+      isInteger(typing.plainOf(right))
+    )
+      return "boolean";
     // Two pointers to one type compare by address, whichever may write through it.
     if (typeof left !== "string" && typeof right !== "string") {
       const l = typing.rec(left),
@@ -175,6 +184,13 @@ export function binaryType(
         ? "boolean"
         : left;
   }
+  // Ordering compares any two integer types by mathematical value, whatever their signs and widths.
+  if (
+    (op === "<" || op === "<=" || op === ">" || op === ">=") &&
+    isInteger(typing.plainOf(left)) &&
+    isInteger(typing.plainOf(right))
+  )
+    return "boolean";
   // Numbers of different types never mix, as in Rust: one side is converted with `as`.
   if (isNumeric(left) && isNumeric(right) && left !== right) {
     throw catalogued(

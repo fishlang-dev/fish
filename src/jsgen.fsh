@@ -2629,11 +2629,31 @@ class JsEmitter {
                 (test.kind === "ident" && test.name === "undefined"))
             );
           });
-        let text = `${pad}switch (${mayBeNull ? `(${disc} ?? null)` : disc}) {\n`;
+        const discType = this.typeOf(s.discriminant);
+        const discBig = this.hasBigInt(discType);
+        const discNum = this.hasNumber(discType);
+        const mixedBig = s.cases.some((c) => {
+          if (c.test === undefined) return false;
+          const ct = this.typeOf(c.test!);
+          return (
+            (discBig && this.hasNumber(ct)) || (discNum && this.hasBigInt(ct))
+          );
+        });
+        const baseDisc = mayBeNull ? `(${disc} ?? null)` : disc;
+        const discExpr = mixedBig
+          ? this.normalizeSwitch(baseDisc, discType)
+          : baseDisc;
+        let text = `${pad}switch (${discExpr}) {\n`;
         for (const c of s.cases) {
+          let caseExpr = "";
+          if (c.test !== undefined) {
+            caseExpr = this.expr(c.test!);
+            if (mixedBig)
+              caseExpr = this.normalizeSwitch(caseExpr, this.typeOf(c.test!));
+          }
           text +=
             c.test !== undefined
-              ? `${inner}case ${this.expr(c.test!)}: {\n`
+              ? `${inner}case ${caseExpr}: {\n`
               : `${inner}default: {\n`;
           text += `${this.block(c.body, `${inner}  `)}${inner}}\n`;
         }
@@ -5654,14 +5674,33 @@ class JsEmitter {
       return `(${this.either(e.left)} ${negated ? "!=" : "=="} ${this.either(e.right)})`;
     if (this.variant(e.left) || this.variant(e.right))
       throw this.refused("compoundComparisons", e);
+    const lInt = this.integer(this.typeOf(e.left));
+    const rInt = this.integer(this.typeOf(e.right));
+    if (
+      lInt !== undefined &&
+      rInt !== undefined &&
+      heldAs(lInt!) !== heldAs(rInt!)
+    ) {
+      const left = this.expr(e.left);
+      const right = this.expr(e.right);
+      const a = heldAs(lInt!) === "big" ? left : `BigInt(${left})`;
+      const b = heldAs(rInt!) === "big" ? right : `BigInt(${right})`;
+      return `(${a} ${negated ? "!==" : "==="} ${b})`;
+    }
+    const lt = this.typeOf(e.left);
+    const rt = this.typeOf(e.right);
+    const mixedNumBig =
+      (this.hasBigInt(lt) && this.hasNumber(rt)) ||
+      (this.hasBigInt(rt) && this.hasNumber(lt));
     const floats = floatEquality(this.checked.tables, e);
     if (
       floats !== "eq" ||
-      this.compound(this.typeOf(e.left)) ||
-      this.compound(this.typeOf(e.right))
+      this.compound(lt) ||
+      this.compound(rt) ||
+      mixedNumBig
     ) {
       this.valued = true;
-      const types = [this.typeOf(e.left), this.typeOf(e.right)];
+      const types = [lt, rt];
       const by = this.fields(types[0]!, types[1]!, []);
       const rest =
         by !== "0"
@@ -5672,6 +5711,47 @@ class JsEmitter {
       return `${negated ? "!" : ""}$fsh.equal(${this.expr(e.left)}, ${this.expr(e.right)}${rest})`;
     }
     return `(${this.expr(e.left)} ${negated ? "!==" : "==="} ${this.expr(e.right)})`;
+  }
+
+  // Normalizes JS number-held integers to BigInt in a switch that mixes BigInt and number cases.
+  normalizeSwitch(expr: string, t: Type | undefined): string {
+    const intT = this.integer(t);
+    if (intT !== undefined)
+      return heldAs(intT!) === "big" ? expr : `BigInt(${expr})`;
+    if (!this.hasNumber(t)) return expr;
+    return `(($fshV) => (typeof $fshV === "number" && Number.isInteger($fshV) ? BigInt($fshV) : $fshV))(${expr})`;
+  }
+
+  // Whether a type (or any member of a union) may be represented as a JS BigInt.
+  hasBigInt(t: Type | undefined): boolean {
+    const p = this.plain(t);
+    if (p === undefined) return false;
+    return this.membersOf(p!).some((m) => {
+      const pm = this.plain(m);
+      if (pm === undefined) return false;
+      const v = pm!;
+      return (
+        v === "bigint" ||
+        this.checked.tables.typing.isUnknown(v) ||
+        (isInteger(v) && heldAs(v) === "big")
+      );
+    });
+  }
+
+  // Whether a type (or any member of a union) may be represented as a JS number.
+  hasNumber(t: Type | undefined): boolean {
+    const p = this.plain(t);
+    if (p === undefined) return false;
+    return this.membersOf(p!).some((m) => {
+      const pm = this.plain(m);
+      if (pm === undefined) return false;
+      const v = pm!;
+      return (
+        isFloat(v) ||
+        this.checked.tables.typing.isUnknown(v) ||
+        (isInteger(v) && heldAs(v) === "number")
+      );
+    });
   }
 
   // Whether a value of the type may be an object, an array or an instance, which Fish compares by
