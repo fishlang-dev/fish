@@ -3688,6 +3688,7 @@ class JsEmitter {
       }
       case "class": {
         const c = t as Exclude<Type, string> as ClassType;
+        if (r.date === true) return `["in", "Date"]`;
         const name = this.classNames.get(idOf(c));
         const held = name !== undefined ? `, () => ${name}` : "";
         if (s.kept && held === "") return `"any"`;
@@ -4126,6 +4127,7 @@ class JsEmitter {
     });
     if (variant) throw this.refused("dataVariants", e);
     for (const c of classes) {
+      if (this.checked.tables.typing.rec(c).date === true) continue;
       const never = this.disposes(c, e);
       if (never !== undefined) return never!;
       this.reachClass(c, e);

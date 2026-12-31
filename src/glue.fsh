@@ -1442,6 +1442,12 @@ export class Glue<H extends CodegenHost> {
       this.host.emit(`call void @fsh_rt_json_write_raw(ptr ${w}, ptr ${text})`);
       return;
     }
+    if (r.kind === "class" && r.date === true) {
+      const ms = this.host.temp();
+      this.host.emit(`${ms} = extractvalue ${this.host.llvm(t)} ${v}, 0`);
+      this.host.emit(`call void @fsh_rt_json_date(ptr ${w}, i64 ${ms})`);
+      return;
+    }
     if (r.kind === "class") {
       const ver = this.host.tables.versionedTypes.get(written)?.version;
       this.jsonObject(

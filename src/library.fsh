@@ -4217,15 +4217,15 @@ export class Library<C extends Context> {
         written.start,
         written.end,
       );
-    const hidden = this.typing().holdsPart(
-      t,
-      (u) =>
-        typeof u !== "string" &&
-        this.typing().kindOf(u) === "class" &&
-        this.typing()
-          .rec(u)
-          .fields.some((f) => f.name.startsWith("#")),
-    );
+    const hidden = this.typing().holdsPart(t, (u) => {
+      const r = recOf(this.typing(), u);
+      return (
+        r !== undefined &&
+        r.kind === "class" &&
+        r.date !== true &&
+        r.fields.some((f) => f.name.startsWith("#"))
+      );
+    });
     if (hidden)
       throw catalogued(
         "E0509",

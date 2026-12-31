@@ -1607,6 +1607,23 @@ export class Rendering<H extends CodegenHost> {
       return this.readFixed(r, t as Exclude<Type, string> as FixedType);
     if (c.kind === "object" && this.host.tables.typing.isTuple(t))
       return this.readTuple(r, t as Exclude<Type, string> as ObjectType);
+    if (c.kind === "class" && c.date === true) {
+      const [slot, ok, ms, boxed] = [
+        this.host.alloca("i64"),
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+      ];
+      this.host.emit(
+        `${ok} = call i32 @fsh_rt_json_date_in(ptr ${r}, ptr ${slot})`,
+      );
+      this.jsonGuard(ok, "i32", (_cg: Mut<H>) => {});
+      this.host.emit(`${ms} = load i64, ptr ${slot}`);
+      this.host.emit(
+        `${boxed} = insertvalue ${this.host.llvm(t)} undef, i64 ${ms}, 0`,
+      );
+      return boxed;
+    }
     const ver = this.host.tables.versionedTypes.get(t);
     if (ver !== undefined)
       return this.readVersioned(r, t as Exclude<Type, string>, ver);
@@ -2369,6 +2386,7 @@ export class Rendering<H extends CodegenHost> {
       for (const m of r.members) kinds = kinds | this.jsonStarts(m);
       return kinds;
     }
+    if (r.kind === "class" && r.date === true) return JSON_STRING;
     if (
       r.kind === "array" ||
       r.kind === "fixed" ||
@@ -2444,7 +2462,9 @@ export class Rendering<H extends CodegenHost> {
       return this.jsonFieldsRead(raw.concrete);
     if (raw.kind === "recursive") return this.jsonFieldsRead(raw.of);
     if (raw.kind === "class")
-      return this.host.jsonFields(t as ClassType, true, true);
+      return raw.date === true
+        ? []
+        : this.host.jsonFields(t as ClassType, true, true);
     if (raw.kind === "object" && !this.host.tables.typing.isTuple(t)) {
       const written = this.host.tables.typing.fieldsAsWritten(t as ObjectType);
       let fields: JsonField[] = [];
@@ -2462,7 +2482,9 @@ export class Rendering<H extends CodegenHost> {
     const r = this.host.tables.typing.rec(type);
     if (r.kind === "recursive") return this.jsonFieldsRead(r.of);
     if (r.kind === "class")
-      return this.host.jsonFields(type as ClassType, true, true);
+      return r.date === true
+        ? []
+        : this.host.jsonFields(type as ClassType, true, true);
     let fields: JsonField[] = [];
     if (r.kind === "object" && !this.host.tables.typing.isTuple(type)) {
       const written = this.host.tables.typing.fieldsAsWritten(
@@ -3061,6 +3083,27 @@ export function membersRead(typing: Mut<Typing>, t: UnionType): Type[] {
   for (let k: i64 = -1; k < (into.length as i64); k++)
     for (const [i, m] of members.entries())
       if (placed[i as usize]! === k) out.push(m);
+  // A Date is read from a JSON string, so try it before plain `string` in a union like
+  // `Date | string`; otherwise `string` would match every ISO 8601 string first.
+  if (out.some((m) => typing.lower(m) === "string")) {
+    let dates: Type[] = [];
+    let rest: Type[] = [];
+    for (const m of out) {
+      const lm = typing.lower(m);
+      const r = typing.recOf(lm);
+      if (r !== undefined && r.kind === "class" && r.date === true)
+        dates.push(m);
+      else rest.push(m);
+    }
+    if (dates.length > 0) {
+      const pos = rest.findIndex((m) => typing.lower(m) === "string");
+      out = [
+        ...rest.slice(0, pos as i64),
+        ...dates,
+        ...rest.slice(pos as i64),
+      ];
+    }
+  }
   return out;
 }
 

@@ -193,6 +193,13 @@ export function declareClass(
     r.raw = true;
     tables.typing.setRec(type, r);
   }
+  // std's Date, which JSON writes as ISO 8601 text and reads back from one; a program's own
+  // class of the name isn't it.
+  if (node.start >= STD_BASE && node.name === "Date") {
+    let r = tables.typing.rec(type);
+    r.date = true;
+    tables.typing.setRec(type, r);
+  }
   // A generic class's statics can't use its type parameters, so every instance shares one set.
   const shared =
     node.typeParams.length > 0 ? tables.genericStatics.get(node) : undefined;
