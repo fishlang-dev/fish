@@ -41,6 +41,7 @@ export const LINTS = new Map<string, string>([
   ["deep-copy", "W0025"],
   ["external-date", "W0026"],
   ["int-division", "W0027"],
+  ["sequential-promise", "W0028"],
 ]);
 
 // The warnings only a js build gives, whose suppressions another build can't tell are stale.

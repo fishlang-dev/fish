@@ -376,6 +376,16 @@ const orders = await loadOrders(id);`,
     fixed: `const [user, orders] = await Promise.all([loadUser(id), loadOrders(id)]);`,
   },
   {
+    id: "C2",
+    kind: "guided",
+    title: "a promise kept and awaited only after other async work",
+    text: `In JavaScript, storing a call's promise starts it right away, so creating another promise or awaiting other work before awaiting it runs them at once. Fish futures are lazy and do not start until awaited, so the same code runs one after the other. Wrap them in 'Promise.all([...])' or start the call eagerly with 'spawn(...)'.`,
+    example: `const a = load(1);
+const b = load(2);
+return [await a, await b];`,
+    fixed: `return await Promise.all([load(1), load(2)]);`,
+  },
+  {
     id: "N1",
     kind: "note",
     title: "=== or !== between objects, arrays or instances",
