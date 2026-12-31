@@ -39,6 +39,7 @@ export const NATIVE =
   readText("src/runtime/reactor.c") +
   readText("src/runtime/fs.c") +
   readText("src/runtime/child.c") +
+  readText("src/runtime/pty.c") +
   readText("src/runtime/net.c") +
   readText("src/runtime/inspector.c") +
   readText("src/runtime/start.c") +
