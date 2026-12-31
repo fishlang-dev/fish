@@ -179,6 +179,7 @@ const IO_MODULES = new Set<string>([
   "updater",
   "site",
   "services",
+  "git",
   "worker",
   "s3",
   "postgres",
