@@ -1724,6 +1724,15 @@ const PG_LAPSED =
 const PG_CLAIM =
   "UPDATE fish_jobs SET attempts = attempts + 1, run_at = now() + make_interval(secs => $2::bigint / 1000.0), claim = $3 WHERE id = (SELECT id FROM fish_jobs WHERE queue = $1 AND state = 'ready' AND attempts < max_attempts AND run_at <= now() ORDER BY run_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, queue, payload, attempts, max_attempts AS \"maxAttempts\"";
 
+const PG_ENQUEUE =
+  "INSERT INTO fish_jobs (queue, payload, max_attempts, run_at) VALUES ($1, $2, $3, now() + make_interval(secs => $4::bigint / 1000.0)) RETURNING id";
+
+// Options for PostgresQueue.enqueue: the shared delay and maxAttempts, plus an optional open
+// Transaction to insert the job inside.
+export type PostgresEnqueueOptions =
+  | EnqueueOptions
+  | { delay?: i64; maxAttempts?: i64; tx: Mut<Transaction> };
+
 // A queue of jobs in the Postgres table fish_jobs. Workers on any number of pools and machines
 // may claim from it at once; each due job goes to one of them.
 export class PostgresQueue {
@@ -1751,19 +1760,56 @@ export class PostgresQueue {
     return new PostgresQueue(this.pool.clone(), this.options.clone());
   }
 
-  // Adds a job to queue and gives its id.
+  // Adds a job to queue and gives its id. When options includes an open tx, inserts the job on
+  // that transaction so it commits or rolls back with whatever else tx wrote.
   async enqueue(
     this: Ref<this>,
+    queue: string,
+    payload: string,
+    options: PostgresEnqueueOptions = {},
+  ): Promise<i64> throws
+    PostgresError | RowError | IoError | AbortError | TypeError {
+    if ("tx" in options) {
+      const base: EnqueueOptions = {
+        delay: options.delay,
+        maxAttempts: options.maxAttempts,
+      };
+      const o = __jobSettings(base);
+      const row = await options.tx.queryOne<{ id: i64 }>(PG_ENQUEUE, [
+        queue,
+        payload,
+        o.maxAttempts,
+        o.delay,
+      ]);
+      return row!.id;
+    }
+    const o = __jobSettings(options);
+    const row = await this.pool.queryOne<{ id: i64 }>(PG_ENQUEUE, [
+      queue,
+      payload,
+      o.maxAttempts,
+      o.delay,
+    ]);
+    return row!.id;
+  }
+
+  // Adds a job to queue as part of tx, a transaction of the queue's database, and gives its id: the
+  // job is there to claim once tx commits, with whatever else tx wrote, and never if it doesn't.
+  async enqueueIn(
+    this: Ref<this>,
+    tx: Mut<Transaction>,
     queue: string,
     payload: string,
     options: EnqueueOptions = {},
   ): Promise<i64> throws
     PostgresError | RowError | IoError | AbortError | TypeError {
     const o = __jobSettings(options);
-    const row = await this.pool.queryOne<{ id: i64 }>(
-      "INSERT INTO fish_jobs (queue, payload, max_attempts, run_at) VALUES ($1, $2, $3, now() + make_interval(secs => $4::bigint / 1000.0)) RETURNING id",
-      [queue, payload, o.maxAttempts, o.delay],
-    );
+    const row = await tx.queryOne<{ id: i64 }>(PG_ENQUEUE, [
+      queue,
+      payload,
+      o.maxAttempts,
+      o.delay,
+    ]);
     return row!.id;
   }
 

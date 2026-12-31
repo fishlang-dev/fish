@@ -1890,6 +1890,12 @@ function claimScript(
   );
 }
 
+// Options for SqliteQueue.enqueue: the shared delay and maxAttempts, plus an optional open
+// Transaction to insert the job inside.
+export type SqliteEnqueueOptions =
+  | EnqueueOptions
+  | { delay?: i64; maxAttempts?: i64; tx: Ref<Transaction> };
+
 // A queue of jobs in the SQLite table fish_jobs. Connections in many processes may claim from it
 // at once, taking turns at SQLite's write lock; each due job goes to one of them.
 export class SqliteQueue {
@@ -1916,13 +1922,22 @@ export class SqliteQueue {
     return new SqliteQueue(this.db.clone(), this.options.clone());
   }
 
-  // Adds a job to queue and gives its id.
+  // Adds a job to queue and gives its id. When options includes an open tx, inserts the job on
+  // that transaction so it commits or rolls back with whatever else tx wrote.
   async enqueue(
     this: Ref<this>,
     queue: string,
     payload: string,
-    options: EnqueueOptions = {},
+    options: SqliteEnqueueOptions = {},
   ): Promise<i64> throws SqliteError | TypeError {
+    if ("tx" in options) {
+      const base: EnqueueOptions = {
+        delay: options.delay,
+        maxAttempts: options.maxAttempts,
+      };
+      const out = await options.tx.run(ENQUEUE, jobRow(queue, payload, base));
+      return out.lastInsertRowid;
+    }
     const out = await this.db.run(ENQUEUE, jobRow(queue, payload, options));
     return out.lastInsertRowid;
   }
