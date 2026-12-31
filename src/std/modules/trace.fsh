@@ -1,15 +1,28 @@
+// OpenTelemetry trace sampler names, as OTEL_TRACES_SAMPLER accepts them.
+export type TraceSampler =
+  | "always_on"
+  | "always_off"
+  | "traceidratio"
+  | "parentbased_always_on"
+  | "parentbased_always_off"
+  | "parentbased_traceidratio";
+
 // endpoint is the collector's base URL, as OTEL_EXPORTER_OTLP_ENDPOINT is, and "" turns tracing
 // off whatever the environment says; serviceName is the service the spans are from; batchDelay
 // is the milliseconds finished spans wait to be sent together. What isn't given is read from
 // the environment, or left as it is for batchDelay. exporter is OTEL_TRACES_EXPORTER's choice:
 // "console" prints each span to stderr as it ends, for local development without a collector,
 // "none" turns tracing off, "otlp" sends spans to the endpoint, and "memory" keeps them in the
-// process for takeSpans, as a test asserting what a request traced wants.
+// process for takeSpans, as a test asserting what a request traced wants. sampler and samplerArg
+// mirror OTEL_TRACES_SAMPLER and OTEL_TRACES_SAMPLER_ARG (a ratio in [0.0, 1.0] for traceidratio
+// and parentbased_traceidratio).
 export type TracingOptions = {
   endpoint?: string;
   serviceName?: string;
   batchDelay?: i64;
   exporter?: "otlp" | "console" | "none" | "memory";
+  sampler?: TraceSampler;
+  samplerArg?: f64;
 };
 
 // A span the "memory" exporter kept: OTLP's kind (1 internal, 2 server, 3 client), its ids in
@@ -54,15 +67,25 @@ export class Span {
     return this.#record.parent === 0 ? "" : __traceHex([this.#record.parent]);
   }
 
-  // Adds an attribute; one set after the span ended is dropped.
+  get sampled(): boolean {
+    return (this.#record.flags & 1) !== 0;
+  }
+
+  // Adds an attribute; one set after the span ended or on an unsampled span is dropped.
   set(this: Mut<this>, key: string, value: string | i64 | boolean): void {
-    if (this.#open) this.#record.attributes.push({ key: key, value: value });
+    if (this.#open && (this.#record.flags & 1) !== 0)
+      this.#record.attributes.push({ key: key, value: value });
   }
 
   // Sets how the work went: "error", with what went wrong, or "ok". As OpenTelemetry has it, "ok"
   // is final, and a message is kept only with "error".
   setStatus(this: Mut<this>, code: "ok" | "error", message: string = ""): void {
-    if (!this.#open || this.#record.status === 1) return;
+    if (
+      !this.#open ||
+      (this.#record.flags & 1) === 0 ||
+      this.#record.status === 1
+    )
+      return;
     this.#record.status = code === "ok" ? 1 : 2;
     this.#record.message = code === "error" ? message : "";
   }
@@ -73,7 +96,7 @@ export class Span {
     name: string,
     attributes: Record<string, string | i64 | boolean> = {},
   ): void {
-    if (!this.#open) return;
+    if (!this.#open || (this.#record.flags & 1) === 0) return;
     let list: __traceAttribute[] = [];
     for (const [key, value] of Object.entries(attributes))
       list.push({ key: key, value: value });
@@ -90,7 +113,7 @@ export class Span {
     this: Mut<this>,
     err: Ref<E>,
   ): void {
-    if (!this.#open) return;
+    if (!this.#open || (this.#record.flags & 1) === 0) return;
     const list: __traceAttribute[] = [
       { key: "exception.type", value: err.name.clone() },
       { key: "exception.message", value: err.message.clone() },
@@ -106,6 +129,16 @@ export class Span {
   end(this: Mut<this>): void {
     if (!this.#open) return;
     this.#open = false;
+    if ((this.#record.flags & 1) === 0) {
+      const now = __traceWords();
+      if (
+        now[2] === this.#record.id &&
+        now[0] === this.#record.hi &&
+        now[1] === this.#record.lo
+      )
+        __traceEnter(this.#prior);
+      return;
+    }
     __traceEnd(this.#record.clone(), this.#prior);
   }
 
@@ -148,6 +181,8 @@ export function configureTracing(options: TracingOptions): void {
     options.serviceName,
     options.batchDelay,
     options.exporter,
+    options.sampler,
+    options.samplerArg,
   );
 }
 
