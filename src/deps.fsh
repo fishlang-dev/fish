@@ -416,7 +416,7 @@ function equivalents(): Map<string, Equivalent> {
   m.set(
     "zod",
     IN_STD(
-      "zod's schemas lowered to Fish types while compiling, read by JSON.parse",
+      "zod's schemas lowered to Fish types while compiling, read by parse, safeParse and safeParseAsync",
     ),
   );
   add(

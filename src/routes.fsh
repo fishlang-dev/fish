@@ -1068,10 +1068,13 @@ function request(
       if (e.name === "raw" && isContextReq(e.object, h)) return h.req;
       return undefined;
     }
-    if (e.kind !== "call" || e.args.length !== 1) return undefined;
+    if (e.kind !== "call") return undefined;
     const callee: Ref<Expr> = e.callee;
     if (callee.kind !== "member" || !isContextReq(callee.object, h))
       return undefined;
+    if (callee.name === "json" && e.args.length === 0 && e.typeArgs.length === 0)
+      return `${h.req}.json<Json>()`;
+    if (e.args.length !== 1) return undefined;
     const arg = sub(a, h, e.args[0]!);
     if (callee.name === "header") return `${h.req}.headers.get(${arg})`;
     if (callee.name === "query")
