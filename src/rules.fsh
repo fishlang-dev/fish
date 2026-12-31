@@ -188,6 +188,13 @@ export const LINT_RULES: LintRule[] = [
     lintOnly: true,
   },
   {
+    id: "A15",
+    action: "auto",
+    title:
+      "32-bit bitwise truncation and wrapping shifts: toInt32, toUint32 and shl32 from std:math",
+    lintOnly: true,
+  },
+  {
     id: "O1",
     action: "auto",
     title: "a needless clone: the value itself",

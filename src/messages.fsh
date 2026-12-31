@@ -5196,6 +5196,12 @@ export const ENGLISH: Record<string, string> = {
     "new Date() panics in Fish on invalid text where JavaScript gives an Invalid Date; parse with Date.parse() and check for null",
   "migrate.dateParseGuided":
     "new Date() panics in Fish on invalid text where JavaScript gives an Invalid Date; use Date.parse() and check for null before constructing Date",
+  "migrate.toInt32":
+    "'{0}' truncates to a signed 32-bit integer in JavaScript, whereas Fish runs bitwise operators at 64 bits; use 'toInt32(...)' from 'std:math'",
+  "migrate.toUint32":
+    "'{0}' truncates to an unsigned 32-bit integer in JavaScript, whereas Fish runs bitwise operators at 64 bits; use 'toUint32(...)' from 'std:math'",
+  "migrate.shl32":
+    "JavaScript '<<' wraps at 32 bits, whereas Fish shifts at 64 bits; use 'shl32(x, n)' from 'std:math' when 32-bit wrapping is intended",
   "migrate.directive":
     "an edition directive is written '// @fish-edition native', '// @fish-edition rc' or '// @fish-edition ts-compat'",
   "migrate.fileRenamed":
