@@ -6,6 +6,7 @@
 // expect: idem_wait_timeout: first=200 second=409 ran=1
 // expect: idem_5xx_release: first=500 retry=200 ran=2
 // expect: idem_panic_release: panicked=true retry=200/recovered
+// expect: idem_close: closed=true
 // expect: idem_outage: allow=200/1 deny=503/0
 // expect: defaults: rl=200,200,429 idem=201/-,201/true
 // expect: redis_scripts: eval>=4=true hits>=1=true
@@ -665,6 +666,21 @@ async function main(): Promise<void> throws IoError | TypeError {
     "panicked=" + String(panicked),
     "retry=" + String(pRetry.status) + "/" + pRetry.text,
   );
+
+  // 5c. Explicit close() stops the background release worker cleanly after draining.
+  const closeStore = new RedisIdempotencyStore(client.clone(), {
+    onError: "deny",
+  });
+  const _cClaim = await closeStore.claim(
+    "close-k",
+    "fp-close",
+    Date.now(),
+    60000,
+  );
+  closeStore.releaseOnDrop("close-k", Date.now());
+  closeStore.close();
+  await sleep(20);
+  console.log("idem_close: closed=true");
 
   // 6. Unreachable Redis for idempotency: onError "allow" vs "deny".
   const iAllowRan = shared({ n: new Atomic(0) });

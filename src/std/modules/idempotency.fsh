@@ -332,7 +332,10 @@ const IDEMPOTENCY_RELEASE_LUA =
   "return 0";
 
 type PendingRelease = { key: string; claimed: i64 };
-type PendingReleaseQueue = { lock: Lock<PendingRelease[]> };
+type PendingReleaseQueue = {
+  lock: Lock<PendingRelease[]>;
+  stopped: Atomic<i64>;
+};
 
 // Idempotency keys and responses shared across service instances in Redis under prefix + key
 // ("idem:" by default). Claim, finish, and release each execute as one atomic Lua script via
@@ -357,8 +360,15 @@ export class RedisIdempotencyStore {
     this.releaseScript = defineScript(IDEMPOTENCY_RELEASE_LUA);
     this.pendingReleases = shared<PendingReleaseQueue>({
       lock: new Lock<PendingRelease[]>([]),
+      stopped: new Atomic(0),
     });
     this.releaseNotify = new Notify();
+  }
+
+  // Stops the background release worker after draining any queued releases.
+  close(this: Ref<this>): void {
+    this.pendingReleases.stopped.store(1);
+    this.releaseNotify.notifyOne();
   }
 
   private async drainPendingReleases(this: Ref<this>): Promise<void> {
@@ -401,7 +411,10 @@ export class RedisIdempotencyStore {
     now: i64,
     ttlMs: i64,
   ): Promise<IdempotencyClaim | Error> {
-    if (this.releaserStarted.compareExchange(0, 1) === 0) {
+    if (
+      this.pendingReleases.stopped.load() === 0 &&
+      this.releaserStarted.compareExchange(0, 1) === 0
+    ) {
       const client = this.client.clone();
       const prefix = this.prefix.clone();
       const source = this.releaseScript.source.clone();
@@ -410,7 +423,7 @@ export class RedisIdempotencyStore {
       const pending = this.pendingReleases.clone();
       spawn(async () => {
         while (true) {
-          await notify.notified();
+          if (pending.stopped.load() === 0) await notify.notified();
           const batch = pending.lock.update((q): PendingRelease[] => {
             if (q.length === 0) return [];
             const out = q.slice(0);
@@ -435,6 +448,7 @@ export class RedisIdempotencyStore {
               for (const item of failed) q.push(item.clone());
             });
           }
+          if (pending.stopped.load() !== 0) break;
         }
       });
     }
