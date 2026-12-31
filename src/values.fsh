@@ -4249,6 +4249,11 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     const left = this.operand(e.left);
     const right = this.operand(e.right);
+    if (e.op === "-" && this.isStdDate(left) && this.isStdDate(right)) {
+      this.ctx.exprsState.once.add(e.left.id);
+      this.ctx.exprsState.once.add(e.right.id);
+      return this.dateBinary(e);
+    }
     if (
       e.op === "+" &&
       (this.operations().displays(left) || this.operations().displays(right)) &&
@@ -4301,6 +4306,7 @@ export class Expressions<C extends Context> implements Union<C> {
     const r = this.operations().unfoldedThrough(right);
     this.ctx.exprsState.once.add(e.left.id);
     this.ctx.exprsState.once.add(e.right.id);
+    if (this.isStdDate(l) && this.isStdDate(r)) return this.dateBinary(e);
     const same =
       this.ctx.tables().typing.fits(l, r) ||
       this.ctx.tables().typing.fits(r, l);
@@ -4376,6 +4382,66 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     const replaced = this.ctx.tables().rewrites.replace(e, made);
     return this.value(replaced);
+  }
+
+  // Whether `t` is the standard library's `Date` (or a subclass of it), through references,
+  // aliases, or concrete type parameters, excluding any user-declared `class Date`.
+  /** @throws {CompileError} */
+  private isStdDate(this: Mut<this>, t: Type): boolean {
+    const unwrapped = this.operations().unfoldedThrough(t);
+    const compared = this.operations().comparedAs(unwrapped);
+    const inner = this.operations().unfoldedThrough(compared);
+    if (!isClassType(this.typing(), inner)) return false;
+    let cur: ClassType | undefined = inner as ClassType;
+    while (cur !== undefined) {
+      const rec = this.typing().rec(cur);
+      const name = rec.name;
+      const hasGeneric = rec.generic !== undefined;
+      const base = rec.base;
+      if (
+        (name === "Date" || name === "std Date") &&
+        !hasGeneric &&
+        this.expecting().clsNode(cur).start >= STD_BASE
+      )
+        return true;
+      cur = base;
+    }
+    return false;
+  }
+
+  // Rewrites a relational comparison or subtraction between two `Date`s to operate on their
+  // millisecond timestamps (`a.getTime() <op> b.getTime()`).
+  /** @throws {CompileError} */
+  private dateBinary(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "binary" }>>,
+  ): Type {
+    const leftCall = this.dateTimeCall(e.left);
+    const rightCall = this.dateTimeCall(e.right);
+    const made = binaryWith(e, leftCall, rightCall);
+    const replaced = this.ctx.tables().rewrites.replace(e, made);
+    return this.value(replaced);
+  }
+
+  private dateTimeCall(this: Mut<this>, x: Ref<Expr>): Expr {
+    const at = { start: x.start, end: x.end };
+    const callee: Expr = {
+      id: nextId(this.ctx.tables().ids),
+      kind: "member",
+      object: cloneExpr(x),
+      name: "getTime",
+      optional: false,
+      ...at,
+    };
+    return {
+      id: nextId(this.ctx.tables().ids),
+      kind: "call",
+      callee,
+      typeArgs: [],
+      args: [],
+      optional: false,
+      ...at,
+    };
   }
 
   // Whether tuple `a` comes before `b`: by their first element, or, when neither comes first, by
