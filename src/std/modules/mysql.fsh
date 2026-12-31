@@ -1709,10 +1709,10 @@ export class MysqlQueue {
     queue: string,
   ): Promise<Job | null> throws MysqlError | RowError | IoError | AbortError {
     const now = Date.now();
+    await this.pool.execute(MYSQL_LAPSED, [__LEASE_LAPSED, queue.clone(), now]);
     let tx = await this.pool.begin();
     let row: MysqlClaimedRow | null = null;
     try {
-      await tx.execute(MYSQL_LAPSED, [__LEASE_LAPSED, queue.clone(), now]);
       row = await tx.queryOne<MysqlClaimedRow>(MYSQL_SELECT_CLAIM, [
         queue.clone(),
         now,
