@@ -1315,6 +1315,9 @@ class Request {
   // The user an auth middleware put on the request, as JSON, so it reads back as whatever type
   // the middleware's verifier gave; "" for none.
   #user: string = "";
+  // The CSP nonce std:security's securityHeaders({ nonce: true }) generated for the request;
+  // "" for none.
+  #cspNonce: string = "";
 
   // Given a Request in place of init, the new one takes its method, headers, body, signal and
   // redirect, as the Fetch standard's does.
@@ -1437,6 +1440,7 @@ class Request {
     copy.redirect = this.redirect;
     copy.session = this.session.clone();
     copy.#user = this.#user.clone();
+    copy.#cspNonce = this.#cspNonce.clone();
     copy.#body = this.#body.clone();
     copy.#bytes = this.#bytes.clone();
     copy.#origin = this.#origin.clone();
@@ -1662,6 +1666,16 @@ class Request {
   // Puts a user on the request, as an auth middleware does once it has verified one.
   setUser<U>(this: Mut<this>, user: Ref<U>) {
     this.#user = JSON.stringify(user);
+  }
+
+  // The CSP nonce std:security's securityHeaders({ nonce: true }) put on the request, or null.
+  __cspNonce(this: Ref<this>): string | null {
+    return this.#cspNonce.length === 0 ? null : this.#cspNonce.clone();
+  }
+
+  // Stores the per-request CSP nonce for std:security's cspNonce(req).
+  __setCspNonce(this: Mut<this>, nonce: string) {
+    this.#cspNonce = nonce;
   }
 
   // Which of the offered media types the Accept header prefers, as given, each a full type such
