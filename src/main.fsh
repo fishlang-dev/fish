@@ -586,7 +586,11 @@ import {
 } from "./bloat.fsh";
 import { bloatWhyOf } from "./bloatwhy.fsh";
 import { LLDB_RULES, withDebugInfo } from "./debuginfo.fsh";
-import { coverageReport, withCoverage } from "./coverage.fsh";
+import {
+  coverageReport,
+  parseMinCoverage,
+  withCoverage,
+} from "./coverage.fsh";
 import { mutantsIn, mutated } from "./mutate.fsh";
 import { jsModule, type JsModule } from "./jsgen.fsh";
 import {
@@ -4391,9 +4395,19 @@ async function testsBuilt(
         keepTimes(dir, relativeTimes(dir, times));
       if (options.coverage === undefined || code > 1) return code;
       try {
-        process.stdout.write(
-          coverageReport(out, profilesOf(out), dir, options.coverage!),
+        const result = coverageReport(
+          out,
+          profilesOf(out),
+          dir,
+          options.coverage!,
+          options.coverageMin,
+          options.coverageSince,
         );
+        process.stdout.write(result.text);
+        if (result.failed !== undefined) {
+          console.error(result.failed!);
+          return 1;
+        }
       } catch (e) {
         console.error((e as { message: string }).message);
         return 1;
@@ -11108,6 +11122,7 @@ async function main(): Promise<void> {
           coverage: { type: "boolean" },
           mutate: { type: "boolean" },
           "coverage-reporter": { type: "string" },
+          min: { type: "string" },
           reporter: { type: "string" },
           "show-output": { type: "boolean" },
           flag: { type: "string", multiple: true },
@@ -12901,6 +12916,8 @@ async function main(): Promise<void> {
           k !== "check-unsafe" &&
           k !== "coverage" &&
           k !== "coverage-reporter" &&
+          k !== "min" &&
+          k !== "since" &&
           k !== "mutate" &&
           k !== "reporter" &&
           k !== "debug" &&
@@ -12977,12 +12994,39 @@ async function main(): Promise<void> {
       fail(
         `fishc test: --coverage-reporter is 'text' or 'lcov', not '${reporter}'`,
       );
+    const minRaw = values.min;
+    if (minRaw !== undefined && values.coverage !== true)
+      fail(
+        "fishc test: --min sets a line coverage floor for --coverage; give --coverage too",
+      );
+    const minCoverage =
+      minRaw === undefined
+        ? undefined
+        : (parseMinCoverage(minRaw) ??
+          fail(
+            `fishc test: --min takes a percentage from 0 to 100, not '${minRaw}'`,
+          ));
+    const sinceCommit = values.since;
+    if (sinceCommit !== undefined && values.coverage !== true)
+      fail(
+        "fishc test: --since limits --coverage to lines changed since a commit; give --coverage too",
+      );
+    if (
+      sinceCommit !== undefined &&
+      (sinceCommit === "" || sinceCommit.startsWith("-"))
+    )
+      fail(
+        `fishc test: --since takes a git commit or ref, not '${sinceCommit}'`,
+      );
     if (values.coverage === true && (values.watch === true || interpreting))
       fail(
         "fishc test: --coverage counts a native build's run; it can't be given with --watch or --interpret",
       );
-    if (values.coverage === true)
+    if (values.coverage === true) {
       options.coverage = reporter === "lcov" ? "lcov" : "text";
+      options.coverageMin = minCoverage;
+      options.coverageSince = sinceCommit;
+    }
     const format = values.reporter;
     if (format !== undefined && format !== "junit" && format !== "json")
       fail(`fishc test: --reporter is 'junit' or 'json', not '${format}'`);

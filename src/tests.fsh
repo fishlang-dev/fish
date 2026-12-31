@@ -1749,6 +1749,8 @@ export type RunOptions = {
   checkUnsafe: boolean;
   showOutput: boolean;
   coverage?: Reporter;
+  coverageMin?: f64;
+  coverageSince?: string;
   repeat: usize;
   failed: boolean;
   failOnSkip: boolean;
