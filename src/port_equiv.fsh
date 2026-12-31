@@ -160,6 +160,7 @@ const IO_MODULES = new Set<string>([
   "fs",
   "fs/promises",
   "child_process",
+  "pty",
   "http",
   "https",
   "http2",

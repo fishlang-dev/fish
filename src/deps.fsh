@@ -385,6 +385,7 @@ function equivalents(): Map<string, Equivalent> {
     ["execa", "cross-spawn"],
     IN_STD("std:child_process's spawn, exec and execFile"),
   );
+  m.set("node-pty", IN_STD("std:pty's openPty"));
   add(
     m,
     ["simple-git", "isomorphic-git"],

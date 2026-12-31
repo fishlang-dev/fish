@@ -10,7 +10,8 @@ int64_t fsh_rt_kill(int64_t pid, int64_t sig) {
 // needed, and guarded by one of a set of locks picked by descriptor, so a wait or a ready event
 // touches only its own socket's and contends only with sockets sharing its lock. The directory of
 // pages grows to reach any descriptor; one it outgrew is kept, since a reader may still hold it.
-typedef struct { int32_t writing; fsh_task *task; } fsh_interest;
+typedef void (*fsh_io_cb)(void *ctx, int32_t readable, int32_t writable, int32_t closing);
+typedef struct { int32_t writing; fsh_task *task; fsh_io_cb cb; void *ctx; } fsh_interest;
 typedef struct { fsh_interest *items; int32_t count, capacity; } fsh_interests;
 #define FSH_IO_PAGE 1024
 #define FSH_IO_LOCKS 64
@@ -146,7 +147,7 @@ static void fsh_io_wait(int fd, int32_t writing, fsh_task *task) {
       in->items = fsh_xrealloc(in->items, (size_t)in->capacity * sizeof(fsh_interest));
     }
     __atomic_fetch_add(&task->refs, 1, __ATOMIC_RELAXED);
-    in->items[in->count++] = (fsh_interest){ writing, task };
+    in->items[in->count++] = (fsh_interest){ writing, task, NULL, NULL };
     fsh_tl_io(task, fd, writing, 1, 0);
   }
 #ifdef __APPLE__
@@ -161,27 +162,59 @@ static void fsh_io_wait(int fd, int32_t writing, fsh_task *task) {
 #endif
 }
 
+// Registers a one-shot readiness callback on fd for the given direction. Returns 1 if newly added
+// (the callback will be invoked once when ready, on forget, or on reactor shutdown), or 0 if
+// already registered or if the reactor is not running.
+static int32_t fsh_io_wait_cb(int fd, int32_t writing, fsh_io_cb cb, void *ctx) {
+  if (fsh_ended || fsh_poller < 0 || fd < 0 || !cb) return 0;
+  pthread_mutex_t *lock = fsh_io_lock_of(fd);
+  pthread_mutex_lock(lock);
+  fsh_interests *in = fsh_io_interests(fd, 1);
+  int32_t at = 0;
+  while (at < in->count && (in->items[at].writing != writing || in->items[at].cb != cb || in->items[at].ctx != ctx)) at++;
+  int32_t added = 0;
+  if (at == in->count) {
+    if (in->count == in->capacity) {
+      in->capacity = in->capacity ? in->capacity * 2 : 2;
+      in->items = fsh_xrealloc(in->items, (size_t)in->capacity * sizeof(fsh_interest));
+    }
+    in->items[in->count++] = (fsh_interest){ writing, NULL, cb, ctx };
+    added = 1;
+  }
+#ifdef __APPLE__
+  pthread_mutex_unlock(lock);
+  fsh_io_arm(fd, writing);
+#else
+  fsh_io_arm(fd, writing);
+  pthread_mutex_unlock(lock);
+#endif
+  return added;
+}
+
 // Takes out the interests in a socket that are ready, or all of them when it is closing, and
 // wakes their tasks outside the lock. On epoll, what is still wanted of it is armed again.
 static void fsh_io_take(int fd, int32_t readable, int32_t writable, int32_t closing) {
   pthread_mutex_t *lock = fsh_io_lock_of(fd);
   pthread_mutex_lock(lock);
   fsh_interests *in = fsh_io_interests(fd, 0);
-  fsh_task **woken = NULL;
+  fsh_interest *woken = NULL;
   int64_t count = 0;
   for (int32_t i = 0; in && i < in->count;) {
     fsh_interest *it = &in->items[i];
     if (!(closing || (it->writing ? writable : readable))) { i++; continue; }
-    woken = fsh_xrealloc(woken, (count + 1) * sizeof *woken);
-    woken[count++] = it->task;
-    fsh_tl_io(it->task, fd, it->writing, 0, closing);
+    woken = fsh_xrealloc(woken, (size_t)(count + 1) * sizeof *woken);
+    woken[count++] = *it;
+    if (it->task) fsh_tl_io(it->task, fd, it->writing, 0, closing);
     in->items[i] = in->items[--in->count];
   }
 #if !defined(__APPLE__) && !defined(_WIN32)
   if (!closing && in && in->count > 0) fsh_io_arm(fd, in->items[0].writing);
 #endif
   pthread_mutex_unlock(lock);
-  for (int64_t i = 0; i < count; i++) fsh_wake_waiter(woken[i]);
+  for (int64_t i = 0; i < count; i++) {
+    if (woken[i].task) fsh_wake_waiter(woken[i].task);
+    else if (woken[i].cb) woken[i].cb(woken[i].ctx, readable, writable, closing);
+  }
   free(woken);
 }
 
@@ -275,7 +308,10 @@ static void fsh_io_stop(void) {
       fsh_interests left = *in;
       *in = (fsh_interests){ NULL, 0, 0 };
       pthread_mutex_unlock(lock);
-      for (int32_t i = 0; i < left.count; i++) fsh_task_release(left.items[i].task);
+      for (int32_t i = 0; i < left.count; i++) {
+        if (left.items[i].task) fsh_task_release(left.items[i].task);
+        else if (left.items[i].cb) left.items[i].cb(left.items[i].ctx, 0, 0, 1);
+      }
       free(left.items);
     }
   }

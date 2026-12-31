@@ -781,6 +781,8 @@ export const STD_MODULES: Record<string, string> = {
     readText("src/std/modules/child_process.fsh") +
     "\n" +
     readText("src/std/modules/child_process-exec.fsh"),
+  // Pseudo-terminals on macOS and Linux, imported as std:pty.
+  pty: readText("src/std/modules/pty.fsh"),
   // Node's AsyncLocalStorage and AsyncResource, over the runtime's per-task contexts.
   async_hooks: readText("src/std/modules/async_hooks.fsh"),
   // Node's perf_hooks: performance, PerformanceObserver, createHistogram and monitorEventLoopDelay.
