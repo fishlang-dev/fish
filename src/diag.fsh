@@ -116,7 +116,7 @@ export function copyNotes(notes: Ref<Note[]>): Note[] {
 // One source-range replacement in program offset space, resolved to a file via `sourceOf`.
 export type TextEdit = { start: usize; end: usize; text: string };
 // Fixes are ordered by preference: shared borrows first, mutable borrows/let next, clones last.
-export type FixKind = "borrow" | "mut" | "clone";
+export type FixKind = "borrow" | "mut" | "clone" | "match";
 export type Fix = { message: string; edits: TextEdit[]; kind: FixKind };
 // Missing members for a class that fails an `implements` check, used by the editor quick fix.
 export type ImplementStub = {
