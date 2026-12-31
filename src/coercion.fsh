@@ -1756,7 +1756,10 @@ export class Coercion<C extends Context> {
         const off = p.start - f.base;
         const first = f.src.charAt(off as i64);
         if (first === '"' || first === "'") {
-          const limit = Math.min(p.value.start - f.base, f.src.length);
+          const limit =
+            p.value.start >= f.base
+              ? Math.min(p.value.start - f.base, f.src.length)
+              : f.src.length;
           let i = off + 1;
           while (i < limit) {
             const ch = f.src.charAt(i as i64);
@@ -1901,19 +1904,7 @@ export class Coercion<C extends Context> {
     const target = this.expectedObjectTarget(to);
     if (target === undefined) return undefined;
     const expected = this.expectedFieldsOf(target!);
-    let missingRequired: string[] = [];
-    let unsetFields: string[] = [];
-    let allExpected: string[] = [];
-    for (const f of expected) {
-      allExpected.push(f.name);
-      if (
-        typeof type === "string" ||
-        this.typing().field(type, f.name) === undefined
-      ) {
-        unsetFields.push(f.name);
-        if (f.optional === undefined) missingRequired.push(f.name);
-      }
-    }
+    let written = new Set<string>();
     let unexpectedIndices: usize[] = [];
     let unexpectedNames: string[] = [];
     for (let i: usize = 0; i < e.props.length; i++) {
@@ -1921,9 +1912,23 @@ export class Coercion<C extends Context> {
       if (p.kind === "spread") continue;
       const name = propName(p);
       if (name === "") continue;
+      written.add(name);
       if (this.typing().field(target!, name) === undefined) {
         unexpectedIndices.push(i);
         unexpectedNames.push(name);
+      }
+    }
+    let missingRequired: string[] = [];
+    let unsetFields: string[] = [];
+    let unwrittenExpected: string[] = [];
+    for (const f of expected) {
+      if (!written.has(f.name)) unwrittenExpected.push(f.name);
+      if (
+        typeof type === "string" ||
+        this.typing().field(type, f.name) === undefined
+      ) {
+        if (!written.has(f.name)) unsetFields.push(f.name);
+        if (f.optional === undefined) missingRequired.push(f.name);
       }
     }
     for (let i: usize = 0; i < unexpectedIndices.length; i++) {
@@ -1935,7 +1940,7 @@ export class Coercion<C extends Context> {
         span.quote,
         missingRequired,
         unsetFields,
-        allExpected,
+        unwrittenExpected,
       );
       if (near !== undefined) {
         return withFixes(
@@ -2039,16 +2044,15 @@ export class Coercion<C extends Context> {
         const name = propName(p);
         if (!objects.some((m) => this.typing().field(m, name) !== undefined)) {
           let unset: string[] = [];
-          let all: string[] = [];
           for (const m of objects) {
             for (const f of this.expectedFieldsOf(m)) {
-              if (!all.includes(f.name)) all.push(f.name);
               if (!written.has(f.name) && !unset.includes(f.name))
                 unset.push(f.name);
             }
           }
           const span = this.propKeySpan(p);
-          const near = this.nearFieldFrom(name, span.quote, [], unset, all);
+          const none: string[] = [];
+          const near = this.nearFieldFrom(name, span.quote, none, unset, none);
           if (near !== undefined) {
             throw withFixes(
               catalogued(
@@ -2076,11 +2080,10 @@ export class Coercion<C extends Context> {
     }
     const expected = this.expectedFieldsOf(to);
     let unset: string[] = [];
-    let all: string[] = [];
     for (const f of expected) {
-      all.push(f.name);
       if (!written.has(f.name)) unset.push(f.name);
     }
+    const none: string[] = [];
     for (const p of e.props) {
       // A spread's fields aren't checked as excess, as in TypeScript.
       if (p.kind === "spread") continue;
@@ -2088,7 +2091,7 @@ export class Coercion<C extends Context> {
       const found = this.typing().field(to, name);
       if (found === undefined) {
         const span = this.propKeySpan(p);
-        const near = this.nearFieldFrom(name, span.quote, [], unset, all);
+        const near = this.nearFieldFrom(name, span.quote, none, unset, none);
         if (near !== undefined) {
           throw withFixes(
             catalogued(

@@ -338,3 +338,77 @@ test("missing-only fields list all missing required fields by name", () => {
     removed(dir);
   }
 });
+
+test("excess typo near an already-written field does not suggest a duplicate property", () => {
+  const dir = scratch("misspelled-field-no-dup-excess-");
+  try {
+    const src = [
+      "type User = { name: string; email: string };",
+      "function main() {",
+      '  const u: User = { name: "a", email: "b", emial: "c" };',
+      "  console.log(u.name);",
+      "}",
+    ].join("\n");
+    const file = writeDoc(dir, "main.fsh", src);
+    const uri = pathToFileURL(file).href;
+    const diags = diagnoseDoc(file, src);
+    assert(diags.length === 1, `expected 1 diagnostic, got ${diags.length}`);
+    const d: Ref<DiagJson> = diags[0]!;
+    assert(d.code === "E0101", `expected E0101, got ${d.code ?? ""}`);
+    const msg = d.message ?? "";
+    assert(
+      !msg.includes("did you mean"),
+      `expected no duplicate-property suggestion in: ${msg}`,
+    );
+    let server = new Server();
+    openDoc(server, uri, src);
+    const actions = codeActionsAt(server, uri, d.range.clone());
+    const editActions = actions.filter((a) => a.edit !== undefined);
+    assert(
+      editActions.length === 0,
+      `expected no quickfix edit that would create a duplicate property, got: ${JSON.stringify(editActions)}`,
+    );
+  } finally {
+    removed(dir);
+  }
+});
+
+test("missing field with typo near an already-written field lists missing and unexpected without suggesting duplicate", () => {
+  const dir = scratch("misspelled-field-no-dup-missing-");
+  try {
+    const src = [
+      "type User = { name: string; email: string };",
+      "function main() {",
+      '  const u: User = { email: "a", emial: "b" };',
+      "  console.log(u.email);",
+      "}",
+    ].join("\n");
+    const file = writeDoc(dir, "main.fsh", src);
+    const uri = pathToFileURL(file).href;
+    const diags = diagnoseDoc(file, src);
+    assert(diags.length === 1, `expected 1 diagnostic, got ${diags.length}`);
+    const d: Ref<DiagJson> = diags[0]!;
+    assert(d.code === "E0101", `expected E0101, got ${d.code ?? ""}`);
+    const msg = d.message ?? "";
+    assert(
+      msg.includes("missing 'name'") && msg.includes("unexpected 'emial'"),
+      `expected missing 'name' and unexpected 'emial' in: ${msg}`,
+    );
+    assert(
+      !msg.includes("did you mean"),
+      `expected no duplicate-property suggestion in: ${msg}`,
+    );
+    const spanned = sliceRange(src, d.range);
+    assert(spanned === "emial", `expected span 'emial', got '${spanned}'`);
+    let server = new Server();
+    openDoc(server, uri, src);
+    const actions = codeActionsAt(server, uri, d.range.clone());
+    const editActions = actions.filter((a) => a.edit !== undefined);
+    assert(
+      editActions.length === 0,
+      `expected no quickfix edit that would create a duplicate property, got: ${JSON.stringify(editActions)}`,
+    );
+  } finally {
+    removed(dir);
+  }
+});
