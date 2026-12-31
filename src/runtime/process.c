@@ -1028,6 +1028,93 @@ int64_t fsh_rt_set_rlimit(int64_t resource, int64_t soft, int64_t hard) {
 #endif
 }
 
+// On-demand process health queries for std:metrics; zero cost when metrics are not scraped.
+int64_t fsh_rt_metrics_resident_memory_bytes(void) {
+#ifdef __APPLE__
+  struct mach_task_basic_info info;
+  mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+  if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &count) == KERN_SUCCESS) {
+    return (int64_t)info.resident_size;
+  }
+  return 0;
+#elif defined(__linux__)
+  FILE *f = fsh_fopen_cloexec("/proc/self/statm", "r");
+  if (f) {
+    long long pages = 0, resident = 0;
+    int got = fscanf(f, "%lld %lld", &pages, &resident);
+    fclose(f);
+    if (got == 2 && resident >= 0) {
+      long page_size = sysconf(_SC_PAGESIZE);
+      if (page_size > 0) return (int64_t)resident * (int64_t)page_size;
+    }
+  }
+  struct rusage r;
+  if (getrusage(RUSAGE_SELF, &r) == 0 && r.ru_maxrss > 0) {
+    return (int64_t)r.ru_maxrss * 1024;
+  }
+  return 0;
+#else
+  return 0;
+#endif
+}
+
+double fsh_rt_metrics_cpu_seconds(void) {
+#if !defined(_WIN32) && !defined(__wasi__)
+  struct rusage r;
+  if (getrusage(RUSAGE_SELF, &r) != 0) return 0.0;
+  double user = (double)r.ru_utime.tv_sec + (double)r.ru_utime.tv_usec / 1e6;
+  double sys = (double)r.ru_stime.tv_sec + (double)r.ru_stime.tv_usec / 1e6;
+  return user + sys;
+#else
+  return 0.0;
+#endif
+}
+
+int64_t fsh_rt_metrics_open_fds(void) {
+#if defined(__APPLE__) || defined(__linux__)
+#ifdef __APPLE__
+  const char *path = "/dev/fd";
+#else
+  const char *path = "/proc/self/fd";
+#endif
+  DIR *d = opendir(path);
+  if (!d) return -1;
+  int dfd = dirfd(d);
+  int64_t count = 0;
+  struct dirent *ent;
+  while ((ent = readdir(d)) != NULL) {
+    if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
+    if (dfd >= 0) {
+      char *end = NULL;
+      long fd = strtol(ent->d_name, &end, 10);
+      if (end && *end == '\0' && fd == (long)dfd) continue;
+    }
+    count++;
+  }
+  closedir(d);
+  return count;
+#else
+  return -1;
+#endif
+}
+
+int64_t fsh_rt_metrics_max_fds(void) {
+#if !defined(_WIN32) && !defined(__wasi__)
+  struct rlimit l;
+  if (getrlimit(RLIMIT_NOFILE, &l) != 0) return 0;
+  if (l.rlim_cur == RLIM_INFINITY || l.rlim_cur > (rlim_t)INT64_MAX) return 0;
+  return (int64_t)l.rlim_cur;
+#else
+  return 0;
+#endif
+}
+
+double fsh_rt_metrics_start_time_seconds(void) {
+  fsh_sim_init();
+  if (FSH_VIRTUAL) return (double)FSH_SIM_EPOCH_MS / 1e3;
+  return (double)fsh_started_wall.tv_sec + (double)fsh_started_wall.tv_nsec / 1e9;
+}
+
 // process.exitCode: the status a normal end of main, or process.exit() with no code, exits with.
 static int fsh_exit_code_set = 0;
 static int64_t fsh_exit_code = 0;

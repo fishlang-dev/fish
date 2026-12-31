@@ -97,16 +97,33 @@ export class Histogram {
   }
 }
 
+export type RenderOptions = {
+  includeRuntime?: boolean;
+};
+
 // Every metric registered, in the text exposition format, version 0.0.4.
-export function metrics(): string {
-  return __metricsRender();
+// Pass { includeRuntime: true } to include process and runtime health metrics.
+export function metrics(options?: RenderOptions): string {
+  return __metricsRender(options?.includeRuntime === true);
 }
 
-// A handler answering with every metric, for a router's GET /metrics.
+// A handler answering with every metric and runtime health, for a router's GET /metrics.
 export async function metricsHandler(_req: Request): Promise<Response> {
-  let res = new Response(__metricsRender());
+  let res = new Response(__metricsRender(true));
   res.headers.set("content-type", contentType);
   return res;
+}
+
+// Builds a GET /metrics handler with configurable rendering (includeRuntime defaults to true).
+export function createMetricsHandler(
+  options?: RenderOptions,
+): (req: Request) => Promise<Response> {
+  const includeRuntime = options?.includeRuntime !== false;
+  return async (_req: Request): Promise<Response> => {
+    let res = new Response(__metricsRender(includeRuntime));
+    res.headers.set("content-type", contentType);
+    return res;
+  };
 }
 
 // What a request, or a task measure() ran, has cost: the CPU its tasks' polls took, what they
