@@ -100,6 +100,15 @@ declare function fsh_rt_sqlite_step(statement: i64): i64;
 declare function fsh_rt_sqlite_row(statement: i64): Ptr<u8>;
 declare function fsh_rt_sqlite_changes(statement: i64): i64;
 declare function fsh_rt_sqlite_last_insert_rowid(statement: i64): i64;
+declare function fsh_rt_sqlite_backup_new(db: i64): i64;
+declare function fsh_rt_sqlite_backup_retain(backup: i64): void;
+declare function fsh_rt_sqlite_backup_init(backup: i64, path: Ptr<u8>): i64;
+declare function fsh_rt_sqlite_backup_step(backup: i64, pages: i64): i64;
+declare function fsh_rt_sqlite_backup_remaining(backup: i64): i64;
+declare function fsh_rt_sqlite_backup_total(backup: i64): i64;
+declare function fsh_rt_sqlite_backup_error(backup: i64): Ptr<u8>;
+declare function fsh_rt_sqlite_backup_finish(backup: i64): i64;
+declare function fsh_rt_sqlite_backup_release(backup: i64): void;
 
 // A value a statement's ?, ?1 or :name can take: a boolean is bound as 0 or 1, bytes as a BLOB.
 export type SqlValue = null | boolean | i64 | f64 | string | u8[];
@@ -141,6 +150,19 @@ export type OpenOptions = {
 // What a statement that reads no rows did: how many rows it inserted, updated or deleted, and the
 // rowid of the connection's last insert.
 export type RunResult = { changes: i64; lastInsertRowid: i64 };
+
+// Progress reported after each online backup step: how many pages remain to be copied and the
+// source database's current total page count.
+export type BackupProgress = { remaining: i64; total: i64 };
+
+// Options for Database.backup: pagesPerStep is how many pages each blocking step copies (default
+// 100), pauseMs is the pause between steps so writers can run (default 5), and progress is called
+// on the async task after each step.
+export type BackupOptions = {
+  pagesPerStep?: i64;
+  pauseMs?: i64;
+  progress?: (p: BackupProgress) => void throws Error;
+};
 
 // A run's rows, each as the JSON the runtime wrote it as, and its counts.
 type Outcome = { rows: string[]; changes: i64; lastInsertRowid: i64 };
@@ -745,6 +767,109 @@ function finalize(statement: i64): void {
   }
 }
 
+type BackupStepResult = {
+  code: i64;
+  remaining: i64;
+  total: i64;
+  error: string;
+};
+
+class BackupHandle {
+  handle: i64;
+  finished: boolean = false;
+  constructor(handle: i64) {
+    this.handle = handle;
+  }
+  [Symbol.dispose](this: Mut<this>): void {
+    unsafe {
+      fsh_rt_sqlite_backup_release(this.handle);
+    }
+  }
+}
+
+function backupInit(backup: i64, destPath: string): void throws SqliteError {
+  const bytes = terminated(destPath);
+  const code = unsafe { fsh_rt_sqlite_backup_init(backup, ptrOf(bytes[0])) };
+  const err =
+    code !== 0
+      ? new SqliteError(
+          unsafe { fromCString(fsh_rt_sqlite_backup_error(backup)) },
+          code,
+        )
+      : null;
+  unsafe {
+    fsh_rt_sqlite_backup_release(backup);
+  }
+  if (err !== null) throw err;
+}
+
+function backupStep(backup: i64, pages: i64): BackupStepResult {
+  const code = unsafe { fsh_rt_sqlite_backup_step(backup, pages) };
+  const remaining = unsafe { fsh_rt_sqlite_backup_remaining(backup) };
+  const total = unsafe { fsh_rt_sqlite_backup_total(backup) };
+  const error =
+    code !== 0 && code !== 101 && code !== 5 && code !== 6
+      ? unsafe { fromCString(fsh_rt_sqlite_backup_error(backup)) }
+      : "";
+  unsafe {
+    fsh_rt_sqlite_backup_release(backup);
+  }
+  return { code, remaining, total, error };
+}
+
+function backupFinish(backup: i64): void throws SqliteError {
+  const code = unsafe { fsh_rt_sqlite_backup_finish(backup) };
+  const err =
+    code !== 0
+      ? new SqliteError(
+          unsafe { fromCString(fsh_rt_sqlite_backup_error(backup)) },
+          code,
+        )
+      : null;
+  unsafe {
+    fsh_rt_sqlite_backup_release(backup);
+  }
+  if (err !== null) throw err;
+}
+
+function backupNonce(): string {
+  const bytes = randomBytes(8);
+  const hex = "0123456789abcdef";
+  let out = "";
+  for (const b of bytes) {
+    const v = b as i64;
+    out += hex[(v >> 4) as usize] + hex[(v & 15) as usize];
+  }
+  return out;
+}
+
+function removeBackupStaging(tmpPath: Ref<string>): void {
+  const paths: string[] = [
+    tmpPath.clone(),
+    tmpPath + "-wal",
+    tmpPath + "-shm",
+    tmpPath + "-journal",
+  ];
+  for (const p of paths) {
+    try {
+      unlinkSync(p);
+    } catch (_e) {}
+  }
+}
+
+function removeBackupSidecars(tmpPath: Ref<string>): void {
+  const paths: string[] = [
+    tmpPath + "-wal",
+    tmpPath + "-shm",
+    tmpPath + "-journal",
+  ];
+  for (const p of paths) {
+    try {
+      unlinkSync(p);
+    } catch (_e) {}
+  }
+}
+
 // Runs sql once, on a statement made for it that the job finalizes and frees.
 async function once(
   db: i64,
@@ -1040,6 +1165,104 @@ export class Database {
       return { busy, log, checkpointed, generation: 0 };
     }
     return await checkpointReplicator(this, this.replica);
+  }
+
+  // Copies this live database to path using SQLite's online backup API, stepping a few pages at a
+  // time on the blocking pool so concurrent writers proceed between steps. The copy is staged at a
+  // sibling temporary path and renamed into place only once complete; any failure removes the
+  // staging file and leaves any existing file at path untouched.
+  async backup(
+    this: Ref<this>,
+    path: string,
+    options: BackupOptions = {},
+  ): Promise<void> throws SqliteError | Error {
+    if (path.length === 0 || path.includes("\0"))
+      throw new SqliteError(
+        "a backup path can't be empty or hold a NUL character",
+        14,
+      );
+    const pagesPerStep = options.pagesPerStep ?? 100;
+    if (pagesPerStep <= 0)
+      throw new SqliteError("pagesPerStep must be a positive integer", 21);
+    const pauseMs = options.pauseMs ?? 5;
+    if (pauseMs < 0)
+      throw new SqliteError("pauseMs can't be negative", 21);
+    const tmpPath = path + ".tmp-" + String(process.pid) + "-" + backupNonce();
+    using bk = new BackupHandle(
+      unsafe { fsh_rt_sqlite_backup_new(this.handle) },
+    );
+    const handle = bk.handle;
+    const busyTimeout = this.turns.timeout;
+    const onProgress = options.progress;
+    try {
+      unsafe {
+        fsh_rt_sqlite_backup_retain(handle);
+      }
+      await spawnBlocking(() => backupInit(handle, tmpPath.clone()));
+      let busySince: f64 = -1;
+      while (true) {
+        unsafe {
+          fsh_rt_sqlite_backup_retain(handle);
+        }
+        const res = await spawnBlocking(() => backupStep(handle, pagesPerStep));
+        if (res.code === 0) {
+          busySince = -1;
+          if (onProgress !== undefined) {
+            onProgress({ remaining: res.remaining, total: res.total });
+          }
+          if (pauseMs > 0) await sleep(pauseMs);
+          continue;
+        }
+        if (res.code === 101) {
+          if (onProgress !== undefined) {
+            onProgress({ remaining: res.remaining, total: res.total });
+          }
+          break;
+        }
+        if (res.code === 5 || res.code === 6) {
+          if (busySince < 0) busySince = performance.now();
+          if (performance.now() - busySince >= (busyTimeout as f64))
+            throw new SqliteError(
+              res.code === 5
+                ? "database is locked"
+                : "database table is locked",
+              res.code,
+            );
+          await sleep(Math.max(pauseMs, 5));
+          continue;
+        }
+        throw new SqliteError(
+          res.error.length > 0 ? res.error : "SQLite backup failed",
+          res.code,
+        );
+      }
+      unsafe {
+        fsh_rt_sqlite_backup_retain(handle);
+      }
+      bk.finished = true;
+      await spawnBlocking(() => backupFinish(handle));
+      removeBackupSidecars(tmpPath);
+      try {
+        renameSync(tmpPath, path);
+      } catch (e) {
+        throw new SqliteError(
+          "failed to move backup into place: " + e.message,
+          10,
+        );
+      }
+    } catch (e) {
+      if (!bk.finished) {
+        bk.finished = true;
+        try {
+          unsafe {
+            fsh_rt_sqlite_backup_retain(handle);
+          }
+          await spawnBlocking(() => backupFinish(handle));
+        } catch (_finishErr) {}
+      }
+      removeBackupStaging(tmpPath);
+      throw e;
+    }
   }
 
   // Runs every statement in sql in order, stopping at the first that fails; those before it stay
