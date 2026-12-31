@@ -3,15 +3,64 @@
 // read as text, so it is written escaped, and links to javascript:, vbscript:, file: and non-image
 // data: URLs lose their destination: untrusted Markdown gives inert HTML by default.
 
-export type MarkdownOptions = { html?: boolean };
+export type MarkdownOptions = {
+  html?: boolean;
+  headingIds?: boolean;
+  headingAnchors?: boolean;
+  highlight?: boolean;
+};
+
+export type Heading = {
+  level: i64;
+  text: string;
+  id: string;
+};
+
+export type MarkdownResult = {
+  html: string;
+  headings: Heading[];
+};
 
 export function markdownToHtml(
   text: string,
   options: MarkdownOptions = {},
 ): string {
-  let md = new Markdown(options.html === true);
+  const anchors = options.headingAnchors === true;
+  const ids = options.headingIds === true || anchors;
+  let md = new Markdown(
+    options.html === true,
+    ids,
+    anchors,
+    options.highlight === true,
+  );
   md.parse(text);
   return md.render();
+}
+
+export function renderMarkdown(
+  text: string,
+  options: MarkdownOptions = {},
+): MarkdownResult {
+  const anchors = options.headingAnchors === true;
+  const ids = options.headingIds !== false || anchors;
+  let md = new Markdown(
+    options.html === true,
+    ids,
+    anchors,
+    options.highlight !== false,
+  );
+  md.parse(text);
+  const html = md.render();
+  return { html, headings: md.headings };
+}
+
+export function tableOfContents(
+  text: string,
+  options: MarkdownOptions = {},
+): Heading[] {
+  let md = new Markdown(options.html === true, true, false, false);
+  md.parse(text);
+  return md.headings;
 }
 
 type LinkRef = { dest: string; title: string };
@@ -42,6 +91,7 @@ class MdNode {
   title: string = "";
   info: string = "";
   level: i64 = 0;
+  headingId: string = "";
   fenced: boolean = false;
   fenceChar: string = "";
   fenceLength: i64 = 0;
@@ -118,6 +168,10 @@ const DOC: usize = 1;
 
 class Markdown {
   html: boolean;
+  headingIds: boolean;
+  headingAnchors: boolean;
+  highlight: boolean;
+  headings: Heading[] = [];
   nodes: MdNode[] = [];
   refs: Map<string, LinkRef> = new Map<string, LinkRef>();
   tip: usize = 1;
@@ -150,8 +204,16 @@ class Markdown {
   lastOut: string = "\n";
   disableTags: i64 = 0;
 
-  constructor(html: boolean) {
+  constructor(
+    html: boolean,
+    headingIds: boolean = false,
+    headingAnchors: boolean = false,
+    highlight: boolean = false,
+  ) {
     this.html = html;
+    this.headingIds = headingIds;
+    this.headingAnchors = headingAnchors;
+    this.highlight = highlight;
     this.nodes.push(new MdNode("none"));
     this.nodes.push(new MdNode("document"));
   }
@@ -175,6 +237,68 @@ class Markdown {
       )
         this.inlines(i);
     }
+    if (this.headingIds) this.collectHeadings();
+  }
+
+  private collectHeadings(this: Mut<this>): void {
+    let used = new Set<string>();
+    let counts = new Map<string, i64>();
+    let stack: usize[] = [DOC];
+    while (stack.length > 0) {
+      const n = stack.pop()!;
+      if (this.kindOf(n) === "heading") {
+        const text = this.headingPlainText(n);
+        const base = slugifyHeading(text);
+        let id = base.clone();
+        if (used.has(id)) {
+          let seq = counts.get(base) ?? 0;
+          while (true) {
+            seq += 1;
+            const candidate = base + "-" + String(seq);
+            if (!used.has(candidate)) {
+              id = candidate;
+              counts.set(base.clone(), seq);
+              break;
+            }
+          }
+        }
+        used.add(id.clone());
+        this.nodes[n]!.headingId = id.clone();
+        this.headings.push({ level: this.nodes[n]!.level, text, id });
+        continue;
+      }
+      let c = this.nodes[n]!.last;
+      while (c !== 0) {
+        stack.push(c);
+        c = this.nodes[c]!.prev;
+      }
+    }
+  }
+
+  private headingPlainText(heading: usize): string {
+    let out = "";
+    let stack: usize[] = [];
+    let c = this.nodes[heading]!.last;
+    while (c !== 0) {
+      stack.push(c);
+      c = this.nodes[c]!.prev;
+    }
+    while (stack.length > 0) {
+      const n = stack.pop()!;
+      const kind = this.kindOf(n);
+      if (kind === "text" || kind === "code") {
+        out += this.nodes[n]!.literal;
+      } else if (kind === "softbreak" || kind === "linebreak") {
+        out += " ";
+      } else if (kind !== "html_inline") {
+        let child = this.nodes[n]!.last;
+        while (child !== 0) {
+          stack.push(child);
+          child = this.nodes[child]!.prev;
+        }
+      }
+    }
+    return trimMd(out);
   }
 
   private kindOf(i: usize): string {
@@ -1387,7 +1511,13 @@ class Markdown {
       }
     } else if (kind === "heading") {
       this.cr();
-      this.tag(`h${this.nodes[n]!.level}`);
+      if (this.headingIds) {
+        this.tag(
+          `h${this.nodes[n]!.level} id="${escapeMarkup(this.nodes[n]!.headingId)}"`,
+        );
+      } else {
+        this.tag(`h${this.nodes[n]!.level}`);
+      }
     } else if (kind === "code_block") {
       const word = firstWord(this.nodes[n]!.info);
       this.cr();
@@ -1395,7 +1525,11 @@ class Markdown {
       this.tag(
         word === "" ? "code" : `code class="language-${escapeMarkup(word)}"`,
       );
-      this.lit(escapeMarkup(this.nodes[n]!.literal));
+      if (this.highlight && word !== "") {
+        this.lit(highlightCode(this.nodes[n]!.literal, word));
+      } else {
+        this.lit(escapeMarkup(this.nodes[n]!.literal));
+      }
       this.tag("/code");
       this.tag("/pre");
       this.cr();
@@ -1448,6 +1582,11 @@ class Markdown {
         this.cr();
       }
     } else if (kind === "heading") {
+      if (this.headingAnchors) {
+        this.lit(
+          ` <a class="heading-anchor" href="#${escapeMarkup(this.nodes[n]!.headingId)}" aria-hidden="true">#</a>`,
+        );
+      }
       this.tag(`/h${this.nodes[n]!.level}`);
       this.cr();
     } else if (kind === "block_quote") {
@@ -1784,4 +1923,708 @@ function utf8Percent(cp: i64): string {
     percent(0x80 | ((cp >> 6) & 63)) +
     percent(0x80 | (cp & 63))
   );
+}
+
+const HEADING_SLUG_LETTERS: Map<string, string> = new Map<string, string>([
+  ["ß", "ss"],
+  ["æ", "ae"],
+  ["Æ", "ae"],
+  ["ø", "o"],
+  ["Ø", "o"],
+  ["œ", "oe"],
+  ["Œ", "oe"],
+  ["đ", "d"],
+  ["Đ", "d"],
+  ["ð", "d"],
+  ["Ð", "d"],
+  ["ł", "l"],
+  ["Ł", "l"],
+  ["þ", "th"],
+  ["Þ", "th"],
+  ["ı", "i"],
+]);
+
+// Deterministic URL slug for a heading's plain text; falls back to "section" when empty.
+export function slugifyHeading(text: string): string {
+  let spelled = "";
+  for (const c of text.normalize("NFKD").replace(/\p{M}+/gu, "")) {
+    spelled += HEADING_SLUG_LETTERS.get(c) ?? c;
+  }
+  let parts: string[] = [];
+  for (const word of spelled.split(/[^\p{L}\p{N}]+/u)) {
+    if (word.length > 0) parts.push(word);
+  }
+  const slug = parts.join("-").toLowerCase();
+  return slug === "" ? "section" : slug;
+}
+
+const FISH_KEYWORDS: Set<string> = new Set<string>([
+  "as",
+  "async",
+  "await",
+  "break",
+  "case",
+  "catch",
+  "class",
+  "comptime",
+  "const",
+  "continue",
+  "declare",
+  "default",
+  "defer",
+  "do",
+  "else",
+  "enum",
+  "export",
+  "extends",
+  "false",
+  "finally",
+  "for",
+  "from",
+  "function",
+  "if",
+  "implements",
+  "import",
+  "in",
+  "interface",
+  "is",
+  "keyof",
+  "let",
+  "macro",
+  "match",
+  "new",
+  "null",
+  "of",
+  "private",
+  "protected",
+  "public",
+  "quote",
+  "readonly",
+  "return",
+  "spawn",
+  "static",
+  "super",
+  "switch",
+  "this",
+  "throw",
+  "throws",
+  "true",
+  "try",
+  "type",
+  "typeof",
+  "undefined",
+  "unquote",
+  "unsafe",
+  "while",
+  "yield",
+]);
+
+const FISH_TYPES: Set<string> = new Set<string>([
+  "i8",
+  "i16",
+  "i32",
+  "i64",
+  "i128",
+  "u8",
+  "u16",
+  "u32",
+  "u64",
+  "u128",
+  "isize",
+  "usize",
+  "f16",
+  "f32",
+  "f64",
+  "string",
+  "boolean",
+  "number",
+  "void",
+  "never",
+  "unknown",
+  "any",
+  "object",
+  "bigint",
+  "symbol",
+  "Ref",
+  "Mut",
+  "Ptr",
+  "MutPtr",
+  "Own",
+  "Promise",
+  "Map",
+  "Set",
+  "Array",
+  "Result",
+  "Option",
+  "Html",
+  "Error",
+  "IoError",
+]);
+
+const TS_KEYWORDS: Set<string> = new Set<string>([
+  "abstract",
+  "as",
+  "async",
+  "await",
+  "break",
+  "case",
+  "catch",
+  "class",
+  "const",
+  "continue",
+  "debugger",
+  "declare",
+  "default",
+  "delete",
+  "do",
+  "else",
+  "enum",
+  "export",
+  "extends",
+  "false",
+  "finally",
+  "for",
+  "from",
+  "function",
+  "get",
+  "if",
+  "implements",
+  "import",
+  "in",
+  "infer",
+  "instanceof",
+  "interface",
+  "is",
+  "keyof",
+  "let",
+  "namespace",
+  "new",
+  "null",
+  "of",
+  "override",
+  "private",
+  "protected",
+  "public",
+  "readonly",
+  "return",
+  "satisfies",
+  "set",
+  "static",
+  "super",
+  "switch",
+  "this",
+  "throw",
+  "true",
+  "try",
+  "type",
+  "typeof",
+  "undefined",
+  "var",
+  "void",
+  "while",
+  "with",
+  "yield",
+]);
+
+const TS_TYPES: Set<string> = new Set<string>([
+  "string",
+  "number",
+  "boolean",
+  "void",
+  "never",
+  "unknown",
+  "any",
+  "object",
+  "bigint",
+  "symbol",
+  "Promise",
+  "Array",
+  "Map",
+  "Set",
+  "Record",
+  "Partial",
+  "Required",
+  "Readonly",
+  "Pick",
+  "Omit",
+  "Error",
+  "Date",
+  "RegExp",
+]);
+
+const SHELL_KEYWORDS: Set<string> = new Set<string>([
+  "break",
+  "case",
+  "continue",
+  "do",
+  "done",
+  "elif",
+  "else",
+  "esac",
+  "exit",
+  "export",
+  "false",
+  "fi",
+  "for",
+  "function",
+  "if",
+  "in",
+  "local",
+  "readonly",
+  "return",
+  "set",
+  "shift",
+  "then",
+  "true",
+  "unset",
+  "until",
+  "while",
+]);
+
+function tokSpan(cls: string, s: string): string {
+  return `<span class="${cls}">${escapeMarkup(s)}</span>`;
+}
+
+function isIdentStart(c: string): boolean {
+  return isAsciiLetter(c) || c === "_" || c === "$";
+}
+
+function isIdentPart(c: string): boolean {
+  return isAsciiAlnum(c) || c === "_" || c === "$";
+}
+
+function isPascalType(word: string): boolean {
+  const n = len(word);
+  if (n < 2) return false;
+  const first = word.charAt(0);
+  if (first < "A" || first > "Z") return false;
+  for (let i: i64 = 1; i < n; i++) {
+    const c = word.charAt(i);
+    if (c >= "a" && c <= "z") return true;
+  }
+  return false;
+}
+
+// Highlights a fenced code block into HTML-escaped `<span class="tok-...">` tokens for Fish,
+// TypeScript/JavaScript, JSON/JSONC and shell; any other language is returned plain HTML-escaped.
+export function highlightCode(code: string, lang: string): string {
+  const l = lang.toLowerCase();
+  if (l === "fish" || l === "fsh") return highlightCodeLike(code, true);
+  if (
+    l === "ts" ||
+    l === "typescript" ||
+    l === "tsx" ||
+    l === "js" ||
+    l === "javascript"
+  )
+    return highlightCodeLike(code, false);
+  if (l === "json") return highlightJson(code, false);
+  if (l === "jsonc") return highlightJson(code, true);
+  if (l === "sh" || l === "bash" || l === "zsh" || l === "shell")
+    return highlightShell(code);
+  return escapeMarkup(code);
+}
+
+function scanNumber(s: string, start: i64, n: i64): i64 {
+  let i = start;
+  if (s.charAt(i) === "0" && i + 1 < n) {
+    const next = s.charAt(i + 1);
+    if (next === "x" || next === "X") {
+      i += 2;
+      while (i < n && (isHex(s.charAt(i)) || s.charAt(i) === "_")) i += 1;
+      return i;
+    }
+    if (next === "b" || next === "B") {
+      i += 2;
+      while (
+        i < n &&
+        (s.charAt(i) === "0" || s.charAt(i) === "1" || s.charAt(i) === "_")
+      )
+        i += 1;
+      return i;
+    }
+    if (next === "o" || next === "O") {
+      i += 2;
+      while (
+        i < n &&
+        ((s.charAt(i) >= "0" && s.charAt(i) <= "7") || s.charAt(i) === "_")
+      )
+        i += 1;
+      return i;
+    }
+  }
+  while (i < n && (isDigit(s.charAt(i)) || s.charAt(i) === "_")) i += 1;
+  if (i + 1 < n && s.charAt(i) === "." && isDigit(s.charAt(i + 1))) {
+    i += 1;
+    while (i < n && (isDigit(s.charAt(i)) || s.charAt(i) === "_")) i += 1;
+  }
+  if (i < n && (s.charAt(i) === "e" || s.charAt(i) === "E")) {
+    let j = i + 1;
+    if (j < n && (s.charAt(j) === "+" || s.charAt(j) === "-")) j += 1;
+    if (j < n && isDigit(s.charAt(j))) {
+      i = j;
+      while (i < n && (isDigit(s.charAt(i)) || s.charAt(i) === "_")) i += 1;
+    }
+  }
+  if (i < n && s.charAt(i) === "n") i += 1;
+  return i;
+}
+
+function matchCodeOp(s: string, i: i64, n: i64): i64 {
+  if (i + 2 < n) {
+    const t3 = s.slice(i, i + 3);
+    if (t3 === "===" || t3 === "!==" || t3 === "...") return 3;
+  }
+  if (i + 1 < n) {
+    const t2 = s.slice(i, i + 2);
+    if (
+      t2 === "=>" ||
+      t2 === "==" ||
+      t2 === "!=" ||
+      t2 === "<=" ||
+      t2 === ">=" ||
+      t2 === "&&" ||
+      t2 === "||" ||
+      t2 === "??" ||
+      t2 === "?." ||
+      t2 === "+=" ||
+      t2 === "-=" ||
+      t2 === "*=" ||
+      t2 === "/=" ||
+      t2 === "%=" ||
+      t2 === "<<" ||
+      t2 === ">>" ||
+      t2 === "++" ||
+      t2 === "--"
+    )
+      return 2;
+  }
+  const c = s.charAt(i);
+  if ("+-*/%=<>!&|^~?:".includes(c)) return 1;
+  return 0;
+}
+
+function highlightCodeLike(code: string, isFish: boolean): string {
+  const n = len(code);
+  let out = "";
+  let i: i64 = 0;
+  while (i < n) {
+    const c = code.charAt(i);
+    // Line comment
+    if (c === "/" && i + 1 < n && code.charAt(i + 1) === "/") {
+      const start = i;
+      i += 2;
+      while (i < n && code.charAt(i) !== "\n") i += 1;
+      out += tokSpan("tok-comment", code.slice(start, i));
+      continue;
+    }
+    // Block comment
+    if (c === "/" && i + 1 < n && code.charAt(i + 1) === "*") {
+      const start = i;
+      i += 2;
+      while (i < n) {
+        if (code.charAt(i) === "*" && i + 1 < n && code.charAt(i + 1) === "/") {
+          i += 2;
+          break;
+        }
+        i += 1;
+      }
+      out += tokSpan("tok-comment", code.slice(start, i));
+      continue;
+    }
+    // Quoted strings and template strings
+    if (c === '"' || c === "'" || c === "`") {
+      const quote = c;
+      const start = i;
+      i += 1;
+      while (i < n) {
+        const ch = code.charAt(i);
+        if (ch === "\\" && i + 1 < n) {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) {
+          i += 1;
+          break;
+        }
+        if (quote !== "`" && ch === "\n") break;
+        i += 1;
+      }
+      out += tokSpan("tok-str", code.slice(start, i));
+      continue;
+    }
+    // Numeric literal
+    if (isDigit(c)) {
+      const start = i;
+      i = scanNumber(code, start, n);
+      out += tokSpan("tok-num", code.slice(start, i));
+      continue;
+    }
+    // Identifier, keyword, or type
+    if (isIdentStart(c)) {
+      const start = i;
+      i += 1;
+      while (i < n && isIdentPart(code.charAt(i))) i += 1;
+      const word = code.slice(start, i);
+      const isKw = isFish ? FISH_KEYWORDS.has(word) : TS_KEYWORDS.has(word);
+      if (isKw) {
+        out += tokSpan("tok-kw", word);
+      } else if (
+        (isFish ? FISH_TYPES.has(word) : TS_TYPES.has(word)) ||
+        isPascalType(word)
+      ) {
+        out += tokSpan("tok-type", word);
+      } else {
+        out += escapeMarkup(word);
+      }
+      continue;
+    }
+    // Operator
+    const opLen = matchCodeOp(code, i, n);
+    if (opLen > 0) {
+      out += tokSpan("tok-op", code.slice(i, i + opLen));
+      i += opLen;
+      continue;
+    }
+    out += escapeMarkup(c);
+    i += 1;
+  }
+  return out;
+}
+
+function highlightJson(code: string, allowComments: boolean): string {
+  const n = len(code);
+  let out = "";
+  let i: i64 = 0;
+  while (i < n) {
+    const c = code.charAt(i);
+    if (allowComments && c === "/" && i + 1 < n && code.charAt(i + 1) === "/") {
+      const start = i;
+      i += 2;
+      while (i < n && code.charAt(i) !== "\n") i += 1;
+      out += tokSpan("tok-comment", code.slice(start, i));
+      continue;
+    }
+    if (allowComments && c === "/" && i + 1 < n && code.charAt(i + 1) === "*") {
+      const start = i;
+      i += 2;
+      while (i < n) {
+        if (code.charAt(i) === "*" && i + 1 < n && code.charAt(i + 1) === "/") {
+          i += 2;
+          break;
+        }
+        i += 1;
+      }
+      out += tokSpan("tok-comment", code.slice(start, i));
+      continue;
+    }
+    if (c === '"') {
+      const start = i;
+      i += 1;
+      while (i < n) {
+        const ch = code.charAt(i);
+        if (ch === "\\" && i + 1 < n) {
+          i += 2;
+          continue;
+        }
+        if (ch === '"') {
+          i += 1;
+          break;
+        }
+        if (ch === "\n") break;
+        i += 1;
+      }
+      let look = i;
+      while (look < n && isWhitespaceChar(code.charAt(look))) look += 1;
+      const cls = look < n && code.charAt(look) === ":" ? "tok-key" : "tok-str";
+      out += tokSpan(cls, code.slice(start, i));
+      continue;
+    }
+    if (isDigit(c) || (c === "-" && i + 1 < n && isDigit(code.charAt(i + 1)))) {
+      const start = i;
+      if (c === "-") i += 1;
+      while (i < n && isDigit(code.charAt(i))) i += 1;
+      if (i + 1 < n && code.charAt(i) === "." && isDigit(code.charAt(i + 1))) {
+        i += 1;
+        while (i < n && isDigit(code.charAt(i))) i += 1;
+      }
+      if (i < n && (code.charAt(i) === "e" || code.charAt(i) === "E")) {
+        let j = i + 1;
+        if (j < n && (code.charAt(j) === "+" || code.charAt(j) === "-")) j += 1;
+        if (j < n && isDigit(code.charAt(j))) {
+          i = j;
+          while (i < n && isDigit(code.charAt(i))) i += 1;
+        }
+      }
+      out += tokSpan("tok-num", code.slice(start, i));
+      continue;
+    }
+    if (isAsciiLetter(c)) {
+      const start = i;
+      i += 1;
+      while (i < n && isAsciiLetter(code.charAt(i))) i += 1;
+      const word = code.slice(start, i);
+      if (word === "true" || word === "false" || word === "null") {
+        out += tokSpan("tok-kw", word);
+      } else {
+        out += escapeMarkup(word);
+      }
+      continue;
+    }
+    out += escapeMarkup(c);
+    i += 1;
+  }
+  return out;
+}
+
+function isShellCommentBoundary(c: string): boolean {
+  return (
+    c === "" ||
+    isWhitespaceChar(c) ||
+    c === ";" ||
+    c === "|" ||
+    c === "&" ||
+    c === "("
+  );
+}
+
+function highlightShell(code: string): string {
+  const n = len(code);
+  let out = "";
+  let i: i64 = 0;
+  while (i < n) {
+    const c = code.charAt(i);
+    // Comment
+    if (c === "#" && (i === 0 || isShellCommentBoundary(code.charAt(i - 1)))) {
+      const start = i;
+      while (i < n && code.charAt(i) !== "\n") i += 1;
+      out += tokSpan("tok-comment", code.slice(start, i));
+      continue;
+    }
+    // Single-quoted string (no backslash escaping in POSIX sh)
+    if (c === "'") {
+      const start = i;
+      i += 1;
+      while (i < n) {
+        if (code.charAt(i) === "'") {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      out += tokSpan("tok-str", code.slice(start, i));
+      continue;
+    }
+    // Double-quoted string
+    if (c === '"') {
+      const start = i;
+      i += 1;
+      while (i < n) {
+        const ch = code.charAt(i);
+        if (ch === "\\" && i + 1 < n) {
+          i += 2;
+          continue;
+        }
+        if (ch === '"') {
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      out += tokSpan("tok-str", code.slice(start, i));
+      continue;
+    }
+    // Variable expansion: $VAR, ${VAR}, $1, $?
+    if (c === "$" && i + 1 < n) {
+      const next = code.charAt(i + 1);
+      if (next === "{") {
+        const start = i;
+        i += 2;
+        while (i < n && code.charAt(i) !== "}" && code.charAt(i) !== "\n")
+          i += 1;
+        if (i < n && code.charAt(i) === "}") i += 1;
+        out += tokSpan("tok-var", code.slice(start, i));
+        continue;
+      }
+      if (isAsciiLetter(next) || next === "_") {
+        const start = i;
+        i += 2;
+        while (
+          i < n &&
+          (isAsciiAlnum(code.charAt(i)) || code.charAt(i) === "_")
+        )
+          i += 1;
+        out += tokSpan("tok-var", code.slice(start, i));
+        continue;
+      }
+      if (isDigit(next) || "?$@#*!-".includes(next)) {
+        out += tokSpan("tok-var", code.slice(i, i + 2));
+        i += 2;
+        continue;
+      }
+    }
+    // Standalone number
+    if (
+      isDigit(c) &&
+      (i === 0 ||
+        isWhitespaceChar(code.charAt(i - 1)) ||
+        "=([,:;".includes(code.charAt(i - 1)))
+    ) {
+      const start = i;
+      while (i < n && isDigit(code.charAt(i))) i += 1;
+      if (
+        i === n ||
+        isWhitespaceChar(code.charAt(i)) ||
+        ";|&)]},".includes(code.charAt(i))
+      ) {
+        out += tokSpan("tok-num", code.slice(start, i));
+        continue;
+      }
+      out += escapeMarkup(code.slice(start, i));
+      continue;
+    }
+    // Word / keyword
+    if (isAsciiLetter(c) || c === "_") {
+      const start = i;
+      i += 1;
+      while (
+        i < n &&
+        (isAsciiAlnum(code.charAt(i)) ||
+          code.charAt(i) === "_" ||
+          code.charAt(i) === "-")
+      )
+        i += 1;
+      const word = code.slice(start, i);
+      if (SHELL_KEYWORDS.has(word)) {
+        out += tokSpan("tok-kw", word);
+      } else {
+        out += escapeMarkup(word);
+      }
+      continue;
+    }
+    // Two-character shell operators
+    if (i + 1 < n) {
+      const t2 = code.slice(i, i + 2);
+      if (
+        t2 === "&&" ||
+        t2 === "||" ||
+        t2 === ">>" ||
+        t2 === "<<" ||
+        t2 === ";;"
+      ) {
+        out += tokSpan("tok-op", t2);
+        i += 2;
+        continue;
+      }
+    }
+    // Single-character shell operators
+    if ("|&;><=".includes(c)) {
+      out += tokSpan("tok-op", c);
+      i += 1;
+      continue;
+    }
+    out += escapeMarkup(c);
+    i += 1;
+  }
+  return out;
 }
