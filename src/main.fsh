@@ -18,6 +18,7 @@ import {
   writeFileSync,
 } from "std:fs";
 import { constants } from "std:os";
+import { isatty } from "std:tty";
 import { basename, dirname, join, relative, resolve, sep } from "std:path";
 import { parseArgs } from "std:util";
 import { bodyOf, type Arenas, type Instance } from "./arenas.fsh";
@@ -153,6 +154,11 @@ import {
   sparseBase,
   useRegistry,
 } from "./registry_index.fsh";
+import {
+  redactSecret,
+  removeRegistryToken,
+  saveRegistryToken,
+} from "./registry_auth.fsh";
 import {
   formatVersion,
   parseRange,
@@ -11039,6 +11045,8 @@ async function main(): Promise<void> {
           submit: { type: "boolean" },
           fork: { type: "string" },
           registry: { type: "string" },
+          token: { type: "string" },
+          "no-keychain": { type: "boolean" },
           yes: { type: "boolean" },
           check: { type: "boolean" },
           exclude: { type: "string", multiple: true },
@@ -14351,6 +14359,64 @@ async function main(): Promise<void> {
         process.exit(1);
       }
       fail(`fishc yank: ${(e as { message: string }).message}`);
+    }
+    process.exit(0);
+  }
+  if (command === "login") {
+    const usage = usageOf("login");
+    const allowed = new Set(["panic", "token", "no-keychain"]);
+    if (positionals.length > 2 || flags.some((k) => !allowed.has(k)))
+      fail(usage);
+    let rawToken = "";
+    try {
+      const found = findManifest(process.cwd());
+      const target =
+        positionals.length === 2
+          ? positionals[1]!
+          : chosenRegistry(
+              found !== undefined ? loadManifest(found).registry : undefined,
+            );
+      if (values.token !== undefined) {
+        rawToken = values.token!;
+      } else if (isatty(0)) {
+        rawToken = (prompt("token: ") ?? "").trim();
+      } else {
+        rawToken = new TextDecoder().decode(readFileSync(0)).trim();
+      }
+      const saved = saveRegistryToken(
+        target,
+        rawToken,
+        values["no-keychain"] !== true,
+      );
+      console.log(`logged in to ${saved.origin} (stored in ${saved.storage})`);
+    } catch (e) {
+      fail(
+        redactSecret(
+          `fishc login: ${(e as { message: string }).message}`,
+          rawToken !== "" ? rawToken : undefined,
+        ),
+      );
+    }
+    process.exit(0);
+  }
+  if (command === "logout") {
+    const usage = usageOf("logout");
+    const allowed = new Set(["panic", "no-keychain"]);
+    if (positionals.length > 2 || flags.some((k) => !allowed.has(k)))
+      fail(usage);
+    try {
+      const found = findManifest(process.cwd());
+      const target =
+        positionals.length === 2
+          ? positionals[1]!
+          : chosenRegistry(
+              found !== undefined ? loadManifest(found).registry : undefined,
+            );
+      const done = removeRegistryToken(target, values["no-keychain"] !== true);
+      if (done.removed) console.log(`logged out of ${done.origin}`);
+      else console.log(`no saved token for ${done.origin}`);
+    } catch (e) {
+      fail(`fishc logout: ${(e as { message: string }).message}`);
     }
     process.exit(0);
   }

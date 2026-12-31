@@ -26,6 +26,12 @@ import {
   type Version,
 } from "./semver.fsh";
 import { cacheDir } from "./target.fsh";
+import {
+  fetchWithAuth,
+  redactSecret,
+  resolveRegistryToken,
+  sanitizeUrl,
+} from "./registry_auth.fsh";
 
 // The registry's index when nothing names another.
 export const DEFAULT_REGISTRY = "https://github.com/fishlang-dev/registry";
@@ -252,43 +258,33 @@ export function sparseBase(url: string): string | undefined {
 function fetchSparse(url: string, dir: string, path: string): void {
   if (which("curl") === null)
     throw new Error(
-      `reading the registry '${url}' needs the curl command, which isn't on PATH; install curl`,
+      `reading the registry '${sanitizeUrl(url)}' needs the curl command, which isn't on PATH; install curl`,
     );
   const file = join(dir, path);
   mkdirSync(dirname(file), { recursive: true });
   const part = `${file}.${randomUUID()}`;
-  const got = spawnSync("curl", [
-    "-q",
-    "--silent",
-    "--show-error",
-    "--location",
-    "--proto",
-    "=https,http",
-    "--proto-redir",
-    "=https,http",
-    "--max-filesize",
-    "16777216",
-    "--max-time",
-    "60",
-    "-o",
-    part,
-    "-w",
-    "%{http_code}",
-    "--",
-    `${sparseBase(url)!}/${path}`,
-  ]);
-  const status = new TextDecoder().decode(got.stdout).trim();
-  if (got.status !== 0 || (status !== "200" && status !== "404")) {
+  const targetUrl = `${sparseBase(url)!}/${path}`;
+  const token = resolveRegistryToken(targetUrl, url);
+  const res = fetchWithAuth(targetUrl, {
+    allowHttp: true,
+    maxSize: 16777216,
+    maxTime: 60,
+    maxRedirects: 10,
+    outputFile: part,
+    registryUrl: url,
+    token,
+  });
+  if (res.error !== "" || (res.status !== 200 && res.status !== 404)) {
     rmSync(part, { force: true });
-    const said = new TextDecoder()
-      .decode(got.stderr)
-      .trim()
-      .replace(/^curl: \(\d+\) /, "");
+    const detail = res.error !== "" ? res.error : `it answered ${res.status}`;
     throw new Error(
-      `can't read the registry '${url}': ${said !== "" ? said : `it answered ${status}`}`,
+      redactSecret(
+        `can't read the registry '${sanitizeUrl(url)}': ${detail}`,
+        token,
+      ),
     );
   }
-  if (status === "404") {
+  if (res.status === 404) {
     rmSync(part, { force: true });
     rmSync(file, { force: true });
     return;
