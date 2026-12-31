@@ -1555,7 +1555,9 @@ async function finishWatch(
   try {
     await conn.stream.write(encode(["UNWATCH"]));
     const reply = await conn.reply();
-    if (!(reply instanceof RedisError)) {
+    // Only reuse the connection when UNWATCH actually replied "OK"; an unclosed
+    // MULTI replies "QUEUED" and must be discarded instead of poisoning the pool.
+    if (reply === "OK") {
       state.idle.update((cs) => cs.push(conn));
     }
   } catch (_e) {

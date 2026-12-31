@@ -3,6 +3,7 @@
 // expect: watch_commit: res=OK,150 bal=150
 // expect: watch_conflict: res=null bal=999 aborts=1
 // expect: watch_cleanup: caught=abort-watch unwatch>=3=true after=PONG
+// expect: watch_dirty_multi: discarded=true after=PONG empty_pipe=0 empty_watch=TypeError
 // expect: scripts: r1=3 r2=7 miss=1 eval=1 hit=1 s2=10,20 pipe=9,9 multi=10
 // Redis pipelining, MULTI/EXEC transactions, WATCH optimistic locking, and EVALSHA scripts.
 import { sha1 } from "crypto";
@@ -502,6 +503,35 @@ async function main(): Promise<void> throws
       String(unwatchCount >= 3) +
       " after=" +
       afterWatch,
+  );
+
+  // 5b. Unclosed MULTI inside watch() must discard the dirty connection, not return it to the pool.
+  const connsBeforeDirty = rd.store.lock.update((s) => s.connCount);
+  await client.watch("bal", async (tx) => {
+    await tx.sendCommand(["MULTI"]);
+    return "left-open";
+  });
+  const afterDirtyPing = await client.ping();
+  const connsAfterDirty = rd.store.lock.update((s) => s.connCount);
+
+  // Empty pipeline returns [] without error; watch with no keys throws TypeError.
+  let emptyPipe = client.pipeline();
+  const emptyPipeRes = await emptyPipe.exec();
+  let emptyWatchErr = "none";
+  try {
+    await client.watch([], async (_tx) => "never");
+  } catch (e) {
+    if (e instanceof TypeError) emptyWatchErr = "TypeError";
+  }
+  console.log(
+    "watch_dirty_multi: discarded=" +
+      String(connsAfterDirty > connsBeforeDirty) +
+      " after=" +
+      afterDirtyPing +
+      " empty_pipe=" +
+      String(emptyPipeRes.length as i64) +
+      " empty_watch=" +
+      emptyWatchErr,
   );
 
   // 6. EVALSHA / defineScript / evalScript with NOSCRIPT fallback and pipeline/multi integration.
