@@ -394,6 +394,7 @@ function hitsIn(
   append(hits, autoFixes(f, parsed.comments, answers, interfaces, dictionary.scopes));
   append(hits, guided(f));
   append(hits, intDivisions(f, dictionary.scopes));
+  append(hits, sequentialPromises(parsed.program));
   if (typescript)
     append(hits, objectEqualityNotes(f, dictionary.scopes, objectTypes(f)));
   if (ts !== undefined) append(hits, configured(f, dictionary, ts));
@@ -3862,6 +3863,393 @@ function isKnownFloat(
       return true;
   }
   return false;
+}
+
+type TsPending = {
+  start: usize;
+  end: usize;
+  intervened: boolean;
+};
+
+// C2: a promise-producing call stored in a local and awaited only after another promise-producing
+// call is made or other work is awaited. Fish futures are lazy and run sequentially here instead
+// of concurrently as in JavaScript.
+function sequentialPromises(program: Ref<Stmt[]>): Hit[] {
+  let asyncNames = new Set<string>();
+  collectAsyncNames({ of: "stmts", node: program }, asyncNames);
+  let hits: Hit[] = [];
+  let seen = new Set<usize>();
+  findAsyncBodies({ of: "stmts", node: program }, asyncNames, seen, hits);
+  return hits;
+}
+
+function collectAsyncNames(n: AnyNode, out: Mut<Set<string>>): void {
+  if (n.of === "stmt") {
+    const s = n.node;
+    if (s.kind === "function" && s.async) out.add(s.name);
+    else if (s.kind === "let") {
+      for (const d of s.declarations) {
+        if (d.target.kind === "ident" && d.init !== undefined) {
+          const init: Ref<Expr> = d.init!;
+          if (
+            (init.kind === "arrow" && init.async) ||
+            (init.kind === "function" && init.async)
+          )
+            out.add(d.target.name);
+        }
+      }
+    }
+  }
+  forEachChild(n, (c) => collectAsyncNames(c, out));
+}
+
+function findAsyncBodies(
+  n: AnyNode,
+  asyncNames: Ref<Set<string>>,
+  seen: Mut<Set<usize>>,
+  hits: Mut<Hit[]>,
+): void {
+  if (
+    n.of === "stmt" &&
+    n.node.kind === "function" &&
+    n.node.async &&
+    n.node.body !== undefined
+  )
+    scanAsyncStmts(n.node.body!, asyncNames, seen, hits);
+  else if (n.of === "expr") {
+    const e = n.node;
+    if (e.kind === "function" && e.async)
+      scanAsyncStmts(e.body, asyncNames, seen, hits);
+    else if (e.kind === "arrow" && e.async && Array.isArray(e.body))
+      scanAsyncStmts(e.body as Stmt[], asyncNames, seen, hits);
+  } else if (
+    n.of === "classMember" &&
+    n.node.kind === "method" &&
+    n.node.modifiers.includes("async") &&
+    n.node.body !== undefined
+  )
+    scanAsyncStmts(n.node.body!, asyncNames, seen, hits);
+  forEachChild(n, (c) => findAsyncBodies(c, asyncNames, seen, hits));
+}
+
+function scanAsyncStmts(
+  body: Ref<Stmt[]>,
+  asyncNames: Ref<Set<string>>,
+  seen: Mut<Set<usize>>,
+  hits: Mut<Hit[]>,
+): void {
+  let awaitedNames = new Set<string>();
+  collectAwaitedNames({ of: "stmts", node: body }, awaitedNames);
+  if (awaitedNames.size === 0) return;
+  let pending = new Map<string, TsPending>();
+  visitSeqPromise(
+    { of: "stmts", node: body },
+    awaitedNames,
+    asyncNames,
+    pending,
+    seen,
+    hits,
+  );
+}
+
+function unwrapTsExpr(e: Ref<Expr>): Ref<Expr> {
+  if (e.kind === "nonNull" || e.kind === "unsafe" || e.kind === "comptime")
+    return unwrapTsExpr(e.expr);
+  return e;
+}
+
+function collectAwaitedNames(n: AnyNode, out: Mut<Set<string>>): void {
+  if (
+    n.of === "expr" &&
+    (n.node.kind === "function" || n.node.kind === "arrow")
+  )
+    return;
+  if (
+    n.of === "stmt" &&
+    (n.node.kind === "function" || n.node.kind === "class")
+  )
+    return;
+  if (n.of === "classNode") return;
+  if (n.of === "expr" && n.node.kind === "unary" && n.node.op === "await") {
+    const inner = unwrapTsExpr(n.node.operand);
+    if (inner.kind === "ident") out.add(inner.name);
+  }
+  forEachChild(n, (c) => collectAwaitedNames(c, out));
+}
+
+function isSpawnCall(e: Ref<Expr>): boolean {
+  return (
+    e.kind === "call" && e.callee.kind === "ident" && e.callee.name === "spawn"
+  );
+}
+
+function isKnownAsyncCall(e: Ref<Expr>, asyncNames: Ref<Set<string>>): boolean {
+  return (
+    e.kind === "call" &&
+    e.callee.kind === "ident" &&
+    asyncNames.has(e.callee.name)
+  );
+}
+
+function markTsPendingIntervened(pending: Mut<Map<string, TsPending>>): void {
+  let keys: string[] = [];
+  for (const k of pending.keys()) keys.push(k);
+  for (const k of keys) {
+    const p = pending.get(k)!;
+    if (!p.intervened)
+      pending.set(k, { start: p.start, end: p.end, intervened: true });
+  }
+}
+
+function cloneTsPending(
+  pending: Ref<Map<string, TsPending>>,
+): Map<string, TsPending> {
+  let copy = new Map<string, TsPending>();
+  for (const [k, v] of pending)
+    copy.set(k, { start: v.start, end: v.end, intervened: v.intervened });
+  return copy;
+}
+
+function visitSeqPromise(
+  n: AnyNode,
+  awaitedNames: Ref<Set<string>>,
+  asyncNames: Ref<Set<string>>,
+  pending: Mut<Map<string, TsPending>>,
+  seen: Mut<Set<usize>>,
+  hits: Mut<Hit[]>,
+): void {
+  if (
+    n.of === "expr" &&
+    (n.node.kind === "function" || n.node.kind === "arrow")
+  )
+    return;
+  if (
+    n.of === "stmt" &&
+    (n.node.kind === "function" || n.node.kind === "class")
+  )
+    return;
+  if (n.of === "classNode") return;
+
+  if (n.of === "stmt") {
+    const s = n.node;
+    if (s.kind === "if") {
+      visitSeqPromise(
+        { of: "expr", node: s.cond },
+        awaitedNames,
+        asyncNames,
+        pending,
+        seen,
+        hits,
+      );
+      let thenPending = cloneTsPending(pending);
+      let elsePending = cloneTsPending(pending);
+      visitSeqPromise(
+        { of: "stmts", node: s.then },
+        awaitedNames,
+        asyncNames,
+        thenPending,
+        seen,
+        hits,
+      );
+      if (s.else !== undefined)
+        visitSeqPromise(
+          { of: "stmts", node: s.else! },
+          awaitedNames,
+          asyncNames,
+          elsePending,
+          seen,
+          hits,
+        );
+      let keys: string[] = [];
+      for (const k of pending.keys()) keys.push(k);
+      for (const k of keys) {
+        const t = thenPending.get(k);
+        const e = elsePending.get(k);
+        if (t === undefined && e === undefined) pending.delete(k);
+        else if (
+          (t !== undefined && t.intervened) ||
+          (e !== undefined && e.intervened)
+        ) {
+          const orig = pending.get(k)!;
+          pending.set(k, {
+            start: orig.start,
+            end: orig.end,
+            intervened: true,
+          });
+        }
+      }
+      return;
+    }
+    if (s.kind === "let") {
+      for (const d of s.declarations) {
+        if (d.init === undefined) continue;
+        const init: Ref<Expr> = d.init!;
+        if (
+          d.target.kind === "ident" &&
+          init.kind === "call" &&
+          !isSpawnCall(init) &&
+          (awaitedNames.has(d.target.name) ||
+            isKnownAsyncCall(init, asyncNames))
+        ) {
+          visitSeqPromise(
+            { of: "expr", node: init.callee },
+            awaitedNames,
+            asyncNames,
+            pending,
+            seen,
+            hits,
+          );
+          for (const a of init.args)
+            visitSeqPromise(
+              { of: "expr", node: a },
+              awaitedNames,
+              asyncNames,
+              pending,
+              seen,
+              hits,
+            );
+          markTsPendingIntervened(pending);
+          if (awaitedNames.has(d.target.name))
+            pending.set(d.target.name, {
+              start: init.start,
+              end: init.end,
+              intervened: false,
+            });
+          continue;
+        }
+        visitSeqPromise(
+          { of: "expr", node: init },
+          awaitedNames,
+          asyncNames,
+          pending,
+          seen,
+          hits,
+        );
+      }
+      return;
+    }
+    if (s.kind === "forOf") {
+      visitSeqPromise(
+        { of: "expr", node: s.right },
+        awaitedNames,
+        asyncNames,
+        pending,
+        seen,
+        hits,
+      );
+      if (s.await) markTsPendingIntervened(pending);
+      visitSeqPromise(
+        { of: "stmts", node: s.body },
+        awaitedNames,
+        asyncNames,
+        pending,
+        seen,
+        hits,
+      );
+      return;
+    }
+  }
+
+  if (n.of === "expr") {
+    const e = n.node;
+    if (e.kind === "unary" && e.op === "await") {
+      const inner = unwrapTsExpr(e.operand);
+      if (inner.kind === "ident" && pending.has(inner.name)) {
+        const p = pending.get(inner.name)!;
+        if (p.intervened && !seen.has(p.start)) {
+          seen.add(p.start);
+          hits.push(guide("C2", p.start, p.end));
+        }
+        pending.delete(inner.name);
+        markTsPendingIntervened(pending);
+        return;
+      }
+      visitSeqPromise(
+        { of: "expr", node: e.operand },
+        awaitedNames,
+        asyncNames,
+        pending,
+        seen,
+        hits,
+      );
+      markTsPendingIntervened(pending);
+      return;
+    }
+    if (e.kind === "call") {
+      visitSeqPromise(
+        { of: "expr", node: e.callee },
+        awaitedNames,
+        asyncNames,
+        pending,
+        seen,
+        hits,
+      );
+      for (const a of e.args)
+        visitSeqPromise(
+          { of: "expr", node: a },
+          awaitedNames,
+          asyncNames,
+          pending,
+          seen,
+          hits,
+        );
+      if (!isSpawnCall(e) && isKnownAsyncCall(e, asyncNames))
+        markTsPendingIntervened(pending);
+      return;
+    }
+    if (e.kind === "assign" && e.target.kind === "ident") {
+      pending.delete(e.target.name);
+      if (
+        e.value.kind === "call" &&
+        !isSpawnCall(e.value) &&
+        (awaitedNames.has(e.target.name) ||
+          isKnownAsyncCall(e.value, asyncNames))
+      ) {
+        visitSeqPromise(
+          { of: "expr", node: e.value.callee },
+          awaitedNames,
+          asyncNames,
+          pending,
+          seen,
+          hits,
+        );
+        for (const a of e.value.args)
+          visitSeqPromise(
+            { of: "expr", node: a },
+            awaitedNames,
+            asyncNames,
+            pending,
+            seen,
+            hits,
+          );
+        markTsPendingIntervened(pending);
+        if (awaitedNames.has(e.target.name))
+          pending.set(e.target.name, {
+            start: e.value.start,
+            end: e.value.end,
+            intervened: false,
+          });
+        return;
+      }
+      visitSeqPromise(
+        { of: "expr", node: e.value },
+        awaitedNames,
+        asyncNames,
+        pending,
+        seen,
+        hits,
+      );
+      return;
+    }
+    if (e.kind === "ident") {
+      pending.delete(e.name);
+      return;
+    }
+  }
+
+  forEachChild(n, (c) =>
+    visitSeqPromise(c, awaitedNames, asyncNames, pending, seen, hits),
+  );
 }
 
 const VALUES = new Set(["object", "array", "new", "call"]);

@@ -212,6 +212,13 @@ export const LINT_RULES: LintRule[] = [
     lintOnly: true,
   },
   {
+    id: "C2",
+    action: "guided",
+    title:
+      "a promise kept and awaited only after other async work: Promise.all or spawn",
+    lintOnly: true,
+  },
+  {
     id: "N1",
     action: "guided",
     title:

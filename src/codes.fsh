@@ -1421,7 +1421,7 @@ function main() {
 '@allow("<name>")' on a function, a method or a class, which turns it off in the whole declaration,
 names a warning that isn't given there, or a name that is no warning or 'fishc lint' rule. A
 warning is named as 'unused', 'unreachable', 'blocking', 'rc-cycle', 'deprecated',
-'unused-throws', 'must-use', 'unused-import', 'prefer-const', 'dead-code', 'dead-store', 'regex-blowup', 'lost-copy', 'stale-copy', 'deep-copy', 'external-date' or 'int-division', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
+'unused-throws', 'must-use', 'unused-import', 'prefer-const', 'dead-code', 'dead-store', 'regex-blowup', 'lost-copy', 'stale-copy', 'deep-copy', 'external-date', 'int-division' or 'sequential-promise', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
 warning, so the program still builds.
 
 ESLint reports the same with '--report-unused-disable-directives'.
@@ -1629,6 +1629,26 @@ To keep the fractional part, convert the operands to 'f64' before dividing.`,
 }`,
       fixed: `function pct(done: i64, total: i64): string {
   return (((done as f64) / (total as f64)) * 100).toFixed(1);
+}`,
+    },
+  },
+  W0028: {
+    title: "a promise kept and awaited only after other async work",
+    long: {
+      text: `In JavaScript, calling an async function starts it immediately, so storing two promises and
+awaiting them afterwards runs them at once. In Fish, futures are lazy and do not start until
+awaited, so awaiting a stored promise after another promise is made or other work is awaited
+runs them one after the other instead. It is a warning, so the program still builds; turn it off
+as 'sequential-promise'.
+
+To run them together, pass them to 'Promise.all([...])' or start the call eagerly with 'spawn(...)'.`,
+      example: `async function pair(): Promise<i64[]> {
+  const a = load(1);
+  const b = load(2);
+  return [await a, await b];
+}`,
+      fixed: `async function pair(): Promise<i64[]> {
+  return await Promise.all([load(1), load(2)]);
 }`,
     },
   },
