@@ -921,7 +921,7 @@ void fsh_rt_memory_usage(int64_t *out) {
   out[1] = (int64_t)stats.size_allocated;
   out[2] = (int64_t)stats.size_in_use;
 #elif defined(__linux__)
-  FILE *f = fopen("/proc/self/statm", "r");
+  FILE *f = fsh_fopen_cloexec("/proc/self/statm", "r");
   long long pages = 0, resident = 0;
   if (f) {
     if (fscanf(f, "%lld %lld", &pages, &resident) == 2) out[0] = (int64_t)resident * (int64_t)sysconf(_SC_PAGESIZE);

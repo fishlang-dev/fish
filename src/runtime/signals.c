@@ -539,9 +539,7 @@ static void fsh_shutdown_start(void) {
   // race on fsh_sim_ready; leave default SIGINT/SIGTERM process termination in place.
   if (fsh_sim_active) return;
   const char *failed = "fish: the shutdown signal couldn't be set up, so SIGINT and SIGTERM end the program at once\n";
-  if (pipe(fsh_shutdown_pipe) != 0) return (void)fputs(failed, stderr);
-  fcntl(fsh_shutdown_pipe[0], F_SETFD, FD_CLOEXEC);
-  fcntl(fsh_shutdown_pipe[1], F_SETFD, FD_CLOEXEC);
+  if (fsh_pipe_cloexec(fsh_shutdown_pipe) != 0) return (void)fputs(failed, stderr);
   fcntl(fsh_shutdown_pipe[1], F_SETFL, O_NONBLOCK);
   pthread_t watcher;
   if (pthread_create(&watcher, NULL, fsh_shutdown_watch, NULL) != 0) return (void)fputs(failed, stderr);
@@ -649,9 +647,7 @@ static void *fsh_signals_watch(void *arg) {
 }
 
 static void fsh_signals_start(void) {
-  if (pipe(fsh_signals_pipe) != 0) return;
-  fcntl(fsh_signals_pipe[0], F_SETFD, FD_CLOEXEC);
-  fcntl(fsh_signals_pipe[1], F_SETFD, FD_CLOEXEC);
+  if (fsh_pipe_cloexec(fsh_signals_pipe) != 0) return;
   fcntl(fsh_signals_pipe[1], F_SETFL, O_NONBLOCK);
   pthread_t watcher;
   if (pthread_create(&watcher, NULL, fsh_signals_watch, NULL) != 0) return;

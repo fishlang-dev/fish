@@ -1224,15 +1224,13 @@ int64_t fsh_rt_watch_open(const char *path, int64_t recursive) {
   w->root = strdup(path);
   const char *slash = strrchr(path, '/');
   w->base = strdup(slash && slash[1] ? slash + 1 : path);
-  if (pipe(w->wake) != 0) {
+  if (fsh_pipe_cloexec(w->wake) != 0) {
     int failed = errno;
     free(w->root);
     free(w->base);
     free(w);
     return -failed;
   }
-  fcntl(w->wake[0], F_SETFD, FD_CLOEXEC);
-  fcntl(w->wake[1], F_SETFD, FD_CLOEXEC);
   int failed = fsh_watch_start(w);
   if (failed) {
     fsh_watch_free(w);
