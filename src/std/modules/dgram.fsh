@@ -294,7 +294,12 @@ export class Socket {
       throw __dgramError("Socket is already bound", "EINVAL", "bind");
 
     const host = __dgramNormalizeHost(targetHost, this.#state.type, true);
-    const udp = await UdpSocket.bind(host, targetPort);
+    let udp: UdpSocket;
+    try {
+      udp = await UdpSocket.bind(host, targetPort);
+    } catch (e) {
+      throw __listenBindError(host, targetPort, e);
+    }
     const local = udp.localAddr();
 
     let conflict = false;
