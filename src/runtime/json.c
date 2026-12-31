@@ -1521,7 +1521,7 @@ int64_t fsh_rt_os_memory(int64_t free) {
   if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vm, &count) != KERN_SUCCESS) return 0;
   return (int64_t)vm.free_count * page;
 #elif defined(__linux__)
-  FILE *f = fopen("/proc/meminfo", "r");
+  FILE *f = fsh_fopen_cloexec("/proc/meminfo", "r");
   if (f) {
     char line[256];
     long long kb = -1;
@@ -1594,7 +1594,7 @@ int64_t fsh_rt_os_cpu_times(int64_t *times, int64_t max) {
   vm_deallocate(mach_task_self(), (vm_address_t)info, count * sizeof(integer_t));
   return written;
 #elif defined(__linux__)
-  FILE *f = fopen("/proc/stat", "r");
+  FILE *f = fsh_fopen_cloexec("/proc/stat", "r");
   if (!f) return 0;
   int64_t tick = 1000 / sysconf(_SC_CLK_TCK);
   char line[512];
@@ -1633,7 +1633,7 @@ const char *fsh_rt_os_cpu_model(int64_t *speed) {
   size = sizeof hz;
   if (sysctlbyname("hw.cpufrequency", &hz, &size, NULL, 0) == 0) *speed = (int64_t)(hz / 1000000);
 #elif defined(__linux__)
-  FILE *f = fopen("/proc/cpuinfo", "r");
+  FILE *f = fsh_fopen_cloexec("/proc/cpuinfo", "r");
   if (!f) return fsh_os_text;
   char line[512];
   int named = 0, timed = 0;

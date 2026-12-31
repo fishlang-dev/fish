@@ -290,9 +290,7 @@ static void *fsh_dump_waiter(void *unused) {
 static void fsh_dump_install(void) {
   struct sigaction old;
   if (sigaction(SIGQUIT, NULL, &old) != 0 || old.sa_handler != SIG_DFL) return;
-  if (pipe(fsh_dump_pipe) != 0) return;
-  fcntl(fsh_dump_pipe[0], F_SETFD, FD_CLOEXEC);
-  fcntl(fsh_dump_pipe[1], F_SETFD, FD_CLOEXEC);
+  if (fsh_pipe_cloexec(fsh_dump_pipe) != 0) return;
   fcntl(fsh_dump_pipe[1], F_SETFL, O_NONBLOCK);
   // The runtime's own, open for the whole run, so a checked test isn't told it left them open.
   for (int i = 0; i < 2; i++) if (fsh_dump_pipe[i] < FSH_FDS) fsh_fds_before[fsh_dump_pipe[i]] = 1;
@@ -594,12 +592,10 @@ static void fsh_inspector_start(void) {
     fprintf(stderr, "fish inspector: invalid FISH_INSPECT host '%s'\n", host);
     return;
   }
-  if (pipe(fsh_inspect_pipe) != 0) {
+  if (fsh_pipe_cloexec(fsh_inspect_pipe) != 0) {
     fprintf(stderr, "fish inspector: failed to create wakeup pipe\n");
     return;
   }
-  fcntl(fsh_inspect_pipe[0], F_SETFD, FD_CLOEXEC);
-  fcntl(fsh_inspect_pipe[1], F_SETFD, FD_CLOEXEC);
   fcntl(fsh_inspect_pipe[0], F_SETFL, O_NONBLOCK);
   fcntl(fsh_inspect_pipe[1], F_SETFL, O_NONBLOCK);
   int fd = socket(AF_INET, SOCK_STREAM | FSH_SOCK_CLOEXEC, 0);
