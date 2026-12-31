@@ -540,6 +540,11 @@ function equivalents(): Map<string, Equivalent> {
   );
   add(
     m,
+    ["xlsx", "exceljs", "read-excel-file", "write-excel-file", "node-xlsx"],
+    IN_STD("std:xlsx's readXlsx, writeXlsx, parseXlsx and toXlsx"),
+  );
+  add(
+    m,
     ["smol-toml", "@iarna/toml", "toml", "@ltd/j-toml"],
     IN_STD("std:toml's parseToml<T>"),
   );
