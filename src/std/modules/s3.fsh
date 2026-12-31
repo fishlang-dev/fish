@@ -1,4 +1,6 @@
 import { hash, hmac } from "crypto";
+import { closeSync, fstatSync, openSync, readSync } from "std:fs";
+import { BunFile } from "bun";
 
 // Where a client finds its bucket and how it signs: any left out is read from S3_* and then AWS_*
 // environment variables (S3_ENDPOINT, S3_REGION, S3_BUCKET, S3_ACCESS_KEY_ID,
@@ -20,7 +22,20 @@ export type PresignOptions = {
   method?: S3Method;
   date?: Date;
 };
-export type WriteOptions = { type?: string };
+export type WriteOptions = {
+  type?: string;
+  partSize?: i64;
+  queueSize?: i64;
+  concurrency?: i64;
+  retries?: i64;
+};
+export type S3WriteData =
+  | string
+  | u8[]
+  | Blob
+  | File
+  | BunFile
+  | ReadableStream<u8[]>;
 export type ListOptions = {
   prefix?: string;
   delimiter?: string;
@@ -359,9 +374,18 @@ function textOf(xml: string, tag: string): string {
   return found !== null ? found[0] : "";
 }
 
+function xmlEscape(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&apos;");
+}
+
 async function send(
   c: Ref<Config>,
-  method: S3Method,
+  method: S3Method | "POST",
   key: string | null,
   query: string,
   body: u8[],
@@ -397,7 +421,7 @@ async function send(
   sent.set("authorization", signed.authorization);
   const res = await fetch(
     url,
-    method === "PUT"
+    method === "PUT" || method === "POST"
       ? { method: method, headers: sent, body: body, redirect: "manual" }
       : { method: method, headers: sent, redirect: "manual" },
   );
@@ -425,8 +449,759 @@ async function send(
   );
 }
 
-function bytesOf(data: string | u8[]): u8[] {
-  return typeof data === "string" ? new TextEncoder().encode(data) : data;
+const DEFAULT_PART_SIZE: i64 = 5242880;
+const MAX_PART_SIZE: i64 = 5368709120;
+const MAX_PARTS: i64 = 10000;
+const DEFAULT_CONCURRENCY: i64 = 4;
+const MAX_CONCURRENCY: i64 = 64;
+const DEFAULT_RETRIES: i64 = 3;
+const RETRY_BASE_MS: i64 = 50;
+const RETRY_MAX_MS: i64 = 2000;
+
+type UploadFailure = S3Error | IoError | AbortError | TypeError;
+
+type WriteConfig = {
+  partSize: i64;
+  concurrency: i64;
+  retries: i64;
+};
+
+type PartTask = {
+  partNumber: i64;
+  body: u8[];
+};
+
+type CompletedPart = {
+  partNumber: i64;
+  eTag: string;
+};
+
+type MultipartState = {
+  stopped: Atomic<boolean>;
+  parts: Lock<CompletedPart[]>;
+  error: Lock<UploadFailure[]>;
+  totalBytes: Atomic<i64>;
+};
+
+function parseWriteConfig(options: Ref<WriteOptions>): WriteConfig throws TypeError {
+  const partSize = options.partSize ?? DEFAULT_PART_SIZE;
+  if (partSize < 1 || partSize > MAX_PART_SIZE)
+    throw new TypeError(
+      "S3 partSize must be between 1 and " +
+        String(MAX_PART_SIZE) +
+        " bytes, not " +
+        String(partSize),
+    );
+  const concurrency =
+    options.queueSize ?? options.concurrency ?? DEFAULT_CONCURRENCY;
+  if (concurrency < 1 || concurrency > MAX_CONCURRENCY)
+    throw new TypeError(
+      "S3 multipart concurrency must be between 1 and " +
+        String(MAX_CONCURRENCY) +
+        ", not " +
+        String(concurrency),
+    );
+  const retries = options.retries ?? DEFAULT_RETRIES;
+  if (retries < 0)
+    throw new TypeError(
+      "S3 retries must be 0 or greater, not " + String(retries),
+    );
+  return {
+    partSize: partSize,
+    concurrency: concurrency,
+    retries: retries,
+  };
+}
+
+function isRetryableUploadError(err: Ref<UploadFailure>): boolean {
+  if (err instanceof IoError) return true;
+  if (err instanceof S3Error) {
+    if (err.status >= 500 || err.status === 429 || err.status === 408)
+      return true;
+    return (
+      err.code === "SlowDown" ||
+      err.code === "RequestTimeout" ||
+      err.code === "InternalError" ||
+      err.code === "ServiceUnavailable"
+    );
+  }
+  return false;
+}
+
+function retryDelayMs(attempt: i64): i64 {
+  const shift = attempt < 10 ? attempt : 10;
+  const delay = RETRY_BASE_MS << shift;
+  return delay < RETRY_MAX_MS ? delay : RETRY_MAX_MS;
+}
+
+function recordFailure(
+  state: Ref<shared<MultipartState>>,
+  stop: Ref<Channel<boolean>>,
+  err: UploadFailure,
+): void {
+  if (!state.stopped.exchange(true)) {
+    state.error.update((es) => {
+      es.push(err);
+    });
+    stop.close();
+  }
+}
+
+async function sendPart(ch: Channel<PartTask>, task: PartTask): Promise<boolean> {
+  await ch.send(task);
+  return true;
+}
+
+async function waitStop(stop: Channel<boolean>): Promise<boolean> {
+  await stop.receive();
+  return false;
+}
+
+async function receivePart(ch: Channel<PartTask>): Promise<PartTask | null> {
+  return await ch.receive();
+}
+
+async function waitStopNull(stop: Channel<boolean>): Promise<PartTask | null> {
+  await stop.receive();
+  return null;
+}
+
+async function enqueuePart(
+  ch: Ref<Channel<PartTask>>,
+  stop: Ref<Channel<boolean>>,
+  task: PartTask,
+): Promise<boolean> {
+  if (stop.isClosed) return false;
+  return await Promise.race([
+    sendPart(ch.clone(), task),
+    waitStop(stop.clone()),
+  ]);
+}
+
+async function initiateMultipart(
+  c: Ref<Config>,
+  key: string,
+  type: string,
+): Promise<string> throws UploadFailure {
+  const empty: u8[] = [];
+  const res = await send(c, "POST", key, "uploads", empty, type);
+  const xml = await res.text();
+  const uploadId = textOf(xml, "UploadId");
+  if (uploadId.length === 0)
+    throw new S3Error(
+      "MalformedXML",
+      "S3 InitiateMultipartUpload response did not contain an UploadId",
+      res.status,
+    );
+  return uploadId;
+}
+
+async function uploadPartWithRetry(
+  c: Ref<Config>,
+  key: string,
+  uploadId: string,
+  partNumber: i64,
+  body: u8[],
+  retries: i64,
+  state: Ref<shared<MultipartState>>,
+): Promise<string> throws UploadFailure {
+  const query =
+    "partNumber=" +
+    String(partNumber) +
+    "&uploadId=" +
+    uriEncode(uploadId, false);
+  let attempt: i64 = 0;
+  for (;;) {
+    try {
+      const res = await send(c, "PUT", key, query, body.clone(), "");
+      const etag = res.headers.get("etag") ?? "";
+      if (etag.length === 0)
+        throw new S3Error(
+          "MissingETag",
+          "S3 UploadPart " +
+            String(partNumber) +
+            " response did not include an ETag header",
+          res.status,
+        );
+      return etag;
+    } catch (e) {
+      if (
+        attempt >= retries ||
+        state.stopped.load() ||
+        !isRetryableUploadError(e)
+      )
+        throw e;
+      await sleep(retryDelayMs(attempt));
+      if (state.stopped.load()) throw e;
+      attempt += 1;
+    }
+  }
+}
+
+async function completeMultipart(
+  c: Ref<Config>,
+  key: string,
+  uploadId: string,
+  parts: CompletedPart[],
+): Promise<void> throws UploadFailure {
+  let sorted = parts;
+  sorted.sort((a, b) =>
+    a.partNumber < b.partNumber ? -1 : a.partNumber > b.partNumber ? 1 : 0,
+  );
+  let xml = "<CompleteMultipartUpload>";
+  for (const part of sorted) {
+    xml +=
+      "<Part><PartNumber>" +
+      String(part.partNumber) +
+      "</PartNumber><ETag>" +
+      xmlEscape(part.eTag) +
+      "</ETag></Part>";
+  }
+  xml += "</CompleteMultipartUpload>";
+  const query = "uploadId=" + uriEncode(uploadId, false);
+  const res = await send(
+    c,
+    "POST",
+    key,
+    query,
+    new TextEncoder().encode(xml),
+    "application/xml",
+  );
+  const reply = await res.text();
+  const errCode = textOf(reply, "Code");
+  if (
+    errCode.length > 0 &&
+    textOf(reply, "ETag").length === 0 &&
+    textOf(reply, "Location").length === 0
+  ) {
+    const errMsg = textOf(reply, "Message");
+    throw new S3Error(
+      errCode,
+      errMsg.length > 0 ? errMsg : "S3 CompleteMultipartUpload failed: " + errCode,
+      res.status,
+    );
+  }
+}
+
+async function abortMultipart(
+  c: Ref<Config>,
+  key: string,
+  uploadId: string,
+): Promise<void> {
+  try {
+    const empty: u8[] = [];
+    await send(
+      c,
+      "DELETE",
+      key,
+      "uploadId=" + uriEncode(uploadId, false),
+      empty,
+      "",
+    );
+  } catch (_e) {}
+}
+
+async function partWorker(
+  c: Config,
+  key: string,
+  uploadId: string,
+  retries: i64,
+  ch: Channel<PartTask>,
+  stop: Channel<boolean>,
+  state: shared<MultipartState>,
+): Promise<void> {
+  for (;;) {
+    if (state.stopped.load()) break;
+    const task = await Promise.race([
+      receivePart(ch.clone()),
+      waitStopNull(stop.clone()),
+    ]);
+    if (task === null) break;
+    if (state.stopped.load()) break;
+    const partNumber = task.partNumber;
+    try {
+      const etag = await uploadPartWithRetry(
+        c,
+        key,
+        uploadId,
+        partNumber,
+        task.body,
+        retries,
+        state,
+      );
+      state.parts.update((ps) => {
+        ps.push({ partNumber: partNumber, eTag: etag });
+      });
+    } catch (e) {
+      recordFailure(state, stop, e);
+      break;
+    }
+  }
+}
+
+async function finishMultipart(
+  c: Ref<Config>,
+  key: string,
+  uploadId: string,
+  cfg: Ref<WriteConfig>,
+  ch: Channel<PartTask>,
+  stop: Channel<boolean>,
+  state: shared<MultipartState>,
+  producer: Promise<void>,
+): Promise<i64> throws UploadFailure {
+  let tasks: Promise<void>[] = [producer];
+  for (let w: i64 = 0; w < cfg.concurrency; w++) {
+    tasks.push(
+      partWorker(
+        c.clone(),
+        key.clone(),
+        uploadId.clone(),
+        cfg.retries,
+        ch.clone(),
+        stop.clone(),
+        state.clone(),
+      ),
+    );
+  }
+  await Promise.all(tasks);
+  const failed = state.error.update((es) => es.pop());
+  if (failed !== undefined && failed !== null) {
+    await abortMultipart(c, key, uploadId);
+    throw failed;
+  }
+  const completed = state.parts.update((ps): CompletedPart[] => {
+    let out: CompletedPart[] = [];
+    for (const p of ps) out.push(p.clone());
+    return out;
+  });
+  try {
+    await completeMultipart(c, key, uploadId, completed);
+  } catch (e) {
+    await abortMultipart(c, key, uploadId);
+    throw e;
+  }
+  return state.totalBytes.load();
+}
+
+function newMultipartState(): shared<MultipartState> {
+  return shared<MultipartState>({
+    stopped: new Atomic<boolean>(false),
+    parts: new Lock<CompletedPart[]>([]),
+    error: new Lock<UploadFailure[]>([]),
+    totalBytes: new Atomic<i64>(0),
+  });
+}
+
+function checkPartLimit(size: i64, partSize: i64): void throws TypeError {
+  const parts = (size + partSize - 1) / partSize;
+  if (parts > MAX_PARTS)
+    throw new TypeError(
+      "S3 multipart upload exceeds the 10000 part limit; increase partSize",
+    );
+}
+
+async function produceFromBytes(
+  bytes: u8[],
+  partSize: i64,
+  ch: Channel<PartTask>,
+  stop: Channel<boolean>,
+  state: shared<MultipartState>,
+): Promise<void> {
+  try {
+    const total = bytes.length as i64;
+    let offset: i64 = 0;
+    let partNumber: i64 = 1;
+    while (offset < total && !state.stopped.load()) {
+      const end = offset + partSize < total ? offset + partSize : total;
+      const chunk = bytes.slice(offset, end);
+      state.totalBytes.add(chunk.length as i64);
+      const sent = await enqueuePart(ch, stop, {
+        partNumber: partNumber,
+        body: chunk,
+      });
+      if (!sent) break;
+      offset = end;
+      partNumber += 1;
+    }
+  } finally {
+    ch.close();
+  }
+}
+
+async function writeBytes(
+  c: Ref<Config>,
+  key: string,
+  bytes: u8[],
+  type: string,
+  cfg: Ref<WriteConfig>,
+): Promise<i64> throws UploadFailure {
+  const total = bytes.length as i64;
+  if (total <= cfg.partSize) {
+    await send(c, "PUT", key, "", bytes, type);
+    return total;
+  }
+  checkPartLimit(total, cfg.partSize);
+  const uploadId = await initiateMultipart(c, key, type);
+  const ch = new Channel<PartTask>(1);
+  const stop = new Channel<boolean>(1);
+  const state = newMultipartState();
+  const producer = produceFromBytes(
+    bytes,
+    cfg.partSize,
+    ch.clone(),
+    stop.clone(),
+    state.clone(),
+  );
+  return await finishMultipart(c, key, uploadId, cfg, ch, stop, state, producer);
+}
+
+async function produceFromBlob(
+  blob: Blob,
+  partSize: i64,
+  ch: Channel<PartTask>,
+  stop: Channel<boolean>,
+  state: shared<MultipartState>,
+): Promise<void> {
+  try {
+    const total = blob.size;
+    let offset: i64 = 0;
+    let partNumber: i64 = 1;
+    while (offset < total && !state.stopped.load()) {
+      const end = offset + partSize < total ? offset + partSize : total;
+      const slice = blob.slice(offset, end);
+      const chunk = await slice.bytes();
+      state.totalBytes.add(chunk.length as i64);
+      const sent = await enqueuePart(ch, stop, {
+        partNumber: partNumber,
+        body: chunk,
+      });
+      if (!sent) break;
+      offset = end;
+      partNumber += 1;
+    }
+  } finally {
+    ch.close();
+  }
+}
+
+async function writeBlob(
+  c: Ref<Config>,
+  key: string,
+  blob: Blob,
+  type: string,
+  cfg: Ref<WriteConfig>,
+): Promise<i64> throws UploadFailure {
+  const total = blob.size;
+  if (total <= cfg.partSize) {
+    const body = await blob.bytes();
+    const n = body.length as i64;
+    await send(c, "PUT", key, "", body, type);
+    return n;
+  }
+  checkPartLimit(total, cfg.partSize);
+  const uploadId = await initiateMultipart(c, key, type);
+  const ch = new Channel<PartTask>(1);
+  const stop = new Channel<boolean>(1);
+  const state = newMultipartState();
+  const producer = produceFromBlob(
+    blob,
+    cfg.partSize,
+    ch.clone(),
+    stop.clone(),
+    state.clone(),
+  );
+  return await finishMultipart(c, key, uploadId, cfg, ch, stop, state, producer);
+}
+
+function readChunk(fd: i64, maxBytes: i64): u8[] throws IoError {
+  if (maxBytes <= 0) return [];
+  let buf: u8[] = new Array(maxBytes as usize).fill(0 as u8);
+  let filled: i64 = 0;
+  while (filled < maxBytes) {
+    const got = readSync(fd, buf, filled, maxBytes - filled, null);
+    if (got <= 0) break;
+    filled += got;
+  }
+  if (filled === 0) return [];
+  if (filled < maxBytes) return buf.slice(0, filled);
+  return buf;
+}
+
+async function closeFdQuietly(fd: i64): Promise<void> {
+  try {
+    await spawnBlocking(() => {
+      closeSync(fd);
+    });
+  } catch (_c) {}
+}
+
+async function produceFromFd(
+  fd: i64,
+  partSize: i64,
+  ch: Channel<PartTask>,
+  stop: Channel<boolean>,
+  state: shared<MultipartState>,
+): Promise<void> {
+  try {
+    let partNumber: i64 = 1;
+    while (!state.stopped.load()) {
+      const chunk = await spawnBlocking(() => readChunk(fd, partSize));
+      if (chunk.length === 0) break;
+      if (partNumber > MAX_PARTS) {
+        recordFailure(
+          state,
+          stop,
+          new TypeError(
+            "S3 multipart upload exceeds the 10000 part limit; increase partSize",
+          ),
+        );
+        break;
+      }
+      state.totalBytes.add(chunk.length as i64);
+      const sent = await enqueuePart(ch, stop, {
+        partNumber: partNumber,
+        body: chunk,
+      });
+      if (!sent) break;
+      partNumber += 1;
+    }
+  } catch (e) {
+    recordFailure(state, stop, e);
+  }
+  ch.close();
+  await closeFdQuietly(fd);
+}
+
+async function writeFromFilePath(
+  c: Ref<Config>,
+  key: string,
+  path: string,
+  type: string,
+  cfg: Ref<WriteConfig>,
+): Promise<i64> throws UploadFailure {
+  const pathCopy = path.clone();
+  const fd = await spawnBlocking(() => openSync(pathCopy, "r"));
+  let size: i64 = 0;
+  try {
+    size = await spawnBlocking(() => fstatSync(fd).size);
+  } catch (e) {
+    await closeFdQuietly(fd);
+    throw e;
+  }
+  if (size <= cfg.partSize) {
+    let body: u8[] = [];
+    try {
+      body = await spawnBlocking(() => readChunk(fd, size));
+    } catch (e) {
+      await closeFdQuietly(fd);
+      throw e;
+    }
+    await closeFdQuietly(fd);
+    const n = body.length as i64;
+    await send(c, "PUT", key, "", body, type);
+    return n;
+  }
+  try {
+    checkPartLimit(size, cfg.partSize);
+  } catch (e) {
+    await closeFdQuietly(fd);
+    throw e;
+  }
+  let uploadId = "";
+  try {
+    uploadId = await initiateMultipart(c, key, type);
+  } catch (e) {
+    await closeFdQuietly(fd);
+    throw e;
+  }
+  const ch = new Channel<PartTask>(1);
+  const stop = new Channel<boolean>(1);
+  const state = newMultipartState();
+  const producer = produceFromFd(
+    fd,
+    cfg.partSize,
+    ch.clone(),
+    stop.clone(),
+    state.clone(),
+  );
+  return await finishMultipart(c, key, uploadId, cfg, ch, stop, state, producer);
+}
+
+function appendBytes(dst: Mut<u8[]>, src: Ref<u8[]>): void {
+  for (const b of src) dst.push(b);
+}
+
+function streamErrorToFailure(e: Error | TypeError): UploadFailure {
+  if (e instanceof TypeError) return e;
+  return new IoError(e.message);
+}
+
+async function produceFromStream(
+  reader: ReadableStreamDefaultReader<u8[]>,
+  initialPending: u8[],
+  partSize: i64,
+  ch: Channel<PartTask>,
+  stop: Channel<boolean>,
+  state: shared<MultipartState>,
+): Promise<void> {
+  let pending = initialPending;
+  let partNumber: i64 = 1;
+  let r = reader;
+  try {
+    for (;;) {
+      while ((pending.length as i64) >= partSize && !state.stopped.load()) {
+        if (partNumber > MAX_PARTS) {
+          recordFailure(
+            state,
+            stop,
+            new TypeError(
+              "S3 multipart upload exceeds the 10000 part limit; increase partSize",
+            ),
+          );
+          break;
+        }
+        const chunk = pending.slice(0, partSize);
+        pending = pending.slice(partSize);
+        state.totalBytes.add(chunk.length as i64);
+        const sent = await enqueuePart(ch, stop, {
+          partNumber: partNumber,
+          body: chunk,
+        });
+        if (!sent) break;
+        partNumber += 1;
+      }
+      if (state.stopped.load()) break;
+      const next = await r.read();
+      if (next.done) break;
+      if (next.value.length > 0) appendBytes(pending, next.value);
+    }
+    if (!state.stopped.load() && pending.length > 0) {
+      if (partNumber > MAX_PARTS) {
+        recordFailure(
+          state,
+          stop,
+          new TypeError(
+            "S3 multipart upload exceeds the 10000 part limit; increase partSize",
+          ),
+        );
+      } else {
+        state.totalBytes.add(pending.length as i64);
+        await enqueuePart(ch, stop, {
+          partNumber: partNumber,
+          body: pending,
+        });
+      }
+    }
+  } catch (e) {
+    recordFailure(state, stop, streamErrorToFailure(e));
+  }
+  if (state.stopped.load()) {
+    try {
+      await r.cancel("S3 multipart upload aborted");
+    } catch (_c) {}
+  }
+  r.releaseLock();
+  ch.close();
+}
+
+async function writeStream(
+  c: Ref<Config>,
+  key: string,
+  stream: ReadableStream<u8[]>,
+  type: string,
+  cfg: Ref<WriteConfig>,
+): Promise<i64> throws UploadFailure {
+  let reader = stream.getReader();
+  let pending: u8[] = [];
+  let ended = false;
+  try {
+    while ((pending.length as i64) <= cfg.partSize) {
+      const next = await reader.read();
+      if (next.done) {
+        ended = true;
+        break;
+      }
+      if (next.value.length > 0) appendBytes(pending, next.value);
+    }
+  } catch (e) {
+    try {
+      await reader.cancel("S3 upload failed while reading stream");
+    } catch (_c) {}
+    reader.releaseLock();
+    throw streamErrorToFailure(e);
+  }
+  if (ended) {
+    reader.releaseLock();
+    const n = pending.length as i64;
+    await send(c, "PUT", key, "", pending, type);
+    return n;
+  }
+  let uploadId = "";
+  try {
+    uploadId = await initiateMultipart(c, key, type);
+  } catch (e) {
+    try {
+      await reader.cancel("S3 multipart initiation failed");
+    } catch (_c) {}
+    reader.releaseLock();
+    throw e;
+  }
+  const ch = new Channel<PartTask>(1);
+  const stop = new Channel<boolean>(1);
+  const state = newMultipartState();
+  const producer = produceFromStream(
+    reader,
+    pending,
+    cfg.partSize,
+    ch.clone(),
+    stop.clone(),
+    state.clone(),
+  );
+  return await finishMultipart(c, key, uploadId, cfg, ch, stop, state, producer);
+}
+
+async function writeData(
+  c: Ref<Config>,
+  key: string,
+  data: S3WriteData,
+  options: Ref<WriteOptions>,
+): Promise<i64> throws UploadFailure {
+  const cfg = parseWriteConfig(options);
+  if (c.bucket.length === 0)
+    throw new TypeError(
+      "S3Client needs a bucket: pass { bucket } or set S3_BUCKET",
+    );
+  // Validate key, bucket, and endpoint before reading any file or stream.
+  objectUrl(c, key);
+  if (typeof data === "string") {
+    return await writeBytes(
+      c,
+      key,
+      new TextEncoder().encode(data),
+      options.type ?? "",
+      cfg,
+    );
+  }
+  if (data instanceof Blob) {
+    const type = options.type ?? data.type;
+    return await writeBlob(c, key, data, type, cfg);
+  }
+  if (data instanceof File) {
+    const type = options.type ?? data.type;
+    const bytes = await data.bytes();
+    return await writeBytes(c, key, bytes, type, cfg);
+  }
+  if (data instanceof BunFile) {
+    const path = data.name;
+    if (path !== null)
+      return await writeFromFilePath(c, key, path, options.type ?? "", cfg);
+    const bytes = await data.bytes();
+    return await writeBytes(c, key, bytes, options.type ?? "", cfg);
+  }
+  if (data instanceof ReadableStream) {
+    return await writeStream(c, key, data, options.type ?? "", cfg);
+  }
+  return await writeBytes(c, key, data, options.type ?? "", cfg);
 }
 
 // An object in a bucket, by its key; nothing is fetched until it is read.
@@ -462,13 +1237,29 @@ export class S3File {
   }
   async write(
     this: Ref<this>,
-    data: string | u8[],
+    data: S3WriteData,
     options: WriteOptions = {},
   ): Promise<i64> throws S3Error | IoError | AbortError | TypeError {
-    const body = bytesOf(data);
-    const n = body.length as i64;
-    await send(this.config, "PUT", this.key, "", body, options.type ?? "");
-    return n;
+    return await writeData(this.config, this.key, data, options);
+  }
+  async writeFile(
+    this: Ref<this>,
+    path: string,
+    options: WriteOptions = {},
+  ): Promise<i64> throws S3Error | IoError | AbortError | TypeError {
+    const cfg = parseWriteConfig(options);
+    if (this.config.bucket.length === 0)
+      throw new TypeError(
+        "S3Client needs a bucket: pass { bucket } or set S3_BUCKET",
+      );
+    objectUrl(this.config, this.key);
+    return await writeFromFilePath(
+      this.config,
+      this.key,
+      path,
+      options.type ?? "",
+      cfg,
+    );
   }
   async delete(
     this: Ref<this>,
@@ -495,11 +1286,20 @@ export class S3Client {
   async write(
     this: Ref<this>,
     key: string,
-    data: string | u8[],
+    data: S3WriteData,
     options: WriteOptions = {},
   ): Promise<i64> throws S3Error | IoError | AbortError | TypeError {
     const f = this.file(key);
     return await f.write(data, options);
+  }
+  async writeFile(
+    this: Ref<this>,
+    key: string,
+    path: string,
+    options: WriteOptions = {},
+  ): Promise<i64> throws S3Error | IoError | AbortError | TypeError {
+    const f = this.file(key);
+    return await f.writeFile(path, options);
   }
   async delete(
     this: Ref<this>,
