@@ -244,6 +244,8 @@ static int64_t fsh_queued = 0;
 static int64_t fsh_idle = 0;
 static int64_t fsh_searching = 0;
 static int64_t fsh_stopped = 0;
+static int64_t fsh_tasks_live = 0;
+static int64_t fsh_workers_busy = 0;
 static pthread_cond_t fsh_left = PTHREAD_COND_INITIALIZER;
 // The tasks not yet done, dropped when the runtime stops, in lists picked by task id so tasks
 // starting and ending on different workers don't contend for one lock; a task's list's lock also

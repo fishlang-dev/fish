@@ -332,6 +332,7 @@ static void fsh_unlink(fsh_task *t) {
   else fsh_shard_of(t)->head = t->next;
   if (t->next) t->next->prev = t->prev;
   t->prev = t->next = NULL;
+  __atomic_fetch_sub(&fsh_tasks_live, 1, __ATOMIC_RELAXED);
 }
 
 static void fsh_soon_flush(void);
@@ -586,7 +587,9 @@ static void *fsh_work(void *arg) {
         int64_t q = __atomic_exchange_n(&t->queued_ns, 0, __ATOMIC_RELAXED);
         if (q > 0 && eld_start > q) eld_q = eld_start - q;
       }
+      __atomic_fetch_add(&fsh_workers_busy, 1, __ATOMIC_RELAXED);
       fsh_run(t);
+      __atomic_fetch_sub(&fsh_workers_busy, 1, __ATOMIC_RELAXED);
       if (__atomic_load_n(&fsh_eld_active, __ATOMIC_ACQUIRE) > 0) {
         int64_t eld_end = fsh_now();
         int64_t ref_start = eld_start > 0 ? eld_start : __atomic_load_n(&fsh_eld_enabled_ns, __ATOMIC_RELAXED);
@@ -694,6 +697,7 @@ static fsh_task *fsh_task_new(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn dr
   t->next = shard->head;
   if (shard->head) shard->head->prev = t;
   shard->head = t;
+  __atomic_fetch_add(&fsh_tasks_live, 1, __ATOMIC_RELAXED);
   pthread_mutex_unlock(&shard->lock);
   return t;
 }
@@ -703,6 +707,20 @@ static void fsh_timers_end(void);
 
 int64_t fsh_rt_started(void) {
   return __atomic_load_n(&fsh_started_tasks, __ATOMIC_SEQ_CST);
+}
+
+int64_t fsh_rt_metrics_live_tasks(void) {
+  int64_t n = __atomic_load_n(&fsh_tasks_live, __ATOMIC_RELAXED);
+  return n > 0 ? n : 0;
+}
+
+int64_t fsh_rt_metrics_busy_workers(void) {
+  int64_t n = __atomic_load_n(&fsh_workers_busy, __ATOMIC_RELAXED);
+  return n > 0 ? n : 0;
+}
+
+int64_t fsh_rt_metrics_total_workers(void) {
+  return __atomic_load_n(&fsh_workers, __ATOMIC_RELAXED);
 }
 
 // The same, queued. In a library nothing started the runtime, so its first spawn does.
