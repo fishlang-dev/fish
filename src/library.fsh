@@ -1540,7 +1540,15 @@ export class Library<C extends Context> {
     }
     if (test === undefined) return element;
     if (this.mutatesParam(test, first)) return element;
-    const kept = this.inferredMembers(test, first, members, true, inner);
+    const view = this.ctx.view();
+    const kept = inferredMembers(
+      view.typing,
+      view.arenas.instanceOf(innerId),
+      test,
+      first,
+      members,
+      true,
+    );
     if (
       kept === undefined ||
       kept.length === 0 ||
@@ -1595,186 +1603,6 @@ export class Library<C extends Context> {
     return mutated;
   }
 
-  private inferredMembers(
-    this: Ref<this>,
-    e: Ref<Expr>,
-    param: string,
-    members: Ref<Type[]>,
-    positive: boolean,
-    inner: Ref<Instance>,
-  ): Type[] | undefined {
-    const isNullish = (x: Ref<Expr>): boolean =>
-      x.kind === "null" ||
-      (x.kind === "ident" &&
-        x.name === "undefined" &&
-        inner.locals.get(x) === undefined);
-    const isParam = (x: Ref<Expr>): boolean =>
-      x.kind === "ident" && x.name === param;
-    const narrowField = (
-      discName: string,
-      lit: string | bigint | boolean,
-      wantEq: boolean,
-    ): Type[] | undefined => {
-      const kept = members.filter((m) => {
-        if (m === "null") return !wantEq;
-        const held = this.typing().unfold(m);
-        const f =
-          typeof held === "string"
-            ? undefined
-            : this.typing()
-                .fieldsOf(held)
-                .find((x) => x.name === discName);
-        if (f === undefined) return true;
-        const r = recOf(this.typing(), f.type);
-        if (r?.kind === "literal") {
-          const same = r.value === lit;
-          return wantEq ? same : !same;
-        }
-        if (
-          r?.kind === "union" &&
-          r.members.every((k) => recOf(this.typing(), k)?.kind === "literal")
-        ) {
-          const hasLit = r.members.some((k) => {
-            const kr = recOf(this.typing(), k);
-            return kr?.kind === "literal" && kr.value === lit;
-          });
-          return wantEq ? hasLit : true;
-        }
-        return true;
-      });
-      return kept.length < members.length ? kept : undefined;
-    };
-    if (isParam(e)) {
-      if (!positive) return undefined;
-      const kept = members.filter((m) => m !== "null");
-      return kept.length < members.length ? kept : undefined;
-    }
-    if (e.kind === "unary" && e.op === "!")
-      return this.inferredMembers(e.operand, param, members, !positive, inner);
-    if (e.kind === "member" && isParam(e.object)) {
-      const t = inner.types.get(e);
-      const isBool = (x: Type): boolean => {
-        if (x === "boolean") return true;
-        const r = recOf(this.typing(), x);
-        if (r?.kind === "literal") return typeof r.value === "boolean";
-        if (r?.kind === "union")
-          return r.members.every((m) => {
-            if (m === "boolean") return true;
-            const mr = recOf(this.typing(), m);
-            return mr?.kind === "literal" && typeof mr.value === "boolean";
-          });
-        return false;
-      };
-      if (t !== undefined && isBool(t))
-        return narrowField(e.name, true, positive);
-      return undefined;
-    }
-    if (e.kind === "call" && e.args.length === 1 && isParam(e.args[0]!)) {
-      if (e.callee.kind === "ident" && e.callee.name === "Boolean") {
-        if (!positive) return undefined;
-        const kept = members.filter((m) => m !== "null");
-        return kept.length < members.length ? kept : undefined;
-      }
-      if (
-        e.callee.kind === "member" &&
-        e.callee.object.kind === "ident" &&
-        e.callee.object.name === "Array" &&
-        e.callee.name === "isArray"
-      )
-        return members.filter((m) => {
-          const isArr = recOf(this.typing(), m)?.kind === "array";
-          return positive ? isArr : !isArr;
-        });
-    }
-    if (e.kind !== "binary") return undefined;
-    if (e.op === "&&" || e.op === "||") {
-      const intersect = (e.op === "&&") === positive;
-      const left = this.inferredMembers(
-        e.left,
-        param,
-        members,
-        positive,
-        inner,
-      );
-      const right = this.inferredMembers(
-        e.right,
-        param,
-        members,
-        positive,
-        inner,
-      );
-      if (intersect) {
-        if (left === undefined) return right;
-        if (right === undefined) return left;
-        return left.filter((m) => right.includes(m));
-      }
-      if (left === undefined || right === undefined) return undefined;
-      return members.filter((m) => left.includes(m) || right.includes(m));
-    }
-    if (e.op === "instanceof" && isParam(e.left)) {
-      const target = inner.types.get(e.right);
-      if (target === undefined) return undefined;
-      const kept = members.filter((m) => {
-        const sub = this.typing().isSubclass(this.typing().unfold(m), target);
-        return positive ? sub : !sub;
-      });
-      return kept.length < members.length ? kept : undefined;
-    }
-    const eq = e.op === "===" || e.op === "==";
-    const neq = e.op === "!==" || e.op === "!=";
-    if (!eq && !neq) return undefined;
-    const wantEq = positive ? eq : !eq;
-    if (
-      (isParam(e.left) && isNullish(e.right)) ||
-      (isParam(e.right) && isNullish(e.left))
-    )
-      return members.filter((m) => (wantEq ? m === "null" : m !== "null"));
-    const typeofOf = (a: Ref<Expr>, b: Ref<Expr>): string | undefined =>
-      a.kind === "unary" &&
-      a.op === "typeof" &&
-      isParam(a.operand) &&
-      b.kind === "string"
-        ? b.value
-        : undefined;
-    const kind = typeofOf(e.left, e.right) ?? typeofOf(e.right, e.left);
-    if (kind !== undefined)
-      return members.filter((m) => {
-        const cat = category(this.typing(), m);
-        return wantEq ? cat === kind : cat !== kind;
-      });
-    let discName: string | undefined = undefined;
-    let lit: string | bigint | boolean | undefined = undefined;
-    if (e.left.kind === "member" && isParam(e.left.object)) {
-      discName = e.left.name;
-      lit = literalValue(e.right);
-    } else if (e.right.kind === "member" && isParam(e.right.object)) {
-      discName = e.right.name;
-      lit = literalValue(e.left);
-    }
-    if (discName !== undefined && lit !== undefined)
-      return narrowField(discName, lit, wantEq);
-    const paramLit = isParam(e.left)
-      ? literalValue(e.right)
-      : isParam(e.right)
-        ? literalValue(e.left)
-        : undefined;
-    if (paramLit !== undefined) {
-      const kept = members.filter((m) => {
-        const mr = recOf(this.typing(), m);
-        if (mr?.kind === "literal") {
-          const same = mr.value === paramLit;
-          return wantEq ? same : !same;
-        }
-        if (!wantEq) return true;
-        const cat = category(this.typing(), m);
-        if (typeof paramLit === "string") return cat === "string";
-        if (typeof paramLit === "boolean") return cat === "boolean";
-        return cat === "number";
-      });
-      return kept.length < members.length ? kept : undefined;
-    }
-    return undefined;
-  }
 
   // `sort()` orders numbers numerically, strings by UTF-16 code units, and tuples and instances as `<`
   // does; `sort(compare)` by the sign of what the comparator gives for two elements. Stable, and in
@@ -5598,3 +5426,187 @@ function isIntDivision(e: Ref<Expr>): boolean {
     return isIntDivision(e.operand);
   return e.kind === "binary" && e.op === "/";
 }
+
+function inferredMembers(
+  typing: Ref<Typing>,
+  inner: Ref<Instance>,
+  e: Ref<Expr>,
+  param: string,
+  members: Ref<Type[]>,
+  positive: boolean,
+): Type[] | undefined {
+    const isNullish = (x: Ref<Expr>): boolean =>
+      x.kind === "null" ||
+      (x.kind === "ident" &&
+        x.name === "undefined" &&
+        inner.locals.get(x) === undefined);
+    const isParam = (x: Ref<Expr>): boolean =>
+      x.kind === "ident" && x.name === param;
+    const narrowField = (
+      discName: string,
+      lit: string | bigint | boolean,
+      wantEq: boolean,
+    ): Type[] | undefined => {
+      const kept = members.filter((m) => {
+        if (m === "null") return !wantEq;
+        const held = typing.unfold(m);
+        const f =
+          typeof held === "string"
+            ? undefined
+            : typing
+                .fieldsOf(held)
+                .find((x) => x.name === discName);
+        if (f === undefined) return true;
+        const r = recOf(typing, f.type);
+        if (r?.kind === "literal") {
+          const same = r.value === lit;
+          return wantEq ? same : !same;
+        }
+        if (
+          r?.kind === "union" &&
+          r.members.every((k) => recOf(typing, k)?.kind === "literal")
+        ) {
+          const hasLit = r.members.some((k) => {
+            const kr = recOf(typing, k);
+            return kr?.kind === "literal" && kr.value === lit;
+          });
+          return wantEq ? hasLit : true;
+        }
+        return true;
+      });
+      return kept.length < members.length ? kept : undefined;
+    };
+    if (isParam(e)) {
+      if (!positive) return undefined;
+      const kept = members.filter((m) => m !== "null");
+      return kept.length < members.length ? kept : undefined;
+    }
+    if (e.kind === "unary" && e.op === "!")
+      return inferredMembers(typing, inner, e.operand, param, members, !positive);
+    if (e.kind === "member" && isParam(e.object)) {
+      const t = inner.types.get(e);
+      const isBool = (x: Type): boolean => {
+        if (x === "boolean") return true;
+        const r = recOf(typing, x);
+        if (r?.kind === "literal") return typeof r.value === "boolean";
+        if (r?.kind === "union")
+          return r.members.every((m) => {
+            if (m === "boolean") return true;
+            const mr = recOf(typing, m);
+            return mr?.kind === "literal" && typeof mr.value === "boolean";
+          });
+        return false;
+      };
+      if (t !== undefined && isBool(t))
+        return narrowField(e.name, true, positive);
+      return undefined;
+    }
+    if (e.kind === "call" && e.args.length === 1 && isParam(e.args[0]!)) {
+      if (e.callee.kind === "ident" && e.callee.name === "Boolean") {
+        if (!positive) return undefined;
+        const kept = members.filter((m) => m !== "null");
+        return kept.length < members.length ? kept : undefined;
+      }
+      if (
+        e.callee.kind === "member" &&
+        e.callee.object.kind === "ident" &&
+        e.callee.object.name === "Array" &&
+        e.callee.name === "isArray"
+      )
+        return members.filter((m) => {
+          const isArr = recOf(typing, m)?.kind === "array";
+          return positive ? isArr : !isArr;
+        });
+    }
+    if (e.kind !== "binary") return undefined;
+    if (e.op === "&&" || e.op === "||") {
+      const intersect = (e.op === "&&") === positive;
+      const left = inferredMembers(
+        typing,
+        inner,
+        e.left,
+        param,
+        members,
+        positive,
+      );
+      const right = inferredMembers(
+        typing,
+        inner,
+        e.right,
+        param,
+        members,
+        positive,
+      );
+      if (intersect) {
+        if (left === undefined) return right;
+        if (right === undefined) return left;
+        return left.filter((m) => right.includes(m));
+      }
+      if (left === undefined || right === undefined) return undefined;
+      return members.filter((m) => left.includes(m) || right.includes(m));
+    }
+    if (e.op === "instanceof" && isParam(e.left)) {
+      const target = inner.types.get(e.right);
+      if (target === undefined) return undefined;
+      const kept = members.filter((m) => {
+        const sub = typing.isSubclass(typing.unfold(m), target);
+        return positive ? sub : !sub;
+      });
+      return kept.length < members.length ? kept : undefined;
+    }
+    const eq = e.op === "===" || e.op === "==";
+    const neq = e.op === "!==" || e.op === "!=";
+    if (!eq && !neq) return undefined;
+    const wantEq = positive ? eq : !eq;
+    if (
+      (isParam(e.left) && isNullish(e.right)) ||
+      (isParam(e.right) && isNullish(e.left))
+    )
+      return members.filter((m) => (wantEq ? m === "null" : m !== "null"));
+    const typeofOf = (a: Ref<Expr>, b: Ref<Expr>): string | undefined =>
+      a.kind === "unary" &&
+      a.op === "typeof" &&
+      isParam(a.operand) &&
+      b.kind === "string"
+        ? b.value
+        : undefined;
+    const kind = typeofOf(e.left, e.right) ?? typeofOf(e.right, e.left);
+    if (kind !== undefined)
+      return members.filter((m) => {
+        const cat = category(typing, m);
+        return wantEq ? cat === kind : cat !== kind;
+      });
+    let discName: string | undefined = undefined;
+    let lit: string | bigint | boolean | undefined = undefined;
+    if (e.left.kind === "member" && isParam(e.left.object)) {
+      discName = e.left.name;
+      lit = literalValue(e.right);
+    } else if (e.right.kind === "member" && isParam(e.right.object)) {
+      discName = e.right.name;
+      lit = literalValue(e.left);
+    }
+    if (discName !== undefined && lit !== undefined)
+      return narrowField(discName, lit, wantEq);
+    const paramLit = isParam(e.left)
+      ? literalValue(e.right)
+      : isParam(e.right)
+        ? literalValue(e.left)
+        : undefined;
+    if (paramLit !== undefined) {
+      const kept = members.filter((m) => {
+        const mr = recOf(typing, m);
+        if (mr?.kind === "literal") {
+          const same = mr.value === paramLit;
+          return wantEq ? same : !same;
+        }
+        if (!wantEq) return true;
+        const cat = category(typing, m);
+        if (typeof paramLit === "string") return cat === "string";
+        if (typeof paramLit === "boolean") return cat === "boolean";
+        return cat === "number";
+      });
+      return kept.length < members.length ? kept : undefined;
+    }
+    return undefined;
+  }
+

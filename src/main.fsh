@@ -18,7 +18,6 @@ import {
   writeFileSync,
 } from "std:fs";
 import { constants } from "std:os";
-import { isatty } from "std:tty";
 import { basename, dirname, join, relative, resolve, sep } from "std:path";
 import { parseArgs } from "std:util";
 import { bodyOf, type Arenas, type Instance } from "./arenas.fsh";
@@ -12185,7 +12184,7 @@ async function main(): Promise<void> {
       status: values.status !== undefined,
       dryRun: values["dry-run"] === true,
       yes: values.yes === true,
-      interactive: isatty(0),
+      interactive: (process.stdout.isTTY === true),
       confirm: confirmMigrate,
     });
     if (res.stdout !== "") process.stdout.write(res.stdout);
@@ -14821,7 +14820,7 @@ async function main(): Promise<void> {
             );
       if (values.token !== undefined) {
         rawToken = values.token!;
-      } else if (isatty(0)) {
+      } else if ((process.stdout.isTTY === true)) {
         rawToken = (prompt("token: ") ?? "").trim();
       } else {
         rawToken = new TextDecoder().decode(readFileSync(0)).trim();

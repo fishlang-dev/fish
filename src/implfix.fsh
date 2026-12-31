@@ -195,9 +195,10 @@ export function buildImplementStub(
   }
   if (out.length === 0) return undefined;
 
+  const traitName = typing.show(trait);
   const classNode = members.arenas().classNodeOf(classId);
   return {
-    trait: typing.show(trait),
+    trait: traitName,
     classStart: classNode.start,
     classEnd: classNode.end,
     members: out,

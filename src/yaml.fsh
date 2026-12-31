@@ -693,7 +693,15 @@ class YamlReader {
             : v instanceof Map || Array.isArray(v)
               ? applyCollectionTag(v, props.tag, first)
               : resolveTagged(
-                  v === null ? "" : `${v}`,
+                  v === null
+                    ? ""
+                    : typeof v === "string"
+                      ? v
+                      : typeof v === "boolean"
+                        ? v
+                          ? "true"
+                          : "false"
+                        : `${v}`,
                   false,
                   props.tag,
                   first,
@@ -816,7 +824,15 @@ class YamlReader {
           val = applyCollectionTag(val, props.tag, first);
         else
           val = resolveTagged(
-            val === null ? "" : `${val}`,
+            val === null
+              ? ""
+              : typeof val === "string"
+                ? val
+                : typeof val === "boolean"
+                  ? val
+                    ? "true"
+                    : "false"
+                  : `${val}`,
             false,
             props.tag,
             first,
