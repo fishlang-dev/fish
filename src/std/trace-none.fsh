@@ -15,7 +15,8 @@ function __traceHeader(_open: Ref<__traceOpen>): string {
 
 function __traceFetched(_open: Mut<__traceOpen>, _status: i64): void {}
 
-function __traceQuery(_system: string, _sql: string): __traceOpen {
+function __traceQuery(system: string, sql: string): __traceOpen {
+  __errorsBreadcrumbQuery(system, sql);
   return [];
 }
 

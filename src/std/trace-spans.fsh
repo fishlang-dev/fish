@@ -145,6 +145,7 @@ function __traceSqlOp(sql: string, fallback: string): string {
 // A query's client span, named by its statement's leading SQL verb, as OpenTelemetry's
 // database conventions name one when nothing finer is known.
 function __traceQuery(system: string, sql: string): __traceOpen {
+  __errorsBreadcrumbQuery(system.clone(), sql.clone());
   if (!__traceOn()) return [];
   const prior = __traceWords();
   if (prior[2] === 0 || __traceSample(prior[1], true, prior[3]) === 0)

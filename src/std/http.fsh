@@ -3798,6 +3798,18 @@ async function serveConnection(
       // serving.
       // The budget is entered only while the handler's task is made, which so holds it and hands
       // it to every task it spawns; the budget's own count is released once the handler answers.
+      let errHeaders: Record<string, string> = {};
+      if (__errorsWantsHeaders()) {
+        for (const [k, v] of req.headers.entries()) {
+          errHeaders[k] = v;
+        }
+      }
+      const errScope = __errorsBeginRequest(
+        req.method.clone(),
+        req.url.clone(),
+        req.remoteAddr.clone(),
+        errHeaders,
+      );
       let res: Response;
       try {
         unsafe {
@@ -3807,20 +3819,24 @@ async function serveConnection(
         unsafe {
           fsh_rt_budget_enter(0);
         }
+        __errorsDetachRequest(errScope);
         if (traced.length > 0) __traceEnter(outer);
         // A handler that answers without waiting has by the time this goes on, and needs no watcher.
         await yieldNow();
         const answered = unsafe { fsh_rt_budget_answered(budget) };
         if (answered === 0) watching = Http1.watched(conn, client);
         res = await running.join();
+        __errorsEndRequest(errScope);
       } catch (e) {
         const spent = Http1.budgetSpent(budget);
         if (spent === 0)
-          __errorsPanicked(
+          __errorsPanickedIn(
+            errScope,
             e.message.clone(),
             method.clone(),
             head.target.split("?")[0],
           );
+        else __errorsEndRequest(errScope);
         if (spent === 0 && replay !== null) __panicWrite(replay, e.message);
         let failed: Response;
         if (spent > 0) failed = Http1.overBudget(spent);
@@ -4583,6 +4599,7 @@ class Router {
     let after: usize = 0;
     let group: __routerMiddleware[] = [];
     let groupIds: i64[] = [];
+    let route = "";
     if (found !== null) {
       const decoded = Router.decoded(found.params);
       if (decoded === null)
@@ -4593,6 +4610,7 @@ class Router {
       after = found.next;
       group = found.group;
       groupIds = found.groupIds;
+      route = found.route;
     }
     const table = this.table.clone();
     // A middleware that changed the path or method has its request routed again.
@@ -4602,6 +4620,7 @@ class Router {
         const res = await again(r);
         return res;
       }
+      if (route.length > 0) __errorsSetRoute(route.clone());
       if (!prefix) {
         const res = await Router.run(
           handler.clone(),
@@ -4669,6 +4688,7 @@ class Router {
       const params = Router.decoded(found.params);
       if (params === null)
         return new Response("Bad Request\n", { status: 400 });
+      if (found.route.length > 0) __errorsSetRoute(found.route.clone());
       const again = Router.routing(table.clone(), depth + 1);
       if (!found.prefix) {
         const res = await Router.run(
@@ -4897,6 +4917,7 @@ class Router {
     next: usize;
     group: __routerMiddleware[];
     groupIds: i64[];
+    route: string;
   } | null {
     const head = method === "HEAD";
     for (const i of Router.candidates(t, have)) {
@@ -4913,6 +4934,7 @@ class Router {
           next: i + 1,
           group: t.groups[i].map((m) => m.clone()),
           groupIds: t.groupIds[i].clone(),
+          route: t.paths[i].join("/"),
         };
     }
     return null;
@@ -7178,6 +7200,7 @@ class Http1 {
         ? given
         : __traceHex([__traceFresh()[0]]);
     const slot = __logBegin(id.clone());
+    __errorsSetRequestId(id.clone());
     const method = req.method.clone();
     const path = req.path.clone();
     const diagFinish = __diagHttpFinishOn();

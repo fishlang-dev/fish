@@ -1750,19 +1750,19 @@ export function stdFor(
   }
   if (metered) take(compilation, chosen, metering);
   else if (httpUsed) take(compilation, chosen, noMetering);
+  const spansNeeded =
+    fetchUsed ||
+    seen.names.has("__traceQuery") ||
+    seen.names.has("__traceCommand") ||
+    seen.names.has("__traceMessaging");
   if (reported) take(compilation, chosen, reporting);
-  else if (httpUsed) take(compilation, chosen, noReporting);
+  else if (httpUsed || spansNeeded) take(compilation, chosen, noReporting);
   if (diagUsed) take(compilation, chosen, diagChannel);
   else if (httpUsed) take(compilation, chosen, noDiagChannel);
   if (devHostUsed) take(compilation, chosen, devHost);
   if (fetchUsed) take(compilation, chosen, fetching);
   // std:postgres, std:mysql, std:sqlite, std:mongodb, std:redis and std:kafka call trace span hooks.
-  if (
-    fetchUsed ||
-    seen.names.has("__traceQuery") ||
-    seen.names.has("__traceCommand") ||
-    seen.names.has("__traceMessaging")
-  ) {
+  if (spansNeeded) {
     if (traced) take(compilation, chosen, spans);
     else take(compilation, chosen, noSpans);
   }
