@@ -274,6 +274,18 @@ const { stdout } = await exec(\`git log -n \${count}\`);`,
 const { stdout } = await execFile("git", ["log", "-n", \`\${count}\`]);`,
   },
   {
+    id: "G15",
+    kind: "guided",
+    title: "whole-number division whose result is used as a decimal",
+    text: `In TypeScript every '/' is floating-point division, whereas in Fish '/' between integers drops the fractional part. When the quotient is then scaled (for example '* 100'), formatted with 'toFixed', 'toPrecision' or 'toExponential', converted with 'as number' or 'as f64', or passed to 'Math.round', 'Math.ceil' or 'Math.floor', convert to 'f64' before dividing.`,
+    example: `function pct(done: number, total: number): string {
+  return ((done / total) * 100).toFixed(1);
+}`,
+    fixed: `function pct(done: i64, total: i64): string {
+  return (((done as f64) / (total as f64)) * 100).toFixed(1);
+}`,
+  },
+  {
     id: "R1",
     kind: "reject",
     title: "eval and new Function",

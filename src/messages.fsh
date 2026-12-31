@@ -4900,6 +4900,8 @@ export const ENGLISH: Record<string, string> = {
     "the value assigned to '{0}' here is overwritten before anything reads it; remove the assignment",
   "warnings.deepCopy":
     "'{0}' deep-copies '{1}' read through a reference; bind it as 'Ref<{1}>' to borrow, or write '.clone()' if a copy is intended",
+  "warnings.intDivision":
+    "integer division drops the fractional part before {0}; convert to 'f64' before dividing, as in '(a as f64) / (b as f64)'",
   "warnings.lostCopy":
     "'{0}' is a copy of the value in the Map, and its changes are lost; change the value in place, as 'm.get(key)!.field = value' does, or put it back with 'set'",
   "warnings.staleCopy":
@@ -5197,6 +5199,8 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' and '{1}' hold one value, changed through one while the other is still used, which Fish's ownership refuses; share it as 'shared<T>', give one its own '.clone()', or restructure so one name is used at a time",
   "migrate.guideG12":
     "Fish disposes through a class's own methods alone: '[Symbol.dispose]()', which it runs when an instance is dropped, and 'async [Symbol.asyncDispose]()', which an 'await using' declaration awaits; 'DisposableStack', a call of either by hand, and either member on an object literal or an interface aren't in Fish yet, so give a class the method and let its instance go out of scope",
+  "migrate.guideG15":
+    "whole-number division in Fish drops the fractional part before this decimal use; convert to 'f64' before dividing, as in '(a as f64) / (b as f64)'",
   "migrate.guideG2":
     "the promise this call gives is dropped, and a Fish future runs only when it is awaited; add 'await', or wrap the call in 'spawn()' to run it on its own",
   "migrate.guideG3":

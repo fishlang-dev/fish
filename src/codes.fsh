@@ -1421,7 +1421,7 @@ function main() {
 '@allow("<name>")' on a function, a method or a class, which turns it off in the whole declaration,
 names a warning that isn't given there, or a name that is no warning or 'fishc lint' rule. A
 warning is named as 'unused', 'unreachable', 'blocking', 'rc-cycle', 'deprecated',
-'unused-throws', 'must-use', 'unused-import', 'prefer-const', 'dead-code', 'dead-store', 'regex-blowup', 'lost-copy', 'stale-copy', 'deep-copy' or 'external-date', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
+'unused-throws', 'must-use', 'unused-import', 'prefer-const', 'dead-code', 'dead-store', 'regex-blowup', 'lost-copy', 'stale-copy', 'deep-copy', 'external-date' or 'int-division', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
 warning, so the program still builds.
 
 ESLint reports the same with '--report-unused-disable-directives'.
@@ -1611,6 +1611,24 @@ To fix it, parse the text with 'Date.parse(text)', check for null, and pass the 
   if (ms === null) return;
   const d = new Date(ms);
   console.log(d.toISOString());
+}`,
+    },
+  },
+  W0027: {
+    title: "a whole-number division whose result is used as a decimal",
+    long: {
+      text: `Dividing two integers in Fish gives a whole number, dropping the fractional part before it is
+scaled, formatted with 'toFixed', 'toPrecision' or 'toExponential', converted with 'as number' or
+'as f64', or passed to 'Math.round', 'Math.ceil' or 'Math.floor'. For example, '((1 / 3) * 100).toFixed(1)'
+evaluates to "0.0" instead of "33.3". It is a warning, so the program still builds; turn it off as
+'int-division'.
+
+To keep the fractional part, convert the operands to 'f64' before dividing.`,
+      example: `function pct(done: i64, total: i64): string {
+  return ((done / total) * 100).toFixed(1);
+}`,
+      fixed: `function pct(done: i64, total: i64): string {
+  return (((done as f64) / (total as f64)) * 100).toFixed(1);
 }`,
     },
   },

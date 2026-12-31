@@ -120,6 +120,13 @@ export const LINT_RULES: LintRule[] = [
       "child_process exec runs a command through a shell: prefer execFile(file, args)",
     lintOnly: true,
   },
+  {
+    id: "G15",
+    action: "guided",
+    title:
+      "whole-number division whose result is used as a decimal: convert to f64 before dividing",
+    lintOnly: true,
+  },
   { id: "A1", action: "auto", title: "var: const or let" },
   { id: "A2", action: "auto", title: "null, undefined and ?: Option" },
   { id: "A3", action: "auto", title: "== and !=: === and !==" },

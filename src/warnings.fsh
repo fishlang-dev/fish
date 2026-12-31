@@ -14,6 +14,7 @@ import type { Type } from "./typing.fsh";
 import { cancelHazards } from "./cancels.fsh";
 import { deadStores } from "./deadstores.fsh";
 import { deepCopies } from "./deepcopies.fsh";
+import { intDivisions } from "./intdivision.fsh";
 import { lostCopies } from "./lostcopies.fsh";
 import { staleCopies } from "./stalecopies.fsh";
 import { catalogued, CompileError, noted } from "./diag.fsh";
@@ -210,6 +211,7 @@ export function warnings(
   all = all.concat(cancelHazards(tables, compiled));
   all = all.concat(deadStores(tables, compiled));
   all = all.concat(deepCopies(tables, compiled));
+  all = all.concat(intDivisions(tables, compiled));
   all = all.concat(lostCopies(tables, compiled));
   all = all.concat(staleCopies(tables, compiled));
   all = all.concat(externalDateWarnings(tables, compiled));
