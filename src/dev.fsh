@@ -54,6 +54,100 @@ export function stateShapes(ir: string): string {
   return sorted.join("\n");
 }
 
+// Whether `fishc dev` should attach a pseudo-terminal for a stream: only when the parent stream
+// is a terminal and the platform supports POSIX PTYs (macOS and Linux).
+export function usePty(
+  isTty: boolean,
+  platform: string = process.platform,
+): boolean {
+  return isTty && platform !== "win32";
+}
+
+// Removes ANSI escape sequences (CSI, 8-bit CSI, OSC, and ESC sequences) so dashboard logs stay
+// readable when the terminal stream carries styled output.
+export function stripAnsi(text: string): string {
+  const n = text.length;
+  let out = "";
+  let runStart: usize = 0;
+  let i: usize = 0;
+  while (i < n) {
+    const c = text.charCodeAt(i) as i64;
+    if (c === 0x1b) {
+      if (i > runStart) out += text.slice(runStart as i64, i as i64);
+      i++;
+      if (i >= n) {
+        runStart = i;
+        break;
+      }
+      const next = text.charCodeAt(i) as i64;
+      if (next === 0x5b) {
+        i++;
+        while (i < n) {
+          const b = text.charCodeAt(i) as i64;
+          if (b >= 0x30 && b <= 0x3f) i++;
+          else break;
+        }
+        while (i < n) {
+          const b = text.charCodeAt(i) as i64;
+          if (b >= 0x20 && b <= 0x2f) i++;
+          else break;
+        }
+        if (i < n) {
+          const b = text.charCodeAt(i) as i64;
+          if (b >= 0x40 && b <= 0x7e) i++;
+        }
+      } else if (next === 0x5d) {
+        i++;
+        while (i < n) {
+          const b = text.charCodeAt(i) as i64;
+          i++;
+          if (b === 0x07) break;
+          if (b === 0x1b && i < n && (text.charCodeAt(i) as i64) === 0x5c) {
+            i++;
+            break;
+          }
+        }
+      } else {
+        while (i < n) {
+          const b = text.charCodeAt(i) as i64;
+          if (b >= 0x20 && b <= 0x2f) i++;
+          else break;
+        }
+        if (i < n) {
+          const b = text.charCodeAt(i) as i64;
+          if (b >= 0x30 && b <= 0x7e) i++;
+        }
+      }
+      runStart = i;
+      continue;
+    }
+    if (c === 0x9b) {
+      if (i > runStart) out += text.slice(runStart as i64, i as i64);
+      i++;
+      while (i < n) {
+        const b = text.charCodeAt(i) as i64;
+        if (b >= 0x30 && b <= 0x3f) i++;
+        else break;
+      }
+      while (i < n) {
+        const b = text.charCodeAt(i) as i64;
+        if (b >= 0x20 && b <= 0x2f) i++;
+        else break;
+      }
+      if (i < n) {
+        const b = text.charCodeAt(i) as i64;
+        if (b >= 0x40 && b <= 0x7e) i++;
+      }
+      runStart = i;
+      continue;
+    }
+    i++;
+  }
+  if (runStart === 0) return text;
+  if (n > runStart) out += text.slice(runStart as i64, n as i64);
+  return out;
+}
+
 // The host's whole program: it loads what `control` names, and serves.
 export function hostSource(control: string): string {
   return `async function main(): Promise<void> throws IoError {\n  await __devHost(${JSON.stringify(control)});\n}\n`;
@@ -114,6 +208,7 @@ typedef struct fishdev_host {
 // ponytail: one lock and one condition for everything, and the control file polled every 100 ms;
 // enough for one developer's requests.
 export const HOST_C =
+  "#ifdef __linux__\n#ifndef _GNU_SOURCE\n#define _GNU_SOURCE\n#endif\n#endif\n" +
   HOST_TABLE +
   String.raw`
 #include <dlfcn.h>
@@ -125,6 +220,12 @@ export const HOST_C =
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#if !defined(_WIN32) && !defined(__wasi__)
+#include <poll.h>
+#include <signal.h>
+#include <sys/ioctl.h>
+#include <termios.h>
+#endif
 
 typedef struct job { char *request; char *reply; int done; struct job *next; } job;
 typedef struct load { char *path; void *lib; job *head; job *tail; int serving; } load;
@@ -206,12 +307,13 @@ static void keep(const char *key, int64_t index, void *block) {
 static const fishdev_host host = { next_job, request_of, reply_to, listening, state_of, keep };
 
 // The dashboard's view of the output: the host's fds 1 and 2, which the handlers share, go through
-// pipes read here. Each line is passed on to where the fd went and kept, the last LINES of them; a
-// span line from the console exporter fishc dev turned on is kept apart and not passed on. A line
-// starting "panicked at" begins the last panic, and lines within 100 ms after it are its reason and
-// backtrace, since a panic writes them at once.
-// ponytail: the app's stdout is a pipe now, so isTTY is false and styled text drops its color; a
-// pty would keep it. Output still in a pipe when the process dies by a signal is lost.
+// a pseudo-terminal when the original fd is a terminal (on macOS and Linux) so isTTY stays true,
+// styled text keeps its color, and window resizes are forwarded; otherwise they go through pipes
+// unchanged. Each line is passed on verbatim to where the fd went, and kept without ANSI color
+// codes for the dashboard, the last LINES of them; a span line from the console exporter fishc dev
+// turned on is kept apart and not passed on. A line starting "panicked at" begins the last panic,
+// and lines within 100 ms after it are its reason and backtrace, since a panic writes them at once.
+// ponytail: output still in a pipe or pty when the process dies by a signal is lost.
 #define LINES 500
 typedef struct line { int64_t at; int err; char *text; } line;
 static pthread_mutex_t logging = PTHREAD_MUTEX_INITIALIZER;
@@ -226,6 +328,130 @@ static int original[3] = { -1, -1, -1 };
 static int readers[3] = { -1, -1, -1 };
 static char pending[3][4096];
 static size_t pending_length[3];
+#if !defined(_WIN32) && !defined(__wasi__)
+static int pty_fd[3] = { -1, -1, -1 };
+static struct winsize last_ws[3];
+static int has_ws[3];
+static int winch_pipe[2] = { -1, -1 };
+
+static void on_winch(int sig) {
+  (void)sig;
+  if (winch_pipe[1] >= 0) {
+    int saved = errno;
+    char b = 1;
+    (void)!write(winch_pipe[1], &b, 1);
+    errno = saved;
+  }
+}
+
+static void sync_winsize(void) {
+  for (int fd = 1; fd <= 2; fd++) {
+    if (pty_fd[fd] < 0 || original[fd] < 0) continue;
+    struct winsize ws;
+    if (ioctl(original[fd], TIOCGWINSZ, &ws) != 0) continue;
+    if (!has_ws[fd] ||
+        ws.ws_row != last_ws[fd].ws_row ||
+        ws.ws_col != last_ws[fd].ws_col ||
+        ws.ws_xpixel != last_ws[fd].ws_xpixel ||
+        ws.ws_ypixel != last_ws[fd].ws_ypixel) {
+      if (ioctl(pty_fd[fd], TIOCSWINSZ, &ws) == 0) {
+        last_ws[fd] = ws;
+        has_ws[fd] = 1;
+      }
+    }
+  }
+}
+
+static int open_pty_pair(int orig_fd, int *out_master, int *out_slave) {
+  int master = -1;
+#ifdef __linux__
+  master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+  if (master < 0 && errno == EINVAL) master = posix_openpt(O_RDWR | O_NOCTTY);
+#else
+  master = posix_openpt(O_RDWR | O_NOCTTY);
+#endif
+  if (master < 0) return -1;
+  if (fcntl(master, F_SETFD, FD_CLOEXEC) < 0 ||
+      grantpt(master) != 0 ||
+      unlockpt(master) != 0) {
+    close(master);
+    return -1;
+  }
+  char slave_path[256];
+#ifdef __linux__
+  if (ptsname_r(master, slave_path, sizeof slave_path) != 0) {
+    close(master);
+    return -1;
+  }
+#else
+  const char *name = ptsname(master);
+  if (name == NULL || strlen(name) + 1 > sizeof slave_path) {
+    close(master);
+    return -1;
+  }
+  memcpy(slave_path, name, strlen(name) + 1);
+#endif
+  int slave = open(slave_path, O_RDWR | O_NOCTTY);
+  if (slave < 0) {
+    close(master);
+    return -1;
+  }
+  // Keep raw output bytes through the intermediate PTY; original[fd] is the real terminal and
+  // already performs output post-processing such as ONLCR.
+  struct termios t;
+  if (tcgetattr(slave, &t) == 0) {
+    t.c_oflag &= ~(tcflag_t)OPOST;
+    t.c_lflag &= ~(tcflag_t)ECHO;
+    (void)tcsetattr(slave, TCSANOW, &t);
+  }
+  struct winsize ws;
+  if (ioctl(orig_fd, TIOCGWINSZ, &ws) == 0) {
+    (void)ioctl(master, TIOCSWINSZ, &ws);
+  }
+  *out_master = master;
+  *out_slave = slave;
+  return 0;
+}
+#endif
+
+static size_t strip_ansi(const char *in, size_t n, char *out) {
+  size_t r = 0, w = 0;
+  while (r < n) {
+    unsigned char c = (unsigned char)in[r];
+    if (c == 0x1b) {
+      r++;
+      if (r >= n) break;
+      unsigned char next = (unsigned char)in[r];
+      if (next == '[') {
+        r++;
+        while (r < n && (unsigned char)in[r] >= 0x30 && (unsigned char)in[r] <= 0x3f) r++;
+        while (r < n && (unsigned char)in[r] >= 0x20 && (unsigned char)in[r] <= 0x2f) r++;
+        if (r < n && (unsigned char)in[r] >= 0x40 && (unsigned char)in[r] <= 0x7e) r++;
+      } else if (next == ']') {
+        r++;
+        while (r < n) {
+          unsigned char oc = (unsigned char)in[r++];
+          if (oc == 0x07) break;
+          if (oc == 0x1b && r < n && in[r] == '\\') { r++; break; }
+        }
+      } else {
+        while (r < n && (unsigned char)in[r] >= 0x20 && (unsigned char)in[r] <= 0x2f) r++;
+        if (r < n && (unsigned char)in[r] >= 0x30 && (unsigned char)in[r] <= 0x7e) r++;
+      }
+      continue;
+    }
+    if (c == 0x9b) {
+      r++;
+      while (r < n && (unsigned char)in[r] >= 0x30 && (unsigned char)in[r] <= 0x3f) r++;
+      while (r < n && (unsigned char)in[r] >= 0x20 && (unsigned char)in[r] <= 0x2f) r++;
+      if (r < n && (unsigned char)in[r] >= 0x40 && (unsigned char)in[r] <= 0x7e) r++;
+      continue;
+    }
+    out[w++] = (char)c;
+    r++;
+  }
+  return w;
+}
 
 static int64_t now_ms(void) {
   struct timespec t;
@@ -265,23 +491,30 @@ static void pass_on(int fd, const char *text, size_t n) {
 
 // One line of fd's output without its newline; ended says whether it had one. Holds logging.
 static void take(int fd, const char *text, size_t n, int ended) {
-  int span = begins(text, n, "span ");
+  char clean_buf[4096];
+  const char *clean = text;
+  size_t clean_n = n;
+  if (n <= sizeof clean_buf) {
+    clean_n = strip_ansi(text, n, clean_buf);
+    clean = clean_buf;
+  }
+  int span = begins(clean, clean_n, "span ");
   // The dashboard's own requests are left out of what it shows.
-  if (span && holds(text, n, "url.path=\"/_fishc")) return;
+  if (span && holds(clean, clean_n, "url.path=\"/_fishc")) return;
   int64_t now = now_ms();
-  if (span) keep_line(spans, &spanned, 0, text, n);
-  else keep_line(logs, &logged, fd == 2, text, n);
-  if (!span && fd == 2 && begins(text, n, "panicked at ")) {
+  if (span) keep_line(spans, &spanned, 0, clean, clean_n);
+  else keep_line(logs, &logged, fd == 2, clean, clean_n);
+  if (!span && fd == 2 && begins(clean, clean_n, "panicked at ")) {
     free(panic_text);
-    panic_text = strndup(text, n);
+    panic_text = strndup(clean, clean_n);
     panic_at = now;
   } else if (!span && fd == 2 && panic_text != NULL && now - panic_at < 100 && strlen(panic_text) < 16384) {
     size_t had = strlen(panic_text);
-    char *more = realloc(panic_text, had + n + 2);
+    char *more = realloc(panic_text, had + clean_n + 2);
     if (more != NULL) {
       more[had] = '\n';
-      memcpy(more + had + 1, text, n);
-      more[had + n + 1] = 0;
+      memcpy(more + had + 1, clean, clean_n);
+      more[had + clean_n + 1] = 0;
       panic_text = more;
     }
   }
@@ -341,19 +574,57 @@ static void capture(void) {
   quiet_spans = quiet != NULL && strcmp(quiet, "quiet") == 0;
   fflush(stdout);
   fflush(stderr);
+  int any_pty = 0;
   for (int fd = 1; fd <= 2; fd++) {
-    int ends[2];
-    if (pipe(ends) != 0) continue;
+    int reader = -1;
+    int writer = -1;
+    int is_pty = 0;
+#if !defined(_WIN32) && !defined(__wasi__)
+    if (isatty(fd) && open_pty_pair(fd, &reader, &writer) == 0) {
+      is_pty = 1;
+    }
+#endif
+    if (!is_pty) {
+      int ends[2];
+      if (pipe(ends) != 0) continue;
+      fcntl(ends[0], F_SETFD, FD_CLOEXEC);
+      reader = ends[0];
+      writer = ends[1];
+    }
     original[fd] = dup(fd);
     fcntl(original[fd], F_SETFD, FD_CLOEXEC);
-    fcntl(ends[0], F_SETFD, FD_CLOEXEC);
-    dup2(ends[1], fd);
-    close(ends[1]);
-    readers[fd] = ends[0];
+    dup2(writer, fd);
+    close(writer);
+    readers[fd] = reader;
+#if !defined(_WIN32) && !defined(__wasi__)
+    if (is_pty) {
+      pty_fd[fd] = reader;
+      any_pty = 1;
+      struct winsize ws;
+      if (ioctl(original[fd], TIOCGWINSZ, &ws) == 0) {
+        last_ws[fd] = ws;
+        has_ws[fd] = 1;
+      }
+    }
+#endif
     pthread_t t;
     pthread_create(&t, NULL, pump, (void *)(intptr_t)fd);
     pthread_detach(t);
   }
+#if !defined(_WIN32) && !defined(__wasi__)
+  if (any_pty && pipe(winch_pipe) == 0) {
+    fcntl(winch_pipe[0], F_SETFD, FD_CLOEXEC);
+    fcntl(winch_pipe[1], F_SETFD, FD_CLOEXEC);
+    fcntl(winch_pipe[0], F_SETFL, fcntl(winch_pipe[0], F_GETFL) | O_NONBLOCK);
+    fcntl(winch_pipe[1], F_SETFL, fcntl(winch_pipe[1], F_GETFL) | O_NONBLOCK);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = on_winch;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESTART;
+    sigaction(SIGWINCH, &sa, NULL);
+  }
+#endif
   // A pipe would make stdout fully buffered, holding the app's logs back.
   setvbuf(stdout, NULL, _IOLBF, 0);
   atexit(drain);
@@ -535,7 +806,23 @@ static void *watch_control(void *unused) {
   (void)unused;
   pid_t parent = getppid();
   for (;;) {
+#if !defined(_WIN32) && !defined(__wasi__)
+    if (winch_pipe[0] >= 0) {
+      struct pollfd pfd;
+      pfd.fd = winch_pipe[0];
+      pfd.events = POLLIN;
+      pfd.revents = 0;
+      if (poll(&pfd, 1, 100) > 0 && (pfd.revents & POLLIN)) {
+        char sink[64];
+        while (read(winch_pipe[0], sink, sizeof sink) > 0) {}
+      }
+      sync_winsize();
+    } else {
+      usleep(100000);
+    }
+#else
     usleep(100000);
+#endif
     if (getppid() != parent) exit(0);
     char *path = read_control();
     if (path == NULL || strcmp(path, loaded) == 0) {
