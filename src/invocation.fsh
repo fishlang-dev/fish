@@ -1,7 +1,7 @@
 import { type InstanceId, type LocalId } from "./arenas.fsh";
 import { type Crossing } from "./rust.fsh";
 import type { Expr, Span } from "./parser.fsh";
-import { ARRAY, Conversions } from "./layout.fsh";
+import { ARRAY, Conversions, literalOf } from "./layout.fsh";
 import {
   type SharedType,
   bare,
@@ -554,9 +554,21 @@ export class Invocation<H extends CodegenHost> {
       cg.emit(line2);
       return read;
     };
-    if (shared === "string") {
+    if (shared === "string" || this.host.recOf(shared)?.kind === "pattern") {
       const whole2 = whole(this.host);
       const units2 = this.host.units(whole2);
+      const get5 = this.host.typeAt(e)!;
+      return this.host.convert(units2, "usize", get5);
+    }
+    const literal = literalOf(this.host.tables.typing, shared);
+    if (
+      literal !== undefined &&
+      this.host.tables.typing.plainOf(shared) === "string" &&
+      e.name === "length"
+    ) {
+      whole(this.host);
+      const text = this.host.text(literal);
+      const units2 = this.host.units(text);
       const get5 = this.host.typeAt(e)!;
       return this.host.convert(units2, "usize", get5);
     }

@@ -3226,6 +3226,7 @@ function lacks(
     return undefined;
   }
   for (const f of r.fields) {
+    if (f.name === "length" && typing.hasBuiltinLength(from)) continue;
     const found = typing.field(from, f.name);
     const at = `${path}${f.name}`;
     const deeper =

@@ -25,6 +25,7 @@ import {
   type ArrayType,
   type ClassType,
   type Field,
+  type FixedType,
   type FutureType,
   type GeneratorType,
   type Hole,
@@ -997,6 +998,7 @@ export interface Slots extends Builder {
   // Set with it while even the blocks of a type written as recursive go in the frame.
   framing: boolean;
   text(this: Mut<this>, value: string): string;
+  units(this: Mut<this>, s: string): string;
   deep(this: Mut<this>, a: string, aType: Type, b: string, bType: Type): string;
   // An i1 telling whether everything in `v`, held as `held`, is what a `part` holds.
   insideHolds(this: Mut<this>, v: string, held: Type, part: Type): string;
@@ -1887,6 +1889,30 @@ export class Conversions<H extends Slots> {
     for (let i: usize = 0; i < b.members.length; i++) {
       const member = b.members[i]!;
       const within = this.blockOf(member) ?? member;
+      if (
+        name === "length" &&
+        this.host.tables.typing.hasBuiltinLength(within)
+      ) {
+        const literal = literalOf(this.host.tables.typing, within);
+        if (literal !== undefined) {
+          this.host.startBlock(b.cases[i]!);
+          const text = this.host.text(literal);
+          const len = this.host.units(text);
+          const made = this.convert(len, "usize", to);
+          this.armDone(b, to, made);
+          continue;
+        }
+        const part = this.arm(b, i, v, union);
+        let held = part;
+        if (within !== member) {
+          held = this.host.temp();
+          this.host.emit(`${held} = load ${this.ll(within)}, ptr ${part}`);
+        }
+        const len = this.builtinLength(held, within);
+        const made = this.convert(len, "usize", to);
+        this.armDone(b, to, made);
+        continue;
+      }
       if (
         !this.isUnion(within) &&
         this.host.tables.typing.field(
@@ -2815,6 +2841,33 @@ export class Conversions<H extends Slots> {
       this.host.emit(`${loaded} = load ${this.ll(fromTo)}, ptr ${v}`);
       return this.convert(loaded, fromTo, to);
     }
+    // A string, array, typed array, tuple, or fixed array converted to a structural object
+    // type with `length: usize` reads through that type's own length.
+    if (
+      tk === "object" &&
+      !this.host.tables.typing.isTuple(to) &&
+      this.host.tables.typing.hasBuiltinLength(from)
+    ) {
+      if (literal !== undefined) {
+        const text = this.host.text(literal);
+        return this.convert(text, "string", to);
+      }
+      const length = this.builtinLength(v, from);
+      let result = "undef";
+      const fields = this.fieldsOf(to as ObjectType);
+      for (let i: usize = 0; i < fields.length; i++) {
+        const name = fields[i]![0];
+        const type = fields[i]![1];
+        if (name === "length") {
+          const made = this.convert(length, "usize", type);
+          result = this.inserted(result, to, made, type, i);
+        } else {
+          const empty = this.convert("zeroinitializer", "null", type);
+          result = this.inserted(result, to, empty, type, i);
+        }
+      }
+      return result;
+    }
     // A literal's value is known, so entering one keeps nothing, and leaving one makes a constant.
     if (tk === "literal") return "zeroinitializer";
     if (literal !== undefined && tk !== "union") {
@@ -2912,6 +2965,61 @@ export class Conversions<H extends Slots> {
       result = this.inserted(result, to, made, type, at);
     }
     return result;
+  }
+
+  // The `usize` length of a string, array, typed array, fixed array, or tuple.
+  private builtinLength(this: Mut<this>, v: string, from: Type): string {
+    const fk = this.kindOf(from);
+    if (from === "string" || fk === "pattern") return this.host.units(v);
+    if (fk === "array") {
+      const length = this.host.temp();
+      this.host.emit(`${length} = extractvalue ${ARRAY} ${v}, 1`);
+      return length;
+    }
+    if (fk === "fixed")
+      return String(this.host.tables.typing.rec(from as FixedType).size);
+    const t = from as ObjectType;
+    const count = this.host.tables.typing.elementsOf(t).length;
+    let length = String(this.host.tables.typing.rec(t).required ?? count);
+    for (
+      let i = this.host.tables.typing.rec(t).required ?? count;
+      i < count;
+      i++
+    ) {
+      const [x, next] = [this.host.temp(), this.host.temp()];
+      this.host.emit(
+        `${x} = extractvalue ${this.ll(t)} ${v}, ${this.host.tables.typing.fieldPath(t, String(i)).join(", ")}`,
+      );
+      const union = this.host.tables.typing.field(t, String(i))!
+        .type as UnionType;
+      const line = `${next} = select i1 ${this.holds(
+        x,
+        union,
+        this.host.tables.typing.rec(union).members.filter((m) => m !== "null"),
+      )}, i64 ${i + 1}, i64 ${length}`;
+      this.host.emit(line);
+      length = next;
+    }
+    if (this.host.tables.typing.rec(t).rest !== undefined) {
+      const [many, more, sum] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+      ];
+      this.host.emit(
+        `${many} = extractvalue ${this.ll(t)} ${v}, ${this.host.tables.typing.fieldPath(t, "...").join(", ")}`,
+      );
+      this.host.emit(`${more} = extractvalue ${ARRAY} ${many}, 1`);
+      this.host.emit(`${sum} = add i64 ${length}, ${more}`);
+      length = sum;
+    }
+    const tail = this.host.tables.typing.tailOf(t).length;
+    if (tail > 0) {
+      const sum = this.host.temp();
+      this.host.emit(`${sum} = add i64 ${length}, ${tail}`);
+      length = sum;
+    }
+    return length;
   }
 
   // The class a class embeds as its base, or undefined.

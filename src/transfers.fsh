@@ -847,6 +847,16 @@ export class Transfers<H extends CodegenHost> {
     )
       return this.host.box(v, from, to as DynType);
     const kind = this.host.kindOf(from);
+    if (
+      this.host.needsDrop(from) &&
+      this.host.tables.typing.hasBuiltinLength(from) &&
+      this.host.kindOf(to) === "object" &&
+      !this.host.tables.typing.isTuple(to)
+    ) {
+      const kept = this.host.convert(v, from, to);
+      this.host.dispose(v, from);
+      return kept;
+    }
     // A union going into a wider one that holds its members as they are leaves nothing behind.
     if (
       !this.host.needsDrop(from) ||
