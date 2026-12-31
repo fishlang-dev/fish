@@ -10,47 +10,30 @@ import {
 } from "std:fs";
 import { tmpdir } from "std:os";
 import { join } from "std:path";
+import {
+  compareDistributions,
+  summarizeSamples,
+  tCritical,
+  type ComparisonResult,
+  type ComparisonVerdict,
+  type NoiseRules,
+  type SampleSummary,
+} from "./bench_compare.fsh";
+
+export {
+  compareDistributions,
+  summarizeSamples,
+  tCritical,
+  type ComparisonResult,
+  type ComparisonVerdict,
+  type NoiseRules,
+  type SampleSummary,
+};
 
 export type CommitInfo = {
   sha: string;
   shortSha: string;
   subject: string;
-};
-
-export type NoiseRules = {
-  thresholdPct: f64;
-  absFloorMs: f64;
-  confidencePct: f64;
-  runs: usize;
-  maxRuns: usize;
-  warmup: usize;
-};
-
-export type SampleSummary = {
-  n: usize;
-  mean: f64;
-  median: f64;
-  stddev: f64;
-  mad: f64;
-  iqr: f64;
-  min: f64;
-  max: f64;
-  ciLow: f64;
-  ciHigh: f64;
-  confidencePct: f64;
-};
-
-export type ComparisonVerdict = "good" | "bad" | "ambiguous";
-
-export type ComparisonResult = {
-  verdict: ComparisonVerdict;
-  deltaMs: f64;
-  deltaPct: f64;
-  ciLowPct: f64;
-  ciHighPct: f64;
-  confidencePct: f64;
-  good: SampleSummary;
-  candidate: SampleSummary;
 };
 
 export type TestedCommit = {
@@ -239,165 +222,6 @@ export function listCommitRange(
     commits.push({ sha, shortSha, subject });
   }
   return commits;
-}
-
-// Two-tailed Student's t critical value for `df` degrees of freedom at `confidencePct`.
-// Exact table for df 1..30 at 90%, 95%, and 99%; normal z limit for df > 30.
-export function tCritical(df: usize, confidencePct: f64): f64 {
-  if (df === 0) return 0.0;
-  const t90: f64[] = [
-    6.314, 2.92, 2.353, 2.132, 2.015, 1.943, 1.895, 1.86, 1.833, 1.812,
-    1.796, 1.782, 1.771, 1.761, 1.753, 1.746, 1.74, 1.734, 1.729, 1.725,
-    1.721, 1.717, 1.714, 1.711, 1.708, 1.706, 1.703, 1.701, 1.699, 1.697,
-  ];
-  const t95: f64[] = [
-    12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228,
-    2.201, 2.179, 2.16, 2.145, 2.131, 2.12, 2.11, 2.101, 2.093, 2.086,
-    2.08, 2.074, 2.069, 2.064, 2.06, 2.056, 2.052, 2.048, 2.045, 2.042,
-  ];
-  const t99: f64[] = [
-    63.657, 9.925, 5.841, 4.604, 4.032, 3.707, 3.499, 3.355, 3.25, 3.169,
-    3.106, 3.055, 3.012, 2.977, 2.947, 2.921, 2.898, 2.878, 2.861, 2.845,
-    2.831, 2.819, 2.807, 2.797, 2.787, 2.779, 2.771, 2.763, 2.756, 2.75,
-  ];
-  const idx = df <= 30 ? df - 1 : 30;
-  if (confidencePct >= 98.5) return idx < 30 ? t99[idx]! : 2.576;
-  if (confidencePct <= 92.5) return idx < 30 ? t90[idx]! : 1.645;
-  return idx < 30 ? t95[idx]! : 1.96;
-}
-
-function percentileSorted(sorted: Ref<f64[]>, p: f64): f64 {
-  const n = sorted.length;
-  if (n === 0) return 0.0;
-  if (n === 1) return sorted[0]!;
-  const pos = p * ((n - 1) as f64);
-  const lo = Math.floor(pos) as usize;
-  const hi = Math.ceil(pos) as usize;
-  if (lo === hi) return sorted[lo]!;
-  const frac = pos - (lo as f64);
-  return sorted[lo]! * (1.0 - frac) + sorted[hi]! * frac;
-}
-
-// Summarizes a sample vector with mean, median, sample stddev, MAD, IQR, and a two-tailed
-// Student's t confidence interval at `confidencePct`.
-/** @throws {Error} */
-export function summarizeSamples(
-  samples: Ref<f64[]>,
-  confidencePct: f64,
-): SampleSummary {
-  if (samples.length === 0)
-    throw new Error("cannot summarize an empty set of benchmark samples");
-  let sorted: f64[] = [];
-  for (const s of samples) sorted.push(s);
-  sorted.sort((a, b) => a - b);
-
-  const n = sorted.length;
-  let sum = 0.0;
-  for (const s of sorted) sum += s;
-  const mean = sum / (n as f64);
-
-  let sq = 0.0;
-  for (const s of sorted) {
-    const d = s - mean;
-    sq += d * d;
-  }
-  const stddev = n > 1 ? Math.sqrt(sq / ((n - 1) as f64)) : 0.0;
-  const median = percentileSorted(sorted, 0.5);
-  const q25 = percentileSorted(sorted, 0.25);
-  const q75 = percentileSorted(sorted, 0.75);
-  const iqr = q75 - q25;
-
-  let devs: f64[] = [];
-  for (const s of sorted) devs.push(Math.abs(s - median));
-  devs.sort((a, b) => a - b);
-  const mad = percentileSorted(devs, 0.5);
-
-  const se = n > 1 ? stddev / Math.sqrt(n as f64) : 0.0;
-  const margin = n > 1 ? tCritical(n - 1, confidencePct) * se : 0.0;
-  return {
-    n,
-    mean,
-    median,
-    stddev,
-    mad,
-    iqr,
-    min: sorted[0]!,
-    max: sorted[n - 1]!,
-    ciLow: mean - margin,
-    ciHigh: mean + margin,
-    confidencePct,
-  };
-}
-
-// Compares `candidate` against `good` using non-overlapping confidence bounds and the
-// noise floor (`thresholdPct` and `absFloorMs`), plus a Welch t-interval for relative delta %.
-export function compareDistributions(
-  good: Ref<SampleSummary>,
-  candidate: Ref<SampleSummary>,
-  rules: Ref<NoiseRules>,
-): ComparisonResult {
-  const deltaMs = candidate.median - good.median;
-  const base =
-    good.median > 0.0
-      ? good.median
-      : good.mean > 0.0
-        ? good.mean
-        : 1.0;
-  const deltaPct =
-    good.median > 0.0
-      ? ((candidate.median - good.median) / good.median) * 100.0
-      : candidate.median > 0.0
-        ? 100.0
-        : 0.0;
-
-  // Welch two-sample confidence interval for (candidate.mean - good.mean) as % of baseline.
-  const vGood =
-    good.n > 1 ? (good.stddev * good.stddev) / (good.n as f64) : 0.0;
-  const vCand =
-    candidate.n > 1
-      ? (candidate.stddev * candidate.stddev) / (candidate.n as f64)
-      : 0.0;
-  const seDiff = Math.sqrt(vGood + vCand);
-  const diffMean = candidate.mean - good.mean;
-  let marginDiff = 0.0;
-  if (seDiff > 0.0) {
-    let df: usize = 1;
-    const denom =
-      (good.n > 1 ? (vGood * vGood) / ((good.n - 1) as f64) : 0.0) +
-      (candidate.n > 1 ? (vCand * vCand) / ((candidate.n - 1) as f64) : 0.0);
-    if (denom > 0.0) {
-      const rawDf = ((vGood + vCand) * (vGood + vCand)) / denom;
-      df = rawDf >= 1.0 ? (Math.floor(rawDf) as usize) : 1;
-    }
-    marginDiff = tCritical(df, rules.confidencePct) * seDiff;
-  }
-  const ciLowPct = ((diffMean - marginDiff) / base) * 100.0;
-  const ciHighPct = ((diffMean + marginDiff) / base) * 100.0;
-
-  const thresholdFactor = 1.0 + rules.thresholdPct / 100.0;
-  const exceedsRel = candidate.ciLow > good.ciHigh * thresholdFactor;
-  const exceedsAbs =
-    rules.absFloorMs <= 0.0 ||
-    candidate.ciLow - good.ciHigh > rules.absFloorMs;
-  const withinRel = candidate.ciHigh <= good.ciHigh * thresholdFactor;
-  const withinAbs =
-    rules.absFloorMs > 0.0 &&
-    candidate.ciHigh - good.ciLow <= rules.absFloorMs;
-
-  let verdict: ComparisonVerdict = "ambiguous";
-  if (exceedsRel && exceedsAbs) verdict = "bad";
-  else if (withinRel || withinAbs) verdict = "good";
-
-  return {
-    verdict,
-    deltaMs,
-    deltaPct,
-    ciLowPct,
-    ciHighPct,
-    confidencePct: rules.confidencePct,
-    good: good.clone(),
-    candidate: candidate.clone(),
-  };
 }
 
 // Parses a `fishc bench` output line for `benchName` (or the first benchmark line if empty)

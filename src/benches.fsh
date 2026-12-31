@@ -154,7 +154,13 @@ const REPORT = `function __benchTime(ns: f64): string {
   return \`\${(ns / 1000000000).toFixed(2)} s\`;
 }
 
-function __benchReport(name: string, samples: f64[], iterations: i64): void {
+function __benchReport(name: string, samples: f64[], iterations: i64, raw: boolean): void {
+  if (raw) {
+    let parts: string[] = [];
+    for (const s of samples) parts.push(\`\${s}\`);
+    console.log(\`__FISH_BENCH_RECORD__\\t\${iterations}\\t\${parts.join(",")}\\t\${name}\`);
+    return;
+  }
   samples.sort((a, b) => a - b);
   const n = samples.length;
   let sum = 0.0;
@@ -169,9 +175,9 @@ function __benchReport(name: string, samples: f64[], iterations: i64): void {
 `;
 
 // The harness's `main`. Given `--list`, it prints the benchmarks' names, one per line, in order;
-// given indexes, it runs those benchmarks one after another and prints each one's statistics. A
-// benchmark's function is reached as `name-fsh<n>`, the name file n declares, which no program
-// can write.
+// given indexes (optionally preceded by `--raw`), it runs those benchmarks one after another and
+// prints each one's statistics or raw sample records. A benchmark's function is reached as
+// `name-fsh<n>`, the name file n declares, which no program can write.
 /** @throws {CompileError} */
 export function benchHarnessMain(
   ids: Mut<Ids>,
@@ -180,7 +186,7 @@ export function benchHarnessMain(
 ): Stmt[] {
   const call = (b: Ref<Bench>) => `__bench${b.index}`;
   const runs = benches.map(
-    (b) => `function __benchRun${b.index}(): void throws Error {
+    (b) => `function __benchRun${b.index}(raw: boolean): void throws Error {
   let iterations: i64 = 1;
   const warm = performance.now();
   while (performance.now() - warm < ${WARMUP} && iterations < ${MAX_ITERATIONS}) {
@@ -195,13 +201,13 @@ export function benchHarnessMain(
     for (let i: i64 = 0; i < iterations; i++) ${call(b)}();
     samples.push(((performance.now() - began) * 1000000) / (iterations as f64));
   }
-  __benchReport(${JSON.stringify(`${b.module.file} > ${b.name}`)}, samples, iterations);
+  __benchReport(${JSON.stringify(`${b.module.file} > ${b.name}`)}, samples, iterations, raw);
 }
 `,
   );
   const dispatch = benches.map(
     (b, i) =>
-      `    ${i > 0 ? "else " : ""}if (which === "${b.index}") __benchRun${b.index}();\n`,
+      `    ${i > 0 ? "else " : ""}if (which === "${b.index}") __benchRun${b.index}(raw);\n`,
   );
   const text = `${REPORT}
 ${runs.join("\n")}
@@ -209,7 +215,13 @@ function main(): void throws Error {
   if (argv.length > 2 && argv[2] === "--list") {
 ${benches.map((b) => `    console.log(${JSON.stringify(b.name)});\n`).join("")}    return;
   }
-  for (const which of argv.slice(2)) {
+  let raw = false;
+  let start: usize = 2;
+  if (argv.length > 2 && argv[2] === "--raw") {
+    raw = true;
+    start = 3;
+  }
+  for (const which of argv.slice(start)) {
 ${dispatch.join("")}    else {
       console.error(\`no benchmark numbered '\${which}'; run one by its index, or list them with --list\`);
       exit(2);

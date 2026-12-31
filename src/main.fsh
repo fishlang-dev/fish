@@ -356,6 +356,20 @@ import {
 import { displayFixPath, fixClones, fixProgram } from "./fix.fsh";
 import { benchHarnessMain, liftBenches, type Bench } from "./benches.fsh";
 import {
+  checkEnvironmentMatch,
+  compareBenchRuns,
+  currentBenchEnvironment,
+  exceedsFailAbove,
+  formatBenchComparison,
+  formatBenchLine,
+  loadBenchBaseline,
+  parseHarnessRecords,
+  resolveBaselineName,
+  saveBenchBaseline,
+  type BenchBuildMode,
+  type SavedBenchBaseline,
+} from "./bench_compare.fsh";
+import {
   formatReproducer,
   fuzzHarnessImports,
   fuzzHarnessMain,
@@ -5299,6 +5313,7 @@ function buildBenches(
   files: Ref<string[]>,
   out: string,
   list: boolean,
+  release: boolean,
 ): Bench[] {
   const realDir = realpathSync(dir);
   let paths: string[] = [];
@@ -5353,19 +5368,19 @@ function buildBenches(
     const made = generated(checked, loaded, {
       src,
       file: entry,
-      release: true,
+      release,
       panic: "abort",
       sources,
       harness: true,
-      debug: false,
+      debug: !release,
     });
     const shim = rustShim(made.loaded.rust, made.checked);
     const wanted = packageLinks(made.loaded.fish, []);
     const host = hostTarget();
     const split = parts(
       made.ir,
-      partSymbols(made.ir, made.checked, true, false),
-      true,
+      partSymbols(made.ir, made.checked, release, false),
+      release,
       host,
       false,
     );
@@ -5373,15 +5388,15 @@ function buildBenches(
     let known = new Map<string, string[]>();
     linked(
       building,
-      nativesOf(made.ir, true, host, false),
+      nativesOf(made.ir, release, host, false),
       { cached: split.cached, program: split.program },
       out,
-      true,
+      release,
       wanted,
       shim,
       host,
       false,
-      false,
+      !release,
       known,
     );
     return benches;
@@ -5392,21 +5407,44 @@ function buildBenches(
 }
 
 // Runs the benchmarks of `files` whose name holds `filter`, or all of them, one after another in one
-// optimized build, each printing its statistics; with `list`, only names them. Gives the exit code.
+// build, each printing its statistics; with `list`, only names them. Supports saving baselines,
+// comparing against a saved baseline (refusing machine or build-mode mismatches), and failing CI
+// when any benchmark regresses beyond noise by more than `failAbove`%. Gives the exit code.
 /** @throws {Error | IoError | JsonError} */
 function runBenches(
   session: BuildSession,
   dir: string,
   files: Ref<string[]>,
-  filter: string | undefined,
-  list: boolean,
+  options: {
+    filter: string | undefined;
+    list: boolean;
+    debug: boolean;
+    save: string | undefined;
+    compare: string | undefined;
+    failAbove: f64 | undefined;
+  },
 ): i64 {
+  const release = !options.debug;
+  const buildMode: BenchBuildMode = release ? "release" : "debug";
+  const env = currentBenchEnvironment(buildMode);
+
+  let saveName: string | undefined = undefined;
+  if (options.save !== undefined) saveName = resolveBaselineName(options.save);
+
+  let baseline: SavedBenchBaseline | undefined = undefined;
+  if (options.compare !== undefined) {
+    const compareName = resolveBaselineName(options.compare);
+    const loadedBaseline = loadBenchBaseline(dir, compareName);
+    checkEnvironmentMatch(loadedBaseline.env, env, compareName);
+    baseline = loadedBaseline;
+  }
+
   const scratch = scratchDir("fishc-bench-");
   try {
     const binary = join(scratch, "benches");
     let benches: Bench[] = [];
     try {
-      benches = buildBenches(session, dir, files, binary, list);
+      benches = buildBenches(session, dir, files, binary, options.list, release);
     } catch (e) {
       if (e instanceof CompileError) {
         console.error(
@@ -5425,23 +5463,57 @@ function runBenches(
       return 0;
     }
     const chosen =
-      filter === undefined
+      options.filter === undefined
         ? benches
-        : benches.filter((b) => b.name.includes(filter!));
+        : benches.filter((b) => b.name.includes(options.filter!));
     if (chosen.length === 0) {
       console.error(
-        `fishc bench: no benchmark's name contains '${filter ?? ""}'`,
+        `fishc bench: no benchmark's name contains '${options.filter ?? ""}'`,
       );
       return 1;
     }
-    if (list) {
+    if (options.list) {
       for (const b of chosen) console.log(`${b.module.file} > ${b.name}`);
       return 0;
     }
-    return ranProgram(
-      binary,
-      chosen.map((b) => String(b.index)),
-    );
+    const indices = chosen.map((b) => String(b.index));
+    if (saveName === undefined && baseline === undefined)
+      return ranProgram(binary, indices);
+
+    let args: string[] = ["--raw"];
+    for (const idx of indices) args.push(idx);
+    const ran = spawnSync(binary, args, { cwd: process.cwd() });
+    const stderrText = new TextDecoder().decode(ran.stderr);
+    if (stderrText !== "") console.error(stderrText.trimEnd());
+    if (ran.error !== null)
+      throw new Error(`failed to run benchmark harness: ${ran.error!.message}`);
+    const status = ran.status ?? 1;
+    if (status !== 0) return status;
+
+    const stdoutText = new TextDecoder().decode(ran.stdout);
+    const parsed = parseHarnessRecords(stdoutText);
+    for (const line of parsed.passthrough) console.log(line);
+    for (const rec of parsed.records) console.log(formatBenchLine(rec));
+
+    let failedGate = false;
+    if (baseline !== undefined) {
+      const report = compareBenchRuns(baseline!, env, parsed.records);
+      console.log(formatBenchComparison(report, options.failAbove));
+      if (
+        options.failAbove !== undefined &&
+        exceedsFailAbove(report, options.failAbove!).length > 0
+      )
+        failedGate = true;
+    }
+
+    if (saveName !== undefined) {
+      const savedPath = saveBenchBaseline(dir, saveName!, env, parsed.records);
+      console.log(
+        `saved benchmark baseline '${saveName!}' to ${relative(process.cwd(), savedPath)}`,
+      );
+    }
+
+    return failedGate ? 1 : 0;
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -10934,6 +11006,7 @@ async function main(): Promise<void> {
   );
   // lint's --explain names a rule while build's takes no value, and one options table serves both.
   const linting = given.find((a) => !a.startsWith("-")) === "lint";
+  const benching = given.find((a) => !a.startsWith("-")) === "bench";
   const releaseProfile = given.find(
     (a) => a.startsWith("--release=") && a !== "--release=size",
   );
@@ -10964,7 +11037,25 @@ async function main(): Promise<void> {
                         (i + 1 >= (argsWithTimings.length as i64) ||
                           argsWithTimings[(i + 1) as usize]!.startsWith("-"))
                       ? ["--attest="]
-                      : [a],
+                      : benching &&
+                          a === "--save" &&
+                          (i + 1 >= (argsWithTimings.length as i64) ||
+                            argsWithTimings[(i + 1) as usize]!.startsWith(
+                              "-",
+                            ) ||
+                            argsWithTimings[(i + 1) as usize]!.endsWith(".fsh"))
+                        ? ["--save="]
+                        : benching &&
+                            a === "--compare" &&
+                            (i + 1 >= (argsWithTimings.length as i64) ||
+                              argsWithTimings[(i + 1) as usize]!.startsWith(
+                                "-",
+                              ) ||
+                              argsWithTimings[(i + 1) as usize]!.endsWith(
+                                ".fsh",
+                              ))
+                          ? ["--compare="]
+                          : [a],
         ),
         allowPositionals: true,
         options: {
@@ -11035,6 +11126,8 @@ async function main(): Promise<void> {
           self: { type: "string" },
           plan: { type: "string" },
           compare: { type: "string" },
+          save: { type: "string" },
+          "fail-above": { type: "string" },
           diff: { type: "string" },
           locked: { type: "boolean" },
           offline: { type: "boolean" },
@@ -13361,12 +13454,43 @@ async function main(): Promise<void> {
   }
   if (command === "bench") {
     const usage = usageOf("bench");
+    const allowed = new Set([
+      "panic",
+      "list",
+      "debug",
+      "release",
+      "save",
+      "compare",
+      "fail-above",
+    ]);
     if (
       positionals.length > 3 ||
-      flags.some((k) => k !== "panic" && k !== "list") ||
+      flags.some((k) => !allowed.has(k)) ||
       values.panic !== "unwind"
     )
       fail(usage);
+    if (values.debug === true && values.release === true)
+      fail("fishc bench: cannot combine '--debug' and '--release'");
+    if (
+      values.list === true &&
+      (values.save !== undefined ||
+        values.compare !== undefined ||
+        values["fail-above"] !== undefined)
+    )
+      fail(
+        "fishc bench: '--list' cannot be combined with '--save', '--compare', or '--fail-above'",
+      );
+    let failAbove: f64 | undefined = undefined;
+    if (values["fail-above"] !== undefined) {
+      if (values.compare === undefined)
+        fail("fishc bench: '--fail-above' requires '--compare'");
+      const parsed = parseFloat(values["fail-above"]!);
+      if (parsed === null || !(parsed! >= 0.0))
+        fail(
+          `fishc bench: '--fail-above ${values["fail-above"]!}' must be a non-negative number`,
+        );
+      failAbove = parsed!;
+    }
     const first = positionals.length > 1 ? positionals[1] : undefined;
     const second = positionals.length > 2 ? positionals[2] : undefined;
     const isFile = first !== undefined && first.endsWith(".fsh");
@@ -13396,10 +13520,17 @@ async function main(): Promise<void> {
     }
     try {
       process.exit(
-        runBenches(sessionFor(), dir, files, filter, values.list === true),
+        runBenches(sessionFor(), dir, files, {
+          filter,
+          list: values.list === true,
+          debug: values.debug === true,
+          save: values.save,
+          compare: values.compare,
+          failAbove,
+        }),
       );
     } catch (e) {
-      console.error((e as { message: string }).message);
+      console.error(`fishc bench: ${(e as { message: string }).message}`);
       process.exit(1);
     }
   }
