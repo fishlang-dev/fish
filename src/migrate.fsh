@@ -391,7 +391,7 @@ function hitsIn(
 ): Hit[] {
   const dictionary = new Dictionaries(f);
   let hits = rejectsIn(f, dictionary);
-  append(hits, autoFixes(f, parsed.comments, answers, interfaces));
+  append(hits, autoFixes(f, parsed.comments, answers, interfaces, dictionary.scopes));
   append(hits, guided(f));
   if (typescript)
     append(hits, objectEqualityNotes(f, dictionary.scopes, objectTypes(f)));
@@ -498,6 +498,7 @@ type Item = {
   modifiers: boolean;
   promised: boolean;
   hasBody: boolean;
+  hasElse: boolean;
   exprs: usize;
   callee: usize | undefined;
   object: usize | undefined;
@@ -530,6 +531,7 @@ type Item = {
   typeArgs: usize[];
   // A function's body: its statements, or the expression an arrow function gives.
   bodyItems: usize[];
+  elseItems: usize[];
   kids: usize[];
 };
 
@@ -598,6 +600,7 @@ function blank(
     modifiers: false,
     promised: false,
     hasBody: false,
+    hasElse: false,
     exprs: 0,
     callee: undefined,
     object: undefined,
@@ -629,6 +632,7 @@ function blank(
     bases: [],
     typeArgs: [],
     bodyItems: [],
+    elseItems: [],
     kids: [],
   };
 }
@@ -849,6 +853,7 @@ function resolveIds(it: Mut<Item>, index: Ref<Map<usize, usize>>) {
   it.bases = placesOf(index, it.bases);
   it.typeArgs = placesOf(index, it.typeArgs);
   it.bodyItems = placesOf(index, it.bodyItems);
+  it.elseItems = placesOf(index, it.elseItems);
   it.kids = placesOf(index, it.kids);
 }
 
@@ -1204,6 +1209,11 @@ function stmtItem(s: Ref<Stmt>): Item {
   let it = blank("stmt", s.kind, s.id, s.start, s.end);
   if (s.kind === "expr") {
     it.expr = s.expr.id;
+  } else if (s.kind === "if") {
+    it.expr = s.cond.id;
+    it.bodyItems = stmtIds(s.then);
+    it.hasElse = s.else !== undefined;
+    it.elseItems = stmtIds(s.else);
   } else if (s.kind === "let") {
     it.keyword = s.keyword;
     it.declarations = s.declarations.map((d) => d.id);
@@ -1842,6 +1852,7 @@ function autoFixes(
   comments: Ref<Comment[]>,
   answers: Ref<Map<string, string>>,
   interfaces: Ref<InterfaceScope | undefined>,
+  scopes: Ref<Scopes>,
 ): Hit[] {
   let hits: Hit[] = [];
   const ambient = ambientNodes(f);
@@ -1954,6 +1965,7 @@ function autoFixes(
   }
   append(hits, counters(f));
   append(hits, dataInterfaceHits(f, ambient, comments, interfaces));
+  append(hits, dateParseHits(f, scopes, ambient));
   return hits;
 }
 
@@ -4679,6 +4691,526 @@ function objectEqualityNotes(
     )
       hits.push(
         saying("N1", "note", x.start, x.end, "migrate.objectEquality", [x.op]),
+      );
+  }
+  return hits;
+}
+
+const NUMERIC_TYPE_NAMES = new Set([
+  "number",
+  "i64",
+  "i32",
+  "i16",
+  "i8",
+  "u64",
+  "u32",
+  "u16",
+  "u8",
+  "usize",
+  "isize",
+  "f64",
+  "f32",
+  "bigint",
+]);
+
+function isNumericTypeNode(f: Ref<File>, t: usize | undefined): boolean {
+  if (t === undefined) return false;
+  const x: Ref<Item> = f.items[t]!;
+  if (x.kind === "ref" && x.name !== undefined)
+    return NUMERIC_TYPE_NAMES.has(x.name);
+  if (x.kind === "union" && x.types.length > 0)
+    return x.types.every(
+      (m) =>
+        isNumericTypeNode(f, m) ||
+        f.items[m]!.kind === "null" ||
+        f.items[m]!.kind === "undefined" ||
+        (f.items[m]!.kind === "ref" &&
+          (f.items[m]!.name === "null" || f.items[m]!.name === "undefined")),
+    );
+  return false;
+}
+
+function isNumericDateArg(
+  f: Ref<File>,
+  scopes: Ref<Scopes>,
+  e: usize,
+  depth: i64,
+): boolean {
+  if (depth > 8) return false;
+  if (literalKind(f, e) === "number") return true;
+  const x: Ref<Item> = f.items[e]!;
+  if (
+    x.kind === "unary" &&
+    (x.op === "-" || x.op === "+" || x.op === "~")
+  )
+    return true;
+  if (x.kind === "binary") {
+    if (
+      x.op === "-" ||
+      x.op === "*" ||
+      x.op === "/" ||
+      x.op === "%" ||
+      x.op === "**" ||
+      x.op === "<<" ||
+      x.op === ">>" ||
+      x.op === ">>>" ||
+      x.op === "&" ||
+      x.op === "|" ||
+      x.op === "^"
+    )
+      return true;
+    if (
+      x.op === "+" &&
+      x.left !== undefined &&
+      x.right !== undefined &&
+      isNumericDateArg(f, scopes, x.left, depth + 1) &&
+      isNumericDateArg(f, scopes, x.right, depth + 1)
+    )
+      return true;
+  }
+  if (x.kind === "nonNull" && x.expr !== undefined)
+    return isNumericDateArg(f, scopes, x.expr, depth + 1);
+  if (x.kind === "as") {
+    if (isNumericTypeNode(f, x.type)) return true;
+    if (x.expr !== undefined)
+      return isNumericDateArg(f, scopes, x.expr, depth + 1);
+  }
+  if (x.kind === "call" && x.callee !== undefined) {
+    if (parsing(f, e)) return true;
+    const ce: Ref<Item> = f.items[x.callee]!;
+    if (ce.kind === "member") {
+      if (
+        named(f, ce.object, "Date") &&
+        (ce.name === "now" || ce.name === "UTC" || ce.name === "parse")
+      )
+        return true;
+      if (named(f, ce.object, "Math")) return true;
+      if (
+        ce.name === "getTime" ||
+        ce.name === "valueOf" ||
+        ce.name === "setTime"
+      )
+        return true;
+    }
+  }
+  if (x.kind === "ident") {
+    const b = resolve(f, scopes, e);
+    if (b === undefined) return false;
+    if (b.kind === "param") return isNumericTypeNode(f, f.items[b.param]!.type);
+    if (b.kind === "let") {
+      const d: Ref<Item> = f.items[b.declarator]!;
+      if (isNumericTypeNode(f, d.type)) return true;
+      if (d.init !== undefined)
+        return isNumericDateArg(f, scopes, d.init, depth + 1);
+    }
+  }
+  return false;
+}
+
+function isDateValueExpr(
+  f: Ref<File>,
+  scopes: Ref<Scopes>,
+  e: usize,
+  depth: i64,
+): boolean {
+  if (depth > 8) return false;
+  const x: Ref<Item> = f.items[e]!;
+  if (x.kind === "new" && named(f, x.callee, "Date")) return true;
+  if (x.kind === "ident") {
+    const b = resolve(f, scopes, e);
+    if (b === undefined) return false;
+    if (b.kind === "param") return typeName(f, f.items[b.param]!.type, "Date");
+    if (b.kind === "let") {
+      const d: Ref<Item> = f.items[b.declarator]!;
+      if (typeName(f, d.type, "Date")) return true;
+      if (d.init !== undefined)
+        return isDateValueExpr(f, scopes, d.init, depth + 1);
+    }
+  }
+  return false;
+}
+
+function safeDateArg(f: Ref<File>, scopes: Ref<Scopes>, arg: usize): boolean {
+  if (literalKind(f, arg) !== undefined) return true;
+  if (isNumericDateArg(f, scopes, arg, 0)) return true;
+  if (isDateValueExpr(f, scopes, arg, 0)) return true;
+  return false;
+}
+
+type InvalidDateCheck = {
+  negated: boolean;
+  refNode: usize;
+};
+
+// Matches `isNaN(d.getTime())`, `Number.isNaN(d.getTime())`, `isNaN(d.valueOf())`,
+// `Number.isNaN(d.valueOf())`, and their `!` negations, where `d` resolves to `decl`.
+function matchInvalidDateCheck(
+  f: Ref<File>,
+  scopes: Ref<Scopes>,
+  expr: usize,
+  decl: usize,
+): InvalidDateCheck | undefined {
+  const x: Ref<Item> = f.items[expr]!;
+  if (x.kind === "unary" && x.op === "!" && x.operand !== undefined) {
+    const inner = matchInvalidDateCheck(f, scopes, x.operand, decl);
+    if (inner === undefined) return undefined;
+    return { negated: !inner.negated, refNode: inner.refNode };
+  }
+  if (x.kind !== "call" || x.callee === undefined || x.args.length !== 1)
+    return undefined;
+  const ce: Ref<Item> = f.items[x.callee]!;
+  const isNaNCall =
+    named(f, x.callee, "isNaN") ||
+    (ce.kind === "member" &&
+      named(f, ce.object, "Number") &&
+      ce.name === "isNaN");
+  if (!isNaNCall) return undefined;
+  const a: Ref<Item> = f.items[x.args[0]!]!;
+  if (a.kind !== "call" || a.callee === undefined || a.args.length !== 0)
+    return undefined;
+  const m: Ref<Item> = f.items[a.callee]!;
+  if (
+    m.kind !== "member" ||
+    (m.name !== "getTime" && m.name !== "valueOf") ||
+    m.object === undefined
+  )
+    return undefined;
+  if (f.items[m.object]!.kind !== "ident") return undefined;
+  const b = resolve(f, scopes, m.object);
+  if (b === undefined || b.kind !== "let" || b.declarator !== decl)
+    return undefined;
+  return { negated: false, refNode: m.object };
+}
+
+function stmtsAlwaysExit(f: Ref<File>, stmts: Ref<usize[]>): boolean {
+  for (const s of stmts) {
+    const x: Ref<Item> = f.items[s]!;
+    if (
+      x.kind === "return" ||
+      x.kind === "throw" ||
+      x.kind === "break" ||
+      x.kind === "continue"
+    )
+      return true;
+    if (x.kind === "block" && stmtsAlwaysExit(f, x.bodyItems)) return true;
+    if (
+      x.kind === "if" &&
+      x.hasElse &&
+      stmtsAlwaysExit(f, x.bodyItems) &&
+      stmtsAlwaysExit(f, x.elseItems)
+    )
+      return true;
+  }
+  return false;
+}
+
+function lineIndent(src: string, at: usize): string {
+  let i: i64 = (at as i64) - 1;
+  while (i >= 0 && src.charAt(i) !== "\n") i--;
+  const lineStart = (i + 1) as usize;
+  let j = lineStart;
+  while (
+    j < src.length &&
+    (src.charAt(j as i64) === " " || src.charAt(j as i64) === "\t")
+  )
+    j++;
+  return src.slice(lineStart as i64, j as i64);
+}
+
+function freshMsName(f: Ref<File>, base: string): string {
+  const first = `${base}Ms`;
+  if (!f.bound.has(first) && !f.idents.has(first)) return first;
+  for (let k: i64 = 2; k < 100; k++) {
+    const candidate = `${base}Ms${k}`;
+    if (!f.bound.has(candidate) && !f.idents.has(candidate)) return candidate;
+  }
+  return `${base}__ms`;
+}
+
+function refsInRange(
+  f: Ref<File>,
+  refs: Ref<usize[]>,
+  start: usize,
+  end: usize,
+): boolean {
+  for (const r of refs)
+    if (f.items[r]!.start >= start && f.items[r]!.end <= end) return true;
+  return false;
+}
+
+function allRefsInStmts(
+  f: Ref<File>,
+  refs: Ref<usize[]>,
+  stmts: Ref<usize[]>,
+): boolean {
+  if (stmts.length === 0) return false;
+  const start = f.items[stmts[0]!]!.start;
+  const end = f.items[stmts[stmts.length - 1]!]!.end;
+  for (const r of refs)
+    if (f.items[r]!.start < start || f.items[r]!.end > end) return false;
+  return true;
+}
+
+function openBraceBetween(
+  f: Ref<File>,
+  from: usize,
+  to: usize,
+): usize | undefined {
+  let brace: usize | undefined = undefined;
+  for (const t of f.tokens) {
+    if (t.start < from) continue;
+    if (t.end > to) break;
+    if (isToken(t, "{")) brace = t.end;
+  }
+  return brace;
+}
+
+function elseOpenBrace(
+  f: Ref<File>,
+  from: usize,
+  to: usize,
+): usize | undefined {
+  let sawElse = false;
+  for (const t of f.tokens) {
+    if (t.start < from) continue;
+    if (t.end > to) break;
+    if (!sawElse && isToken(t, "else")) sawElse = true;
+    else if (sawElse && isToken(t, "{")) return t.end;
+  }
+  return undefined;
+}
+
+function dateParseEdits(
+  f: Ref<File>,
+  scopes: Ref<Scopes>,
+  newNode: usize,
+  arg: usize,
+): Edit[] | undefined {
+  const newItem: Ref<Item> = f.items[newNode]!;
+  const decl = newItem.parent;
+  if (decl === undefined || f.items[decl]!.of !== "declarator" || newItem.key !== "init")
+    return undefined;
+  const declItem: Ref<Item> = f.items[decl]!;
+  const declStmt = declItem.parent;
+  if (declStmt === undefined) return undefined;
+  const stmtItem: Ref<Item> = f.items[declStmt]!;
+  if (
+    stmtItem.kind !== "let" ||
+    stmtItem.declarations.length !== 1 ||
+    stmtItem.keyword === "var"
+  )
+    return undefined;
+  const target = declItem.target;
+  if (target === undefined || f.items[target]!.kind !== "ident")
+    return undefined;
+  const dName = f.items[target]!.name;
+  if (dName === undefined || dName === "") return undefined;
+
+  // Find the statement immediately following `declStmt` in its statement list.
+  let nextStmt: usize | undefined = undefined;
+  for (const list of f.lists) {
+    for (let i: usize = 0; i + 1 < list.length; i++) {
+      if (list[i]! === declStmt) {
+        nextStmt = list[i + 1]!;
+        break;
+      }
+    }
+    if (nextStmt !== undefined) break;
+  }
+  if (nextStmt === undefined) return undefined;
+
+  // Collect all identifier uses resolving to `decl` and verify `dName` is never reassigned.
+  let uses: usize[] = [];
+  const allIdents = f.idents.get(dName);
+  if (allIdents !== undefined) {
+    for (const u of allIdents) {
+      if (u === target) continue;
+      const b = resolve(f, scopes, u);
+      if (b === undefined || b.kind !== "let" || b.declarator !== decl)
+        continue;
+      const p = f.items[u]!.parent;
+      if (
+        p !== undefined &&
+        ((f.items[p]!.kind === "assign" && f.items[u]!.key === "target") ||
+          (f.items[p]!.kind === "update" && f.items[u]!.key === "operand"))
+      )
+        return undefined;
+      uses.push(u);
+    }
+  }
+
+  const nextItem: Ref<Item> = f.items[nextStmt]!;
+  const argText = f.src.slice(
+    f.items[arg]!.start as i64,
+    f.items[arg]!.end as i64,
+  );
+  const typeAnn =
+    declItem.type !== undefined
+      ? f.src.slice(
+          f.items[target]!.end as i64,
+          f.items[declItem.type!]!.end as i64,
+        )
+      : "";
+  const kw = stmtItem.keyword;
+
+  // Pattern B: `return isNaN(d.getTime());` or `return !isNaN(d.getTime());`
+  if (nextItem.kind === "return" && nextItem.value !== undefined) {
+    const check = matchInvalidDateCheck(f, scopes, nextItem.value, decl);
+    if (check === undefined) return undefined;
+    const otherRefs = uses.filter((u) => u !== check.refNode);
+    if (otherRefs.length !== 0) return undefined;
+    const cmp = check.negated ? "!== null" : "=== null";
+    return [
+      {
+        start: f.items[target]!.start,
+        end: newItem.end,
+        text: `${dName} = Date.parse(${argText})`,
+      },
+      {
+        start: f.items[nextItem.value]!.start,
+        end: f.items[nextItem.value]!.end,
+        text: `${dName} ${cmp}`,
+      },
+    ];
+  }
+
+  // Pattern A: `if (isNaN(d.getTime())) ...` or `if (!isNaN(d.getTime())) ...`
+  if (nextItem.kind !== "if" || nextItem.expr === undefined) return undefined;
+  const cond = nextItem.expr;
+  const check = matchInvalidDateCheck(f, scopes, cond, decl);
+  if (check === undefined) return undefined;
+  const otherRefs = uses.filter((u) => u !== check.refNode);
+  const cmp = check.negated ? "!== null" : "=== null";
+
+  if (otherRefs.length === 0) {
+    return [
+      {
+        start: f.items[target]!.start,
+        end: newItem.end,
+        text: `${dName} = Date.parse(${argText})`,
+      },
+      {
+        start: f.items[cond]!.start,
+        end: f.items[cond]!.end,
+        text: `${dName} ${cmp}`,
+      },
+    ];
+  }
+
+  const msName = freshMsName(f, dName);
+  const declEdit: Edit = {
+    start: stmtItem.start,
+    end: newItem.end,
+    text: `const ${msName} = Date.parse(${argText})`,
+  };
+  const condEdit: Edit = {
+    start: f.items[cond]!.start,
+    end: f.items[cond]!.end,
+    text: `${msName} ${cmp}`,
+  };
+  const allAfter = otherRefs.every((u) => f.items[u]!.start >= nextItem.end);
+
+  if (!check.negated) {
+    // `if (isNaN(d.getTime())) <then> [else <else>]`
+    const thenStart =
+      nextItem.bodyItems.length > 0
+        ? f.items[nextItem.bodyItems[0]!]!.start
+        : nextItem.start;
+    const thenEnd =
+      nextItem.bodyItems.length > 0
+        ? f.items[nextItem.bodyItems[nextItem.bodyItems.length - 1]!]!.end
+        : nextItem.start;
+    if (refsInRange(f, otherRefs, thenStart, thenEnd)) return undefined;
+
+    if (allAfter && stmtsAlwaysExit(f, nextItem.bodyItems)) {
+      const ind = lineIndent(f.src, nextItem.start);
+      return [
+        declEdit,
+        condEdit,
+        {
+          start: nextItem.end,
+          end: nextItem.end,
+          text: `\n${ind}${kw} ${dName}${typeAnn} = new Date(${msName});`,
+        },
+      ];
+    }
+    if (nextItem.hasElse && allRefsInStmts(f, otherRefs, nextItem.elseItems)) {
+      const elseFirst = f.items[nextItem.elseItems[0]!]!.start;
+      const brace = elseOpenBrace(f, thenEnd, elseFirst);
+      if (brace === undefined) return undefined;
+      const ind = lineIndent(f.src, elseFirst);
+      return [
+        declEdit,
+        condEdit,
+        {
+          start: brace,
+          end: brace,
+          text: `\n${ind}${kw} ${dName}${typeAnn} = new Date(${msName});`,
+        },
+      ];
+    }
+    return undefined;
+  }
+
+  // `if (!isNaN(d.getTime())) <then> [else <else>]`
+  if (allRefsInStmts(f, otherRefs, nextItem.bodyItems)) {
+    const thenFirst = f.items[nextItem.bodyItems[0]!]!.start;
+    const brace = openBraceBetween(f, f.items[cond]!.end, thenFirst);
+    if (brace === undefined) return undefined;
+    const ind = lineIndent(f.src, thenFirst);
+    return [
+      declEdit,
+      condEdit,
+      {
+        start: brace,
+        end: brace,
+        text: `\n${ind}${kw} ${dName}${typeAnn} = new Date(${msName});`,
+      },
+    ];
+  }
+  if (
+    allAfter &&
+    nextItem.hasElse &&
+    stmtsAlwaysExit(f, nextItem.elseItems)
+  ) {
+    const ind = lineIndent(f.src, nextItem.start);
+    return [
+      declEdit,
+      condEdit,
+      {
+        start: nextItem.end,
+        end: nextItem.end,
+        text: `\n${ind}${kw} ${dName}${typeAnn} = new Date(${msName});`,
+      },
+    ];
+  }
+  return undefined;
+}
+
+// A14: `new Date(text)` whose text isn't written as a literal in the code.
+function dateParseHits(
+  f: Ref<File>,
+  scopes: Ref<Scopes>,
+  ambient: Ref<Set<usize>>,
+): Hit[] {
+  let hits: Hit[] = [];
+  for (const n of f.order) {
+    if (ambient.has(n)) continue;
+    const x: Ref<Item> = f.items[n]!;
+    if (x.kind !== "new" || x.of !== "expr") continue;
+    if (!named(f, x.callee, "Date") || resolve(f, scopes, x.callee!) !== undefined)
+      continue;
+    if (x.args.length !== 1) continue;
+    const arg = x.args[0]!;
+    if (safeDateArg(f, scopes, arg)) continue;
+    const edits = dateParseEdits(f, scopes, n, arg);
+    if (edits !== undefined)
+      hits.push(
+        autoHit("A14", x.start, x.end, "migrate.dateParse", [], edits),
+      );
+    else
+      hits.push(
+        saying("A14", "guided", x.start, x.end, "migrate.dateParseGuided", []),
       );
   }
   return hits;

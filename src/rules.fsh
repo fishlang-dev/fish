@@ -174,6 +174,13 @@ export const LINT_RULES: LintRule[] = [
     lintOnly: true,
   },
   {
+    id: "A14",
+    action: "auto",
+    title:
+      "new Date(text) from non-literal text: Date.parse(text) with a null check",
+    lintOnly: true,
+  },
+  {
     id: "O1",
     action: "auto",
     title: "a needless clone: the value itself",

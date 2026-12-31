@@ -140,6 +140,19 @@ function shown(): i64 { return hits.load(); }`,
 };`,
   },
   {
+    id: "A14",
+    kind: "auto",
+    title: "new Date(text) becomes Date.parse(text) with a null check",
+    text: `In JavaScript, 'new Date(text)' gives an Invalid Date when 'text' can't be parsed, whereas in Fish it panics. When 'text' isn't written as a literal in the code, parse it with 'Date.parse(text)', check for null, and pass the timestamp to 'new Date(ms)'. Where the next statement checks 'isNaN(d.getTime())' or 'Number.isNaN(d.getTime())', 'fishc lint --fix' rewrites it automatically.`,
+    example: `const d = new Date(input);
+if (isNaN(d.getTime())) return null;
+return d.toISOString();`,
+    fixed: `const dMs = Date.parse(input);
+if (dMs === null) return null;
+const d = new Date(dMs);
+return d.toISOString();`,
+  },
+  {
     id: "G1",
     kind: "guided",
     title: "any: choose a concrete type",
