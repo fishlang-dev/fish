@@ -588,6 +588,8 @@ export type Instance = {
   // What each `filter` or `find` keeps by its callback's type predicate, where only an element's
   // value tells whether it is one.
   keptBy?: NodeMap<Expr, Narrowing>;
+  // The narrowed array type each `every` call proves for its receiver when it returns true.
+  everyNarrows?: NodeMap<Expr, Type>;
   // Each change made, for its result, to what a getter gives, by the id of the value changed.
   getterChanges?: Map<usize, GetterChange>;
   // The arguments after a format read at run time that JSON can write, whose JSON `%j` may ask for.
