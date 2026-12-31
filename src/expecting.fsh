@@ -159,7 +159,6 @@ const LOWERED = new Set([
   "__nextTick",
   "__pass",
   "__runAsync",
-  "__runAsyncVoid",
   "__satisfied",
   "__shown",
   "__snapshot",

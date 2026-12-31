@@ -902,7 +902,7 @@ function emitDeprecationOnce(
   process.stderr.write("DeprecationWarning: " + msg + "\n");
 }
 
-// Node's util.deprecate for zero-argument functions returning a value: writes a DeprecationWarning
+// Node's util.deprecate for zero-argument functions: writes a DeprecationWarning
 // to stderr once per wrapped function (and once per deprecation code), then calls fn.
 export function deprecate<R>(
   fn: () => R,
@@ -916,17 +916,13 @@ export function deprecate<R>(
   };
 }
 
-// Node's util.deprecate for zero-argument void functions.
+// Deprecated alias for deprecate<void>; deprecate accepts () => void directly.
 export function deprecateVoid(
   fn: () => void,
   msg: string,
   code?: string,
 ): () => void {
-  const warned = shared({ done: new Atomic<boolean>(false) });
-  return (): void => {
-    emitDeprecationOnce(warned, msg, code);
-    fn();
-  };
+  return deprecate<void>(fn, msg, code);
 }
 
 // Node's util.deprecate for one-argument functions.

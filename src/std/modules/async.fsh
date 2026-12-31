@@ -19,10 +19,6 @@ async function settle<T>(future: Promise<T>): Promise<{ value: T }> {
   const value = await future;
   return { value };
 }
-async function finish(future: Promise<void>): Promise<boolean> {
-  await future;
-  return true;
-}
 
 // What future gives, if it finishes within ms milliseconds; past them it is dropped, which stops
 // it at the await it was waiting on, and a TimeoutError is thrown.
@@ -35,13 +31,12 @@ export async function withTimeout<T>(
   return r.value;
 }
 
-// withTimeout for a future giving nothing: a type parameter can't stand for void yet.
+// Deprecated alias for withTimeout<void>; withTimeout accepts Promise<void> directly.
 export async function withTimeoutVoid(
   future: Promise<void>,
   ms: i64,
 ): Promise<void> throws TimeoutError {
-  const r = await Promise.race([finish(future), expire(ms)]);
-  if (r instanceof Expired) throw new TimeoutError(ms);
+  await withTimeout<void>(future, ms);
 }
 
 // The items a mapConcurrent hands out, last first, and how many it has handed out.
