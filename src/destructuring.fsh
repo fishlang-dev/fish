@@ -768,6 +768,12 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
               expr: init,
               ...at,
             });
+            this.host.cx.tables.rewrites.replaceAt(a.id, {
+              id: a.id,
+              kind: "ident",
+              name: "undefined",
+              ...at,
+            });
           } else {
             const name = `effect ${a.id}`;
             this.host.cx.tables.names.madeUp.set(name, "this expression");
@@ -806,7 +812,16 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
           while (branchStmts.length > 0) parts.push(branchStmts.shift()!);
           if (parts.length > 0) pausedBy.set(a.id, parts[parts.length - 1]!.id);
           if (x.discard) {
-            discardStmt = true;
+            if (s.kind === "expr" && a.id === s.expr.id) {
+              discardStmt = true;
+            } else {
+              this.host.cx.tables.rewrites.replaceAt(a.id, {
+                id: a.id,
+                kind: "ident",
+                name: "undefined",
+                ...at,
+              });
+            }
           } else if (lowered.result !== undefined) {
             this.host.cx.tables.rewrites.replaceAt(a.id, {
               id: a.id,

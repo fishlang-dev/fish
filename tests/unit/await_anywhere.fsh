@@ -269,6 +269,94 @@ async function main(): Promise<void> {
   );
 });
 
+test("runtime-optional parameters, sequence expressions, and indexed logical assignment with await", () => {
+  runProgram(
+    "optional_params_seq_and_indexed_assign",
+    `
+class Box {
+  label: string;
+  constructor(label: string) {
+    this.label = label;
+  }
+  format(suffix: string): string {
+    return \`\${this.label}-\${suffix}\`;
+  }
+}
+
+async function fetchStr(log: Mut<string[]>, tag: string): Promise<string> {
+  log.push(\`fetch:\${tag}\`);
+  await sleep(1);
+  return tag;
+}
+
+async function fetchBool(log: Mut<string[]>, tag: string, v: boolean): Promise<boolean> {
+  log.push(\`bool:\${tag}\`);
+  await sleep(1);
+  return v;
+}
+
+function note(log: Mut<string[]>, tag: string): void {
+  log.push(tag);
+}
+
+async function useOptionalParams(
+  log: Mut<string[]>,
+  val: string | undefined,
+  box: Box | undefined,
+  slot: string | undefined,
+): Promise<string> {
+  const a = val ?? (await fetchStr(log, "fallback"));
+  const b = box?.format(await fetchStr(log, "sfx"));
+  let s = slot;
+  s ??= await fetchStr(log, "fill");
+  return \`\${a}|\${b ?? "none"}|\${s ?? "none"}\`;
+}
+
+async function main(): Promise<void> {
+  let log: string[] = [];
+
+  const p1 = await useOptionalParams(log, "given", new Box("B"), "kept");
+  const p2 = await useOptionalParams(log, undefined, undefined, undefined);
+  console.log(\`p1:\${p1}\`);
+  console.log(\`p2:\${p2}\`);
+
+  // Direct sequence expression statement with discarded effect and discarded branch before await
+  let seqDone = false;
+  note(log, "seq-eff"),
+    (true && (await fetchBool(log, "seq-br", true))),
+    (seqDone = await fetchBool(log, "seq-end", true));
+  console.log(\`seqDone:\${seqDone}\`);
+
+  // Sequence expressions in for-loop update with effects and short-circuiting branches before await
+  let seqCount = 0;
+  for (
+    let i = 0;
+    i < 2;
+    note(log, \`seq-\${i}\`), (i === 1 && (await fetchBool(log, "seq-and", true))), seqCount++, i++
+  ) {
+    log.push(\`iter:\${i}\`);
+  }
+  console.log(\`seqCount:\${seqCount}\`);
+
+  // Indexed logical assignment evaluates index side effect exactly once
+  let slots: (string | undefined)[] = ["present", undefined];
+  let idx: i64 = 0;
+  slots[idx++] ??= await fetchStr(log, "slot0-skip");
+  slots[idx++] ??= await fetchStr(log, "slot1-fill");
+  console.log(\`slots:\${slots[0] ?? "none"},\${slots[1] ?? "none"},\${idx}\`);
+
+  console.log(\`log:\${log.join("|")}\`);
+}
+`,
+    "p1:given|B-sfx|kept\n" +
+      "p2:fallback|none|fill\n" +
+      "seqDone:true\n" +
+      "seqCount:2\n" +
+      "slots:present,slot1-fill,2\n" +
+      "log:fetch:sfx|fetch:fallback|fetch:fill|seq-eff|bool:seq-br|bool:seq-end|iter:0|seq-0|iter:1|seq-1|bool:seq-and|fetch:slot1-fill\n",
+  );
+});
+
 test("while, do-while, and for loop conditions and updates with await, break, continue, and labels", () => {
   runProgram(
     "pausing_loops_await",

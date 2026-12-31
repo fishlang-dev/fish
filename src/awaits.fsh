@@ -2,6 +2,7 @@ import type { Expr, Pattern, Span, Stmt, TypeNode } from "./parser.fsh";
 import {
   forEachChild,
   pausesHere,
+  renumberExpr,
   walk,
   walkWhile,
   type AnyNode,
@@ -566,6 +567,8 @@ export function lowerBranch(
     start: span.start,
     end: span.end,
   });
+  const freshCopy = (expr: Ref<Expr>): Expr =>
+    renumberExpr(cloneExpr(expr), () => freshId());
 
   const choiceName = `choice ${e.id}`;
   let stmts: Stmt[] = [];
@@ -625,7 +628,7 @@ export function lowerBranch(
       madeUp.push([leftName, "this expression"]);
     }
     const leftRef = () =>
-      reuse ? cloneExpr(e.left) : identExpr(leftName, leftAt);
+      reuse ? freshCopy(e.left) : identExpr(leftName, leftAt);
     if (discard) {
       stmts.push({
         id: freshId(),
@@ -690,7 +693,7 @@ export function lowerBranch(
           id: freshId(),
           kind: "assign",
           op: "=",
-          target: cloneExpr(e.target),
+          target: freshCopy(e.target),
           value: cloneExpr(e.value),
           ...at,
         },
@@ -698,8 +701,8 @@ export function lowerBranch(
       );
     const cond: Expr =
       e.op === "??="
-        ? notNullCond(cloneExpr(e.target), targetAt)
-        : cloneExpr(e.target);
+        ? notNullCond(freshCopy(e.target), targetAt)
+        : freshCopy(e.target);
     const isAnd = e.op === "&&=";
     if (discard) {
       let thenBody: Stmt[] = [];
@@ -720,7 +723,7 @@ export function lowerBranch(
     assigned.push(choiceName);
     madeUp.push([choiceName, "this expression"]);
     const makeRead = (): Stmt =>
-      assignChoice(choiceName, cloneExpr(e.target), targetAt);
+      assignChoice(choiceName, freshCopy(e.target), targetAt);
     stmts.push({
       id: freshId(),
       kind: "if",
@@ -741,7 +744,7 @@ export function lowerBranch(
     stmts.push(letDecl("const", baseName, cloneExpr(base), baseAt));
     madeUp.push([baseName, "this expression"]);
   }
-  const baseRef = () => (reuse ? cloneExpr(base) : identExpr(baseName, baseAt));
+  const baseRef = () => (reuse ? freshCopy(base) : identExpr(baseName, baseAt));
   const tail = stripFirstOptional(e, baseRef(), () => freshId());
   if (discard) {
     stmts.push({
@@ -1395,6 +1398,7 @@ function visit(
         (e.op === "&&=" || e.op === "||=" || e.op === "??=") &&
         hasPause(e.value, found.awaits, found.yields)
       ) {
+        assigned(found, e.target);
         found.early.push({
           kind: "branch",
           e: cloneExpr(e),
