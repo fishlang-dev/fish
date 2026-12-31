@@ -355,7 +355,7 @@ import {
   pageName,
   type Documented,
 } from "./docs.fsh";
-import { displayFixPath, fixClones, fixProgram } from "./fix.fsh";
+import { displayFixPath, fixClones, fixHint, fixProgram } from "./fix.fsh";
 import { benchHarnessMain, liftBenches, type Bench } from "./benches.fsh";
 import {
   checkEnvironmentMatch,
@@ -754,10 +754,12 @@ function painted(
   path: string,
   program: string,
   kind = "error",
+  showFixHint = true,
 ): string {
   if (GITHUB.load()) return githubAnnotations(e, path, program, kind);
+  const fix = kind === "error" && showFixHint ? fixHint(e) : "";
   if (kind === "error" && EXPLAIN.load())
-    return `${formatError(e, path, program, kind, colourOn(), ALL_ERRORS.load(), explanationsOf(e))}${liftHints(e)}`;
+    return `${formatError(e, path, program, kind, colourOn(), ALL_ERRORS.load(), explanationsOf(e))}${liftHints(e)}${fix}`;
   const shown = formatError(
     e,
     path,
@@ -768,8 +770,8 @@ function painted(
   );
   if (kind !== "error") return shown;
   return HINTED.exchange(true)
-    ? `${shown}${liftHints(e)}`
-    : `${shown}${liftHints(e)}${explainHint(e)}`;
+    ? `${shown}${liftHints(e)}${fix}`
+    : `${shown}${liftHints(e)}${explainHint(e)}${fix}`;
 }
 
 // A help line per form an error refuses as not supported yet: the feature that lifts it and what
@@ -873,6 +875,7 @@ function daemonBuild(r: Ref<DaemonRequest>, kept: Kept | undefined): Served {
         formatError(e, r.file, textOf(r.file), "error", r.colour) +
         liftHints(e) +
         explainHint(e) +
+        fixHint(e) +
         "\n";
     else shown += `${(e as { message: string }).message}\n`;
     return { reply: { code: 1, stderr: shown, stale: false }, kept: undefined };
@@ -13231,6 +13234,11 @@ async function main(): Promise<void> {
         );
         reportedCount++;
       }
+      for (const s of report.skipped) {
+        console.log(
+          `skipped [${s.kind}] ${displayFixPath(s.file, cwd)}:${s.line}: ${s.message}`,
+        );
+      }
       const entryText =
         report.edited.get(realpathSync(resolve(entry!))) ??
         report.originals.get(realpathSync(resolve(entry!))) ??
@@ -13241,6 +13249,8 @@ async function main(): Promise<void> {
             rem,
             displayFixPath(realpathSync(resolve(entry!)), cwd),
             entryText,
+            "error",
+            false,
           ),
         );
       }
