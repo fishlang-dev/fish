@@ -218,6 +218,82 @@ function main(): void {
   const rawRanges = matchRanges(rawTag, "<script>", { tokenizer: "whitespace" });
   console.log(highlightHtml(rawTag, rawRanges, { tag: "span", className: `hl "x"` }));
 }
+// case: search_fuzzy_kv_legacy
+// A pre-existing KV index without vocabulary keys supports read-only fuzzy search and backfills
+// vocabulary counts on the next add or remove.
+// expect: true true
+// expect: true true
+import { KvSearchIndex, SearchIndex, type SearchHit } from "std:search";
+import { KvStore } from "std:kv";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+function show(hits: Ref<SearchHit[]>): string {
+  let out: string[] = [];
+  for (const h of hits) out.push(h.id + "=" + h.score.toFixed(9));
+  return out.join(" ");
+}
+
+function stripVocab(store: Mut<KvStore>, name: string): void throws IoError {
+  const sep = "\u001f";
+  const prefix = `${name.length}${sep}${name}${sep}`;
+  store.update((tx) => {
+    tx.delete(prefix + "vf");
+    for (const e of tx.range({ prefix: prefix + "v" + sep })) {
+      const k = e.key.clone();
+      if (typeof k === "string") tx.delete(k);
+    }
+  });
+}
+
+function main(): void throws IoError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-search-legacy-"));
+  const path = join(dir, "store");
+  let mem = new SearchIndex();
+  const kv = new KvSearchIndex("legacy");
+  mem.add("a", "deterministic algorithm engine");
+  mem.add("b", "algoritm search helper");
+  using store = KvStore.open(path);
+  store.update((tx) => {
+    kv.add(tx, "a", "deterministic algorithm engine");
+    kv.add(tx, "b", "algoritm search helper");
+  });
+  // Simulate a store written before vocabulary keys existed.
+  stripVocab(store, "legacy");
+  const readOnlyOk =
+    show(mem.search("algorithm", { fuzzy: true, limit: 0 })) ===
+    store.view((tx) =>
+      show(kv.search(tx, "algorithm", { fuzzy: true, limit: 0 })),
+    );
+  // Adding a new document backfills existing vocabulary entries and indexes the new one.
+  mem.add("c", "searching algortihms fast");
+  store.update((tx) => {
+    kv.add(tx, "c", "searching algortihms fast");
+  });
+  const afterAddOk =
+    show(mem.search("algorithm", { fuzzy: true, limit: 0 })) ===
+    store.view((tx) =>
+      show(kv.search(tx, "algorithm", { fuzzy: true, limit: 0 })),
+    );
+  console.log(readOnlyOk, afterAddOk);
+
+  // Strip vocabulary again to exercise backfill on remove().
+  stripVocab(store, "legacy");
+  mem.remove("b");
+  store.update((tx) => {
+    kv.remove(tx, "b");
+  });
+  const afterRemoveOk =
+    show(mem.search("algorithm", { fuzzy: true, limit: 0 })) ===
+    store.view((tx) =>
+      show(kv.search(tx, "algorithm", { fuzzy: true, limit: 0 })),
+    );
+  const removedGone =
+    store.view((tx) => kv.search(tx, "helper", { fuzzy: true }).length) === 0;
+  console.log(afterRemoveOk, removedGone);
+  rmSync(dir, { recursive: true });
+}
 // case: search_highlight_bad_tag
 // Invalid highlight tag names panic to prevent tag or attribute injection.
 // panic: highlight tag must be a valid HTML tag name

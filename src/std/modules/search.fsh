@@ -403,7 +403,8 @@ export class SearchIndex {
     let matched = new Map<usize, i64>();
     for (const t of wanted) {
       const slot = this.#slots.get(t);
-      const exactDf = slot === undefined ? 0 : (this.#lists[slot].length as i64);
+      const exactDf =
+        slot === undefined ? 0 : (this.#lists[slot].length as i64);
       const qChars = Array.from(t);
       const maxEdits = maxEditsFor(qChars.length as i64, options.fuzzy);
       let termExact = new Map<usize, f64>();
@@ -443,7 +444,8 @@ export class SearchIndex {
           const penalty = fuzzyPenalty(ft.dist);
           for (const p of this.#lists[cSlot]) {
             if (termExact.has(p.doc)) continue;
-            const s = this.__bm25(idf, p.tf, this.#lengths[p.doc], avg) * penalty;
+            const s =
+              this.__bm25(idf, p.tf, this.#lengths[p.doc], avg) * penalty;
             const prevDist = termFuzzyDist.get(p.doc);
             const prevScore = termFuzzyScore.get(p.doc) ?? 0.0;
             if (
@@ -580,7 +582,12 @@ export class KvSearchIndex {
     id: string,
     text: string,
   ): void throws IoError {
-    if (!this.#built(tx)) tx.put(this.#prefix + "m", this.#settings);
+    if (!this.#built(tx)) {
+      tx.put(this.#prefix + "m", this.#settings);
+      tx.put(this.#prefix + "vf", "1");
+    } else {
+      this.#ensureVocab(tx);
+    }
     this.remove(tx, id);
     let counts = new Map<string, i64>();
     let length: i64 = 0;
@@ -605,6 +612,7 @@ export class KvSearchIndex {
   remove(this: Ref<this>, tx: Mut<KvTx>, id: string): boolean throws IoError {
     const record = stored(tx, this.#doc(id));
     if (record === "") return false;
+    this.#ensureVocab(tx);
     const cut = record.indexOf(SEP);
     const length = parseInt(record.slice(0, cut)) ?? 0;
     for (const t of unpack(record.slice(cut + 1))) {
@@ -669,22 +677,40 @@ export class KvSearchIndex {
       let termFuzzyScore = new Map<string, f64>();
       let termFuzzyDist = new Map<string, i64>();
       if (maxEdits > 0 && maxFuzzy > 0) {
-        const vocabPrefix = this.#prefix + "v" + SEP;
-        const vocabEntries = tx.range({ prefix: vocabPrefix.clone() });
         let candidates: FuzzyTerm[] = [];
-        let byDistCount = new Map<i64, i64>();
-        for (const entry of vocabEntries) {
-          if ((byDistCount.get(1) ?? 0) >= maxFuzzy) break;
-          const key = entry.key.clone();
-          if (typeof key !== "string") continue;
-          const cand = key.slice(vocabPrefix.length as i64);
-          if (cand === t) continue;
-          const cChars = Array.from(cand);
-          const d = editDistanceChars(qChars, cChars, maxEdits);
-          if (d >= 1 && d <= maxEdits) {
-            const seenForDist = byDistCount.get(d) ?? 0;
-            if (seenForDist < maxFuzzy) {
-              byDistCount.set(d, seenForDist + 1);
+        if (tx.has(this.#prefix + "vf")) {
+          const vocabPrefix = this.#prefix + "v" + SEP;
+          const vocabEntries = tx.range({ prefix: vocabPrefix.clone() });
+          let byDistCount = new Map<i64, i64>();
+          for (const entry of vocabEntries) {
+            if ((byDistCount.get(1) ?? 0) >= maxFuzzy) break;
+            const key = entry.key.clone();
+            if (typeof key !== "string") continue;
+            const cand = key.slice(vocabPrefix.length as i64);
+            if (cand === t) continue;
+            const cChars = Array.from(cand);
+            const d = editDistanceChars(qChars, cChars, maxEdits);
+            if (d >= 1 && d <= maxEdits) {
+              const seenForDist = byDistCount.get(d) ?? 0;
+              if (seenForDist < maxFuzzy) {
+                byDistCount.set(d, seenForDist + 1);
+                candidates.push({ term: cand, dist: d });
+              }
+            }
+          }
+        } else if (n[1] > 0) {
+          const termPrefix = this.#prefix + "t" + SEP;
+          const allPostings = tx.range({ prefix: termPrefix.clone() });
+          let seen = new Set<string>();
+          for (const entry of allPostings) {
+            const key = entry.key.clone();
+            if (typeof key !== "string") continue;
+            const cand = unpackLeadingPart(key.slice(termPrefix.length as i64));
+            if (cand === "" || cand === t || seen.has(cand)) continue;
+            seen.add(cand.clone());
+            const cChars = Array.from(cand);
+            const d = editDistanceChars(qChars, cChars, maxEdits);
+            if (d >= 1 && d <= maxEdits) {
               candidates.push({ term: cand, dist: d });
             }
           }
@@ -790,11 +816,41 @@ export class KvSearchIndex {
   #vocab(this: Ref<this>, t: string): string {
     return this.#prefix + "v" + SEP + t;
   }
+
+  // Backfills vocabulary counts once for a pre-existing index that has no vf marker yet.
+  #ensureVocab(this: Ref<this>, tx: Mut<KvTx>): void throws IoError {
+    if (tx.has(this.#prefix + "vf")) return;
+    const termPrefix = this.#prefix + "t" + SEP;
+    let df = new Map<string, i64>();
+    for (const entry of tx.range({ prefix: termPrefix.clone() })) {
+      const key = entry.key.clone();
+      if (typeof key !== "string") continue;
+      const term = unpackLeadingPart(key.slice(termPrefix.length as i64));
+      if (term === "") continue;
+      df.set(term.clone(), (df.get(term) ?? 0) + 1);
+    }
+    for (const [term, count] of df) {
+      tx.put(this.#vocab(term), String(count));
+    }
+    tx.put(this.#prefix + "vf", "1");
+  }
+}
+
+// Reads the first length-prefixed part from a posting key suffix "<len><SEP><term><SEP><id>".
+function unpackLeadingPart(rest: string): string {
+  const j = rest.indexOf(SEP);
+  if (j < 0) return "";
+  const n = parseInt(rest.slice(0, j)) ?? 0;
+  return rest.slice(j + 1, j + 1 + n);
 }
 
 type WordSpan = { norm: string; start: i64; end: i64 };
 
-function wordSpans(text: string, kind: string, stop: Ref<Set<string>>): WordSpan[] {
+function wordSpans(
+  text: string,
+  kind: string,
+  stop: Ref<Set<string>>,
+): WordSpan[] {
   let out: WordSpan[] = [];
   if (kind === "whitespace") {
     for (const m of text.matchAll(/\S+/gu)) {
@@ -876,14 +932,7 @@ export function matchRanges(
     let hit = false;
     for (let i: usize = 0; i < wanted.length; i++) {
       if (
-        wordMatchesTerm(
-          span.norm,
-          kind,
-          n,
-          wanted[i],
-          qCharList[i],
-          qEdits[i],
-        )
+        wordMatchesTerm(span.norm, kind, n, wanted[i], qCharList[i], qEdits[i])
       ) {
         hit = true;
         break;
