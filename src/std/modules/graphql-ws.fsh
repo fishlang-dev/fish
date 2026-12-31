@@ -439,6 +439,27 @@ async function gqlWsRun(
     );
     return true;
   }
+  const limitRootType =
+    op.kind === "mutation"
+      ? state.mutationType.clone()
+      : op.kind === "subscription"
+        ? state.subscriptionType.clone()
+        : state.queryType.clone();
+  const limitProblems = checkGraphqlLimits(
+    doc,
+    op,
+    limitRootType,
+    state.types,
+    vars,
+    state.maxDepth,
+    state.maxComplexity,
+    state.defaultListSize,
+    state.fieldCosts,
+  );
+  if (limitProblems.length > 0) {
+    gqlWsErrors(sender, id, source, limitProblems);
+    return false;
+  }
   if (op.kind !== "subscription") {
     const mutating = op.kind === "mutation";
     const root = mutating ? state.mutation[0].clone() : state.query.clone();
