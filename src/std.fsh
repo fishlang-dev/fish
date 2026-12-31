@@ -707,6 +707,8 @@ export const STD_MODULES: Record<string, string> = {
   // Text utilities, imported as std:text: international domain names, slugs, HTML escaping,
   // string distance, wrapping and case conversion.
   text: readText("src/std/modules/text.fsh") + readText("src/std/entities.fsh"),
+  // Line-based diffing, imported as std:diff: structured line edits, hunks and unified diffs.
+  diff: readText("src/std/modules/diff.fsh"),
   // ULIDs, imported as std:ulid: Crockford base32 IDs that sort by when they were made.
   ulid: readText("src/std/modules/ulid.fsh"),
   // Secret<T>, a value that prints as [redacted] and is read only through expose(), as std:secret.
@@ -1050,6 +1052,7 @@ export const STD_ONLY = new Set<string>([
   "async",
   "encoding",
   "text",
+  "diff",
   "kafka",
   "nats",
   "mqtt",
