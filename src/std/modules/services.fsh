@@ -1,4 +1,10 @@
-import { spawnSync } from "std:child_process";
+import {
+  spawn as spawnProcess,
+  spawnSync,
+  type ChildExit,
+  type ChildProcess,
+  type StopOptions,
+} from "std:child_process";
 import { pid } from "std:process";
 
 // A service that couldn't be started: no container runtime or local install, an image that wouldn't
@@ -250,4 +256,703 @@ export async function container(
     "",
     "",
   );
+}
+
+// A host path or volume mounted into a container. Mounted read-only (:ro) by default;
+// set readOnly: false explicitly to request a writable (:rw) mount.
+export type ContainerMount = {
+  source: string;
+  target: string;
+  readOnly?: boolean;
+};
+
+// A container port published on the host (defaults to 127.0.0.1 when hostIp is omitted).
+export type ContainerPort = {
+  container: i64;
+  host?: i64;
+  hostIp?: string;
+  protocol?: "tcp" | "udp";
+};
+
+// Options for starting a container with startContainer().
+//
+// Safe defaults:
+// - No ports are exposed unless `ports` is provided.
+// - Networking is disabled (`--network=none`) unless `network: true` (default bridge)
+//   or an explicit network name is requested.
+// - Mounted folders are read-only (`:ro`) unless `readOnly: false` is explicitly set.
+// - Privileged mode (`privileged: true`) and Docker socket mounts (`docker.sock`) are
+//   unconditionally refused.
+//
+// What Docker isolation does NOT promise:
+// Docker containers isolate processes with OS namespaces and cgroups, not a hardware
+// hypervisor. Containers share the host OS kernel (or the shared Linux VM kernel on
+// macOS and Windows), so a container is not a hard VM boundary against hostile code
+// exploiting kernel vulnerabilities. Writable host mounts (`readOnly: false`), sensitive
+// host paths, or enabled networking widen what a compromised process can reach. Resource
+// limits (`cpus`, `memory`, `pidsLimit`, `timeoutMs`) provide defense-in-depth against
+// runaway workloads rather than VM-grade isolation.
+export type StartContainerOptions = {
+  image: string;
+  name?: string;
+  command?: string[];
+  entrypoint?: string;
+  workdir?: string;
+  user?: string;
+  env?: { [name: string]: string };
+  ports?: ContainerPort[];
+  mounts?: ContainerMount[];
+  network?: boolean | string;
+  cpus?: f64;
+  memory?: string;
+  pidsLimit?: i64;
+  timeoutMs?: i64;
+  privileged?: boolean;
+};
+
+// Options for running a command inside a running container via Container.exec().
+export type ContainerExecOptions = {
+  workdir?: string;
+  user?: string;
+  env?: { [name: string]: string };
+  timeoutMs?: i64;
+  signal?: AbortSignal;
+};
+
+// Collected output and exit status from ExecProcess.collect().
+export type ContainerExecResult = {
+  stdout: string;
+  stderr: string;
+  exitCode: i64;
+  signal: string | null;
+  timedOut: boolean;
+};
+
+// Options for reading or streaming container logs via Container.logs() / Container.logsStream().
+export type ContainerLogsOptions = {
+  tail?: i64;
+  since?: string;
+  timestamps?: boolean;
+  follow?: boolean;
+  signal?: AbortSignal;
+};
+
+function requireNoNul(value: string, label: string): void throws TypeError {
+  if (value.includes("\0"))
+    throw new TypeError(`${label} must not contain NUL bytes`);
+}
+
+function requireNoLeadingDash(
+  value: string,
+  label: string,
+): void throws TypeError {
+  if (value.startsWith("-"))
+    throw new TypeError(`${label} must not start with '-'`);
+}
+
+function hasWhitespace(value: string): boolean {
+  return (
+    value.includes(" ") ||
+    value.includes("\t") ||
+    value.includes("\n") ||
+    value.includes("\r")
+  );
+}
+
+function isDockerSocketPath(path: string): boolean {
+  return path.toLowerCase().includes("docker.sock");
+}
+
+function isValidMemoryLimit(value: string): boolean {
+  const len = value.length as i64;
+  if (len === 0) return false;
+  let i: i64 = 0;
+  let hasDigit = false;
+  let allZero = true;
+  while (i < len) {
+    const ch = value.slice(i, i + 1);
+    if (ch >= "0" && ch <= "9") {
+      hasDigit = true;
+      if (ch !== "0") allZero = false;
+      i = i + 1;
+    } else {
+      break;
+    }
+  }
+  if (!hasDigit || allZero) return false;
+  if (i === len) return true;
+  const suffix = value.slice(i).toLowerCase();
+  return (
+    suffix === "b" ||
+    suffix === "k" ||
+    suffix === "m" ||
+    suffix === "g" ||
+    suffix === "kb" ||
+    suffix === "mb" ||
+    suffix === "gb"
+  );
+}
+
+function validateEnvMap(
+  env: Ref<{ [name: string]: string }>,
+  args: Mut<string[]>,
+): void throws TypeError {
+  for (const [key, value] of Object.entries(env)) {
+    if (key === "") throw new TypeError("env variable name must not be empty");
+    requireNoNul(key, "env variable name");
+    requireNoNul(value, `env['${key}']`);
+    requireNoLeadingDash(key, "env variable name");
+    if (key.includes("="))
+      throw new TypeError(`env variable name '${key}' must not contain '='`);
+    args.push("-e");
+    args.push(`${key}=${value}`);
+  }
+}
+
+function buildDockerRunArgs(
+  options: Ref<StartContainerOptions>,
+): string[] throws TypeError {
+  if (options.privileged === true)
+    throw new TypeError("privileged containers are not allowed");
+
+  if (options.image === "")
+    throw new TypeError("container needs an image to run");
+  requireNoNul(options.image, "image");
+  requireNoLeadingDash(options.image, "image");
+  if (hasWhitespace(options.image))
+    throw new TypeError("image must not contain whitespace");
+
+  if (options.timeoutMs !== undefined && options.timeoutMs < 1)
+    throw new TypeError("timeoutMs must be at least 1");
+
+  let args: string[] = ["run", "-d", "--label", `fish.services=${pid()}`];
+
+  if (options.name !== undefined) {
+    if (options.name === "")
+      throw new TypeError("container name must not be empty");
+    requireNoNul(options.name, "name");
+    requireNoLeadingDash(options.name, "name");
+    if (hasWhitespace(options.name))
+      throw new TypeError("container name must not contain whitespace");
+    args.push(`--name=${options.name}`);
+  }
+
+  const network = options.network;
+  if (network === undefined || network === false) {
+    args.push("--network=none");
+  } else if (typeof network === "string") {
+    if (network === "") throw new TypeError("network name must not be empty");
+    requireNoNul(network, "network");
+    requireNoLeadingDash(network, "network");
+    if (hasWhitespace(network))
+      throw new TypeError("network name must not contain whitespace");
+    args.push(`--network=${network}`);
+  }
+
+  if (options.cpus !== undefined) {
+    const cpus = options.cpus;
+    if (!(cpus > 0.0) || cpus !== cpus || cpus === 1.0 / 0.0)
+      throw new TypeError("cpus must be a positive finite number");
+    args.push(`--cpus=${cpus}`);
+  }
+
+  if (options.memory !== undefined) {
+    requireNoNul(options.memory, "memory");
+    requireNoLeadingDash(options.memory, "memory");
+    if (!isValidMemoryLimit(options.memory))
+      throw new TypeError(
+        `memory must be a positive limit such as '256m' or '1g', not '${options.memory}'`,
+      );
+    args.push(`--memory=${options.memory}`);
+  }
+
+  if (options.pidsLimit !== undefined) {
+    if (options.pidsLimit < 1)
+      throw new TypeError("pidsLimit must be at least 1");
+    args.push(`--pids-limit=${options.pidsLimit}`);
+  }
+
+  if (options.workdir !== undefined) {
+    if (options.workdir === "")
+      throw new TypeError("workdir must not be empty");
+    requireNoNul(options.workdir, "workdir");
+    requireNoLeadingDash(options.workdir, "workdir");
+    args.push(`--workdir=${options.workdir}`);
+  }
+
+  if (options.user !== undefined) {
+    if (options.user === "") throw new TypeError("user must not be empty");
+    requireNoNul(options.user, "user");
+    requireNoLeadingDash(options.user, "user");
+    args.push(`--user=${options.user}`);
+  }
+
+  if (options.entrypoint !== undefined) {
+    requireNoNul(options.entrypoint, "entrypoint");
+    args.push(`--entrypoint=${options.entrypoint}`);
+  }
+
+  const mounts: Ref<ContainerMount[] | undefined> = options.mounts;
+  if (mounts !== undefined) {
+    for (const mount of mounts) {
+      if (mount.source === "" || mount.target === "")
+        throw new TypeError("mount source and target must not be empty");
+      requireNoNul(mount.source, "mount.source");
+      requireNoNul(mount.target, "mount.target");
+      requireNoLeadingDash(mount.source, "mount.source");
+      requireNoLeadingDash(mount.target, "mount.target");
+      if (mount.source.includes(":") || mount.target.includes(":"))
+        throw new TypeError("mount source and target must not contain ':'");
+      if (
+        isDockerSocketPath(mount.source) ||
+        isDockerSocketPath(mount.target)
+      ) {
+        throw new TypeError("mounting the Docker socket is not allowed");
+      }
+      const mode = mount.readOnly === false ? "rw" : "ro";
+      args.push("-v");
+      args.push(`${mount.source}:${mount.target}:${mode}`);
+    }
+  }
+
+  const ports: Ref<ContainerPort[] | undefined> = options.ports;
+  if (ports !== undefined) {
+    for (const port of ports) {
+      if (port.container < 1 || port.container > 65535)
+        throw new TypeError(
+          `port.container must be from 1 to 65535, not ${port.container}`,
+        );
+      if (port.host !== undefined && (port.host < 1 || port.host > 65535))
+        throw new TypeError(
+          `port.host must be from 1 to 65535, not ${port.host}`,
+        );
+      const hostIp = port.hostIp ?? "127.0.0.1";
+      if (hostIp === "") throw new TypeError("port.hostIp must not be empty");
+      requireNoNul(hostIp, "port.hostIp");
+      requireNoLeadingDash(hostIp, "port.hostIp");
+      if (hasWhitespace(hostIp))
+        throw new TypeError("port.hostIp must not contain whitespace");
+      const hostPart = port.host !== undefined ? `${port.host}` : "";
+      const protoPart = port.protocol !== undefined ? `/${port.protocol}` : "";
+      args.push("-p");
+      args.push(`${hostIp}:${hostPart}:${port.container}${protoPart}`);
+    }
+  }
+
+  const env: Ref<{ [name: string]: string } | undefined> = options.env;
+  if (env !== undefined) validateEnvMap(env, args);
+
+  args.push(options.image);
+
+  const command: Ref<string[] | undefined> = options.command;
+  if (command !== undefined) {
+    for (const arg of command) {
+      requireNoNul(arg, "command argument");
+      args.push(arg);
+    }
+  }
+
+  return args;
+}
+
+function runDockerSync(args: string[]): string throws ServiceError {
+  const run = spawnSync("docker", args);
+  if (run.error !== null) {
+    const code = run.error.code;
+    if (code === "ENOENT")
+      throw new ServiceError(
+        "container couldn't be started: docker isn't on PATH",
+      );
+    throw new ServiceError(
+      `container couldn't be started: ${run.error.message}`,
+    );
+  }
+  const out = new TextDecoder().decode(run.stdout).trim();
+  const err = new TextDecoder().decode(run.stderr).trim();
+  if (run.status !== 0) {
+    throw new ServiceError(
+      `container couldn't be started: ${err !== "" ? err : out !== "" ? out : "docker run failed"}`,
+    );
+  }
+  const lines = out.split("\n");
+  const firstLine = lines.length > 0 ? lines[0]! : "";
+  const id = firstLine.trim();
+  if (id === "")
+    throw new ServiceError(
+      "container couldn't be started: docker run printed no container id",
+    );
+  return id;
+}
+
+function removeContainerSync(id: string): void {
+  const _ = spawnSync("docker", ["rm", "-f", id]);
+}
+
+async function sleepThenFalse(ms: i64): Promise<boolean> {
+  await sleep(ms);
+  return false;
+}
+
+async function receiveCancel(chan: Channel<boolean>): Promise<boolean> {
+  const _ = await chan.receive();
+  return true;
+}
+
+async function collectTextStream(
+  stream: Dyn<AsyncGenerator<string>>,
+): Promise<string> {
+  let parts: string[] = [];
+  for await (const chunk of stream) parts.push(chunk);
+  return parts.join("");
+}
+
+class ExecTimerState {
+  readonly timedOut: Atomic<boolean> = new Atomic(false);
+  readonly done: Atomic<boolean> = new Atomic(false);
+  readonly cancel: Channel<boolean> = new Channel<boolean>(1);
+}
+
+async function watchExecTimeout(
+  timeoutMs: i64,
+  userSignal: AbortSignal | null,
+  stopController: shared<AbortController>,
+  state: shared<ExecTimerState>,
+): Promise<void> {
+  if (state.done.load()) return;
+  let shouldAbort = false;
+  let timedOut = false;
+  if (userSignal !== null) {
+    if (userSignal.aborted) {
+      shouldAbort = true;
+    } else {
+      try {
+        const picked = await select([
+          sleepThenFalse(timeoutMs),
+          receiveCancel(state.cancel.clone()),
+          userSignal,
+        ]);
+        if (!picked.value) {
+          timedOut = true;
+          shouldAbort = true;
+        }
+      } catch (_e) {
+        if (userSignal.aborted) shouldAbort = true;
+      }
+    }
+  } else {
+    const picked = await select([
+      sleepThenFalse(timeoutMs),
+      receiveCancel(state.cancel.clone()),
+    ]);
+    if (!picked.value) {
+      timedOut = true;
+      shouldAbort = true;
+    }
+  }
+  if (shouldAbort && !state.done.load()) {
+    if (timedOut) state.timedOut.store(true);
+    stopController.update((c) => c.abort());
+  }
+}
+
+async function finishExecWait(
+  wait: Promise<i64>,
+  state: shared<ExecTimerState>,
+): Promise<i64> {
+  const code = await wait;
+  state.done.store(true);
+  const _ = state.cancel.trySend(true);
+  return code;
+}
+
+// A running command inside a container (from Container.exec() or Container.logsStream()).
+// stdout and stderr yield decoded UTF-8 chunks as they arrive; exited resolves to the exit code.
+export class ExecProcess {
+  readonly pid: i64;
+  #child: ChildProcess;
+  #state: shared<ExecTimerState>;
+
+  constructor(child: ChildProcess, state: shared<ExecTimerState>) {
+    this.pid = child.pid;
+    this.#child = child;
+    this.#state = state;
+  }
+
+  async writeStdin(data: string): Promise<boolean> throws IoError {
+    return await this.#child.stdin.write(data);
+  }
+
+  async endStdin(data: string = ""): Promise<void> throws IoError {
+    if (data !== "") await this.#child.stdin.end(data);
+    else await this.#child.stdin.end();
+  }
+
+  get stdout(): Dyn<AsyncGenerator<string>> {
+    return this.#child.stdout;
+  }
+
+  get stderr(): Dyn<AsyncGenerator<string>> {
+    return this.#child.stderr;
+  }
+
+  get exited(): Promise<i64> {
+    return finishExecWait(this.#child.exited, this.#state.clone());
+  }
+
+  get exitCode(): i64 | null {
+    return this.#child.exitCode;
+  }
+
+  get signalCode(): string | null {
+    return this.#child.signalCode;
+  }
+
+  get timedOut(): boolean {
+    return this.#state.timedOut.load();
+  }
+
+  // Stops the underlying docker exec/logs client process group (SIGTERM, then SIGKILL after grace).
+  async stop(options: StopOptions = {}): Promise<ChildExit> throws IoError {
+    this.#state.done.store(true);
+    const _ = this.#state.cancel.trySend(true);
+    return await this.#child.stop(options);
+  }
+
+  // Drains stdout and stderr concurrently and waits for exit, returning both streams and status.
+  async collect(): Promise<ContainerExecResult> {
+    const [stdout, stderr] = await Promise.all([
+      collectTextStream(this.#child.stdout),
+      collectTextStream(this.#child.stderr),
+    ]);
+    const exitCode = await this.exited;
+    return {
+      stdout,
+      stderr,
+      exitCode,
+      signal: this.#child.signalCode,
+      timedOut: this.#state.timedOut.load(),
+    };
+  }
+}
+
+class ContainerState {
+  readonly id: string;
+  readonly closed: Atomic<boolean> = new Atomic(false);
+  readonly cancel: Channel<boolean> = new Channel<boolean>(1);
+
+  constructor(id: string) {
+    this.id = id;
+  }
+}
+
+async function watchContainerTimeout(
+  timeoutMs: i64,
+  state: shared<ContainerState>,
+): Promise<void> {
+  if (state.closed.load()) return;
+  const picked = await select([
+    sleepThenFalse(timeoutMs),
+    receiveCancel(state.cancel.clone()),
+  ]);
+  if (picked.value) return;
+  if (!state.closed.exchange(true)) {
+    const id = state.id.clone();
+    await spawnBlocking(() => removeContainerSync(id));
+  }
+}
+
+function buildLogsArgs(
+  id: string,
+  options: Ref<ContainerLogsOptions>,
+): string[] throws TypeError {
+  let args: string[] = ["logs"];
+  if (options.follow === true) args.push("--follow");
+  if (options.timestamps === true) args.push("--timestamps");
+  if (options.tail !== undefined) {
+    if (options.tail < 0) throw new TypeError("logs tail must be non-negative");
+    args.push(`--tail=${options.tail}`);
+  }
+  if (options.since !== undefined) {
+    if (options.since === "")
+      throw new TypeError("logs since must not be empty");
+    requireNoNul(options.since, "since");
+    requireNoLeadingDash(options.since, "since");
+    args.push(`--since=${options.since}`);
+  }
+  args.push(id);
+  return args;
+}
+
+// A Docker container started for running commands via exec() and reading logs().
+// Usable outside tests; removed cleanly (`docker rm -f`) on close() or disposal (`using` /
+// `await using`). Disposal is idempotent.
+//
+// Security note: Docker containers share the host OS kernel and are not a hardware VM boundary.
+// See StartContainerOptions for details on what Docker isolation does and does not promise.
+export class Container {
+  readonly id: string;
+  readonly image: string;
+  #state: shared<ContainerState>;
+
+  constructor(id: string, image: string, state: shared<ContainerState>) {
+    this.id = id;
+    this.image = image;
+    this.#state = state;
+  }
+
+  get closed(): boolean {
+    return this.#state.closed.load();
+  }
+
+  // Runs `command` with `args` inside this container via `docker exec`, returning an ExecProcess
+  // whose stdout and stderr yield chunks as they arrive.
+  exec(
+    command: string,
+    args: string[] = [],
+    options: ContainerExecOptions = {},
+  ): ExecProcess throws ServiceError | TypeError | IoError {
+    if (this.#state.closed.load())
+      throw new ServiceError("container is already closed");
+    if (command === "") throw new TypeError("exec command must not be empty");
+    requireNoNul(command, "command");
+    for (const a of args) requireNoNul(a, "exec argument");
+    if (options.timeoutMs !== undefined && options.timeoutMs < 1)
+      throw new TypeError("timeoutMs must be at least 1");
+
+    let execArgs: string[] = ["exec"];
+    if (options.workdir !== undefined) {
+      if (options.workdir === "")
+        throw new TypeError("workdir must not be empty");
+      requireNoNul(options.workdir, "workdir");
+      requireNoLeadingDash(options.workdir, "workdir");
+      execArgs.push(`--workdir=${options.workdir}`);
+    }
+    if (options.user !== undefined) {
+      if (options.user === "") throw new TypeError("user must not be empty");
+      requireNoNul(options.user, "user");
+      requireNoLeadingDash(options.user, "user");
+      execArgs.push(`--user=${options.user}`);
+    }
+    const env: Ref<{ [name: string]: string } | undefined> = options.env;
+    if (env !== undefined) validateEnvMap(env, execArgs);
+
+    execArgs.push(this.id);
+    execArgs.push(command);
+    for (const a of args) execArgs.push(a);
+
+    const timerState = shared(new ExecTimerState());
+    if (options.timeoutMs !== undefined) {
+      const rawController = new AbortController();
+      const stopSignal = rawController.signal;
+      const stopController = shared(rawController);
+      const child = spawnProcess("docker", execArgs, {
+        processGroup: true,
+        signal: stopSignal,
+        stopGrace: 1000,
+      });
+      const userSig =
+        options.signal !== undefined ? options.signal.clone() : null;
+      const ms = options.timeoutMs;
+      const watchState = timerState.clone();
+      setTimeout(
+        () =>
+          watchExecTimeout(
+            ms,
+            userSig !== null ? userSig.clone() : null,
+            stopController.clone(),
+            watchState.clone(),
+          ),
+        0,
+      );
+      return new ExecProcess(child, timerState);
+    }
+
+    const child =
+      options.signal !== undefined
+        ? spawnProcess("docker", execArgs, {
+            processGroup: true,
+            signal: options.signal.clone(),
+            stopGrace: 1000,
+          })
+        : spawnProcess("docker", execArgs, {
+            processGroup: true,
+            stopGrace: 1000,
+          });
+    return new ExecProcess(child, timerState);
+  }
+
+  // Streams container logs via `docker logs`, returning an ExecProcess for live consumption
+  // (for example with `follow: true`).
+  logsStream(
+    options: ContainerLogsOptions = {},
+  ): ExecProcess throws ServiceError | TypeError | IoError {
+    if (this.#state.closed.load())
+      throw new ServiceError("container is already closed");
+    const logArgs = buildLogsArgs(this.id, options);
+    const timerState = shared(new ExecTimerState());
+    const child =
+      options.signal !== undefined
+        ? spawnProcess("docker", logArgs, {
+            processGroup: true,
+            signal: options.signal.clone(),
+            stopGrace: 1000,
+          })
+        : spawnProcess("docker", logArgs, {
+            processGroup: true,
+            stopGrace: 1000,
+          });
+    return new ExecProcess(child, timerState);
+  }
+
+  // Reads container logs via `docker logs` and returns the combined stdout and stderr text.
+  async logs(
+    options: ContainerLogsOptions = {},
+  ): Promise<string> throws ServiceError | TypeError | IoError {
+    const sig = options.signal !== undefined ? options.signal.clone() : null;
+    const proc = this.logsStream(options);
+    const result = await proc.collect();
+    const aborted = sig !== null && sig.aborted;
+    if (result.exitCode !== 0 && !aborted) {
+      throw new ServiceError(
+        `docker logs failed (exit ${result.exitCode}): ${result.stderr.trim() !== "" ? result.stderr.trim() : result.stdout.trim()}`,
+      );
+    }
+    return result.stdout + result.stderr;
+  }
+
+  // Removes the container (`docker rm -f <id>`). Safe to call more than once.
+  async close(): Promise<void> {
+    if (this.#state.closed.exchange(true)) return;
+    const _ = this.#state.cancel.trySend(true);
+    const id = this.id.clone();
+    await spawnBlocking(() => removeContainerSync(id));
+  }
+
+  async [Symbol.asyncDispose](): Promise<void> {
+    await this.close();
+  }
+
+  [Symbol.dispose](): void {
+    if (this.#state.closed.exchange(true)) return;
+    const _ = this.#state.cancel.trySend(true);
+    removeContainerSync(this.id);
+  }
+}
+
+// Starts a Docker container usable outside tests with safe-by-default isolation: no exposed
+// ports, networking disabled (`--network=none`), and mounts read-only (`:ro`) unless asked.
+// Refuses privileged mode and Docker socket mounts. Dispose with `using`, `await using`, or
+// `await container.close()` to remove the container (`docker rm -f`).
+export async function startContainer(
+  options: StartContainerOptions,
+): Promise<Container> throws ServiceError | TypeError {
+  const args = buildDockerRunArgs(options);
+  const image = options.image.clone();
+  const timeoutMs = options.timeoutMs;
+  const id = await spawnBlocking(() => runDockerSync(args));
+  const state = shared(new ContainerState(id.clone()));
+  if (timeoutMs !== undefined) {
+    spawn(watchContainerTimeout(timeoutMs, state.clone()));
+  }
+  return new Container(id, image, state);
 }
