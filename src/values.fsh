@@ -3358,9 +3358,21 @@ export class Expressions<C extends Context> implements Union<C> {
           const lifted = this.ctx.liftArrow(e);
           return this.typeOf(lifted);
         }
-        const expecting = this.ctx.exprsState.expecting.get(e);
+        const mockExp = this.ctx.tables().mockArrows.get(e.id);
+        const mockFnType = mockExp !== undefined ? mockExp.fnType : undefined;
+        const mockDynType = mockExp !== undefined ? mockExp.dynType : undefined;
+        const expecting =
+          mockFnType !== undefined
+            ? mockFnType
+            : this.ctx.exprsState.expecting.get(e);
         const unsafe = this.ctx.exprsState.unsafeDepth > 0;
-        const owning = this.ctx.exprsState.owning.has(e.id);
+        const owning =
+          mockFnType !== undefined || this.ctx.exprsState.owning.has(e.id);
+        if (mockFnType !== undefined && mockDynType !== undefined) {
+          if (this.typing().rec(mockFnType).returns === "void")
+            this.expecting().ignoresResult(e);
+          this.ctx.exprsState.wanted.setId(e.id, mockDynType);
+        }
         return this.ctx.closure(e, expecting, unsafe, owning);
       // `as` converts between numbers as Rust's does; a boolean or an enum member converts to
       // an integer.

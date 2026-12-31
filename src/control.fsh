@@ -180,17 +180,22 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     // Nothing after a statement that never runs does either, whatever that statement assigns.
     let unrun = false;
     for (let i = 0; i < list.length; i++) {
-      const early = this.host.cx.tables.earlyReads.get(list[i]!.id)?.e.id;
-      try {
-        if (this.host.earlySettled(list, i) || this.host.pipeApart(list, i)) {
-          i--;
-          continue;
+      let early: usize | undefined = undefined;
+      let retryFailed = false;
+      while (true) {
+        early = this.host.cx.tables.earlyReads.get(list[i]!.id)?.e.id;
+        try {
+          if (this.host.earlySettled(list, i) || this.host.pipeApart(list, i))
+            continue;
+          break;
+        } catch (e) {
+          if (!(e instanceof CompileError) || early === undefined) throw e;
+          if (unkept === undefined) unkept = { read: early, error: e };
+          retryFailed = true;
+          break;
         }
-      } catch (e) {
-        if (!(e instanceof CompileError) || early === undefined) throw e;
-        if (unkept === undefined) unkept = { read: early, error: e };
-        continue;
       }
+      if (retryFailed) continue;
       if (this.host.state.awaited.length > 0) this.disposedBefore(list, i);
       const inserted = this.host.cx.tables.insertedAfter.get(list[i]!);
       if (

@@ -24,7 +24,7 @@ export function isTestFile(path: string): boolean {
 export type Suite = { text: string; rewritten: usize; guided: usize };
 
 // `mocks` are the names the runner's mocking goes by in the file; `expects` is whether it names
-// `expect`.
+// `expect`; `fns` is whether `vi.fn` or `jest.fn` was rewritten to std:test's `fn`.
 type Ctx = {
   src: string;
   edits: Edit[];
@@ -32,6 +32,8 @@ type Ctx = {
   guided: usize;
   mocks: string[];
   expects: boolean;
+  fns: boolean;
+  fnName: string;
 };
 
 // The receiver of a matcher: the span of `expect`'s argument, the modifiers between, and the span of
@@ -76,6 +78,15 @@ const MATCHERS = [
   "toBeDefined",
   "toThrow",
   "toMatchSnapshot",
+  "toHaveBeenCalled",
+  "toHaveBeenCalledTimes",
+  "toHaveBeenCalledWith",
+];
+const MOCK_METHODS = [
+  "mockClear",
+  "mockReset",
+  "mockReturnValue",
+  "mockImplementation",
 ];
 const SKIPPED = `skip("skipped in the suite this was ported from")`;
 
@@ -131,6 +142,13 @@ export function portSuite(written: string): Suite {
   const lifted = hoisted(written);
   let ids: { last: usize } = { last: 0 };
   const program = parse(lifted.text, ids);
+  let fnShadowed = false;
+  for (const st of program) {
+    if (st.kind !== "import" && declaresName({ of: "stmt", node: st }, "fn")) {
+      fnShadowed = true;
+      break;
+    }
+  }
   let c: Ctx = {
     src: lifted.text,
     edits: [],
@@ -138,6 +156,8 @@ export function portSuite(written: string): Suite {
     guided: lifted.groups,
     mocks: ["jest", "vi"],
     expects: false,
+    fns: false,
+    fnName: fnShadowed ? "mockFn" : "fn",
   };
   for (const st of program) {
     if (st.kind !== "import" || !TEST_RUNNERS.includes(st.module)) continue;
@@ -155,12 +175,16 @@ export function portSuite(written: string): Suite {
   }
   for (const st of program)
     if (st.kind !== "import") visit(c, { of: "stmt", node: st }, st.start);
-  if (c.expects)
+  if (c.expects || c.fns) {
+    let names: string[] = [];
+    if (c.expects) names.push("expect");
+    if (c.fns) names.push(c.fnName === "fn" ? "fn" : `fn as ${c.fnName}`);
     c.edits.push({
       start: 0,
       end: 0,
-      text: `import { expect } from "std:test";\n`,
+      text: `import { ${names.join(", ")} } from "std:test";\n`,
     });
+  }
   return {
     text: applied(c.src, 0, c.src.length, c.edits),
     rewritten: c.rewritten,
@@ -460,11 +484,41 @@ function member(c: Mut<Ctx>, e: Ref<Expr>, at: usize): void {
   if (e.kind !== "member") return;
   const object: Ref<Expr> = e.object;
   if (object.kind === "ident" && c.mocks.includes(object.name)) {
+    if (e.name === "fn") {
+      const name = c.fnName;
+      replace(c, e.start, e.end, name);
+      c.fns = true;
+      return;
+    }
     guide(c, at, mockGuide(object.name, e.name));
     return;
   }
+  if (MOCK_METHODS.includes(e.name) || e.name === "mock") return;
   if (/^mock[A-Z]/.test(e.name)) guide(c, at, RESULT);
-  else if (e.name === "mock") guide(c, at, CALLS);
+}
+
+// Whether `n` declares a binding named `name`, so an imported `fn` can be aliased to avoid shadowing.
+function declaresName(n: AnyNode, name: string): boolean {
+  let found = false;
+  if (n.of === "stmt") {
+    const s: Ref<Stmt> = n.node;
+    if (s.kind === "let") {
+      for (const d of s.declarations)
+        if (d.target.kind === "ident" && d.target.name === name) return true;
+    } else if (s.kind === "function" && s.name === name) {
+      return true;
+    }
+  } else if (n.of === "expr") {
+    const e: Ref<Expr> = n.node;
+    if (e.kind === "arrow" || e.kind === "function") {
+      for (const p of e.params)
+        if (p.pattern.kind === "ident" && p.pattern.name === name) return true;
+    }
+  }
+  forEachChild(n, (k) => {
+    if (!found && declaresName(k, name)) found = true;
+  });
+  return found;
 }
 
 function mockGuide(object: string, name: string): string {

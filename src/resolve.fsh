@@ -5645,7 +5645,7 @@ function isRestParamType(typing: Ref<Typing>, t: Type): boolean {
         typing.recOf(cr.to)?.kind === "array"
       );
     }
-    if (r.bound !== undefined) return typing.isTuple(r.bound);
+    if (r.bound !== undefined) return isRestParamType(typing, r.bound);
   }
   return false;
 }

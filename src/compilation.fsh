@@ -53,6 +53,8 @@ import {
   TypeMap,
   Typing,
   type ClassType,
+  type DynType,
+  type FunctionType,
   type LiteralType,
   type Type,
   type ObjectType,
@@ -809,6 +811,8 @@ export type Tables = {
   // The arguments given for a package's callback parameters, which may throw: JS gets the error
   // as an exception, and the call throws a JsError.
   jsThrowing: NodeSet<Expr>;
+  // Inner forwarding arrows synthesized for MockFn -> callable Dyn coercions, keyed by Expr id.
+  mockArrows: Map<usize, { fnType: FunctionType; dynType: DynType }>;
   // The arrows standing for a class named as a value, each constructing it, and the calls `new`
   // makes of such a value, the only calls it takes.
   constructArrows: NodeSet<Expr>;
@@ -1227,6 +1231,7 @@ export function newTables({
     thisCalls: new NodeSet<Expr>(),
     arrowNames: new NodeMap<Expr, string>(),
     jsThrowing: new NodeSet<Expr>(),
+    mockArrows: new Map(),
     constructArrows: new NodeSet<Expr>(),
     constructCalls: new NodeSet<Expr>(),
     elementArrows: new NodeSet<Expr>(),
