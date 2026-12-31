@@ -1328,8 +1328,11 @@ function typedBy(
   if (fn === undefined) return arrow;
   // Expand a trailing tuple-typed rest parameter in the signature when the arrow takes positional
   // parameters instead of a matching rest parameter.
-  let fnParams: { type: TypeNode | undefined; optional: boolean; rest: boolean }[] =
-    [];
+  let fnParams: {
+    type: TypeNode | undefined;
+    optional: boolean;
+    rest: boolean;
+  }[] = [];
   let fnHasRest = false;
   const lastFnRest =
     fn.params.length > 0 && fn.params[fn.params.length - 1]!.rest;
@@ -2019,7 +2022,10 @@ function declareTop(
                 p2.end,
               );
             }
-            if ((p1.constraint === undefined) !== (p2.constraint === undefined)) {
+            if (
+              (p1.constraint === undefined) !==
+              (p2.constraint === undefined)
+            ) {
               throw catalogued(
                 "E0402",
                 "resolve.interfaceMergeTypeParamConstraint",
@@ -5155,55 +5161,56 @@ class Checker
       const arrows = this.typedArrows.splice(0);
       for (let ai: usize = 0; ai < arrows.length; ai++) {
         const { body, type, arrow, name } = arrows[ai]!.clone();
-      try {
-        const want = this.resolveType(type);
-        const got = this.functionTypeOf(
-          cloneSignature(this.tables.arenas.bodyOf(body)),
-          arrow,
-        );
-        if (!this.tables.typing.fits(got, want))
-          throw catalogued(
-            "E0101",
-            "expr.typeNotAssignable",
-            [this.tables.typing.show(got), this.tables.typing.show(want)],
-            arrow.start,
-            arrow.end,
+        try {
+          const want = this.resolveType(type);
+          const got = this.functionTypeOf(
+            cloneSignature(this.tables.arenas.bodyOf(body)),
+            arrow,
           );
-        // The function type `typeof` gives carries no error type, so the arrow's is checked here.
-        const throwsAt =
-          arrow.throws !== undefined
-            ? { start: arrow.throws!.start, end: arrow.throws!.end }
-            : undefined;
-        const named =
-          arrow.throws !== undefined
-            ? this.resolveType(arrow.throws!)
-            : undefined;
-        const thrown =
-          named !== undefined && !this.tables.typing.isNever(named)
-            ? this.tables.typing.stored(named)
-            : undefined;
-        const wanted = this.recOf(want);
-        const allowed = wanted?.kind === "function" ? wanted.throws : undefined;
-        if (
-          thrown !== undefined &&
-          (allowed === undefined || !this.tables.typing.fits(thrown, allowed))
-        ) {
-          throw catalogued(
-            "E0602",
-            "check.constThrowsUndeclared",
-            [
-              name,
-              this.tables.typing.show(thrown),
-              this.tables.typing.show(want),
-            ],
-            throwsAt!.start,
-            throwsAt!.end,
-          );
+          if (!this.tables.typing.fits(got, want))
+            throw catalogued(
+              "E0101",
+              "expr.typeNotAssignable",
+              [this.tables.typing.show(got), this.tables.typing.show(want)],
+              arrow.start,
+              arrow.end,
+            );
+          // The function type `typeof` gives carries no error type, so the arrow's is checked here.
+          const throwsAt =
+            arrow.throws !== undefined
+              ? { start: arrow.throws!.start, end: arrow.throws!.end }
+              : undefined;
+          const named =
+            arrow.throws !== undefined
+              ? this.resolveType(arrow.throws!)
+              : undefined;
+          const thrown =
+            named !== undefined && !this.tables.typing.isNever(named)
+              ? this.tables.typing.stored(named)
+              : undefined;
+          const wanted = this.recOf(want);
+          const allowed =
+            wanted?.kind === "function" ? wanted.throws : undefined;
+          if (
+            thrown !== undefined &&
+            (allowed === undefined || !this.tables.typing.fits(thrown, allowed))
+          ) {
+            throw catalogued(
+              "E0602",
+              "check.constThrowsUndeclared",
+              [
+                name,
+                this.tables.typing.show(thrown),
+                this.tables.typing.show(want),
+              ],
+              throwsAt!.start,
+              throwsAt!.end,
+            );
+          }
+        } catch (e) {
+          if (!(e instanceof CompileError)) throw e;
+          this.recover(e);
         }
-      } catch (e) {
-        if (!(e instanceof CompileError)) throw e;
-        this.recover(e);
-      }
       }
     }
     if (this.errors.length === 0) this.moduleValues();
@@ -6416,14 +6423,12 @@ class Checker
       r?.kind === "recursive" && typeof r.of !== "string"
         ? this.tables.typing.rec(r.of)
         : undefined;
-    if (
-      !(
-        r?.kind === "object" ||
-        r?.kind === "class" ||
-        boxed?.kind === "object" ||
-        boxed?.kind === "class"
-      )
-    )
+    if (!(
+      r?.kind === "object" ||
+      r?.kind === "class" ||
+      boxed?.kind === "object" ||
+      boxed?.kind === "class"
+    ))
       return false;
     const fields = objectFields(this.tables.typing, held as Shape);
     for (const w of wanted) {
@@ -8499,9 +8504,7 @@ class Checker
             })
           : undefined;
       const pr =
-        promised !== undefined
-          ? this.tables.typing.recOf(promised)
-          : undefined;
+        promised !== undefined ? this.tables.typing.recOf(promised) : undefined;
       const isPromise =
         promised !== undefined &&
         this.tables.typing.promiseElement(
@@ -10381,7 +10384,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         this.state.assignedParams.add(id);
       }
       if (i === 0 && p.type === undefined && contextual !== undefined) {
-        const reduceInit = this.cx.tables.typing.reduceCallbacks.get(contextual);
+        const reduceInit =
+          this.cx.tables.typing.reduceCallbacks.get(contextual);
         if (reduceInit !== undefined) {
           const id = this.locals().get(p)!;
           this.cx.reduceCandidates.set(id, reduceInit);
@@ -11123,7 +11127,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     at: Ref<Span>,
   ): CallbackType | undefined {
     const f = cloneSignature(this.cx.tables.arenas.bodyOf(fId));
-    return this.cx.instancing().callbackType(f, typeArgs, args, argTypes, i, at);
+    return this.cx
+      .instancing()
+      .callbackType(f, typeArgs, args, argTypes, i, at);
   }
 
   /** @throws {CompileError} */
@@ -11217,7 +11223,23 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   // next pass, as `infer` does.
   typedFirst(this: Mut<this>, e: Ref<Expr>, to: Type): void {
     const s = this.candidateOf(e)!;
-    if (to === "never" || this.cx.firstTypes.has(s.id)) return;
+    if (to === "never") return;
+    const prev = this.cx.firstTypes.get(s.id);
+    if (prev !== undefined) {
+      if (
+        s.target.kind !== "ident" ||
+        !s.target.name.startsWith("choice ") ||
+        this.cx.tables.typing.fits(to, prev)
+      )
+        return;
+      const joined = this.cx.tables.typing.fits(prev, to)
+        ? to
+        : this.cx.tables.typing.unionType([prev, to]);
+      this.cx.firstTypes.set(s.id, joined);
+      this.cx.demanded++;
+      this.cx.typedLate = true;
+      return;
+    }
     this.cx.firstTypes.set(s.id, to);
     this.cx.demanded++;
     this.cx.typedLate = true;
@@ -12023,11 +12045,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const key = bindingKey(lId);
     if (!this.state.facts.some((f) => f.has(key))) return;
     this.state.written.push({ local: key, at: at.start });
-    this.drop(
-      (k) => k === key || otherAbout(k) === key,
-      at.start,
-      at.end,
-    );
+    this.drop((k) => k === key || otherAbout(k) === key, at.start, at.end);
   }
 
   private replacedHere(this: Mut<this>, alias: LocalId, at: Ref<Expr>): void {
@@ -12177,7 +12195,10 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     action: string,
     at: Ref<Expr>,
   ): void {
-    if (this.exprsState.deferredChanges !== undefined && action === "assign to") {
+    if (
+      this.exprsState.deferredChanges !== undefined &&
+      action === "assign to"
+    ) {
       this.exprsState.deferredChanges.push({
         root: rootId,
         path,
@@ -13138,17 +13159,19 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     d: Ref<Declarator>,
     name: string,
   ): undefined {
-    const assigned = this.statementsHere().some((b) =>
-      someNode(
-        { of: "stmt", node: b },
-        (n) =>
-          n.of === "expr" &&
-          n.node.kind === "assign" &&
-          n.node.op === "=" &&
-          n.node.target.kind === "ident" &&
-          n.node.target.name === name,
-      ),
-    );
+    const assigned =
+      name.startsWith("choice ") ||
+      this.statementsHere().some((b) =>
+        someNode(
+          { of: "stmt", node: b },
+          (n) =>
+            n.of === "expr" &&
+            n.node.kind === "assign" &&
+            n.node.op === "=" &&
+            n.node.target.kind === "ident" &&
+            n.node.target.name === name,
+        ),
+      );
     if (!assigned)
       throw catalogued(
         "E0406",
@@ -13846,8 +13869,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
           ? movesIn[0].name
           : undefined;
     if (movedName === "%") {
-      const movedType =
-        moved.length > 0 ? moved[0]!.type : movesIn![0].type;
+      const movedType = moved.length > 0 ? moved[0]!.type : movesIn![0].type;
       const raw = this.cx.recOf(movedType);
       const inner = raw?.kind === "ref" ? this.cx.recOf(raw.to) : raw;
       if (inner?.kind === "closure") {
