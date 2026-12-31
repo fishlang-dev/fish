@@ -1230,7 +1230,8 @@ export class Interop<C extends Context> {
     const returns = this.ctx.returnOf(instance, at);
     if (this.ctx.view().arenas.instanceOf(instance).throws !== undefined)
       return undefined;
-    this.ctx.tables().toJsons.set(lowered, { id: instance, returns });
+    if (this.ctx.view().arenas.instanceOf(instance).concrete)
+      this.ctx.tables().toJsons.set(lowered, { id: instance, returns });
     return returns;
   }
 

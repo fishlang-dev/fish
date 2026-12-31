@@ -6566,9 +6566,40 @@ class Checker
     const id = this.definition(runs);
     if (!this.tables.arenas.instanceOf(id).concrete) return undefined;
     if (!compiledIds.includes(id)) {
+      const closuresBefore = this.closures.length;
+      let added: InstanceId[] = [id];
       this.checkBody(id);
-      this.lowerTables(id);
-      compiledIds.push(id);
+      while (
+        this.instancingState.pendingHead < this.instancingState.pending.length
+      ) {
+        const next =
+          this.instancingState.pending[this.instancingState.pendingHead]!;
+        this.instancingState.pendingHead++;
+        if (
+          this.instancingState.pendingHead >=
+          this.instancingState.pending.length
+        ) {
+          this.instancingState.pending = [];
+          this.instancingState.pendingHead = 0;
+        }
+        if (!this.onlyAsked(next)) {
+          this.checkBody(next);
+          added.push(next);
+        }
+      }
+      for (let k = closuresBefore; k < this.closures.length; k++)
+        added.push(this.closures[k]!);
+      for (const item of added) {
+        const inst = this.tables.arenas.instanceOf(item);
+        if (
+          inst.concrete &&
+          !checkedOnly(this.tables, inst) &&
+          !compiledIds.includes(item)
+        ) {
+          this.lowerTables(item);
+          compiledIds.push(item);
+        }
+      }
     }
     if (this.tables.arenas.instanceOf(id).throws !== undefined)
       return undefined;

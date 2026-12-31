@@ -4611,15 +4611,18 @@ export class Typing {
     seen: Mut<TypeSet<Type>>,
     toJsons: Ref<TypeMap<ClassType, Type>>,
   ): Type | undefined {
-    let active = new TypeSet<ClassType>();
-    let stack: ({ kind: "check"; type: Type } | { kind: "leave"; cls: ClassType })[] = [
-      { kind: "check", type: start },
-    ];
+    let onStack = new TypeMap<Type, usize>();
+    let toJsonDepth: usize = 0;
+    let stack: (
+      | { kind: "check"; type: Type }
+      | { kind: "leave"; type: Type; isToJson: boolean }
+    )[] = [{ kind: "check", type: start }];
     while (stack.length > 0) {
       const step = stack.pop()!;
       if (step.kind === "leave") {
-        active.delete(step.cls);
-        seen.add(step.cls);
+        if (step.isToJson) toJsonDepth--;
+        onStack.delete(step.type);
+        seen.add(step.type);
         continue;
       }
       const t = step.type;
@@ -4629,7 +4632,10 @@ export class Typing {
           return t;
         continue;
       }
-      if (active.has(t as ClassType)) return t;
+      if (onStack.has(t)) {
+        if (toJsonDepth > onStack.get(t)!) return t;
+        continue;
+      }
       if (seen.has(t)) continue;
       const r = this.rec(t);
       if (
@@ -4638,13 +4644,12 @@ export class Typing {
         r.date !== true &&
         toJsons.has(t as ClassType)
       ) {
-        const cls = t as ClassType;
-        active.add(cls);
-        stack.push({ kind: "leave", cls });
-        stack.push({ kind: "check", type: toJsons.get(cls)! });
+        onStack.set(t, toJsonDepth);
+        toJsonDepth++;
+        stack.push({ kind: "leave", type: t, isToJson: true });
+        stack.push({ kind: "check", type: toJsons.get(t as ClassType)! });
         continue;
       }
-      seen.add(t);
       let parts: Type[] = [];
       switch (r.kind) {
         case "brand":
@@ -4711,6 +4716,8 @@ export class Typing {
         default:
           return t;
       }
+      onStack.set(t, toJsonDepth);
+      stack.push({ kind: "leave", type: t, isToJson: false });
       for (let i = parts.length; i > 0; i--)
         stack.push({ kind: "check", type: parts[i - 1]! });
     }

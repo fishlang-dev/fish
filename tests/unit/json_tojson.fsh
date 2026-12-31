@@ -481,8 +481,85 @@ function main(): void {
 `,
       "E0509",
     );
+
+    refuses(
+      "cyclic-array-container-first",
+      `class A {
+  toJSON(): A[] {
+    return [new A()];
+  }
+}
+function main(): void {
+  console.log(JSON.stringify([new A()]));
+}
+`,
+      "E0509",
+    );
+
+    refuses(
+      "cyclic-object-container-first",
+      `class Wrap {
+  toJSON(): { self: Wrap } {
+    return { self: new Wrap() };
+  }
+}
+function main(): void {
+  console.log(JSON.stringify({ self: new Wrap() }));
+}
+`,
+      "E0509",
+    );
+
+    refuses(
+      "cyclic-derived-wrapper-first",
+      `class Wrap {
+  toJSON(): Box {
+    return new Box();
+  }
+}
+@derive(Json)
+class Box {
+  w: Wrap = new Wrap();
+}
+function main(): void {
+  console.log(JSON.stringify(new Box()));
+}
+`,
+      "E0509",
+    );
   },
   { timeout: 60_000 },
+);
+
+test(
+  "unknown-only toJSON() using closures and generic helpers compiles and runs with zero leaks",
+  () => {
+    runs(
+      "unknown-closure-generic",
+      `function wrapItem<T>(x: T): { v: T } {
+  return { v: x };
+}
+
+class ListHolder<T> {
+  items: T[];
+  constructor(items: T[]) {
+    this.items = items;
+  }
+  toJSON(): { v: T }[] {
+    return this.items.map((x) => wrapItem<T>(x.clone()));
+  }
+}
+
+function main(): void {
+  const u: unknown = new ListHolder<string>(["a", "b"]);
+  console.log(JSON.stringify(u));
+}
+`,
+      `[{"v":"a"},{"v":"b"}]
+`,
+    );
+  },
+  { timeout: 120_000 },
 );
 
 test(
