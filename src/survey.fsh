@@ -347,6 +347,11 @@ const RULES: Rule[] = withLintRules([
       "console methods besides log, error, warn, debug, info, time, timeEnd, count, group, groupEnd, assert, trace, table and dir",
   },
   {
+    id: "zod",
+    action: "unsupported",
+    title: "zod constructors and methods std:zod doesn't have yet",
+  },
+  {
     id: "json",
     action: "unsupported",
     title: "JSON.stringify replacer functions",
@@ -390,6 +395,70 @@ const CONSOLE_METHODS = new Set([
   "table",
   "dir",
 ]);
+
+// The zod constructors and schema methods std:zod and src/zod.fsh support.
+const ZOD_CONSTRUCTORS = new Set([
+  "string",
+  "number",
+  "boolean",
+  "bigint",
+  "null",
+  "literal",
+  "enum",
+  "array",
+  "object",
+  "union",
+  "tuple",
+  "record",
+]);
+
+const ZOD_METHODS = new Set([
+  "optional",
+  "nullable",
+  "nullish",
+  "array",
+  "int",
+  "min",
+  "max",
+  "gte",
+  "lte",
+  "length",
+  "nonempty",
+  "nonnegative",
+  "gt",
+  "lt",
+  "positive",
+  "negative",
+  "parse",
+  "safeParse",
+  "safeParseAsync",
+]);
+
+function zodImportName(
+  s: Ref<Extract<Stmt, { kind: "import" }>>,
+): string | undefined {
+  if (s.namespace !== undefined) return s.namespace;
+  if (s.named !== undefined) {
+    for (const sp of s.named!)
+      if (sp.name === "z") return sp.alias !== undefined ? sp.alias : "z";
+  }
+  return s.default;
+}
+
+function isZodSchema(
+  e: Ref<Expr>,
+  z: string,
+  schemas: Ref<Set<string>>,
+): boolean {
+  if (e.kind === "ident") return schemas.has(e.name);
+  if (e.kind !== "call" || e.callee.kind !== "member") return false;
+  const m = e.callee.name;
+  if (m === "parse" || m === "safeParse" || m === "safeParseAsync")
+    return false;
+  const obj: Ref<Expr> = e.callee.object;
+  if (obj.kind === "ident" && obj.name === z) return true;
+  return isZodSchema(obj, z, schemas);
+}
 
 // A rejected construct has no Fish equivalent and needs a redesign; a guided one, a rewrite.
 function weight(a: Action): usize {
@@ -671,6 +740,7 @@ export function featureOf(
   member?: string,
 ): string | undefined {
   if (id === "process" && module !== undefined) return processFeature(module);
+  if (id === "zod" && module !== undefined) return `zod.${module}`;
   if (id !== "nodeBuiltins" || module === undefined) return FEATURES.get(id);
   if (member !== undefined) return memberFeature(module, member);
   const equivalent = BUILTINS.get(module);
@@ -1587,6 +1657,8 @@ type Scan = {
   bound: Map<string, string>;
   packages: string[];
   imports: string[];
+  zod: string | undefined;
+  zodSchemas: Set<string>;
 };
 
 function note(s: Mut<Scan>, id: string, at: usize) {
@@ -1595,6 +1667,10 @@ function note(s: Mut<Scan>, id: string, at: usize) {
 
 function noteProcess(s: Mut<Scan>, member: string, at: usize) {
   s.hits.push({ id: "process", at, module: member });
+}
+
+function noteZod(s: Mut<Scan>, member: string, at: usize) {
+  s.hits.push({ id: "zod", at, module: member });
 }
 
 // The rules a file's tree shows, each at its offset, in the order the walk meets them.
@@ -1624,6 +1700,8 @@ function scan(
     bound: new Map<string, string>(),
     packages: [],
     imports: [],
+    zod: undefined,
+    zodSchemas: new Set<string>(),
   };
   for (const st of program) {
     if (st.kind === "let" && st.keyword === "let") note(s, "A4", st.start);
@@ -1636,6 +1714,10 @@ function scan(
   }
   for (const st of program) {
     if (st.kind !== "import") continue;
+    if (st.module === "zod" || st.module === "std:zod") {
+      const zName = zodImportName(st);
+      if (zName !== undefined) s.zod = zName;
+    }
     const name = stdModule(st.module);
     const whole = st.namespace !== undefined ? st.namespace : st.default;
     if (name === undefined || whole === undefined) continue;
@@ -2034,6 +2116,17 @@ function callRules(e: Ref<Extract<Expr, { kind: "call" }>>, s: Mut<Scan>) {
   }
   if (named(callee.object, "console") && !CONSOLE_METHODS.has(name))
     note(s, "console", at);
+  if (s.zod !== undefined) {
+    const zName = s.zod!;
+    if (callee.object.kind === "ident" && callee.object.name === zName) {
+      if (!ZOD_CONSTRUCTORS.has(name)) noteZod(s, name, at);
+    } else if (
+      isZodSchema(callee.object, zName, s.zodSchemas) &&
+      !ZOD_METHODS.has(name)
+    ) {
+      noteZod(s, name, at);
+    }
+  }
   // Fish's stringify takes a list of keys but no replacer function.
   const replacer =
     e.args.length > 1 &&
@@ -2152,6 +2245,12 @@ function stmtRules(st: Ref<Stmt>, s: Mut<Scan>, ambient: boolean) {
         if (dynamic !== undefined) s.imported.add(dynamic.id);
         const name = d.target.kind === "ident" ? d.target.name : undefined;
         if (name === undefined) continue;
+        if (
+          s.zod !== undefined &&
+          init !== undefined &&
+          isZodSchema(init, s.zod!, s.zodSchemas)
+        )
+          s.zodSchemas.add(name);
         const type: Ref<TypeNode | undefined> = d.type;
         if (type !== undefined && tupleType(type)) s.tuples.add(name);
         if (st.keyword === "const" && !ambient && changeable(init, type)) {

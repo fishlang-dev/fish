@@ -70,12 +70,15 @@ export function lowerZod(ids: Mut<Ids>, statements: Mut<Stmt[]>): void {
     }
     if (n.of !== "expr") return true;
     const e = n.node;
-    // `z.string().parse(text)` parses with the schema its callee is.
+    // `z.string().parse(text)`, `.safeParse(value)` and `.safeParseAsync(value)`
+    // parse with the schema their callee is.
     if (
       !rooted(e, name) ||
       (e.kind === "call" &&
         e.callee.kind === "member" &&
-        e.callee.name === "parse")
+        (e.callee.name === "parse" ||
+          e.callee.name === "safeParse" ||
+          e.callee.name === "safeParseAsync"))
     )
       return true;
     try {
