@@ -11,15 +11,29 @@ declare function fsh_rt_crypto_missing(): Ptr<u8>;
 declare function fsh_rt_random_fill(at: MutPtr<u8>, count: usize): void;
 
 // What the server said went wrong: its message, its numeric code, as 11000 for a duplicate key,
-// and the code's name when it gave one.
+// the code's name when it gave one, and any errorLabels (such as TransientTransactionError).
 export class MongoError extends Error {
   code: i64;
   codeName: string;
-  constructor(message: string, code: i64, codeName: string) {
+  errorLabels: string[];
+  constructor(
+    message: string,
+    code: i64,
+    codeName: string,
+    errorLabels: string[] = [],
+  ) {
     super(message);
     this.name = "MongoError";
     this.code = code;
     this.codeName = codeName;
+    this.errorLabels = errorLabels;
+  }
+
+  hasErrorLabel(this: Ref<this>, label: string): boolean {
+    for (const l of this.errorLabels) {
+      if (l === label) return true;
+    }
+    return false;
   }
 }
 
@@ -45,12 +59,14 @@ export type FindOptions = {
   limit?: i64;
   skip?: i64;
   batchSize?: i64;
+  session?: ClientSession;
 };
 // Whether an update or replace that matches nothing inserts instead, plus optional arrayFilters and hint.
 export type UpdateOptions = {
   upsert?: boolean;
   arrayFilters?: BsonValue[];
   hint?: BsonValue;
+  session?: ClientSession;
 };
 // Options for Collection.aggregate.
 export type AggregateOptions = {
@@ -59,6 +75,7 @@ export type AggregateOptions = {
   batchSize?: i64;
   comment?: string;
   hint?: BsonValue;
+  session?: ClientSession;
 };
 // Options for Collection.createIndex.
 export type CreateIndexOptions = {
@@ -68,11 +85,13 @@ export type CreateIndexOptions = {
   expireAfterSeconds?: i64;
   partialFilterExpression?: BsonValue;
   background?: boolean;
+  session?: ClientSession;
 };
 // Options for Collection.listIndexes.
 export type ListIndexesOptions = {
   batchSize?: i64;
   maxTimeMS?: i64;
+  session?: ClientSession;
 };
 // One index descriptor returned by Collection.listIndexes.
 export type IndexInfo = {
@@ -94,6 +113,7 @@ export type FindOneAndUpdateOptions = {
   arrayFilters?: BsonValue[];
   hint?: BsonValue;
   maxTimeMS?: i64;
+  session?: ClientSession;
 };
 // Options for Collection.findOneAndReplace.
 export type FindOneAndReplaceOptions = {
@@ -103,6 +123,7 @@ export type FindOneAndReplaceOptions = {
   projection?: BsonValue;
   hint?: BsonValue;
   maxTimeMS?: i64;
+  session?: ClientSession;
 };
 // Options for Collection.findOneAndDelete.
 export type FindOneAndDeleteOptions = {
@@ -110,11 +131,75 @@ export type FindOneAndDeleteOptions = {
   projection?: BsonValue;
   hint?: BsonValue;
   maxTimeMS?: i64;
+  session?: ClientSession;
 };
 // Options for Collection.distinct.
 export type DistinctOptions = {
   maxTimeMS?: i64;
   comment?: string;
+  session?: ClientSession;
+};
+// Options for commands that only take a session.
+export type CommandSessionOptions = {
+  session?: ClientSession;
+};
+// Read concern for a transaction.
+export type ReadConcern = {
+  level: string;
+};
+// Write concern for commitTransaction and abortTransaction.
+export type WriteConcern = {
+  w?: BsonValue;
+  j?: boolean;
+  wtimeout?: i64;
+};
+// Options for startTransaction and withTransaction.
+export type TransactionOptions = {
+  readConcern?: ReadConcern;
+  writeConcern?: WriteConcern;
+  maxCommitTimeMS?: i64;
+  maxRetries?: i64;
+  retryTimeoutMS?: i64;
+};
+// Options for MongoClient.startSession.
+export type SessionOptions = {
+  defaultTransactionOptions?: TransactionOptions;
+};
+// Resume token carried on change stream events and cursor replies.
+export type ResumeToken = BsonValue;
+// Namespace of a change stream event.
+export type ChangeStreamNamespace = {
+  db: string;
+  coll?: string;
+};
+// Fields modified or removed by an update change stream event.
+export type ChangeStreamUpdateDescription = {
+  updatedFields?: BsonDoc;
+  removedFields?: string[];
+  truncatedArrays?: BsonValue[];
+};
+// One event yielded by Collection.watch.
+export type ChangeStreamEvent<T = BsonDoc> = {
+  _id: ResumeToken;
+  operationType: string;
+  fullDocument?: T | null;
+  fullDocumentBeforeChange?: T | null;
+  ns?: ChangeStreamNamespace;
+  documentKey?: BsonDoc;
+  updateDescription?: ChangeStreamUpdateDescription;
+  clusterTime?: BsonValue;
+};
+// Options for Collection.watch.
+export type ChangeStreamOptions = {
+  fullDocument?: string;
+  fullDocumentBeforeChange?: string;
+  resumeAfter?: ResumeToken;
+  startAfter?: ResumeToken;
+  startAtOperationTime?: BsonValue;
+  batchSize?: i64;
+  maxAwaitTimeMS?: i64;
+  maxResumeAttempts?: i64;
+  session?: ClientSession;
 };
 // Individual operations accepted by Collection.bulkWrite.
 export type BulkInsertOne<T> = { document: T };
@@ -156,6 +241,7 @@ export type BulkWriteOperation<T> = {
 };
 export type BulkWriteOptions = {
   ordered?: boolean;
+  session?: ClientSession;
 };
 export type BulkWriteResult = {
   insertedCount: i64;
@@ -333,9 +419,18 @@ class Doc {
     name: string,
     bytes: Ref<u8[]>,
   ): void throws BsonError {
+    this.binaryWithSubtype(name, 0, bytes);
+  }
+
+  binaryWithSubtype(
+    this: Mut<this>,
+    name: string,
+    subtype: u8,
+    bytes: Ref<u8[]>,
+  ): void throws BsonError {
     this.head(5, name);
     le32(this.body, bytes.length as i64);
-    this.body.push(0);
+    this.body.push(subtype);
     for (const b of bytes) this.body.push(b);
   }
 
@@ -758,21 +853,30 @@ type Status = {
   errmsg?: string;
   code?: i64;
   codeName?: string;
+  errorLabels?: string[];
   writeErrors?: WriteFailure[];
 };
 
 // A reply's JSON, thrown as a MongoError when the command failed.
 function checked(json: string): string throws MongoError | BsonError {
   const s = readAs<Status>(json);
+  const labels: string[] =
+    s.errorLabels !== undefined ? s.errorLabels.clone() : [];
   if (s.ok !== 1)
     throw new MongoError(
       s.errmsg ?? "the command failed",
       s.code ?? 0,
       s.codeName ?? "",
+      labels,
     );
   const failures = s.writeErrors;
   if (failures !== undefined && failures.length > 0)
-    throw new MongoError(failures[0].errmsg.clone(), failures[0].code, "");
+    throw new MongoError(
+      failures[0].errmsg.clone(),
+      failures[0].code,
+      "",
+      labels,
+    );
   return json;
 }
 
@@ -1145,6 +1249,35 @@ export class MongoClient {
     return new Db(this.clone(), name ?? this.config.database.clone());
   }
 
+  // Starts a client session with a fresh 16-byte UUID lsid for multi-document transactions.
+  startSession(this: Ref<this>, options: SessionOptions = {}): ClientSession {
+    return new ClientSession(
+      this.clone(),
+      options.defaultTransactionOptions !== undefined
+        ? options.defaultTransactionOptions.clone()
+        : null,
+    );
+  }
+
+  // Runs fn inside a transaction on a fresh session, committing on success, retrying on
+  // TransientTransactionError / UnknownTransactionCommitResult, aborting on throw, and ending
+  // the session when done.
+  async withTransaction<T, E>(
+    this: Ref<this>,
+    fn: (session: ClientSession) => Promise<T> throws E,
+    options: TransactionOptions = {},
+  ): Promise<T> throws E | MongoError | BsonError | IoError | AbortError {
+    const session = this.startSession();
+    try {
+      const result = await session.withTransaction<T, E>(fn, options);
+      await session.endSession();
+      return result;
+    } catch (e) {
+      await session.endSession();
+      throw e;
+    }
+  }
+
   // Closes the idle connections; a command after this opens new ones.
   async close(this: Ref<this>): Promise<void> {
     this.state.idle.update((cs) => {
@@ -1157,9 +1290,10 @@ export class MongoClient {
     this: Ref<this>,
     what: string,
     body: Ref<u8[]>,
+    session: ClientSession | undefined = undefined,
   ): Promise<string> throws MongoError | BsonError | IoError | AbortError {
     const asked = new Atomic(false);
-    return await this.asking(what, body, asked);
+    return await this.asking(what, body, asked, session);
   }
 
   // The same, with asked set once the command may have reached the server; refused when it was
@@ -1169,6 +1303,7 @@ export class MongoClient {
     what: string,
     body: Ref<u8[]>,
     asked: Ref<Atomic<boolean>>,
+    session: ClientSession | undefined = undefined,
   ): Promise<string> throws MongoError | BsonError | IoError | AbortError {
     let traced = __traceQuery("mongodb", what);
     try {
@@ -1176,6 +1311,13 @@ export class MongoClient {
       __traceDone(traced, null);
       return out;
     } catch (e) {
+      if (
+        session !== undefined &&
+        e instanceof MongoError &&
+        e.hasErrorLabel("TransientTransactionError")
+      ) {
+        session.__markTransientError();
+      }
       __traceDone(traced, e.message);
       throw e;
     }
@@ -1202,6 +1344,538 @@ export class MongoClient {
       // A command the server refused did nothing, so it may be asked again.
       if (e instanceof MongoError) asked.store(false);
       throw e;
+    }
+  }
+}
+
+// Generates a 16-byte RFC 4122 version-4 UUID for a ClientSession lsid.
+function newSessionUuid(): u8[] {
+  let bytes: u8[] = new Array(16).fill(0 as u8);
+  unsafe {
+    fsh_rt_random_fill(mutPtrOf(bytes[0]), 16);
+  }
+  bytes[6] = ((bytes[6] & 15) | 64) as u8;
+  bytes[8] = ((bytes[8] & 63) | 128) as u8;
+  return bytes;
+}
+
+// Writes lsid: { id: Binary(subtype 4, uuid) } onto d.
+function writeLsid(d: Mut<Doc>, uuidBytes: Ref<u8[]>): void throws BsonError {
+  let lsid = new Doc();
+  lsid.binaryWithSubtype("id", 4, uuidBytes);
+  d.nested(3, "lsid", lsid.done());
+}
+
+// Writes writeConcern onto d when present.
+function writeWriteConcern(
+  d: Mut<Doc>,
+  wc: Ref<WriteConcern>,
+): void throws BsonError {
+  let out = new Doc();
+  const w = wc.w.clone();
+  if (w !== undefined) {
+    if (typeof w === "string") out.string("w", w);
+    else if (typeof w === "number") out.int32("w", w as i64);
+    else out.nested(3, "w", serialize(w));
+  }
+  if (wc.j !== undefined) out.bool("j", wc.j);
+  if (wc.wtimeout !== undefined) out.int64("wtimeout", wc.wtimeout);
+  d.nested(3, "writeConcern", out.done());
+}
+
+type SessionState = {
+  id: u8[];
+  txnNumber: i64;
+  // "none" | "starting" | "inProgress" | "committed" | "aborted"
+  txnState: string;
+  ended: boolean;
+  txnOptions: TransactionOptions | null;
+  transientErrorTxn: i64;
+};
+
+type SessionAttachInfo = {
+  ended: boolean;
+  id: u8[];
+  inTxn: boolean;
+  txnNumber: i64;
+  startTxn: boolean;
+  readConcernLevel: string;
+};
+
+const DEFAULT_TXN_MAX_RETRIES: i64 = 10;
+const DEFAULT_TXN_RETRY_TIMEOUT_MS: i64 = 120000;
+
+// A MongoDB client session carrying a 16-byte UUID lsid and multi-document transaction state.
+// Clones share the same underlying session state so passing { session } to commands updates
+// transaction progress across the session handle.
+export class ClientSession {
+  readonly id: u8[];
+  private client: MongoClient;
+  private state: shared<{ lock: Lock<SessionState> }>;
+  private defaultTransactionOptions: TransactionOptions | null;
+
+  constructor(
+    client: MongoClient,
+    defaultTransactionOptions: TransactionOptions | null = null,
+  ) {
+    const id = newSessionUuid();
+    this.id = id.clone();
+    this.client = client;
+    this.defaultTransactionOptions = defaultTransactionOptions;
+    const init: SessionState = {
+      id: id,
+      txnNumber: 0,
+      txnState: "none",
+      ended: false,
+      txnOptions: null,
+      transientErrorTxn: 0,
+    };
+    this.state = shared<{ lock: Lock<SessionState> }>({
+      lock: new Lock<SessionState>(init),
+    });
+  }
+
+  // The current monotonic transaction number (0 before any transaction has started).
+  get txnNumber(): i64 {
+    return this.state.lock.update((s) => s.txnNumber);
+  }
+
+  // Current transaction state: "none", "starting", "inProgress", "committed", or "aborted".
+  get transactionState(): string {
+    return this.state.lock.update((s) => s.txnState.clone());
+  }
+
+  // Whether a transaction is currently active ("starting" or "inProgress").
+  get inTransaction(): boolean {
+    return this.state.lock.update(
+      (s) => s.txnState === "starting" || s.txnState === "inProgress",
+    );
+  }
+
+  // Whether endSession() has been called.
+  get hasEnded(): boolean {
+    return this.state.lock.update((s) => s.ended);
+  }
+
+  // Begins a new multi-document transaction on this session, incrementing txnNumber.
+  startTransaction(
+    this: Ref<this>,
+    options?: TransactionOptions,
+  ): void throws MongoError {
+    const merged: TransactionOptions | null =
+      options !== undefined
+        ? options.clone()
+        : this.defaultTransactionOptions !== null
+          ? this.defaultTransactionOptions.clone()
+          : null;
+    const err = this.state.lock.update((s): string => {
+      if (s.ended) return "ended";
+      if (s.txnState === "starting" || s.txnState === "inProgress")
+        return "active";
+      s.txnNumber += 1;
+      s.txnState = "starting";
+      s.txnOptions = merged;
+      s.transientErrorTxn = 0;
+      return "";
+    });
+    if (err === "ended")
+      throw new MongoError(
+        "Cannot use a session that has ended",
+        0,
+        "SessionEnded",
+      );
+    if (err === "active")
+      throw new MongoError(
+        "Transaction already in progress",
+        0,
+        "TransactionAlreadyInProgress",
+      );
+  }
+
+  // Commits the active transaction on admin. If no operation ran in the transaction yet,
+  // transitions locally to committed without a server round trip.
+  async commitTransaction(
+    this: Ref<this>,
+  ): Promise<void> throws MongoError | BsonError | IoError | AbortError {
+    const snap = this.state.lock.update(
+      (
+        s,
+      ): {
+        err: string;
+        noop: boolean;
+        id: u8[];
+        txnNumber: i64;
+        opts: TransactionOptions | null;
+      } => {
+        if (s.ended)
+          return {
+            err: "ended",
+            noop: false,
+            id: [],
+            txnNumber: 0,
+            opts: null,
+          };
+        if (s.txnState === "none")
+          return {
+            err: "none",
+            noop: false,
+            id: [],
+            txnNumber: 0,
+            opts: null,
+          };
+        if (s.txnState === "aborted")
+          return {
+            err: "aborted",
+            noop: false,
+            id: [],
+            txnNumber: 0,
+            opts: null,
+          };
+        if (s.txnState === "starting") {
+          s.txnState = "committed";
+          return {
+            err: "",
+            noop: true,
+            id: [],
+            txnNumber: s.txnNumber,
+            opts: null,
+          };
+        }
+        // "inProgress" or "committed" (commit retry on UnknownTransactionCommitResult).
+        s.txnState = "committed";
+        return {
+          err: "",
+          noop: false,
+          id: s.id.clone(),
+          txnNumber: s.txnNumber,
+          opts: s.txnOptions !== null ? s.txnOptions.clone() : null,
+        };
+      },
+    );
+    if (snap.err === "ended")
+      throw new MongoError(
+        "Cannot use a session that has ended",
+        0,
+        "SessionEnded",
+      );
+    if (snap.err === "none")
+      throw new MongoError("No transaction started", 0, "NoSuchTransaction");
+    if (snap.err === "aborted")
+      throw new MongoError(
+        "Cannot call commitTransaction after calling abortTransaction",
+        0,
+        "TransactionAborted",
+      );
+    if (snap.noop) return;
+
+    let d = new Doc();
+    d.int32("commitTransaction", 1);
+    writeLsid(d, snap.id);
+    d.int64("txnNumber", snap.txnNumber);
+    d.bool("autocommit", false);
+    if (snap.opts !== null) {
+      if (snap.opts.writeConcern !== undefined)
+        writeWriteConcern(d, snap.opts.writeConcern);
+      if (snap.opts.maxCommitTimeMS !== undefined)
+        d.int64("maxTimeMS", snap.opts.maxCommitTimeMS);
+    }
+    d.string("$db", "admin");
+    const dBytes = d.done();
+    await this.client.run("commitTransaction", dBytes);
+  }
+
+  // Aborts the active transaction on admin. If no operation ran in the transaction yet,
+  // transitions locally to aborted without a server round trip.
+  async abortTransaction(
+    this: Ref<this>,
+  ): Promise<void> throws MongoError | BsonError | IoError | AbortError {
+    const snap = this.state.lock.update(
+      (
+        s,
+      ): {
+        err: string;
+        noop: boolean;
+        id: u8[];
+        txnNumber: i64;
+        opts: TransactionOptions | null;
+      } => {
+        if (s.ended)
+          return {
+            err: "ended",
+            noop: false,
+            id: [],
+            txnNumber: 0,
+            opts: null,
+          };
+        if (s.txnState === "none")
+          return {
+            err: "none",
+            noop: false,
+            id: [],
+            txnNumber: 0,
+            opts: null,
+          };
+        if (s.txnState === "committed")
+          return {
+            err: "committed",
+            noop: false,
+            id: [],
+            txnNumber: 0,
+            opts: null,
+          };
+        if (s.txnState === "aborted")
+          return {
+            err: "aborted",
+            noop: false,
+            id: [],
+            txnNumber: 0,
+            opts: null,
+          };
+        if (s.txnState === "starting") {
+          s.txnState = "aborted";
+          return {
+            err: "",
+            noop: true,
+            id: [],
+            txnNumber: s.txnNumber,
+            opts: null,
+          };
+        }
+        s.txnState = "aborted";
+        return {
+          err: "",
+          noop: false,
+          id: s.id.clone(),
+          txnNumber: s.txnNumber,
+          opts: s.txnOptions !== null ? s.txnOptions.clone() : null,
+        };
+      },
+    );
+    if (snap.err === "ended")
+      throw new MongoError(
+        "Cannot use a session that has ended",
+        0,
+        "SessionEnded",
+      );
+    if (snap.err === "none")
+      throw new MongoError("No transaction started", 0, "NoSuchTransaction");
+    if (snap.err === "committed")
+      throw new MongoError(
+        "Cannot call abortTransaction after calling commitTransaction",
+        0,
+        "TransactionCommitted",
+      );
+    if (snap.err === "aborted")
+      throw new MongoError(
+        "Cannot call abortTransaction twice",
+        0,
+        "TransactionAborted",
+      );
+    if (snap.noop) return;
+
+    let d = new Doc();
+    d.int32("abortTransaction", 1);
+    writeLsid(d, snap.id);
+    d.int64("txnNumber", snap.txnNumber);
+    d.bool("autocommit", false);
+    if (snap.opts !== null && snap.opts.writeConcern !== undefined)
+      writeWriteConcern(d, snap.opts.writeConcern);
+    d.string("$db", "admin");
+    const dBytes = d.done();
+    await this.client.run("abortTransaction", dBytes);
+  }
+
+  // Runs fn inside a transaction, committing on success and aborting on throw.
+  // Retries the whole transaction on TransientTransactionError and retries commitTransaction
+  // on UnknownTransactionCommitResult (or transient IoError during commit), within bounds.
+  async withTransaction<T, E>(
+    this: Ref<this>,
+    fn: (session: ClientSession) => Promise<T> throws E,
+    options: TransactionOptions = {},
+  ): Promise<T> throws E | MongoError | BsonError | IoError | AbortError {
+    const startMs = Date.now();
+    const maxRetries = options.maxRetries ?? DEFAULT_TXN_MAX_RETRIES;
+    const retryTimeoutMS =
+      options.retryTimeoutMS ?? DEFAULT_TXN_RETRY_TIMEOUT_MS;
+    let txnAttempts: i64 = 0;
+
+    while (true) {
+      this.startTransaction(options.clone());
+      let hasResult = false;
+      let resultSlot: T[] = [];
+      let retryTxn = false;
+
+      try {
+        const value = await fn(this.clone());
+        resultSlot.push(value);
+        hasResult = true;
+      } catch (err) {
+        if (this.inTransaction) {
+          try {
+            await this.abortTransaction();
+          } catch (_abortErr) {
+            // Preserve the original callback error.
+          }
+        }
+        const isTransient =
+          err instanceof MongoError && this.__consumeTransientError();
+        const canRetry =
+          isTransient &&
+          txnAttempts < maxRetries &&
+          Date.now() - startMs < retryTimeoutMS;
+        if (canRetry) {
+          txnAttempts += 1;
+          retryTxn = true;
+        } else {
+          throw err;
+        }
+      }
+
+      if (retryTxn) continue;
+
+      if (!this.inTransaction) {
+        if (hasResult) return resultSlot.pop()!;
+      }
+
+      let commitAttempts: i64 = 0;
+      while (true) {
+        try {
+          await this.commitTransaction();
+          return resultSlot.pop()!;
+        } catch (commitErr) {
+          const isUnknownCommit =
+            ((commitErr instanceof MongoError &&
+              commitErr.hasErrorLabel("UnknownTransactionCommitResult") &&
+              commitErr.code !== 50) ||
+              commitErr instanceof IoError) &&
+            commitAttempts < maxRetries &&
+            Date.now() - startMs < retryTimeoutMS;
+          if (isUnknownCommit) {
+            commitAttempts += 1;
+            continue;
+          }
+          const isTransient =
+            commitErr instanceof MongoError &&
+            commitErr.hasErrorLabel("TransientTransactionError") &&
+            txnAttempts < maxRetries &&
+            Date.now() - startMs < retryTimeoutMS;
+          if (isTransient) {
+            txnAttempts += 1;
+            retryTxn = true;
+            break;
+          }
+          throw commitErr;
+        }
+      }
+
+      if (retryTxn) continue;
+    }
+  }
+
+  // Ends the session, aborting any active transaction best-effort.
+  async endSession(this: Ref<this>): Promise<void> {
+    if (this.inTransaction) {
+      try {
+        await this.abortTransaction();
+      } catch (_e) {
+        // Best-effort abort during session cleanup.
+      }
+    }
+    this.state.lock.update((s) => {
+      s.ended = true;
+    });
+  }
+
+  // Internal: records that a server command in the current transaction returned TransientTransactionError.
+  __markTransientError(this: Ref<this>): void {
+    this.state.lock.update((s) => {
+      s.transientErrorTxn = s.txnNumber;
+    });
+  }
+
+  // Internal: returns true once if the current transaction saw a server TransientTransactionError.
+  __consumeTransientError(this: Ref<this>): boolean {
+    return this.state.lock.update((s): boolean => {
+      if (s.transientErrorTxn !== 0 && s.transientErrorTxn === s.txnNumber) {
+        s.transientErrorTxn = 0;
+        return true;
+      }
+      return false;
+    });
+  }
+
+  // Internal: reads and transitions session/transaction wire state for one outgoing command.
+  __prepareCommand(this: Ref<this>): SessionAttachInfo {
+    return this.state.lock.update((s): SessionAttachInfo => {
+      if (s.ended)
+        return {
+          ended: true,
+          id: [],
+          inTxn: false,
+          txnNumber: 0,
+          startTxn: false,
+          readConcernLevel: "",
+        };
+      if (s.txnState === "starting") {
+        s.txnState = "inProgress";
+        let rc = "";
+        if (s.txnOptions !== null && s.txnOptions.readConcern !== undefined)
+          rc = s.txnOptions.readConcern.level.clone();
+        return {
+          ended: false,
+          id: s.id.clone(),
+          inTxn: true,
+          txnNumber: s.txnNumber,
+          startTxn: true,
+          readConcernLevel: rc,
+        };
+      }
+      if (s.txnState === "inProgress") {
+        return {
+          ended: false,
+          id: s.id.clone(),
+          inTxn: true,
+          txnNumber: s.txnNumber,
+          startTxn: false,
+          readConcernLevel: "",
+        };
+      }
+      return {
+        ended: false,
+        id: s.id.clone(),
+        inTxn: false,
+        txnNumber: 0,
+        startTxn: false,
+        readConcernLevel: "",
+      };
+    });
+  }
+}
+
+// Attaches lsid and active transaction fields to an outgoing command document.
+function attachSession(
+  d: Mut<Doc>,
+  session: ClientSession | undefined,
+): void throws MongoError | BsonError {
+  if (session === undefined) return;
+  const info = session.__prepareCommand();
+  if (info.ended)
+    throw new MongoError(
+      "Cannot use a session that has ended",
+      0,
+      "SessionEnded",
+    );
+  writeLsid(d, info.id);
+  if (info.inTxn) {
+    d.int64("txnNumber", info.txnNumber);
+    d.bool("autocommit", false);
+    if (info.startTxn) {
+      d.bool("startTransaction", true);
+      if (info.readConcernLevel.length > 0) {
+        let rc = new Doc();
+        rc.string("level", info.readConcernLevel);
+        d.nested(3, "readConcern", rc.done());
+      }
     }
   }
 }
@@ -1356,17 +2030,25 @@ export class Collection<T> {
   async insertOne(
     this: Ref<this>,
     doc: T,
+    options: CommandSessionOptions = {},
   ): Promise<InsertOneResult> throws
     MongoError | BsonError | IoError | AbortError {
     const [written, id] = withId(serialize(doc));
     const docs: u8[][] = [written];
-    await this.write("insert", "documents", docs);
+    await this.write(
+      "insert",
+      "documents",
+      docs,
+      true,
+      options.session.clone(),
+    );
     return { insertedId: id };
   }
 
   async insertMany(
     this: Ref<this>,
     docs: T[],
+    options: CommandSessionOptions = {},
   ): Promise<InsertManyResult> throws
     MongoError | BsonError | IoError | AbortError {
     let written: u8[][] = [];
@@ -1376,7 +2058,13 @@ export class Collection<T> {
       written.push(w);
       ids.push(id);
     }
-    const replyJson = await this.write("insert", "documents", written);
+    const replyJson = await this.write(
+      "insert",
+      "documents",
+      written,
+      true,
+      options.session.clone(),
+    );
     const reply = readAs<Inserted>(replyJson);
     return { insertedCount: reply.n, insertedIds: ids };
   }
@@ -1459,33 +2147,39 @@ export class Collection<T> {
   async deleteOne<F>(
     this: Ref<this>,
     filter: F,
+    options: CommandSessionOptions = {},
   ): Promise<DeleteResult> throws
     MongoError | BsonError | IoError | AbortError {
-    return await this.delete(serialize(filter), 1);
+    return await this.delete(serialize(filter), 1, options.session.clone());
   }
 
   async deleteMany<F>(
     this: Ref<this>,
     filter: F,
+    options: CommandSessionOptions = {},
   ): Promise<DeleteResult> throws
     MongoError | BsonError | IoError | AbortError {
-    return await this.delete(serialize(filter), 0);
+    return await this.delete(serialize(filter), 0, options.session.clone());
   }
 
   // How many documents match filter.
   async countDocuments<F>(
     this: Ref<this>,
     filter: F,
+    options: CommandSessionOptions = {},
   ): Promise<i64> throws MongoError | BsonError | IoError | AbortError {
     let d = new Doc();
     d.string("count", this.collectionName);
     d.nested(3, "query", serialize(filter));
+    const session = options.session.clone();
+    attachSession(d, session.clone());
     d.string("$db", this.database);
     const dBytes = d.done();
 
     const replyJson = await this.client.run(
       "count " + this.collectionName,
       dBytes,
+      session,
     );
     const reply = readAs<Inserted>(replyJson);
     return reply.n;
@@ -1513,14 +2207,40 @@ export class Collection<T> {
     if (options.comment !== undefined) d.string("comment", options.comment);
     const hint = options.hint.clone();
     if (hint !== undefined) writeHint(d, hint);
+    const session = options.session.clone();
+    attachSession(d, session.clone());
     d.string("$db", this.database);
     const dBytes = d.done();
 
     const replyJson = await this.client.run(
       "aggregate " + this.collectionName,
       dBytes,
+      session.clone(),
     );
-    return await this.drainCursor<R>(replyJson, this.collectionName, batchSize);
+    return await this.drainCursor<R>(
+      replyJson,
+      this.collectionName,
+      batchSize,
+      session,
+    );
+  }
+
+  // Opens a change stream on this collection, yielding typed ChangeStreamEvent<T> items
+  // and transparently resuming after dropped connections or resumable server errors.
+  watch<P = BsonValue>(
+    this: Ref<this>,
+    pipeline: P[] = [],
+    options: ChangeStreamOptions = {},
+  ): ChangeStream<T> throws BsonError {
+    let stages: u8[][] = [];
+    for (const stage of pipeline) stages.push(serialize(stage));
+    return new ChangeStream<T>(
+      this.client.clone(),
+      this.database.clone(),
+      this.collectionName.clone(),
+      stages,
+      options,
+    );
   }
 
   // Creates an index on the collection and returns its name.
@@ -1553,10 +2273,16 @@ export class Collection<T> {
     let d = new Doc();
     d.string("createIndexes", this.collectionName);
     d.array("indexes", indexes);
+    const session = options.session.clone();
+    attachSession(d, session.clone());
     d.string("$db", this.database);
     const dBytes = d.done();
 
-    await this.client.run("createIndexes " + this.collectionName, dBytes);
+    await this.client.run(
+      "createIndexes " + this.collectionName,
+      dBytes,
+      session,
+    );
     return name;
   }
 
@@ -1564,14 +2290,21 @@ export class Collection<T> {
   async dropIndex(
     this: Ref<this>,
     indexName: string,
+    options: CommandSessionOptions = {},
   ): Promise<void> throws MongoError | BsonError | IoError | AbortError {
     let d = new Doc();
     d.string("dropIndexes", this.collectionName);
     d.string("index", indexName);
+    const session = options.session.clone();
+    attachSession(d, session.clone());
     d.string("$db", this.database);
     const dBytes = d.done();
 
-    await this.client.run("dropIndexes " + this.collectionName, dBytes);
+    await this.client.run(
+      "dropIndexes " + this.collectionName,
+      dBytes,
+      session,
+    );
   }
 
   // Lists all indexes on the collection, draining getMore batches if present.
@@ -1587,17 +2320,21 @@ export class Collection<T> {
     d.nested(3, "cursor", cursor.done());
     if (options.maxTimeMS !== undefined)
       d.int64("maxTimeMS", options.maxTimeMS);
+    const session = options.session.clone();
+    attachSession(d, session.clone());
     d.string("$db", this.database);
     const dBytes = d.done();
 
     const replyJson = await this.client.run(
       "listIndexes " + this.collectionName,
       dBytes,
+      session.clone(),
     );
     return await this.drainCursor<IndexInfo>(
       replyJson,
       this.collectionName,
       batchSize,
+      session,
     );
   }
 
@@ -1619,6 +2356,7 @@ export class Collection<T> {
       options.arrayFilters.clone(),
       options.hint.clone(),
       options.maxTimeMS,
+      options.session.clone(),
     );
   }
 
@@ -1640,6 +2378,7 @@ export class Collection<T> {
       undefined,
       options.hint.clone(),
       options.maxTimeMS,
+      options.session.clone(),
     );
   }
 
@@ -1661,6 +2400,7 @@ export class Collection<T> {
       undefined,
       options.hint.clone(),
       options.maxTimeMS,
+      options.session.clone(),
     );
   }
 
@@ -1678,12 +2418,15 @@ export class Collection<T> {
     if (options.maxTimeMS !== undefined)
       d.int64("maxTimeMS", options.maxTimeMS);
     if (options.comment !== undefined) d.string("comment", options.comment);
+    const session = options.session.clone();
+    attachSession(d, session.clone());
     d.string("$db", this.database);
     const dBytes = d.done();
 
     const replyJson = await this.client.run(
       "distinct " + this.collectionName,
       dBytes,
+      session,
     );
     const reply = readAs<DistinctReply>(replyJson);
     return reply.values;
@@ -1810,6 +2553,7 @@ export class Collection<T> {
     }
 
     let firstError: MongoError | null = null;
+    const session = options.session.clone();
     for (let b: usize = 0; b < batchKinds.length; b++) {
       const kind = batchKinds[b];
       try {
@@ -1819,6 +2563,7 @@ export class Collection<T> {
             "documents",
             batchDocs[b],
             ordered,
+            session.clone(),
           );
           const reply = readAs<Inserted>(replyJson);
           result.insertedCount += reply.n;
@@ -1828,6 +2573,7 @@ export class Collection<T> {
             "updates",
             batchDocs[b],
             ordered,
+            session.clone(),
           );
           const reply = readAs<Updated>(replyJson);
           const upsertedList = reply.upserted;
@@ -1859,6 +2605,7 @@ export class Collection<T> {
             "deletes",
             batchDocs[b],
             ordered,
+            session.clone(),
           );
           const reply = readAs<Inserted>(replyJson);
           result.deletedCount += reply.n;
@@ -1888,6 +2635,7 @@ export class Collection<T> {
     arrayFilters: BsonValue[] | undefined,
     hint: BsonValue | undefined,
     maxTimeMS: i64 | undefined,
+    session: ClientSession | undefined,
   ): Promise<T | null> throws MongoError | BsonError | IoError | AbortError {
     let wantNew = false;
     if (returnDocument !== undefined) {
@@ -1913,12 +2661,14 @@ export class Collection<T> {
     if (projection !== undefined) d.nested(3, "fields", serialize(projection));
     if (hint !== undefined) writeHint(d, hint);
     if (maxTimeMS !== undefined) d.int64("maxTimeMS", maxTimeMS);
+    attachSession(d, session.clone());
     d.string("$db", this.database);
     const dBytes = d.done();
 
     const replyJson = await this.client.run(
       "findAndModify " + this.collectionName,
       dBytes,
+      session,
     );
     const reply = readAs<FindAndModifyReply<T>>(replyJson);
     const v = reply.value;
@@ -1931,6 +2681,7 @@ export class Collection<T> {
     initialJson: string,
     collectionName: string,
     batchSize: i64 | undefined,
+    session: ClientSession | undefined = undefined,
   ): Promise<R[]> throws MongoError | BsonError | IoError | AbortError {
     let out: R[] = [];
     let reply = readAs<Cursor<R>>(initialJson);
@@ -1946,11 +2697,13 @@ export class Collection<T> {
       gm.int64("getMore", id);
       gm.string("collection", collectionName);
       if (batchSize !== undefined) gm.int64("batchSize", batchSize);
+      attachSession(gm, session.clone());
       gm.string("$db", this.database);
       const gmBytes = gm.done();
       const moreJson = await this.client.run(
         "getMore " + collectionName,
         gmBytes,
+        session.clone(),
       );
       reply = readAs<Cursor<R>>(moreJson);
       const next = reply.cursor.nextBatch;
@@ -2013,7 +2766,13 @@ export class Collection<T> {
       options.hint.clone(),
     );
     const updates: u8[][] = [entry];
-    const replyJson = await this.write("update", "updates", updates, true);
+    const replyJson = await this.write(
+      "update",
+      "updates",
+      updates,
+      true,
+      options.session.clone(),
+    );
     const reply = readAs<Updated>(replyJson);
     const upsertedList = reply.upserted;
     const upserted =
@@ -2039,11 +2798,18 @@ export class Collection<T> {
     this: Ref<this>,
     filter: u8[],
     limit: i64,
+    session: ClientSession | undefined = undefined,
   ): Promise<DeleteResult> throws
     MongoError | BsonError | IoError | AbortError {
     const entry = this.encodeDeleteEntry(filter, limit, undefined);
     const deletes: u8[][] = [entry];
-    const replyJson = await this.write("delete", "deletes", deletes, true);
+    const replyJson = await this.write(
+      "delete",
+      "deletes",
+      deletes,
+      true,
+      session,
+    );
     const reply = readAs<Inserted>(replyJson);
     return { deletedCount: reply.n };
   }
@@ -2055,15 +2821,21 @@ export class Collection<T> {
     field: string,
     docs: Ref<u8[][]>,
     ordered: boolean = true,
+    session: ClientSession | undefined = undefined,
   ): Promise<string> throws MongoError | BsonError | IoError | AbortError {
     let d = new Doc();
     d.string(command, this.collectionName);
     d.array(field, docs);
     d.bool("ordered", ordered);
+    attachSession(d, session.clone());
     d.string("$db", this.database);
     const dBytes = d.done();
 
-    return await this.client.run(command + " " + this.collectionName, dBytes);
+    return await this.client.run(
+      command + " " + this.collectionName,
+      dBytes,
+      session,
+    );
   }
 }
 
@@ -2177,12 +2949,15 @@ export class FindCursor<T> {
       d.string("collection", this.collection);
     }
     if (batchSize !== undefined) d.int64("batchSize", batchSize);
+    const session = this.options.session.clone();
+    attachSession(d, session.clone());
     d.string("$db", this.database);
     const what = (this.started ? "getMore " : "find ") + this.collection;
     const dBytes = d.done();
     let replyJson = "";
-    if (holding) replyJson = await this.client.run(what, dBytes);
-    else replyJson = await this.client.asking(what, dBytes, after.asked);
+    if (holding) replyJson = await this.client.run(what, dBytes, session);
+    else
+      replyJson = await this.client.asking(what, dBytes, after.asked, session);
     const reply = readAs<Cursor<T>>(replyJson);
     this.after = shared({ asked: new Atomic(false) });
     this.started = true;
@@ -2193,5 +2968,367 @@ export class FindCursor<T> {
     if (first !== undefined) docs = first;
     else if (next !== undefined) docs = next;
     while (docs.length > 0) this.batch.push(docs.pop()!);
+  }
+}
+
+type ChangeStreamCursorReply<T> = {
+  cursor: {
+    id: i64;
+    firstBatch?: ChangeStreamEvent<T>[];
+    nextBatch?: ChangeStreamEvent<T>[];
+    postBatchResumeToken?: ResumeToken;
+  };
+};
+
+type ChangeStreamState<T> = {
+  id: i64;
+  started: boolean;
+  closed: boolean;
+  invalidated: boolean;
+  batch: ChangeStreamEvent<T>[];
+  resumeToken: ResumeToken | null;
+  hasYieldedOrPostBatch: boolean;
+  pendingPostBatchToken: ResumeToken | null;
+};
+
+const DEFAULT_CHANGE_STREAM_MAX_RESUMES: i64 = 10;
+
+// Returns true when a change stream failure is resumable per MongoDB's Change Streams spec.
+function isResumableChangeStreamError(
+  err: Ref<MongoError>,
+  isGetMore: boolean,
+): boolean {
+  if (err.hasErrorLabel("ResumableChangeStreamError")) return true;
+  const code = err.code;
+  if (isGetMore && code === 43) return true; // CursorNotFound
+  return (
+    code === 6 || // HostUnreachable
+    code === 7 || // HostNotFound
+    code === 63 || // StaleShardVersion
+    code === 89 || // NetworkTimeout
+    code === 91 || // ShutdownInProgress
+    code === 133 || // FailedToSatisfyReadPreference
+    code === 150 || // StaleEpoch
+    code === 189 || // PrimarySteppedDown
+    code === 234 || // RetryChangeStream
+    code === 262 || // ExceededTimeLimit
+    code === 9001 || // SocketException
+    code === 10107 || // NotWritablePrimary
+    code === 11600 || // InterruptedAtShutdown
+    code === 11602 || // InterruptedDueToReplStateChange
+    code === 13388 || // StaleConfig
+    code === 13435 || // NotPrimaryNoSecondaryOk
+    code === 13436
+  ); // NotPrimaryOrSecondary
+}
+
+// A collection change stream yielding typed ChangeStreamEvent<T> items over aggregate($changeStream)
+// and getMore. Tracks the latest resume token and transparently reconnects and resumes after
+// dropped connections or resumable server errors.
+export class ChangeStream<T> {
+  private client: MongoClient;
+  private database: string;
+  private collection: string;
+  private pipeline: u8[][];
+  private options: ChangeStreamOptions;
+  private state: shared<{ lock: Lock<ChangeStreamState<T>> }>;
+
+  constructor(
+    client: MongoClient,
+    database: string,
+    collection: string,
+    pipeline: u8[][],
+    options: ChangeStreamOptions,
+  ) {
+    this.client = client;
+    this.database = database;
+    this.collection = collection;
+    this.pipeline = pipeline;
+    const initialToken: ResumeToken | null =
+      options.resumeAfter !== undefined
+        ? options.resumeAfter.clone()
+        : options.startAfter !== undefined
+          ? options.startAfter.clone()
+          : null;
+    this.options = options;
+    const init: ChangeStreamState<T> = {
+      id: 0,
+      started: false,
+      closed: false,
+      invalidated: false,
+      batch: [],
+      resumeToken: initialToken,
+      hasYieldedOrPostBatch: false,
+      pendingPostBatchToken: null,
+    };
+    this.state = shared<{ lock: Lock<ChangeStreamState<T>> }>({
+      lock: new Lock<ChangeStreamState<T>>(init),
+    });
+  }
+
+  // The latest resume token observed from yielded events or postBatchResumeToken, or null.
+  get resumeToken(): ResumeToken | null {
+    return this.state.lock.update((s) =>
+      s.resumeToken !== null ? s.resumeToken.clone() : null,
+    );
+  }
+
+  // Whether close() has been called or the stream reached a terminal state.
+  get closed(): boolean {
+    return this.state.lock.update((s) => s.closed || s.invalidated);
+  }
+
+  // Yields the next change event, or null once the stream is closed or invalidated.
+  async next(
+    this: Ref<this>,
+  ): Promise<ChangeStreamEvent<T> | null> throws
+    MongoError | BsonError | IoError | AbortError {
+    const maxResumes =
+      this.options.maxResumeAttempts ?? DEFAULT_CHANGE_STREAM_MAX_RESUMES;
+    let resumeAttempts: i64 = 0;
+
+    while (true) {
+      const pop = this.state.lock.update(
+        (
+          s,
+        ): {
+          done: boolean;
+          hasEvent: boolean;
+          events: ChangeStreamEvent<T>[];
+          started: boolean;
+          id: i64;
+          resumeToken: ResumeToken | null;
+          hasYieldedOrPostBatch: boolean;
+        } => {
+          if (s.batch.length > 0) {
+            const ev = s.batch.pop()!;
+            s.resumeToken = ev._id.clone();
+            s.hasYieldedOrPostBatch = true;
+            if (s.batch.length === 0 && s.pendingPostBatchToken !== null) {
+              s.resumeToken = s.pendingPostBatchToken.clone();
+              s.pendingPostBatchToken = null;
+            }
+            if (ev.operationType === "invalidate") {
+              s.invalidated = true;
+              s.closed = true;
+              s.id = 0;
+            }
+            return {
+              done: false,
+              hasEvent: true,
+              events: [ev],
+              started: s.started,
+              id: s.id,
+              resumeToken: null,
+              hasYieldedOrPostBatch: s.hasYieldedOrPostBatch,
+            };
+          }
+          if (s.closed || s.invalidated) {
+            return {
+              done: true,
+              hasEvent: false,
+              events: [],
+              started: s.started,
+              id: s.id,
+              resumeToken: null,
+              hasYieldedOrPostBatch: s.hasYieldedOrPostBatch,
+            };
+          }
+          if (s.started && s.id === 0) {
+            s.closed = true;
+            return {
+              done: true,
+              hasEvent: false,
+              events: [],
+              started: true,
+              id: 0,
+              resumeToken: null,
+              hasYieldedOrPostBatch: s.hasYieldedOrPostBatch,
+            };
+          }
+          return {
+            done: false,
+            hasEvent: false,
+            events: [],
+            started: s.started,
+            id: s.id,
+            resumeToken: s.resumeToken !== null ? s.resumeToken.clone() : null,
+            hasYieldedOrPostBatch: s.hasYieldedOrPostBatch,
+          };
+        },
+      );
+
+      if (pop.hasEvent) {
+        let evs = pop.events;
+        return evs.pop()!;
+      }
+      if (pop.done) return null;
+
+      const isGetMore = pop.started && pop.id !== 0;
+      try {
+        const cmdWhat = !isGetMore
+          ? "aggregate $changeStream " + this.collection
+          : "getMore " + this.collection;
+        const cmdBytes = !isGetMore
+          ? this.buildAggregateCommand(
+              pop.resumeToken,
+              pop.hasYieldedOrPostBatch,
+            )
+          : this.buildGetMoreCommand(pop.id);
+        const replyJson = await this.client.run(cmdWhat, cmdBytes);
+
+        const reply = readAs<ChangeStreamCursorReply<T>>(replyJson);
+        const newId = reply.cursor.id;
+        const first = reply.cursor.firstBatch;
+        const next = reply.cursor.nextBatch;
+        const pbrt = reply.cursor.postBatchResumeToken;
+        let docs: ChangeStreamEvent<T>[] = [];
+        if (first !== undefined) docs = first;
+        else if (next !== undefined) docs = next;
+
+        const emptyAndEnded = this.state.lock.update((s): boolean => {
+          s.started = true;
+          s.id = newId;
+          if (docs.length === 0) {
+            if (pbrt !== undefined) {
+              s.resumeToken = pbrt.clone();
+              s.hasYieldedOrPostBatch = true;
+            }
+            if (newId === 0) {
+              s.closed = true;
+              return true;
+            }
+            return false;
+          }
+          if (pbrt !== undefined) s.pendingPostBatchToken = pbrt.clone();
+          else s.pendingPostBatchToken = null;
+          while (docs.length > 0) s.batch.push(docs.pop()!);
+          return false;
+        });
+
+        resumeAttempts = 0;
+        if (emptyAndEnded) return null;
+      } catch (e) {
+        let resumable = false;
+        if (e instanceof IoError) resumable = true;
+        else if (e instanceof MongoError)
+          resumable = isResumableChangeStreamError(e, isGetMore);
+        if (!resumable || resumeAttempts >= maxResumes) throw e;
+
+        resumeAttempts += 1;
+        const oldId = this.state.lock.update((s): i64 => {
+          const prev = s.id;
+          s.id = 0;
+          s.started = false;
+          return prev;
+        });
+        if (oldId !== 0) {
+          await this.killCursorBestEffort(oldId);
+        }
+      }
+    }
+  }
+
+  // Async iteration via `for await (const event of stream)`.
+  async *[Symbol.asyncIterator](): AsyncGenerator<ChangeStreamEvent<T>> throws
+    MongoError | BsonError | IoError | AbortError {
+    while (true) {
+      const ev = await this.next();
+      if (ev === null) return;
+      yield ev;
+    }
+  }
+
+  // Closes the change stream and issues killCursors best-effort if a server cursor is open.
+  async close(this: Ref<this>): Promise<void> {
+    const oldId = this.state.lock.update((s): i64 => {
+      const prev = s.id;
+      s.id = 0;
+      s.closed = true;
+      s.started = true;
+      s.batch = [];
+      return prev;
+    });
+    if (oldId !== 0) {
+      await this.killCursorBestEffort(oldId);
+    }
+  }
+
+  private buildAggregateCommand(
+    this: Ref<this>,
+    token: ResumeToken | null,
+    hasYieldedOrPostBatch: boolean,
+  ): u8[] throws MongoError | BsonError {
+    let cs = new Doc();
+    if (this.options.fullDocument !== undefined)
+      cs.string("fullDocument", this.options.fullDocument);
+    if (this.options.fullDocumentBeforeChange !== undefined)
+      cs.string(
+        "fullDocumentBeforeChange",
+        this.options.fullDocumentBeforeChange,
+      );
+    if (hasYieldedOrPostBatch && token !== null) {
+      cs.nested(3, "resumeAfter", serialize(token));
+    } else if (this.options.startAfter !== undefined) {
+      cs.nested(3, "startAfter", serialize(this.options.startAfter));
+    } else if (this.options.resumeAfter !== undefined) {
+      cs.nested(3, "resumeAfter", serialize(this.options.resumeAfter));
+    } else if (this.options.startAtOperationTime !== undefined) {
+      cs.nested(
+        3,
+        "startAtOperationTime",
+        serialize(this.options.startAtOperationTime),
+      );
+    }
+    let csStage = new Doc();
+    csStage.nested(3, "$changeStream", cs.done());
+
+    let stages: u8[][] = [csStage.done()];
+    for (const s of this.pipeline) stages.push(s.clone());
+
+    let d = new Doc();
+    d.string("aggregate", this.collection);
+    d.array("pipeline", stages);
+    let cursor = new Doc();
+    if (this.options.batchSize !== undefined)
+      cursor.int64("batchSize", this.options.batchSize);
+    d.nested(3, "cursor", cursor.done());
+    attachSession(d, this.options.session.clone());
+    d.string("$db", this.database);
+    return d.done();
+  }
+
+  private buildGetMoreCommand(
+    this: Ref<this>,
+    cursorId: i64,
+  ): u8[] throws MongoError | BsonError {
+    let d = new Doc();
+    d.int64("getMore", cursorId);
+    d.string("collection", this.collection);
+    if (this.options.batchSize !== undefined)
+      d.int64("batchSize", this.options.batchSize);
+    if (this.options.maxAwaitTimeMS !== undefined)
+      d.int64("maxTimeMS", this.options.maxAwaitTimeMS);
+    attachSession(d, this.options.session.clone());
+    d.string("$db", this.database);
+    return d.done();
+  }
+
+  private async killCursorBestEffort(
+    this: Ref<this>,
+    cursorId: i64,
+  ): Promise<void> {
+    try {
+      let ids = new Doc();
+      ids.int64("0", cursorId);
+      let d = new Doc();
+      d.string("killCursors", this.collection);
+      d.nested(4, "cursors", ids.done());
+      d.string("$db", this.database);
+      const dBytes = d.done();
+      await this.client.run("killCursors " + this.collection, dBytes);
+    } catch (_e) {
+      // Best-effort cleanup; ignore errors on dead connections or expired cursors.
+    }
   }
 }
