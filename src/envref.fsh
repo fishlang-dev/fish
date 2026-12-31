@@ -114,13 +114,29 @@ function locationAt(m: Ref<Module>, offset: usize, cwd: string): EnvLocation {
   };
 }
 
+// Collapses line breaks and surrounding whitespace into a single space for single-line output.
+function singleLine(s: string): string {
+  return s.replace(/\s*[\r\n]+\s*/g, " ").trim();
+}
+
+// Escapes CR/LF characters so a key or literal name can never break out of a single line.
+function escapeLineBreaks(s: string): string {
+  return s.replaceAll("\r", "\\r").replaceAll("\n", "\\n");
+}
+
+// Formats a default value safely for a single `.env.example` line.
+function safeDotenvValue(s: string): string {
+  if (s.includes("\r") || s.includes("\n")) return JSON.stringify(s);
+  return s;
+}
+
 function sourceSlice(m: Ref<Module>, start: usize, end: usize): string {
   if (start < m.base || end < start) return "";
   const a: usize = start - m.base;
   const b: usize = end - m.base;
   if (a > m.src.length) return "";
   const clampedEnd: usize = b <= m.src.length ? b : m.src.length;
-  return m.src.slice(a as i64, clampedEnd as i64).trim();
+  return singleLine(m.src.slice(a as i64, clampedEnd as i64));
 }
 
 // Extracts the `/** ... */` doc comment immediately preceding `offset` in `m.src`.
@@ -133,7 +149,8 @@ function docBeforeInModule(m: Ref<Module>, offset: usize): string {
   const open = before.lastIndexOf("/**");
   if (open < 0) return "";
   const raw = before.slice(open);
-  if (raw === "/**/") return "";
+  if (raw === "/**/" || raw.indexOf("*/") !== (raw.length as i64) - 2)
+    return "";
   return docText(raw);
 }
 
@@ -284,9 +301,9 @@ function fieldsFromMembers(
     )
       continue;
     const rawDoc =
-      member.doc !== undefined && member.doc! !== ""
-        ? member.doc!
-        : docBeforeInModule(mod, member.start);
+      mod.src !== ""
+        ? docBeforeInModule(mod, member.start)
+        : (member.doc ?? "");
     const parsedDoc = splitDocDefault(rawDoc);
     const required = !isOptionalEnvType(member.type!, member.optional);
     let field: ResolvedField = {
@@ -834,25 +851,34 @@ export function formatEnvText(report: Ref<EnvReport>): string {
     let nameWidth: usize = 0;
     let typeWidth: usize = 0;
     let reqWidth: usize = 0;
+    let names: string[] = [];
+    let types: string[] = [];
     let reqLabels: string[] = [];
+    let docs: string[] = [];
     for (const v of report.variables) {
-      if (v.name.length > nameWidth) nameWidth = v.name.length;
-      if (v.type.length > typeWidth) typeWidth = v.type.length;
+      const name = escapeLineBreaks(v.name);
+      const ty = singleLine(v.type);
+      const doc = singleLine(v.doc);
+      if (name.length > nameWidth) nameWidth = name.length;
+      if (ty.length > typeWidth) typeWidth = ty.length;
       const req =
         v.defaultValue !== undefined
-          ? `${v.required ? "required" : "optional"} (default: ${v.defaultValue!})`
+          ? `${v.required ? "required" : "optional"} (default: ${singleLine(v.defaultValue!)})`
           : v.required
             ? "required"
             : "optional";
       if (req.length > reqWidth) reqWidth = req.length;
+      names.push(name);
+      types.push(ty);
       reqLabels.push(req);
+      docs.push(doc);
     }
     let lines: string[] = ["Environment variables (loadEnv):"];
     for (let i: usize = 0; i < report.variables.length; i++) {
-      const v: Ref<EnvVariable> = report.variables[i]!;
       const req = reqLabels[i]!;
-      let line = `  ${v.name.padEnd(nameWidth)}  ${v.type.padEnd(typeWidth)}  ${v.doc !== "" ? req.padEnd(reqWidth) : req}`;
-      if (v.doc !== "") line += `  ${v.doc}`;
+      const doc = docs[i]!;
+      let line = `  ${names[i]!.padEnd(nameWidth)}  ${types[i]!.padEnd(typeWidth)}  ${doc !== "" ? req.padEnd(reqWidth) : req}`;
+      if (doc !== "") line += `  ${doc}`;
       lines.push(line);
     }
     sections.push(lines.join("\n"));
@@ -860,26 +886,34 @@ export function formatEnvText(report: Ref<EnvReport>): string {
 
   if (report.processEnv.length > 0) {
     let nameWidth: usize = 0;
+    let names: string[] = [];
     for (const p of report.processEnv) {
-      if (p.name.length > nameWidth) nameWidth = p.name.length;
+      const name = escapeLineBreaks(p.name);
+      if (name.length > nameWidth) nameWidth = name.length;
+      names.push(name);
     }
     let lines: string[] = ["Direct process.env reads:"];
-    for (const p of report.processEnv) {
+    for (let i: usize = 0; i < report.processEnv.length; i++) {
+      const p: Ref<ProcessEnvRead> = report.processEnv[i]!;
       const locs = p.locations.map((l) => formatLocation(l)).join(", ");
-      lines.push(`  ${p.name.padEnd(nameWidth)}  ${locs}`);
+      lines.push(`  ${names[i]!.padEnd(nameWidth)}  ${locs}`);
     }
     sections.push(lines.join("\n"));
   }
 
   if (report.unseen.length > 0) {
     let exprWidth: usize = 0;
+    let exprs: string[] = [];
     for (const u of report.unseen) {
-      if (u.expression.length > exprWidth) exprWidth = u.expression.length;
+      const expr = singleLine(u.expression);
+      if (expr.length > exprWidth) exprWidth = expr.length;
+      exprs.push(expr);
     }
     let lines: string[] = ["Unseen (computed process.env reads):"];
-    for (const u of report.unseen) {
+    for (let i: usize = 0; i < report.unseen.length; i++) {
+      const u: Ref<UnseenEnvRead> = report.unseen[i]!;
       lines.push(
-        `  ${u.expression.padEnd(exprWidth)}  ${formatLocation(u.location)}`,
+        `  ${exprs[i]!.padEnd(exprWidth)}  ${formatLocation(u.location)}`,
       );
     }
     sections.push(lines.join("\n"));
@@ -895,26 +929,35 @@ export function formatEnvJson(report: Ref<EnvReport>): string {
 
 // Formats an EnvReport as a `.env.example` file.
 export function formatEnvDotenv(report: Ref<EnvReport>): string {
-  let lines: string[] = [`# Generated by fishc env from ${report.entry}`];
+  let lines: string[] = [
+    `# Generated by fishc env from ${singleLine(report.entry)}`,
+  ];
 
   if (report.variables.length > 0) {
     for (const v of report.variables) {
       lines.push("");
-      const meta =
+      const name = escapeLineBreaks(v.name);
+      const ty = singleLine(v.type);
+      const doc = singleLine(v.doc);
+      const def =
         v.defaultValue !== undefined
-          ? `${v.type}, ${v.required ? "required" : "optional"}, default: ${v.defaultValue!}`
-          : `${v.type}, ${v.required ? "required" : "optional"}`;
-      if (v.doc !== "") {
-        lines.push(`# ${v.doc} (${meta})`);
+          ? singleLine(v.defaultValue!)
+          : undefined;
+      const meta =
+        def !== undefined
+          ? `${ty}, ${v.required ? "required" : "optional"}, default: ${def!}`
+          : `${ty}, ${v.required ? "required" : "optional"}`;
+      if (doc !== "") {
+        lines.push(`# ${doc} (${meta})`);
       } else {
         lines.push(`# (${meta})`);
       }
       if (v.defaultValue !== undefined) {
-        lines.push(`${v.name}=${v.defaultValue!}`);
+        lines.push(`${name}=${safeDotenvValue(v.defaultValue!)}`);
       } else if (v.required) {
-        lines.push(`${v.name}=`);
+        lines.push(`${name}=`);
       } else {
-        lines.push(`# ${v.name}=`);
+        lines.push(`# ${name}=`);
       }
     }
   }
@@ -923,9 +966,9 @@ export function formatEnvDotenv(report: Ref<EnvReport>): string {
     lines.push("");
     lines.push("# Direct process.env reads");
     for (const p of report.processEnv) {
-      const locs = p.locations.map((l) => formatLocation(l)).join(", ");
+      const locs = p.locations.map((l) => singleLine(formatLocation(l))).join(", ");
       lines.push(`# ${locs}`);
-      lines.push(`# ${p.name}=`);
+      lines.push(`# ${escapeLineBreaks(p.name)}=`);
     }
   }
 
@@ -933,7 +976,9 @@ export function formatEnvDotenv(report: Ref<EnvReport>): string {
     lines.push("");
     lines.push("# Unseen (computed process.env reads)");
     for (const u of report.unseen) {
-      lines.push(`# unseen: ${u.expression} (${formatLocation(u.location)})`);
+      lines.push(
+        `# unseen: ${singleLine(u.expression)} (${singleLine(formatLocation(u.location))})`,
+      );
     }
   }
 

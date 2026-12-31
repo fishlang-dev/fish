@@ -288,3 +288,68 @@ function main(): void {
 
   removed(dir);
 });
+
+test("multi-line computed reads and embedded newlines cannot inject lines into .env.example", () => {
+  const { dir, report } = analyzeProject([
+    [
+      "main.fsh",
+      `import { loadEnv } from "std:env";
+
+type Config = {
+  /** Doc for first field. */
+  /* Non-doc comment separating an earlier doc comment from SECOND. */
+  SECOND: string;
+};
+
+function main(): void {
+  const c = loadEnv<Config>();
+  const prefix = "APP_";
+  const suffix = "KEY";
+  const dyn = process.env[
+    prefix + suffix
+  ] ?? "";
+  const weird = process.env["A\\nINJECTED=1"] ?? "";
+  console.log(c.SECOND, dyn, weird);
+}
+`,
+    ],
+  ]);
+
+  // Earlier doc comment separated by a non-doc block comment must not attach to SECOND.
+  assert(report.variables.length === 1, "1 loadEnv variable");
+  same(report.variables[0]!.doc, "", "non-doc comment blocks earlier doc");
+
+  // Multi-line computed expression is collapsed to a single line.
+  assert(report.unseen.length === 1, "1 unseen read");
+  assert(
+    !report.unseen[0]!.expression.includes("\n"),
+    `unseen expr must be single-line: ${report.unseen[0]!.expression}`,
+  );
+
+  // Dotenv output must never contain an uncommented injected line.
+  const dotenv = formatEnvDotenv(report);
+  for (const line of dotenv.split("\n")) {
+    assert(
+      line === "" || line.startsWith("#") || line === "SECOND=",
+      `unexpected uncommented line in .env.example: ${JSON.stringify(line)}`,
+    );
+  }
+  assert(
+    dotenv.includes("# A\\nINJECTED=1="),
+    `embedded newline in process.env key should be escaped:\n${dotenv}`,
+  );
+  assert(
+    dotenv.includes("# unseen: process.env[ prefix + suffix ]") ||
+      dotenv.includes("# unseen: process.env[prefix + suffix]"),
+    `multi-line unseen expr should be single-line in dotenv:\n${dotenv}`,
+  );
+
+  // Text format keeps unseen line single-line as well.
+  const text = formatEnvText(report);
+  assert(
+    !text.includes("INJECTED=1\n"),
+    `text output must escape embedded newline:\n${text}`,
+  );
+
+  removed(dir);
+});
