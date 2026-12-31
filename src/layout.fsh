@@ -28,6 +28,7 @@ import {
   type FutureType,
   type GeneratorType,
   type Hole,
+  type Integer,
   type LiteralType,
   type Numeric,
   type ObjectType,
@@ -2147,8 +2148,94 @@ export class Conversions<H extends Slots> {
   }
 
   // Two numbers of different kinds, equal by value: integers exactly, as i128, and through f64
-  // only when one is a float. A u128 past i128's range has the bits of a negative i128, so beside
-  // a signed one it is equal only when that isn't negative.
+  private extendInt(
+    this: Mut<this>,
+    v: string,
+    fromBits: usize,
+    toBits: usize,
+    signed: boolean,
+  ): string {
+    if (fromBits === toBits) return v;
+    const out = this.host.temp();
+    this.host.emit(
+      `${out} = ${signed ? "sext" : "zext"} i${fromBits} ${v} to i${toBits}`,
+    );
+    return out;
+  }
+
+  // Exact mathematical comparison of two integers across any combination of signs and widths.
+  compareIntegers(
+    this: Mut<this>,
+    op: string,
+    a: string,
+    aType: Integer,
+    b: string,
+    bType: Integer,
+  ): string {
+    const aInfo = integerInfo(aType);
+    const bInfo = integerInfo(bType);
+    const pred = (signed: boolean): string => {
+      if (op === "===") return "eq";
+      if (op === "!==") return "ne";
+      if (op === "<") return signed ? "slt" : "ult";
+      if (op === "<=") return signed ? "sle" : "ule";
+      if (op === ">") return signed ? "sgt" : "ugt";
+      return signed ? "sge" : "uge";
+    };
+    // Same signedness: extend both to the wider width and compare.
+    if (aInfo.signed === bInfo.signed) {
+      const bits = aInfo.bits >= bInfo.bits ? aInfo.bits : bInfo.bits;
+      const la = this.extendInt(a, aInfo.bits, bits, aInfo.signed);
+      const lb = this.extendInt(b, bInfo.bits, bits, bInfo.signed);
+      const result = this.host.temp();
+      this.host.emit(
+        `${result} = icmp ${pred(aInfo.signed)} i${bits} ${la}, ${lb}`,
+      );
+      return result;
+    }
+    // Signed type strictly wider than unsigned: every unsigned value fits non-negatively in signed.
+    if (aInfo.signed && aInfo.bits > bInfo.bits) {
+      const lb = this.extendInt(b, bInfo.bits, aInfo.bits, false);
+      const result = this.host.temp();
+      this.host.emit(
+        `${result} = icmp ${pred(true)} i${aInfo.bits} ${a}, ${lb}`,
+      );
+      return result;
+    }
+    if (bInfo.signed && bInfo.bits > aInfo.bits) {
+      const la = this.extendInt(a, aInfo.bits, bInfo.bits, false);
+      const result = this.host.temp();
+      this.host.emit(
+        `${result} = icmp ${pred(true)} i${bInfo.bits} ${la}, ${b}`,
+      );
+      return result;
+    }
+    // Signed width <= unsigned width: a negative signed value is strictly less than every unsigned
+    // value; non-negative signed values zero-extend into the unsigned width without loss.
+    const uBits = aInfo.signed ? bInfo.bits : aInfo.bits;
+    const sBits = aInfo.signed ? aInfo.bits : bInfo.bits;
+    const sVal = aInfo.signed ? a : b;
+    const la = aInfo.signed ? this.extendInt(a, aInfo.bits, uBits, false) : a;
+    const lb = bInfo.signed ? this.extendInt(b, bInfo.bits, uBits, false) : b;
+    const cmp = this.host.temp();
+    this.host.emit(`${cmp} = icmp ${pred(false)} i${uBits} ${la}, ${lb}`);
+    const trueWhenNeg =
+      op === "!==" ||
+      (aInfo.signed ? op === "<" || op === "<=" : op === ">" || op === ">=");
+    const signCheck = this.host.temp();
+    const result = this.host.temp();
+    if (trueWhenNeg) {
+      this.host.emit(`${signCheck} = icmp slt i${sBits} ${sVal}, 0`);
+      this.host.emit(`${result} = or i1 ${signCheck}, ${cmp}`);
+    } else {
+      this.host.emit(`${signCheck} = icmp sge i${sBits} ${sVal}, 0`);
+      this.host.emit(`${result} = and i1 ${signCheck}, ${cmp}`);
+    }
+    return result;
+  }
+
+  // Whether two numbers of different kinds have the same value: integers compare by exact value,
+  // and floats compare as doubles.
   sameNumber(
     this: Mut<this>,
     a: string,
@@ -2156,20 +2243,8 @@ export class Conversions<H extends Slots> {
     b: string,
     bType: Type,
   ): string {
-    if (isInteger(aType) && isInteger(bType)) {
-      const result = this.host.temp();
-      const left = this.wide(a, aType);
-      const right = this.wide(b, bType);
-      this.host.emit(`${result} = icmp eq i128 ${left}, ${right}`);
-      const other = aType === "u128" ? bType : bType === "u128" ? aType : "u8";
-      if (integerInfo(other).signed) {
-        const [positive, both] = [this.host.temp(), this.host.temp()];
-        this.host.emit(`${positive} = icmp sge i128 ${left}, 0`);
-        this.host.emit(`${both} = and i1 ${result}, ${positive}`);
-        return both;
-      }
-      return result;
-    }
+    if (isInteger(aType) && isInteger(bType))
+      return this.compareIntegers("===", a, aType, b, bType);
     const left = this.asDouble(a, aType);
     const right = this.asDouble(b, bType);
     return this.equalFloats(left, right, "f64");

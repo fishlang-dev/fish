@@ -1,6 +1,13 @@
 import assert from "std:assert";
 import type { Expr } from "./parser.fsh";
-import { ARRAY, DYN, compound, Conversions, textOf } from "./layout.fsh";
+import {
+  ARRAY,
+  DYN,
+  compound,
+  Conversions,
+  literalOf,
+  textOf,
+} from "./layout.fsh";
 import { made } from "./match.fsh";
 import {
   EMBEDDED,
@@ -631,6 +638,24 @@ export class Glue<H extends CodegenHost> {
       const differ = this.host.temp();
       this.host.emit(`${differ} = xor i1 ${same}, true`);
       return differ;
+    }
+    if (condition !== undefined && condition !== "") {
+      const [la, ra] = [
+        this.host.tables.typing.plainOf(lt),
+        this.host.tables.typing.plainOf(rt),
+      ];
+      if (
+        isInteger(la) &&
+        isInteger(ra) &&
+        (la !== ra || lt !== la || rt !== ra)
+      )
+        return new Conversions(this.host).compareIntegers(
+          e.op,
+          literalOf(this.host.tables.typing, lt) ?? a,
+          la,
+          literalOf(this.host.tables.typing, rt) ?? b,
+          ra,
+        );
     }
     // An operand keeps a literal type only when both are the same string literal.
     const type = this.host.coercionAt(e.left) ?? this.host.typeAt(e.left)!;
