@@ -175,6 +175,7 @@ function __logWrite(
   const id = __logRequest();
   if (id.length > 0) line += ',"requestId":' + JSON.stringify(id);
   __traceLog(level, module, message, id, fields);
+  __errorsBreadcrumbLog(level, module.clone(), message.clone());
   if (fields.startsWith("{")) {
     if (fields.length > 2)
       line += "," + fields.slice(1, (fields.length as i64) - 1);

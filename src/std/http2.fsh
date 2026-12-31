@@ -1769,6 +1769,18 @@ class Http2 {
     }
     const method = req.method.clone();
     const path = req.path.clone();
+    let errHeaders: Record<string, string> = {};
+    if (__errorsWantsHeaders()) {
+      for (const [k, v] of req.headers.entries()) {
+        errHeaders[k] = v;
+      }
+    }
+    const errScope = __errorsBeginRequest(
+      req.method.clone(),
+      req.url.clone(),
+      req.remoteAddr.clone(),
+      errHeaders,
+    );
     let res: Response;
     // A budget with no limits, so std:log and std:metrics see what the stream's handler costs.
     const budget = unsafe { fsh_rt_budget_new(0, 0, 0) };
@@ -1780,10 +1792,12 @@ class Http2 {
       unsafe {
         fsh_rt_budget_enter(0);
       }
+      __errorsDetachRequest(errScope);
       if (traced.length > 0) __traceEnter(outer);
       res = await running.join();
+      __errorsEndRequest(errScope);
     } catch (e) {
-      __errorsPanicked(e.message.clone(), method.clone(), path.clone());
+      __errorsPanickedIn(errScope, e.message.clone(), method.clone(), path.clone());
       res = await Http1.panicked(error, e);
     }
     unsafe {

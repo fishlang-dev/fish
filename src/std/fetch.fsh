@@ -67,6 +67,7 @@ async function fetch(
       __fetchRecord(method, asked, res);
     }
     __traceFetched(traced, res.status);
+    __errorsBreadcrumbHttp(method.clone(), to.url.clone(), res.status, "");
     __diagUndiciHeaders(
       method,
       to.url,
@@ -87,6 +88,7 @@ async function fetch(
     return res;
   } catch (e) {
     __traceDone(traced, e.message);
+    __errorsBreadcrumbHttp(method.clone(), to.url.clone(), 0, e.message.clone());
     __diagUndiciError(
       method,
       to.url,
