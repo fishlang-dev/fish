@@ -977,6 +977,8 @@ export const ENGLISH: Record<string, string> = {
   "expr.mathNoFunction": "'Math' has no '{0}' in Fish yet",
   "expr.mathTakesF64":
     "{0} takes a '{1}', an f64, not '{2}'; convert it with 'as', as in 'n as f64'",
+  "expr.mathIntDivision":
+    "{0} over integer division is already whole, because '{1}' division has already dropped the decimals; convert before dividing, as in '{2}((a as f64) / (b as f64))'",
   "expr.floatBitsType": "{0} takes a '{1}', not '{2}'",
   "expr.maxConcurrentI64": "'maxConcurrent' is an 'i64', not '{0}'",
   "expr.measureArgs":

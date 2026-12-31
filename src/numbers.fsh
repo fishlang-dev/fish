@@ -235,7 +235,23 @@ export class Numbers<H extends CodegenHost> {
       this.host.tables.spreadArgs.has(e.args[0]!)
     )
       return this.spreadMath(e, name, type);
-    const args = e.args.map((a) => this.host.value(a, false));
+    let args = e.args.map((a) => this.host.value(a, false));
+    if (
+      !isFloat(type) &&
+      (name === "floor" ||
+        name === "ceil" ||
+        name === "round" ||
+        name === "trunc")
+    )
+      return args[0]!;
+    if (type === "f64" && name in MATH_FLOAT) {
+      for (let i: usize = 0; i < e.args.length; i++) {
+        const from = this.host.tables.typing.lower(
+          this.host.referent(this.host.valueType(e.args[i]!)),
+        );
+        if (isInteger(from)) args[i] = this.cast(args[i]!, from, "f64");
+      }
+    }
     const r = (cg: Mut<H>) => cg.temp();
     const call = (cg: Mut<H>, fn: string, xs: string[], of: string = t) => {
       const result = r(cg);
