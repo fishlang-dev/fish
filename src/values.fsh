@@ -1183,8 +1183,9 @@ export class Expressions<C extends Context> implements Union<C> {
           e.start,
           e.end,
         );
+      const symType: Type = callee.name === "toString" ? "string" : "symbol";
       return {
-        type: callee.name === "toString" ? "string" : "symbol",
+        type: symType,
         what: `'${callee.name}'`,
       };
     }

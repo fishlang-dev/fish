@@ -4083,6 +4083,7 @@ export class Coercion<C extends Context> {
       list,
       argTypes.slice(),
       e,
+      undefined,
     );
     this.ctx.args(list, argTypes, constructor, e);
     this.ctx.calls().set(e, constructor);

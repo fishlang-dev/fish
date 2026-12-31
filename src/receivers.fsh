@@ -1075,6 +1075,7 @@ export class Receivers<C extends Context> {
       e.args,
       argTypes.slice(),
       e,
+      undefined,
     );
     this.ctx.calls().set(e, instance);
     this.storesCallbacks(e.args, argTypes, instance);

@@ -1915,12 +1915,13 @@ export class Operations<C extends Context> {
           : nonNull;
     const isSetter = this.ctx.held().setters.has(place);
     const isJs = this.ctx.view().jsMembers.has(place);
+    const objPointee =
+      place.kind === "member"
+        ? this.pointee(this.ctx.held().types.get(place.object) ?? "void")
+        : "void";
     const isDynMember =
       place.kind === "member" &&
-      isDyn(
-        this.ctx.tables().typing,
-        this.pointee(this.ctx.held().types.get(place.object) ?? "void"),
-      );
+      isDyn(this.ctx.tables().typing, objPointee);
     if (isSetter || isJs || isDynMember) {
       if (
         !this.typing().isCopy(result) &&
