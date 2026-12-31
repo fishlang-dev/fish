@@ -847,6 +847,17 @@ export class Transfers<H extends CodegenHost> {
     )
       return this.host.box(v, from, to as DynType);
     const kind = this.host.kindOf(from);
+    const target = this.madeInto(from, to);
+    if (
+      this.host.needsDrop(from) &&
+      this.host.tables.typing.hasBuiltinLength(from) &&
+      this.host.kindOf(target) === "object" &&
+      !this.host.tables.typing.isTuple(target)
+    ) {
+      const kept = this.host.convert(v, from, to);
+      this.host.dispose(v, from);
+      return kept;
+    }
     // A union going into a wider one that holds its members as they are leaves nothing behind.
     if (
       !this.host.needsDrop(from) ||
@@ -1860,6 +1871,12 @@ export class Transfers<H extends CodegenHost> {
     const fk = this.host.kindOf(from);
     const tk = this.host.kindOf(to);
     if (
+      this.host.tables.typing.hasBuiltinLength(from) &&
+      tk === "object" &&
+      !this.host.tables.typing.isTuple(to)
+    )
+      return true;
+    if (
       ((fk === "object" || fk === "class") &&
         (tk === "object" || tk === "class")) ||
       (fk === "variant" && tk === "variant")
@@ -1984,6 +2001,12 @@ export class Transfers<H extends CodegenHost> {
     }
     const fk = this.host.kindOf(from);
     const tk = this.host.kindOf(to);
+    if (
+      this.host.tables.typing.hasBuiltinLength(from) &&
+      tk === "object" &&
+      !this.host.tables.typing.isTuple(to)
+    )
+      return this.host.convert(v, from, to);
     if (
       ((fk === "object" || fk === "class") &&
         (tk === "object" || tk === "class")) ||

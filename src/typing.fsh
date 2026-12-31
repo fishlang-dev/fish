@@ -8699,6 +8699,47 @@ export class Typing {
     return r.kind === "param" && r.concrete !== undefined ? r.concrete : t;
   }
 
+  // Whether `t` has a built-in `.length` property of type `usize`: strings (including string
+  // literals and template patterns), growable arrays (including typed arrays), tuples (not regex
+  // match results), and fixed arrays.
+  hasBuiltinLength(this: Ref<this>, t: Type): boolean {
+    if (t === "string") return true;
+    if (typeof t === "string") return false;
+    const r = this.recRef(t);
+    if (r.kind === "brand") return this.hasBuiltinLength(r.base);
+    if (r.kind === "pattern") return true;
+    if (r.kind === "literal")
+      return typeof r.value === "string" && r.owner === undefined;
+    if (r.kind === "array" || r.kind === "fixed") return true;
+    return r.kind === "object" && r.tuple === true && r.match !== true;
+  }
+
+  // Whether a type with a built-in `.length: usize` satisfies a non-tuple object type `to`:
+  // `to` must declare a `length` field that `usize` fits, and any other fields must be optional.
+  private fitsBuiltinLength(this: Mut<this>, from: Type, to: Type): boolean {
+    if (!this.hasBuiltinLength(from)) return false;
+    if (this.kindOf(to) !== "object" || this.isTuple(to)) return false;
+    const fields = this.rec(to as ObjectType).fields;
+    let sawLength = false;
+    for (const f of fields) {
+      if (f.name === "length") {
+        if (!this.fits("usize", f.type)) return false;
+        sawLength = true;
+        continue;
+      }
+      if (
+        !(
+          this.isOption(f.type) ||
+          (f.optional !== undefined &&
+            f.optional !== "undefined" &&
+            (this.isUnknown(f.type) || this.lower(f.type) === "null"))
+        )
+      )
+        return false;
+    }
+    return sawLength;
+  }
+
   fits(this: Mut<this>, from: Type, to: Type): boolean {
     if (from === to && this.kindOf(to) !== "param") return true;
     // A string literal fits a pattern it matches; a pattern is a string. Both are strings once
@@ -8868,8 +8909,13 @@ export class Typing {
         tk !== "function" && this.membersOf(from).every((m) => this.fits(m, to))
       );
     if (fk === "brand") return this.fits(this.rec(from as BrandType).base, to);
-    if (fk === "pattern") return to === "string";
-    if (fk === "literal") return this.baseOf(from as LiteralType) === to;
+    if (fk === "pattern")
+      return to === "string" || this.fitsBuiltinLength(from, to);
+    if (fk === "literal")
+      return (
+        this.baseOf(from as LiteralType) === to ||
+        this.fitsBuiltinLength(from, to)
+      );
     // A closure fits a function type taking the same parameters, or the first of them, and
     // returning what it returns, or anything when it returns nothing.
     // A parameter of a function type fits through its signature.
@@ -8936,9 +8982,11 @@ export class Typing {
       );
     }
     if (fk === "ref") return false;
-    // A tuple fits only a tuple of its length, element by element.
+    // A tuple fits only a tuple of its length, element by element, or an object type
+    // satisfied by its built-in `length`.
     if (this.isTuple(from) || this.isTuple(to)) {
-      if (!this.isTuple(from) || !this.isTuple(to)) return false;
+      if (!this.isTuple(from) || !this.isTuple(to))
+        return this.fitsBuiltinLength(from, to);
       const a = this.rec(from as ObjectType);
       const b = this.rec(to as ObjectType);
       // A tuple fits one of its shape, giving at least the elements that one requires.
@@ -8957,6 +9005,7 @@ export class Typing {
     }
     if (fk === "variant" && tk === "variant")
       return this.sameVariant(from as VariantType, to as VariantType);
+    if (this.fitsBuiltinLength(from, to)) return true;
     // An interface is satisfied by members, which only the checker can look up.
     if (typeof from === "string" || tk !== "object" || fk === "interface")
       return false;
@@ -8988,7 +9037,12 @@ export class Typing {
     if (from === to) return false;
     const a = this.declaredShape(from);
     const b = this.declaredShape(to);
-    if (a === b || typeof a === "string" || typeof b === "string") return false;
+    if (
+      a === b ||
+      typeof b === "string" ||
+      (typeof a === "string" && !this.hasBuiltinLength(a))
+    )
+      return false;
     const pair = `${this.keyId(a)} ${this.keyId(b)}`;
     // A pair met again inside itself loses nothing more, and one answered keeps its answer until the
     // outermost call ends.
@@ -9026,6 +9080,7 @@ export class Typing {
     if (tk !== "object") return false;
     // An instance made an object loses its class, whatever fields it keeps.
     if (fk === "class" || fk === "interface") return true;
+    if (this.hasBuiltinLength(from) && !this.isTuple(to)) return true;
     if (fk !== "object") return false;
     return this.rec(from as ObjectType)
       .fields.slice()
@@ -9695,7 +9750,20 @@ export class Typing {
   ): string | undefined {
     from = this.paramTarget(from);
     to = this.paramTarget(to);
-    if (typeof from === "string" || typeof to === "string") return undefined;
+    if (typeof to === "string") return undefined;
+    if (
+      this.hasBuiltinLength(from) &&
+      this.kindOf(to) === "object" &&
+      !this.isTuple(to)
+    ) {
+      const fields = this.rec(to as ObjectType).fields;
+      for (const f of fields) {
+        if (f.name === "length" && f.readonly !== true)
+          return `${path}${f.name}`;
+      }
+      return undefined;
+    }
+    if (typeof from === "string") return undefined;
     const pair = `${this.keyId(from)} ${this.keyId(to)}`;
     if (seen.has(pair)) return undefined;
     seen.add(pair);

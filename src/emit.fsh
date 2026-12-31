@@ -676,7 +676,6 @@ export interface CodegenHost extends PrintHost {
   ): string | undefined;
   // The "panicked at" line for a panic the runtime raises at an expression.
   panicAt(this: Mut<this>, at: Ref<Span>): string;
-  units(this: Mut<this>, s: string): string;
   // Panics, as Rust's indexing does, unless a `usize` index is below a length. A rest tuple's
   // array is named as the tuple, its `before` fixed elements counted in.
   bounds(
