@@ -926,10 +926,11 @@ export class Builtins<C extends Context> {
     }
     // The pairs are read once on their own to learn their types, as `new Map(pairs)` would.
     const probe = this.spannedCopy(pairs);
-    if (probe.kind === "array")
-      for (const x of probe.elements)
-        if (x !== undefined && x.kind === "array" && x.elements.length === 2)
-          this.ctx.tables().pairs.addId(x.id);
+    if (wanted !== undefined) {
+      const entries = this.entriesOf(wanted, false);
+      const expectedList = this.ctx.tables().typing.arrayType(entries);
+      this.ctx.expect(probe, expectedList);
+    } else this.markPairList(probe);
     const t = this.ctx.value(probe);
     const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
     const isMap =
@@ -3687,10 +3688,7 @@ export class Builtins<C extends Context> {
     if (entries !== undefined) {
       const wanted = this.ctx.tables().typing.arrayType(entries);
       this.ctx.expect(from, wanted);
-    } else if (!set && from.kind === "array")
-      for (const x of from.elements)
-        if (x !== undefined && x.kind === "array" && x.elements.length === 2)
-          this.ctx.tables().pairs.addId(x.id);
+    } else if (!set) this.markPairList(from);
     const t = this.ctx.value(from);
     if (made !== undefined && entries !== undefined) {
       const wants = this.ctx.tables().typing.arrayType(entries);
@@ -3754,6 +3752,149 @@ export class Builtins<C extends Context> {
     if (set) return key;
     const value = this.typing().rec(t).value;
     return this.ctx.tables().typing.tupleType([key, value]);
+  }
+
+  // Marks two-element array literals in a pair-list expression so they are typed as [K, V] tuples
+  // when `new Map(...)` or `Object.fromEntries(...)` infers key and value types from them.
+  private markPairList(this: Mut<this>, e: Ref<Expr>): void {
+    if (e.kind === "array") {
+      for (const x of e.elements) {
+        if (x === undefined) continue;
+        if (x.kind === "spread") this.markPairList(x.value);
+        else this.markPairExpr(x);
+      }
+      return;
+    }
+    if (e.kind === "conditional") {
+      this.markPairList(e.then);
+      this.markPairList(e.else);
+      return;
+    }
+    if (e.kind === "unsafe") {
+      this.markPairList(e.expr);
+      return;
+    }
+    if (e.kind === "pipe") {
+      this.markPairList(e.body);
+      return;
+    }
+    if (e.kind !== "call" || e.callee.kind !== "member" || e.optional) return;
+    const name = e.callee.name;
+    if (name === "map" && e.args.length === 1) {
+      const cb: Ref<Expr> = e.args[0]!;
+      if (cb.kind === "arrow" && cb.returnType === undefined) {
+        if (!Array.isArray(cb.body)) this.markPairExpr(cb.body as Expr);
+        else this.markPairReturns(cb.body as Stmt[], false);
+      }
+      return;
+    }
+    if (name === "flatMap" && e.args.length === 1) {
+      const cb: Ref<Expr> = e.args[0]!;
+      if (cb.kind === "arrow" && cb.returnType === undefined) {
+        if (!Array.isArray(cb.body)) this.markPairList(cb.body as Expr);
+        else this.markPairReturns(cb.body as Stmt[], true);
+      }
+      return;
+    }
+    if (
+      name === "filter" ||
+      name === "slice" ||
+      name === "toReversed" ||
+      name === "toSorted"
+    ) {
+      this.markPairList(e.callee.object);
+      return;
+    }
+    if (name === "concat") {
+      this.markPairList(e.callee.object);
+      for (const a of e.args) this.markPairList(a);
+    }
+  }
+
+  // Marks a single pair expression (an element of a pair list or a `.map` callback's return).
+  private markPairExpr(this: Mut<this>, e: Ref<Expr>): void {
+    if (e.kind === "array") {
+      if (
+        e.elements.length === 2 &&
+        e.elements[0] !== undefined &&
+        e.elements[1] !== undefined &&
+        e.elements[0]!.kind !== "spread" &&
+        e.elements[1]!.kind !== "spread"
+      )
+        this.ctx.tables().pairs.addId(e.id);
+      return;
+    }
+    if (e.kind === "conditional") {
+      this.markPairExpr(e.then);
+      this.markPairExpr(e.else);
+      return;
+    }
+    if (e.kind === "binary" && e.op === "??") {
+      this.markPairExpr(e.left);
+      this.markPairExpr(e.right);
+      return;
+    }
+    if (e.kind === "unsafe") {
+      this.markPairExpr(e.expr);
+      return;
+    }
+    if (e.kind === "pipe") {
+      this.markPairExpr(e.body);
+      return;
+    }
+    if (e.kind === "match") {
+      for (const arm of e.arms) {
+        if (arm.body.kind === "block")
+          this.markPairReturns(arm.body.body, false);
+        else this.markPairExpr(arm.body as Expr);
+      }
+    }
+  }
+
+  // Walks a callback's statements without descending into nested functions or classes, marking
+  // each `return` value as a pair or pair list.
+  private markPairReturns(
+    this: Mut<this>,
+    stmts: Ref<Stmt[]>,
+    asList: boolean,
+  ): void {
+    for (const s of stmts) this.markPairReturnStmt(s, asList);
+  }
+
+  private markPairReturnStmt(
+    this: Mut<this>,
+    s: Ref<Stmt>,
+    asList: boolean,
+  ): void {
+    if (s.kind === "return") {
+      if (s.value !== undefined) {
+        if (asList) this.markPairList(s.value);
+        else this.markPairExpr(s.value);
+      }
+    } else if (s.kind === "if") {
+      this.markPairReturns(s.then, asList);
+      if (s.else !== undefined) this.markPairReturns(s.else, asList);
+    } else if (
+      s.kind === "while" ||
+      s.kind === "doWhile" ||
+      s.kind === "for" ||
+      s.kind === "forIn" ||
+      s.kind === "forOf" ||
+      s.kind === "block" ||
+      s.kind === "unsafe" ||
+      s.kind === "comptime"
+    ) {
+      this.markPairReturns(s.body, asList);
+    } else if (s.kind === "labeled") {
+      this.markPairReturnStmt(s.body, asList);
+    } else if (s.kind === "switch") {
+      for (const c of s.cases) this.markPairReturns(c.body, asList);
+    } else if (s.kind === "try") {
+      this.markPairReturns(s.block, asList);
+      if (s.handler !== undefined) this.markPairReturns(s.handler, asList);
+      if (s.finalizer !== undefined)
+        this.markPairReturns(s.finalizer, asList);
+    }
   }
 
   // `handle.join()`: the task's handle, awaited as giving its value or throwing a TaskPanic.

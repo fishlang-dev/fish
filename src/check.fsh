@@ -9822,7 +9822,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         given !== undefined &&
         (((isNumeric(given) ||
           (this.f().closure?.givesRefs === true &&
-            (given === "string" || given === "boolean"))) &&
+            (given === "string" ||
+              given === "boolean" ||
+              this.cx.tables.typing.isTuple(given)))) &&
           this.f().async !== true) ||
           this.givesEither(given))
           ? given
