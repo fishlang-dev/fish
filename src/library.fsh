@@ -1297,7 +1297,7 @@ export class Library<C extends Context> {
         callback.start,
         callback.end,
       );
-    if (PREDICATES.has(name) && this.ctx.tables().typing.lower(gives) !== "boolean") {
+    if (PREDICATES.has(name) && !this.ctx.tables().typing.fits(gives, "boolean")) {
       throw catalogued(
         "E0506",
         "expr.helperPredicate",
@@ -5590,26 +5590,6 @@ function inferredMembers(
     }
     if (discName !== undefined && lit !== undefined)
       return narrowField(discName, lit, wantEq);
-    const paramLit = isParam(e.left)
-      ? literalValue(e.right)
-      : isParam(e.right)
-        ? literalValue(e.left)
-        : undefined;
-    if (paramLit !== undefined) {
-      const kept = members.filter((m) => {
-        const mr = recOf(typing, m);
-        if (mr?.kind === "literal") {
-          const same = mr.value === paramLit;
-          return wantEq ? same : !same;
-        }
-        if (!wantEq) return true;
-        const cat = category(typing, m);
-        if (typeof paramLit === "string") return cat === "string";
-        if (typeof paramLit === "boolean") return cat === "boolean";
-        return cat === "number";
-      });
-      return kept.length < members.length ? kept : undefined;
-    }
     return undefined;
   }
 
