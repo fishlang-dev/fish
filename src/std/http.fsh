@@ -334,6 +334,13 @@ class CookieJar {
     );
     return matched.map((c) => c.pair.clone()).join("; ");
   }
+
+  // Removes every cookie held in the jar.
+  clear(): void {
+    this.#held.cookies.update((all) => {
+      all.splice(0);
+    });
+  }
 }
 
 // The cookie a Set-Cookie line sets for a response from host at path, or null when RFC 6265 has it
