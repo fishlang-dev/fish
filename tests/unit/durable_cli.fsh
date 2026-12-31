@@ -30,10 +30,22 @@ test("commands.fsh registers fishc durable with its subcommands and flags", () =
   const cmd = commandNamed("durable");
   assert(cmd !== undefined, "durable command should be registered");
   const help = helpOf("durable")!;
-  assert(help.includes("fishc durable list <db>"), "help lists list subcommand");
-  assert(help.includes("fishc durable show <db> <id>"), "help lists show subcommand");
-  assert(help.includes("fishc durable retry <db> <id>"), "help lists retry subcommand");
-  assert(help.includes("fishc durable cancel <db> <id>"), "help lists cancel subcommand");
+  assert(
+    help.includes("fishc durable list <db>"),
+    "help lists list subcommand",
+  );
+  assert(
+    help.includes("fishc durable show <db> <id>"),
+    "help lists show subcommand",
+  );
+  assert(
+    help.includes("fishc durable retry <db> <id>"),
+    "help lists retry subcommand",
+  );
+  assert(
+    help.includes("fishc durable cancel <db> <id>"),
+    "help lists cancel subcommand",
+  );
   const flags = flagsOf("durable");
   assert(flags.includes("--status"), "flags include --status");
   assert(flags.includes("--json"), "flags include --json");
@@ -41,10 +53,10 @@ test("commands.fsh registers fishc durable with its subcommands and flags", () =
   assert(flags.includes("--reason"), "flags include --reason");
 });
 
-test("SqliteStore writes schema version 1 and upgrades legacy v0 journals cleanly", async () => {
+test("SqliteStore writes schema version 2 and upgrades legacy v0 and v1 journals cleanly", async () => {
   const dir = scratch("fish-durable-cli-ver-");
   try {
-    // 1. Fresh v1 journal
+    // 1. Fresh v2 journal
     const freshPath = join(dir, "fresh.db");
     const store = await SqliteStore.open(freshPath.clone());
     same(
@@ -57,15 +69,18 @@ test("SqliteStore writes schema version 1 and upgrades legacy v0 journals cleanl
       `${JOURNAL_SCHEMA_VERSION}`,
       "CLI and std:durable agree on schema version",
     );
+    same(`${JOURNAL_SCHEMA_VERSION}`, "2", "schema version is 2");
     await store.startRun("w-1", "checkout");
     await store.record("w-1", 0, `{"order":42}`);
     const dbCheck = await Database.open(freshPath.clone(), { readonly: true });
-    const uv = await dbCheck.queryOne<{ user_version: i64 }>("PRAGMA user_version");
-    same(`${uv!.user_version}`, "1", "PRAGMA user_version is set to 1");
+    const uv = await dbCheck.queryOne<{ user_version: i64 }>(
+      "PRAGMA user_version",
+    );
+    same(`${uv!.user_version}`, "2", "PRAGMA user_version is set to 2");
     const meta = await dbCheck.queryOne<{ value: string }>(
       "SELECT value FROM durable_meta WHERE key = 'schema_version'",
     );
-    same(meta!.value, "1", "durable_meta records schema_version = 1");
+    same(meta!.value, "2", "durable_meta records schema_version = 2");
     await dbCheck.close();
 
     // 2. Legacy v0 journal (only durable_steps with run, step, value; user_version = 0)
@@ -96,19 +111,77 @@ test("SqliteStore writes schema version 1 and upgrades legacy v0 journals cleanl
     same(`${shownV0.steps.length}`, "2", "v0 show returns both steps");
     same(shownV0.steps[0]!.value, `{"arg":"a"}`, "v0 step 0 value");
     same(shownV0.steps[1]!.value, `"ok"`, "v0 step 1 value");
+    same(`${shownV0.timers.length}`, "0", "v0 show returns empty timers");
+    same(
+      `${shownV0.eventWaits.length}`,
+      "0",
+      "v0 show returns empty eventWaits",
+    );
+    same(`${shownV0.events.length}`, "0", "v0 show returns empty events");
 
-    // Opening with SqliteStore upgrades v0 -> v1 in place, preserving steps
+    // Opening with SqliteStore upgrades v0 -> v2 in place, preserving steps
     const upgraded = await SqliteStore.open(legacyPath.clone());
     const preserved = await upgraded.steps("legacy-1");
     same(`${preserved.length}`, "2", "upgrade preserves recorded steps");
     same(preserved[0]!, `{"arg":"a"}`, "preserved step 0");
     same(preserved[1]!, `"ok"`, "preserved step 1");
     const unfinished = await upgraded.unfinished();
-    same(JSON.stringify(unfinished), `["legacy-1"]`, "upgrade backfills durable_runs");
+    same(
+      JSON.stringify(unfinished),
+      `["legacy-1"]`,
+      "upgrade backfills durable_runs",
+    );
 
-    const listedV1 = await listWorkflows(legacyPath.clone());
-    same(`${listedV1.schemaVersion}`, "1", "upgraded journal reports schemaVersion 1");
-    same(`${listedV1.workflows.length}`, "1", "upgraded journal still has legacy-1");
+    const listedV2 = await listWorkflows(legacyPath.clone());
+    same(
+      `${listedV2.schemaVersion}`,
+      "2",
+      "upgraded journal reports schemaVersion 2",
+    );
+    same(
+      `${listedV2.workflows.length}`,
+      "1",
+      "upgraded journal still has legacy-1",
+    );
+
+    // 3. Legacy v1 journal upgrades cleanly to v2 in place
+    const v1Path = join(dir, "v1.db");
+    const v1Db = await Database.open(v1Path.clone());
+    await v1Db.run(
+      "CREATE TABLE durable_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    );
+    await v1Db.run(
+      "CREATE TABLE durable_runs (id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'running', created_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0, finished_at INTEGER, last_error TEXT, cancel_reason TEXT)",
+    );
+    await v1Db.run(
+      "CREATE TABLE durable_steps (run TEXT NOT NULL, step INTEGER NOT NULL, value TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'completed', error TEXT, attempts INTEGER NOT NULL DEFAULT 1, started_at INTEGER NOT NULL DEFAULT 0, finished_at INTEGER, PRIMARY KEY (run, step))",
+    );
+    await v1Db.run(
+      "INSERT INTO durable_meta (key, value) VALUES ('schema_version', '1')",
+    );
+    await v1Db.run(
+      "INSERT INTO durable_runs (id, name, status, created_at, updated_at) VALUES ('v1-run', 'old-job', 'running', 1000, 1000)",
+    );
+    await v1Db.run(
+      "INSERT INTO durable_steps (run, step, value) VALUES ('v1-run', 0, '{\"x\":1}')",
+    );
+    await v1Db.exec("PRAGMA user_version = 1");
+    await v1Db.close();
+
+    const shownV1 = await showWorkflow(v1Path.clone(), "v1-run");
+    same(
+      `${shownV1.schemaVersion}`,
+      "1",
+      "readonly v1 inspection keeps schemaVersion 1",
+    );
+    same(`${shownV1.steps.length}`, "1", "v1 step count");
+    same(`${shownV1.timers.length}`, "0", "v1 has empty timers");
+
+    const upgradedV1 = await SqliteStore.open(v1Path.clone());
+    const v1Steps = await upgradedV1.steps("v1-run");
+    same(`${v1Steps.length}`, "1", "v1->v2 preserves recorded steps");
+    const listedV1After = await listWorkflows(v1Path.clone());
+    same(`${listedV1After.schemaVersion}`, "2", "v1->v2 upgraded to version 2");
   } catch (e) {
     assert(false, `unexpected error: ${e.message}`);
   } finally {
@@ -140,37 +213,56 @@ test("list, status filter, show, retry, and cancel work end-to-end with text and
 
     // List all
     const all = await listWorkflows(dbPath.clone());
-    same(`${all.schemaVersion}`, "1", "schema version");
+    same(`${all.schemaVersion}`, "2", "schema version");
     same(`${all.workflows.length}`, "3", "lists all 3 workflows");
     same(all.workflows[0]!.id, "wf-done", "sorted id 0");
     same(all.workflows[0]!.status, "completed", "wf-done status");
     same(all.workflows[1]!.id, "wf-failed", "sorted id 1");
     same(all.workflows[1]!.status, "failed", "wf-failed status");
     same(`${all.workflows[1]!.stepCount}`, "2", "wf-failed step count");
-    same(`${all.workflows[1]!.failedSteps}`, "1", "wf-failed failed step count");
-    same(all.workflows[1]!.lastError!, "gateway timeout", "wf-failed lastError");
+    same(
+      `${all.workflows[1]!.failedSteps}`,
+      "1",
+      "wf-failed failed step count",
+    );
+    same(
+      all.workflows[1]!.lastError!,
+      "gateway timeout",
+      "wf-failed lastError",
+    );
     same(all.workflows[2]!.id, "wf-running", "sorted id 2");
     same(all.workflows[2]!.status, "running", "wf-running status");
 
     const listText = formatListText(all);
     assert(listText.includes("wf-failed"), "list text has wf-failed");
     assert(listText.includes("charge-card"), "list text has workflow name");
-    assert(listText.includes("error: gateway timeout"), "list text has failure");
+    assert(
+      listText.includes("error: gateway timeout"),
+      "list text has failure",
+    );
 
     const listJson = JSON.parse<{
       schemaVersion: i64;
       workflows: { id: string; status: string }[];
     }>(formatListJson(all));
-    same(`${listJson.schemaVersion}`, "1", "list JSON schemaVersion");
+    same(`${listJson.schemaVersion}`, "2", "list JSON schemaVersion");
     same(`${listJson.workflows.length}`, "3", "list JSON count");
 
     // Filter by status
     const onlyFailed = await listWorkflows(dbPath.clone(), "failed");
-    same(`${onlyFailed.workflows.length}`, "1", "status filter returns only failed");
+    same(
+      `${onlyFailed.workflows.length}`,
+      "1",
+      "status filter returns only failed",
+    );
     same(onlyFailed.workflows[0]!.id, "wf-failed", "filtered id");
 
     const onlyCancelled = await listWorkflows(dbPath.clone(), "cancelled");
-    same(`${onlyCancelled.workflows.length}`, "0", "no cancelled workflows yet");
+    same(
+      `${onlyCancelled.workflows.length}`,
+      "0",
+      "no cancelled workflows yet",
+    );
     same(
       formatListText(onlyCancelled, "cancelled"),
       `no workflows with status 'cancelled' in ${dbPath}`,
@@ -190,7 +282,10 @@ test("list, status filter, show, retry, and cancel work end-to-end with text and
 
     const showText = formatShowText(shown);
     assert(showText.includes("workflow: wf-failed"), "show text header");
-    assert(showText.includes("last error: gateway timeout"), "show text last error");
+    assert(
+      showText.includes("last error: gateway timeout"),
+      "show text last error",
+    );
     assert(showText.includes("#1 [failed] charge"), "show text failed step");
     assert(showText.includes("attempts: 2"), "show text attempts");
     assert(showText.includes("error: gateway timeout"), "show text step error");
@@ -200,7 +295,11 @@ test("list, status filter, show, retry, and cancel work end-to-end with text and
       steps: { step: i64; status: string; attempts: i64 }[];
     }>(formatShowJson(shown));
     same(showJson.workflow.id, "wf-failed", "show JSON id");
-    same(showJson.workflow.lastError!, "gateway timeout", "show JSON lastError");
+    same(
+      showJson.workflow.lastError!,
+      "gateway timeout",
+      "show JSON lastError",
+    );
     same(`${showJson.steps[1]!.attempts}`, "2", "show JSON step attempts");
 
     // Retry failed workflow: clears failed step, keeps completed step, sets pending
@@ -209,7 +308,9 @@ test("list, status filter, show, retry, and cancel work end-to-end with text and
     same(retried.status, "pending", "retry new status");
     same(`${retried.clearedFailedSteps}`, "1", "retry cleared 1 failed step");
     assert(
-      formatRetryText(retried).includes("cleared 1 failed step(s), now pending"),
+      formatRetryText(retried).includes(
+        "cleared 1 failed step(s), now pending",
+      ),
       "retry text output",
     );
     const retryJson = JSON.parse<{ status: string; clearedFailedSteps: i64 }>(
@@ -235,7 +336,10 @@ test("list, status filter, show, retry, and cancel work end-to-end with text and
     } catch (e) {
       refusedCompleted = e.message.includes("already completed");
     }
-    assert(refusedCompleted, "retry refuses completed workflow without --force");
+    assert(
+      refusedCompleted,
+      "retry refuses completed workflow without --force",
+    );
 
     const forced = await retryWorkflow(dbPath.clone(), "wf-done", true);
     same(forced.previousStatus, "completed", "forced retry previousStatus");
@@ -279,7 +383,11 @@ test("list, status filter, show, retry, and cancel work end-to-end with text and
 
     // Retrying a cancelled workflow resets it to pending
     const retriedCancelled = await retryWorkflow(dbPath.clone(), "wf-running");
-    same(retriedCancelled.previousStatus, "cancelled", "retry cancelled previousStatus");
+    same(
+      retriedCancelled.previousStatus,
+      "cancelled",
+      "retry cancelled previousStatus",
+    );
     same(retriedCancelled.status, "pending", "retry cancelled status");
   } catch (e) {
     assert(false, `unexpected error: ${e.message}`);
@@ -299,7 +407,10 @@ test("error handling: missing DB, non-durable DB, unknown ID, invalid status, an
     } catch (e) {
       missingErr = e.message;
     }
-    assert(missingErr.includes("does not exist"), `expected missing DB error, got: ${missingErr}`);
+    assert(
+      missingErr.includes("does not exist"),
+      `expected missing DB error, got: ${missingErr}`,
+    );
 
     // 2. Non-durable DB
     const otherPath = join(dir, "other.db");
@@ -328,7 +439,10 @@ test("error handling: missing DB, non-durable DB, unknown ID, invalid status, an
     } catch (e) {
       badStatusErr = e.message;
     }
-    assert(badStatusErr.includes("unknown status 'bogus'"), `expected status error, got: ${badStatusErr}`);
+    assert(
+      badStatusErr.includes("unknown status 'bogus'"),
+      `expected status error, got: ${badStatusErr}`,
+    );
 
     let unknownShowErr = "";
     try {
@@ -336,7 +450,10 @@ test("error handling: missing DB, non-durable DB, unknown ID, invalid status, an
     } catch (e) {
       unknownShowErr = e.message;
     }
-    assert(unknownShowErr.includes("not found"), `expected unknown ID error on show, got: ${unknownShowErr}`);
+    assert(
+      unknownShowErr.includes("not found"),
+      `expected unknown ID error on show, got: ${unknownShowErr}`,
+    );
 
     let unknownRetryErr = "";
     try {
@@ -344,7 +461,10 @@ test("error handling: missing DB, non-durable DB, unknown ID, invalid status, an
     } catch (e) {
       unknownRetryErr = e.message;
     }
-    assert(unknownRetryErr.includes("not found"), `expected unknown ID error on retry, got: ${unknownRetryErr}`);
+    assert(
+      unknownRetryErr.includes("not found"),
+      `expected unknown ID error on retry, got: ${unknownRetryErr}`,
+    );
 
     let unknownCancelErr = "";
     try {
@@ -352,7 +472,10 @@ test("error handling: missing DB, non-durable DB, unknown ID, invalid status, an
     } catch (e) {
       unknownCancelErr = e.message;
     }
-    assert(unknownCancelErr.includes("not found"), `expected unknown ID error on cancel, got: ${unknownCancelErr}`);
+    assert(
+      unknownCancelErr.includes("not found"),
+      `expected unknown ID error on cancel, got: ${unknownCancelErr}`,
+    );
 
     // 4. Future journal version via PRAGMA user_version
     const futurePragmaPath = join(dir, "future-pragma.db");
@@ -385,8 +508,12 @@ test("error handling: missing DB, non-durable DB, unknown ID, invalid status, an
     // 5. Future journal version via durable_meta
     const futureMetaPath = join(dir, "future-meta.db");
     const fDb2 = await Database.open(futureMetaPath.clone());
-    await fDb2.run("CREATE TABLE durable_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
-    await fDb2.run("INSERT INTO durable_meta (key, value) VALUES ('schema_version', '42')");
+    await fDb2.run(
+      "CREATE TABLE durable_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    );
+    await fDb2.run(
+      "INSERT INTO durable_meta (key, value) VALUES ('schema_version', '42')",
+    );
     await fDb2.close();
 
     let futureMetaErr = "";
@@ -399,6 +526,105 @@ test("error handling: missing DB, non-durable DB, unknown ID, invalid status, an
       futureMetaErr.includes("unsupported durable journal schema version 42"),
       `expected future meta version error, got: ${futureMetaErr}`,
     );
+  } catch (e) {
+    assert(false, `unexpected error: ${e.message}`);
+  } finally {
+    removed(dir);
+  }
+});
+
+test("showWorkflow inspects durable timers, event waits, and events in text and JSON", async () => {
+  const dir = scratch("fish-durable-cli-te-");
+  try {
+    const dbPath = join(dir, "timers-events.db");
+    const store = await SqliteStore.open(dbPath.clone());
+    await store.startRun("wf-te", "approval-flow");
+    await store.record("wf-te", 0, `{"orderId":7}`);
+
+    const wakeAt = Date.now() + 60_000;
+    await store.scheduleTimer("wf-te", 1, wakeAt);
+    await store.completeTimer("wf-te", 1);
+    await store.record("wf-te", 1, "null");
+
+    const deadline = Date.now() + 120_000;
+    await store.registerWait("wf-te", 2, "approved", deadline);
+    await store.sendEvent("wf-te", "approved", `{"by":"alice"}`);
+    const delivered = await store.pollEvent("wf-te", 2, "approved");
+    same(delivered!, `{"by":"alice"}`, "pollEvent delivered payload");
+    await store.record(
+      "wf-te",
+      2,
+      `{"status":"received","value":{"by":"alice"}}`,
+    );
+
+    await store.registerWait("wf-te", 3, "shipped", Date.now() + 5000);
+    await store.timeoutWait("wf-te", 3);
+
+    const shown = await showWorkflow(dbPath.clone(), "wf-te");
+    same(`${shown.schemaVersion}`, "2", "schemaVersion is 2");
+    same(`${shown.timers.length}`, "1", "1 timer recorded");
+    same(`${shown.timers[0]!.step}`, "1", "timer step");
+    same(shown.timers[0]!.status, "fired", "timer status fired");
+    same(`${shown.timers[0]!.wakeAt}`, `${wakeAt}`, "timer wakeAt matches");
+
+    same(`${shown.eventWaits.length}`, "2", "2 event waits recorded");
+    same(shown.eventWaits[0]!.name, "approved", "wait 0 name");
+    same(shown.eventWaits[0]!.status, "received", "wait 0 status");
+    same(shown.eventWaits[1]!.name, "shipped", "wait 1 name");
+    same(shown.eventWaits[1]!.status, "timed_out", "wait 1 status");
+
+    same(`${shown.events.length}`, "1", "1 event recorded");
+    same(shown.events[0]!.name, "approved", "event name");
+    same(shown.events[0]!.status, "delivered", "event status");
+    same(shown.events[0]!.payload, `{"by":"alice"}`, "event payload");
+    same(`${shown.events[0]!.step!}`, "2", "event bound to step 2");
+
+    const textOut = formatShowText(shown);
+    assert(textOut.includes("schema: v2"), "show text includes schema v2");
+    assert(
+      textOut.includes("timers (1):"),
+      "show text includes timers section",
+    );
+    assert(
+      textOut.includes("#1 [fired] wakeAt:"),
+      "show text includes fired timer",
+    );
+    assert(
+      textOut.includes("event waits (2):"),
+      "show text includes event waits section",
+    );
+    assert(
+      textOut.includes("#2 [received] approved"),
+      "show text includes received wait",
+    );
+    assert(
+      textOut.includes("#3 [timed_out] shipped"),
+      "show text includes timed_out wait",
+    );
+    assert(
+      textOut.includes("events (1):"),
+      "show text includes events section",
+    );
+    assert(
+      textOut.includes(`[delivered] approved (step: #2`),
+      "show text includes delivered event",
+    );
+    assert(
+      textOut.includes(`payload: {"by":"alice"}`),
+      "show text includes event payload",
+    );
+
+    const jsonOut = JSON.parse<{
+      schemaVersion: i64;
+      timers: { step: i64; status: string }[];
+      eventWaits: { step: i64; name: string; status: string }[];
+      events: { name: string; status: string; payload: string }[];
+    }>(formatShowJson(shown));
+    same(`${jsonOut.schemaVersion}`, "2", "JSON schemaVersion");
+    same(jsonOut.timers[0]!.status, "fired", "JSON timer status");
+    same(jsonOut.eventWaits[0]!.status, "received", "JSON wait 0 status");
+    same(jsonOut.eventWaits[1]!.status, "timed_out", "JSON wait 1 status");
+    same(jsonOut.events[0]!.payload, `{"by":"alice"}`, "JSON event payload");
   } catch (e) {
     assert(false, `unexpected error: ${e.message}`);
   } finally {
