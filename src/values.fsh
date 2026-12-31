@@ -341,18 +341,18 @@ export class Expressions<C extends Context> implements Union<C> {
       this.calls().blockingRun(callee);
     if (
       e.optional &&
-      callee.kind === "ident" &&
-      this.ctx.lookup(callee.name, undefined) !== undefined
+      callee.kind !== "member" &&
+      callee.kind !== "super" &&
+      (callee.kind !== "ident" ||
+        this.ctx.lookup(callee.name, undefined) !== undefined)
     ) {
       const read = this.value(callee);
       const optional = this.coercion().optionalCallable(read);
-      if (optional !== undefined)
-        return this.coercion().optionalCallableCall(
-          e,
-          callee,
-          read as UnionType,
-          optional,
-        );
+      if (optional !== undefined) {
+        const actual = this.ctx.tables().rewrites.rewritten(callee) ?? callee;
+        const union = this.expecting().heldBy(read) as UnionType;
+        return this.coercion().optionalCallableCall(e, actual, union, optional);
+      }
     }
     if (e.optional && callee.kind !== "member")
       throw unsupported("unsupported.optionalCalls", e);
@@ -1424,7 +1424,9 @@ export class Expressions<C extends Context> implements Union<C> {
       const held =
         stored === undefined ? undefined : this.expecting().heldBy(stored.type);
       if (held !== undefined && this.expecting().isCallable(held))
-        return this.interop().callableCall(e, callee, held as DynType);
+        return e.optional && this.receivers().linked(callee)
+          ? this.coercion().optionalFieldCall(e, callee)
+          : this.interop().callableCall(e, callee, held as DynType);
       const optional =
         held !== undefined ? recOf(this.typing(), held) : undefined;
       if (
@@ -1518,7 +1520,9 @@ export class Expressions<C extends Context> implements Union<C> {
           ? undefined
           : this.expecting().heldBy(storedType);
       if (held !== undefined && !method && this.expecting().isCallable(held))
-        return this.interop().callableCall(e, callee, held as DynType);
+        return e.optional && this.receivers().linked(callee)
+          ? this.coercion().optionalFieldCall(e, callee)
+          : this.interop().callableCall(e, callee, held as DynType);
       // An optional one narrowed to present, after `if (o.onClick !== undefined)`.
       const optional =
         held !== undefined && !method ? recOf(this.typing(), held) : undefined;

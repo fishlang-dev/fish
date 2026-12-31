@@ -1925,9 +1925,10 @@ export class Dynamic<H extends CodegenHost> {
     union: UnionType,
     index: usize,
   ): string | undefined {
-    const dyn = this.host.tables.typing
+    const member = this.host.tables.typing
       .rec(union)
-      .members.find((m) => m !== "null")! as DynType;
+      .members.find((m) => m !== "null")!;
+    const dyn = this.host.referent(member) as DynType;
     const m = copyMethod(
       this.host.tables.typing.rec(this.host.tables.typing.rec(dyn).of).methods[
         index
@@ -1951,7 +1952,12 @@ export class Dynamic<H extends CodegenHost> {
     const empty: Type[] = ["null"];
     const none = new Conversions(this.host).holds(held, union, empty);
     return this.whenPresent(e, none, m.returns, (cg) => {
-      const d = cg.convert(held, union, dyn);
+      let d = cg.convert(held, union, member);
+      if (cg.isRef(member)) {
+        const loaded = cg.temp();
+        cg.emit(`${loaded} = load ${DYN}, ptr ${d}`);
+        d = loaded;
+      }
       const [data, table] = [cg.temp(), cg.temp()];
       cg.emit(`${data} = extractvalue ${DYN} ${d}, 0`);
       cg.emit(`${table} = extractvalue ${DYN} ${d}, 1`);

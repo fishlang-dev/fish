@@ -4926,8 +4926,10 @@ export class Coercion<C extends Context> {
     if (this.expecting().isCallable(read))
       return this.interop().callableCall(e, callee, read as DynType);
     const inner = this.optionalCallable(read);
-    if (e.optional && inner !== undefined)
-      return this.optionalCallableCall(e, callee, read as UnionType, inner);
+    if (e.optional && inner !== undefined) {
+      const union = this.expecting().heldBy(read) as UnionType;
+      return this.optionalCallableCall(e, callee, union, inner);
+    }
     if (callee.kind !== "member")
       throw catalogued(
         "E0108",
@@ -4947,7 +4949,8 @@ export class Coercion<C extends Context> {
 
   // The stored callable an Option holds, when it holds one and nothing else.
   optionalCallable(this: Mut<this>, t: Type): DynType | undefined {
-    const r = recOf(this.typing(), t);
+    const plain = this.expecting().heldBy(t);
+    const r = plain !== undefined ? recOf(this.typing(), plain) : undefined;
     if (
       r === undefined ||
       r.kind !== "union" ||
@@ -4955,8 +4958,12 @@ export class Coercion<C extends Context> {
       !r.members.includes("null")
     )
       return undefined;
-    const held = r.members.find((m) => m !== "null")!;
-    return this.expecting().isCallable(held) ? (held as DynType) : undefined;
+    const held = this.expecting().heldBy(
+      r.members.find((m) => m !== "null")!,
+    );
+    return held !== undefined && this.expecting().isCallable(held)
+      ? (held as DynType)
+      : undefined;
   }
 
   // `f?.(x)`: the call when the Option holds a callable, nothing when it is empty.
@@ -4968,8 +4975,6 @@ export class Coercion<C extends Context> {
     read: UnionType,
     held: DynType,
   ): { type: Type; what: string } {
-    if (e.callee.kind === "member" && this.receivers().linked(e.callee))
-      throw unsupported("unsupported.optionalCallsInOptionalChain", e);
     const fn = this.typing().callableOf.get(this.typing().rec(held).of)!;
     if (
       this.typing().promiseElement(this.typing().rec(fn).returns) !== undefined

@@ -5623,8 +5623,6 @@ export const ENGLISH: Record<string, string> = {
   "unsupported.optionalCalls": "optional calls are not supported yet",
   "unsupported.optionalCallsFunctionsGivingPromise":
     "optional calls of functions giving a Promise are not supported yet",
-  "unsupported.optionalCallsInOptionalChain":
-    "optional calls in an optional chain are not supported yet",
   "unsupported.optionalCallsMethodsGivingPromise":
     "optional calls of methods giving a Promise are not supported yet",
   "unsupported.optionalCallsMethodsTakingObjectOver":

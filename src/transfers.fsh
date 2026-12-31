@@ -2623,7 +2623,11 @@ export class Transfers<H extends CodegenHost> {
       return undefined;
     }
     if (this.host.cur().absent?.has(e) === true) return this.absentCall(e);
-    if (e.callee.kind === "member" && this.host.unwraps(e.callee.object))
+    if (
+      e.callee.kind === "member" &&
+      this.host.unwraps(e.callee.object) &&
+      this.host.cur().optionalCallables?.has(e) !== true
+    )
       return this.link(e, e.callee.object, (cg) => cg.run(e));
     return this.host.run(e);
   }
