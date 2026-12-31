@@ -57,6 +57,10 @@ function main(): void throws TypeError {
 // case: query_or_conditions_and_onconflict_postgres
 // expect: select "id", "name" from "employee" where "active" = $1 and ("dept" = $2 or "salary" >= $3)
 // expect: [ 1, 'eng', 200 ]
+// expect: select "id", "name" from "employee" where "active" = $1 and ("dept" = $2 or "salary" >= $3)
+// expect: [ 1, 'eng', 200 ]
+// expect: select "id", "name" from "employee" where "active" = $1 and (("dept" = $2 and "role" = $3) or "salary" >= $4)
+// expect: [ 1, 'eng', 'dev', 200 ]
 // expect: select "id", "name" from "employee" where "dept" = $1 or "role" = $2
 // expect: [ 'ops', "admin' OR 1=1 --" ]
 // expect: insert into "employee" ("active", "dept", "id", "name", "role", "salary") values ($1, $2, $3, $4, $5, $6) on conflict ("id") do nothing returning "id", "name"
@@ -87,6 +91,29 @@ function main(): void throws TypeError {
   console.log(q1.sql);
   console.log(q1.parameters);
 
+  const q1And = pg
+    .selectFrom("employee")
+    .select(["id", "name"])
+    .where("active", "=", 1)
+    .whereAnd((eb) => eb.where("dept", "=", "eng").or("salary", ">=", 200))
+    .compile();
+  console.log(q1And.sql);
+  console.log(q1And.parameters);
+
+  const q1Mixed = pg
+    .selectFrom("employee")
+    .select(["id", "name"])
+    .where("active", "=", 1)
+    .whereAnd((eb) =>
+      eb
+        .where("dept", "=", "eng")
+        .where("role", "=", "dev")
+        .or("salary", ">=", 200),
+    )
+    .compile();
+  console.log(q1Mixed.sql);
+  console.log(q1Mixed.parameters);
+
   const q2 = pg
     .selectFrom("employee")
     .select(["id", "name"])
@@ -98,7 +125,14 @@ function main(): void throws TypeError {
 
   const insNothing = pg
     .insertInto("employee")
-    .values({ id: 1, name: "Ann", dept: "eng", role: "lead", salary: 150, active: 1 })
+    .values({
+      id: 1,
+      name: "Ann",
+      dept: "eng",
+      role: "lead",
+      salary: 150,
+      active: 1,
+    })
     .onConflict((oc) => oc.column("id").doNothing())
     .returning(["id", "name"])
     .compile();
@@ -106,8 +140,17 @@ function main(): void throws TypeError {
 
   const insUpdate = pg
     .insertInto("employee")
-    .values({ id: 1, name: "Ann", dept: "eng", role: "lead", salary: 150, active: 1 })
-    .onConflict((oc) => oc.column("id").doUpdateSet({ name: "Ann Updated", salary: 175 }))
+    .values({
+      id: 1,
+      name: "Ann",
+      dept: "eng",
+      role: "lead",
+      salary: 150,
+      active: 1,
+    })
+    .onConflict((oc) =>
+      oc.column("id").doUpdateSet({ name: "Ann Updated", salary: 175 }),
+    )
     .returningAll()
     .compile();
   console.log(insUpdate.sql);
@@ -115,8 +158,17 @@ function main(): void throws TypeError {
 
   const insExcl = pg
     .insertInto("employee")
-    .values({ id: 1, name: "Ann", dept: "eng", role: "lead", salary: 150, active: 1 })
-    .onConflict((oc) => oc.columns(["id"]).doUpdateSetExcluded(["name", "salary"]))
+    .values({
+      id: 1,
+      name: "Ann",
+      dept: "eng",
+      role: "lead",
+      salary: 150,
+      active: 1,
+    })
+    .onConflict((oc) =>
+      oc.columns(["id"]).doUpdateSetExcluded(["name", "salary"]),
+    )
     .returning(["id"])
     .compile();
   console.log(insExcl.sql);
@@ -163,7 +215,8 @@ type Employee = {
   active: i64;
 };
 type DB = { employee: Employee };
-async function main(): Promise<void> throws SqliteError | DatabaseError | IoError | RowError | TypeError {
+async function main(): Promise<void> throws
+  SqliteError | DatabaseError | IoError | RowError | TypeError {
   const sqlite = await Database.open(":memory:");
   await sqlite.run(
     "create table employee (id integer primary key, name text not null, dept text not null, role text not null, salary integer not null, active integer not null)",
@@ -171,12 +224,54 @@ async function main(): Promise<void> throws SqliteError | DatabaseError | IoErro
   const db = new Kysely<DB>({ dialect: "sqlite" });
   const seed = db
     .insertInto("employee")
-    .values({ id: 1, name: "Ann", dept: "eng", role: "dev", salary: 100, active: 1 })
-    .values({ id: 2, name: "Bo", dept: "eng", role: "dev", salary: 150, active: 1 })
-    .values({ id: 3, name: "Cy", dept: "eng", role: "lead", salary: 200, active: 1 })
-    .values({ id: 4, name: "Dan", dept: "sales", role: "rep", salary: 100, active: 1 })
-    .values({ id: 5, name: "Eve", dept: "sales", role: "lead", salary: 120, active: 1 })
-    .values({ id: 9, name: "Gus", dept: "ops", role: "rep", salary: 80, active: 0 });
+    .values({
+      id: 1,
+      name: "Ann",
+      dept: "eng",
+      role: "dev",
+      salary: 100,
+      active: 1,
+    })
+    .values({
+      id: 2,
+      name: "Bo",
+      dept: "eng",
+      role: "dev",
+      salary: 150,
+      active: 1,
+    })
+    .values({
+      id: 3,
+      name: "Cy",
+      dept: "eng",
+      role: "lead",
+      salary: 200,
+      active: 1,
+    })
+    .values({
+      id: 4,
+      name: "Dan",
+      dept: "sales",
+      role: "rep",
+      salary: 100,
+      active: 1,
+    })
+    .values({
+      id: 5,
+      name: "Eve",
+      dept: "sales",
+      role: "lead",
+      salary: 120,
+      active: 1,
+    })
+    .values({
+      id: 9,
+      name: "Gus",
+      dept: "ops",
+      role: "rep",
+      salary: 80,
+      active: 0,
+    });
   await seed.execute(sqlite);
 
   // groupBy + aggregates + having + orderBy alias
@@ -229,7 +324,14 @@ async function main(): Promise<void> throws SqliteError | DatabaseError | IoErro
   // insert + returning
   const insQ = db
     .insertInto("employee")
-    .values({ id: 6, name: "Fay", dept: "ops", role: "lead", salary: 160, active: 1 })
+    .values({
+      id: 6,
+      name: "Fay",
+      dept: "ops",
+      role: "lead",
+      salary: 160,
+      active: 1,
+    })
     .returning(["id", "name"]);
   const inserted = await insQ.executeTakeFirstOrThrow(sqlite);
   console.log("insert_ret:" + String(inserted.id) + ":" + inserted.name);
@@ -237,7 +339,14 @@ async function main(): Promise<void> throws SqliteError | DatabaseError | IoErro
   // onConflict doNothing + returning (no row returned on conflict)
   const skipQ = db
     .insertInto("employee")
-    .values({ id: 6, name: "FayDup", dept: "ops", role: "lead", salary: 160, active: 1 })
+    .values({
+      id: 6,
+      name: "FayDup",
+      dept: "ops",
+      role: "lead",
+      salary: 160,
+      active: 1,
+    })
     .onConflict((oc) => oc.column("id").doNothing())
     .returning(["id", "name"]);
   const skipped = await skipQ.executeTakeFirst(sqlite);
@@ -246,8 +355,17 @@ async function main(): Promise<void> throws SqliteError | DatabaseError | IoErro
   // onConflict doUpdateSet + returningAll
   const upsertQ = db
     .insertInto("employee")
-    .values({ id: 6, name: "Fay2", dept: "ops", role: "lead", salary: 180, active: 1 })
-    .onConflict((oc) => oc.column("id").doUpdateSet({ name: "Fay2", salary: 180 }))
+    .values({
+      id: 6,
+      name: "Fay2",
+      dept: "ops",
+      role: "lead",
+      salary: 180,
+      active: 1,
+    })
+    .onConflict((oc) =>
+      oc.column("id").doUpdateSet({ name: "Fay2", salary: 180 }),
+    )
     .returningAll();
   const upserted = await upsertQ.executeTakeFirstOrThrow(sqlite);
   console.log(
@@ -262,7 +380,14 @@ async function main(): Promise<void> throws SqliteError | DatabaseError | IoErro
   // onConflict doUpdateSetExcluded + returning
   const upsertExclQ = db
     .insertInto("employee")
-    .values({ id: 6, name: "Fay3", dept: "ops", role: "lead", salary: 185, active: 1 })
+    .values({
+      id: 6,
+      name: "Fay3",
+      dept: "ops",
+      role: "lead",
+      salary: 185,
+      active: 1,
+    })
     .onConflict((oc) => oc.column("id").doUpdateSetExcluded(["name", "salary"]))
     .returning(["id", "name", "salary"]);
   const upsertedExcl = await upsertExclQ.executeTakeFirstOrThrow(sqlite);
@@ -282,13 +407,12 @@ async function main(): Promise<void> throws SqliteError | DatabaseError | IoErro
     .where("id", "=", 6)
     .returning(["id", "salary"]);
   const updated = await updQ.executeTakeFirstOrThrow(sqlite);
-  console.log("update_ret:" + String(updated.id) + ":" + String(updated.salary));
+  console.log(
+    "update_ret:" + String(updated.id) + ":" + String(updated.salary),
+  );
 
   // delete + returningAll
-  const delQ = db
-    .deleteFrom("employee")
-    .where("id", "=", 6)
-    .returningAll();
+  const delQ = db.deleteFrom("employee").where("id", "=", 6).returningAll();
   const deleted = await delQ.executeTakeFirstOrThrow(sqlite);
   console.log("delete_ret:" + String(deleted.id) + ":" + deleted.name);
 

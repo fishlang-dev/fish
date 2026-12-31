@@ -120,7 +120,7 @@ type SelectItem =
       alias: string;
     };
 
-type CondNode =
+type CondEntry =
   | { kind: "cmp"; column: string; op: string; value: QueryValue }
   | {
       kind: "aggCmp";
@@ -130,8 +130,21 @@ type CondNode =
       op: string;
       value: QueryValue;
     }
-  | { kind: "and"; items: CondNode[] }
-  | { kind: "or"; items: CondNode[] };
+  | { kind: "and"; children: i64[] }
+  | { kind: "or"; children: i64[] };
+
+type CondTree = {
+  nodes: CondEntry[];
+  root: i64;
+};
+
+function emptyCondTree(): CondTree {
+  return { nodes: [], root: -1 };
+}
+
+function leafCondTree(entry: CondEntry): CondTree {
+  return { nodes: [entry], root: 0 };
+}
 
 type Join = { kind: string; table: string; left: string; right: string };
 type Order = {
@@ -159,9 +172,9 @@ type Parts = {
   distinctOn: string[];
   selectItems: SelectItem[];
   joins: Join[];
-  whereExpr: CondNode | null;
+  whereExpr: CondTree;
   groupBy: string[];
-  havingExpr: CondNode | null;
+  havingExpr: CondTree;
   orders: Order[];
   limit: i64 | null;
   offset: i64 | null;
@@ -185,9 +198,9 @@ function parts(
     distinctOn: [],
     selectItems: [],
     joins: [],
-    whereExpr: null,
+    whereExpr: emptyCondTree(),
     groupBy: [],
-    havingExpr: null,
+    havingExpr: emptyCondTree(),
     orders: [],
     limit: null,
     offset: null,
@@ -239,37 +252,86 @@ function formatAggregate(
   return fn + "(" + (distinct ? "distinct " : "") + col + ")";
 }
 
-function appendAndCond(
-  existing: CondNode | null,
-  added: CondNode,
-): CondNode {
-  if (existing === null) return added;
-  if (existing.kind === "and") {
-    let items = existing.items.clone();
-    items.push(added);
-    return { kind: "and", items: items };
+function appendSubtree(nodes: Mut<CondEntry[]>, src: Ref<CondTree>): i64 {
+  if (src.root < 0) return -1;
+  const offset: i64 = nodes.length as i64;
+  for (const entry of src.nodes) {
+    if (entry.kind === "cmp") {
+      nodes.push({
+        kind: "cmp",
+        column: entry.column,
+        op: entry.op,
+        value: entry.value.clone(),
+      });
+    } else if (entry.kind === "aggCmp") {
+      nodes.push({
+        kind: "aggCmp",
+        fn: entry.fn,
+        column: entry.column,
+        distinct: entry.distinct,
+        op: entry.op,
+        value: entry.value.clone(),
+      });
+    } else if (entry.kind === "and") {
+      let shifted: i64[] = [];
+      for (const c of entry.children) shifted.push(c + offset);
+      nodes.push({ kind: "and", children: shifted });
+    } else {
+      let shifted: i64[] = [];
+      for (const c of entry.children) shifted.push(c + offset);
+      nodes.push({ kind: "or", children: shifted });
+    }
   }
-  return { kind: "and", items: [existing, added] };
+  return src.root + offset;
 }
 
-function appendOrCond(
-  existing: CondNode | null,
-  added: CondNode,
-): CondNode {
-  if (existing === null) return added;
-  if (existing.kind === "or") {
-    let items = existing.items.clone();
-    items.push(added);
-    return { kind: "or", items: items };
+function combineCondTrees(
+  existing: CondTree,
+  added: Ref<CondTree>,
+  kind: "and" | "or",
+): CondTree {
+  if (added.root < 0) return existing;
+  if (existing.root < 0) return added.clone();
+  let nodes = existing.nodes;
+  const existingRoot = existing.root;
+  const addedRoot = appendSubtree(nodes, added);
+  const rootNode = nodes[existingRoot as usize]!.clone();
+  if (kind === "and" && rootNode.kind === "and") {
+    let children = rootNode.children.clone();
+    children.push(addedRoot);
+    nodes[existingRoot as usize] = { kind: "and", children: children };
+    return { nodes: nodes, root: existingRoot };
   }
-  return { kind: "or", items: [existing, added] };
+  if (kind === "or" && rootNode.kind === "or") {
+    let children = rootNode.children.clone();
+    children.push(addedRoot);
+    nodes[existingRoot as usize] = { kind: "or", children: children };
+    return { nodes: nodes, root: existingRoot };
+  }
+  const newRoot: i64 = nodes.length as i64;
+  if (kind === "and") {
+    nodes.push({ kind: "and", children: [existingRoot, addedRoot] });
+  } else {
+    nodes.push({ kind: "or", children: [existingRoot, addedRoot] });
+  }
+  return { nodes: nodes, root: newRoot };
 }
 
-function writeCondNode(
+function appendAndCond(existing: CondTree, added: CondEntry): CondTree {
+  return combineCondTrees(existing, leafCondTree(added), "and");
+}
+
+function appendOrCond(existing: CondTree, added: CondEntry): CondTree {
+  return combineCondTrees(existing, leafCondTree(added), "or");
+}
+
+function writeCondTree(
   w: Mut<Writer>,
-  node: Ref<CondNode>,
+  tree: Ref<CondTree>,
+  idx: i64,
   wrapCompound: boolean,
 ): void {
+  const node = tree.nodes[idx as usize]!.clone();
   if (node.kind === "cmp") {
     w.text(quoted(node.column) + " " + node.op + " ");
     w.value(node.value.clone());
@@ -286,39 +348,38 @@ function writeCondNode(
     return;
   }
   if (node.kind === "and") {
-    if (wrapCompound && node.items.length > 1) w.text("(");
+    if (wrapCompound && node.children.length > 1) w.text("(");
     let first = true;
-    for (const item of node.items) {
+    for (const childIdx of node.children) {
       if (!first) w.text(" and ");
       first = false;
-      const needsWrap = item.kind === "or";
-      writeCondNode(w, item, needsWrap);
+      const needsWrap = tree.nodes[childIdx as usize]!.kind === "or";
+      writeCondTree(w, tree, childIdx, needsWrap);
     }
-    if (wrapCompound && node.items.length > 1) w.text(")");
+    if (wrapCompound && node.children.length > 1) w.text(")");
     return;
   }
-  if (wrapCompound && node.items.length > 1) w.text("(");
+  if (wrapCompound && node.children.length > 1) w.text("(");
   let first = true;
-  for (const item of node.items) {
+  for (const childIdx of node.children) {
     if (!first) w.text(" or ");
     first = false;
-    const needsWrap = item.kind === "and";
-    writeCondNode(w, item, needsWrap);
+    const needsWrap = tree.nodes[childIdx as usize]!.kind === "and";
+    writeCondTree(w, tree, childIdx, needsWrap);
   }
-  if (wrapCompound && node.items.length > 1) w.text(")");
+  if (wrapCompound && node.children.length > 1) w.text(")");
 }
 
 function conditions(w: Mut<Writer>, parts: Ref<Parts>): void {
-  if (parts.whereExpr === null) return;
+  if (parts.whereExpr.root < 0) return;
   w.text(" where ");
-  writeCondNode(w, parts.whereExpr!, false);
+  writeCondTree(w, parts.whereExpr, parts.whereExpr.root, false);
 }
 
 function writeReturning(w: Mut<Writer>, cols: Ref<string[]>): void {
   if (cols.length === 0) return;
   w.text(
-    " returning " +
-      cols.map((c) => (c === "*" ? "*" : quoted(c))).join(", "),
+    " returning " + cols.map((c) => (c === "*" ? "*" : quoted(c))).join(", "),
   );
 }
 
@@ -374,12 +435,12 @@ function selectSql(
     );
   if (cursorValues === null) {
     conditions(w, parts);
-  } else if (parts.whereExpr === null) {
+  } else if (parts.whereExpr.root < 0) {
     w.text(" where ");
     writeKeysetAfter(w, parts.orders, cursorValues);
   } else {
     w.text(" where (");
-    writeCondNode(w, parts.whereExpr!, false);
+    writeCondTree(w, parts.whereExpr, parts.whereExpr.root, false);
     w.text(") and (");
     writeKeysetAfter(w, parts.orders, cursorValues);
     w.text(")");
@@ -387,9 +448,9 @@ function selectSql(
   if (parts.groupBy.length > 0) {
     w.text(" group by " + parts.groupBy.map((c) => quoted(c)).join(", "));
   }
-  if (parts.havingExpr !== null) {
+  if (parts.havingExpr.root >= 0) {
     w.text(" having ");
-    writeCondNode(w, parts.havingExpr!, false);
+    writeCondTree(w, parts.havingExpr, parts.havingExpr.root, false);
   }
   let firstOrder = true;
   for (const o of parts.orders) {
@@ -440,19 +501,14 @@ function __secretBytes(
   if (key.length < 16)
     throw new CursorError(
       "key",
-      "a cursor secret needs at least 16 bytes, this has " +
-        String(key.length),
+      "a cursor secret needs at least 16 bytes, this has " + String(key.length),
     );
   return key;
 }
 
 function __cursorMac(key: Ref<u8[]>, body: string): u8[] {
   const enc = new TextEncoder();
-  return hmac(
-    "sha256",
-    key.clone(),
-    enc.encode("fish-cursor\u{0}" + body),
-  );
+  return hmac("sha256", key.clone(), enc.encode("fish-cursor\u{0}" + body));
 }
 
 // Canonical ordering fingerprint bound into every cursor so a cursor made for one table or
@@ -519,27 +575,42 @@ function __decodeCursorValue(item: Ref<Json>): QueryValue throws CursorError {
   const val = item[1].clone();
   if (tag === "b") {
     if (typeof val !== "boolean")
-      throw new CursorError("malformed", "the cursor's boolean key is malformed");
+      throw new CursorError(
+        "malformed",
+        "the cursor's boolean key is malformed",
+      );
     return val;
   }
   if (tag === "s") {
     if (typeof val !== "string")
-      throw new CursorError("malformed", "the cursor's string key is malformed");
+      throw new CursorError(
+        "malformed",
+        "the cursor's string key is malformed",
+      );
     return val;
   }
   if (tag === "i") {
     if (typeof val !== "string" || !/^-?[0-9]+$/.test(val))
-      throw new CursorError("malformed", "the cursor's integer key is malformed");
+      throw new CursorError(
+        "malformed",
+        "the cursor's integer key is malformed",
+      );
     const parsed = parseInt(val);
     if (parsed === null)
-      throw new CursorError("malformed", "the cursor's integer key is out of range");
+      throw new CursorError(
+        "malformed",
+        "the cursor's integer key is out of range",
+      );
     return parsed;
   }
   if (tag === "f") {
     if (typeof val !== "number")
       throw new CursorError("malformed", "the cursor's float key is malformed");
     if (!__isFinite(val))
-      throw new CursorError("malformed", "the cursor's float key must be finite");
+      throw new CursorError(
+        "malformed",
+        "the cursor's float key must be finite",
+      );
     return val;
   }
   if (tag === "u") {
@@ -548,10 +619,16 @@ function __decodeCursorValue(item: Ref<Json>): QueryValue throws CursorError {
     try {
       return u8.fromBase64(val, { alphabet: "base64url" });
     } catch (e) {
-      throw new CursorError("malformed", "the cursor's bytes key isn't base64url");
+      throw new CursorError(
+        "malformed",
+        "the cursor's bytes key isn't base64url",
+      );
     }
   }
-  throw new CursorError("malformed", "the cursor has an unknown key tag '" + tag + "'");
+  throw new CursorError(
+    "malformed",
+    "the cursor has an unknown key tag '" + tag + "'",
+  );
 }
 
 function __skipJsonWs(text: string, pos: i64): i64 {
@@ -584,8 +661,7 @@ function __scanJsonString(text: string, pos: i64): i64 throws CursorError {
 
 function __scanJsonValue(text: string, pos: i64): i64 throws CursorError {
   const len = text.length as i64;
-  if (pos >= len)
-    throw new CursorError("query", "unexpected end of row JSON");
+  if (pos >= len) throw new CursorError("query", "unexpected end of row JSON");
   const first = text[pos as usize];
   if (first === '"') return __scanJsonString(text, pos);
   if (first === "{" || first === "[") {
@@ -621,14 +697,15 @@ function __scanJsonValue(text: string, pos: i64): i64 throws CursorError {
       break;
     i += 1;
   }
-  if (i === pos)
-    throw new CursorError("query", "unexpected token in row JSON");
+  if (i === pos) throw new CursorError("query", "unexpected token in row JSON");
   return i;
 }
 
 // Scans top-level fields of a JSON object as raw JSON slices so integer tokens keep full 64-bit
 // i64 precision instead of rounding through f64 in JSON.parse.
-function __parseRowJsonFields(text: string): Map<string, string> throws CursorError {
+function __parseRowJsonFields(
+  text: string,
+): Map<string, string> throws CursorError {
   const len = text.length as i64;
   let i = __skipJsonWs(text, 0);
   if (i >= len || text[i as usize] !== "{")
@@ -700,7 +777,7 @@ function __rawJsonToCursorKey(raw: string): CursorKey throws CursorError {
           "query",
           "an orderBy column value must be null, boolean, number, string, or u8[]",
         );
-      bytes.push((el as i64) as u8);
+      bytes.push(el as i64 as u8);
     }
     return { kind: "u", value: bytes };
   }
@@ -773,7 +850,10 @@ function __verifyCursor(
   try {
     given = u8.fromBase64(sig, { alphabet: "base64url" });
   } catch (e) {
-    throw new CursorError("malformed", "the cursor's signature isn't base64url");
+    throw new CursorError(
+      "malformed",
+      "the cursor's signature isn't base64url",
+    );
   }
   if (!timingSafeEqual(given, want))
     throw new CursorError(
@@ -798,7 +878,10 @@ function __verifyCursor(
     );
   }
   if (!(parsed instanceof Map))
-    throw new CursorError("malformed", "the cursor's body must be a JSON object");
+    throw new CursorError(
+      "malformed",
+      "the cursor's body must be a JSON object",
+    );
   const ver = parsed.get("v");
   if (typeof ver !== "number" || ver !== 1)
     throw new CursorError("malformed", "the cursor's version isn't supported");
@@ -878,7 +961,8 @@ function writeAfterRecursive(
   idx: usize,
 ): void {
   const strict = hasStrictAfter(orders[idx]!, values[idx]);
-  const rest = idx + 1 < orders.length && canMatchAfter(orders, values, idx + 1);
+  const rest =
+    idx + 1 < orders.length && canMatchAfter(orders, values, idx + 1);
   if (strict && rest) {
     w.text("(");
     writeStrictAfter(w, orders[idx]!, values[idx]);
@@ -977,16 +1061,12 @@ export class CursorQuery<O> {
   async execute(
     this: Ref<this>,
     db: Ref<Database>,
-  ): Promise<CursorPage<O>> throws CursorError | DatabaseError | IoError | RowError {
+  ): Promise<CursorPage<O>> throws
+    CursorError | DatabaseError | IoError | RowError {
     // std:db takes ? placeholders and numbers them for Postgres itself.
     let dbParts = this.parts.clone();
     dbParts.dialect = "sqlite";
-    const w = selectSql(
-      dbParts,
-      this.cursorValues,
-      true,
-      this.pageSize + 1,
-    );
+    const w = selectSql(dbParts, this.cursorValues, true, this.pageSize + 1);
     let params: DbValue[] = [];
     for (const p of w.parameters) params.push(p.clone());
     const rows = await __dbQuery<O>(db, w.sql, params);
@@ -1009,10 +1089,7 @@ export class AggregateExpr<V = QueryValue> {
     return new AggregateExpr<V>(this.fn, this.column, true);
   }
 
-  as<A extends string>(
-    this: Ref<this>,
-    alias: A,
-  ): AliasedAggregateExpr<A, V> {
+  as<A extends string>(this: Ref<this>, alias: A): AliasedAggregateExpr<A, V> {
     return new AliasedAggregateExpr<A, V>(
       this.fn,
       this.column,
@@ -1038,10 +1115,7 @@ export class AliasedAggregateExpr<A extends string, V> {
 
 // Type-checked aggregate constructors scoped to the tables S a query reads.
 export class AggregateBuilder<S> {
-  count(
-    this: Ref<this>,
-    column: ColumnRef<S> | "*" = "*",
-  ): AggregateExpr<i64> {
+  count(this: Ref<this>, column: ColumnRef<S> | "*" = "*"): AggregateExpr<i64> {
     return new AggregateExpr<i64>("count", column, false);
   }
 
@@ -1082,9 +1156,11 @@ export class ExpressionBuilder<S> {
 
 // Builds a grouped OR (or nested AND/OR) condition expression for whereOr() and whereAnd().
 export class ConditionBuilder<S> {
-  items: CondNode[];
-  constructor(items: CondNode[] = []) {
-    this.items = items;
+  mode: "and" | "or";
+  tree: CondTree;
+  constructor(mode: "and" | "or" = "or", tree: CondTree = emptyCondTree()) {
+    this.mode = mode;
+    this.tree = tree;
   }
 
   where<R extends ColumnRef<S>>(
@@ -1093,10 +1169,13 @@ export class ConditionBuilder<S> {
     op: ComparisonOperator,
     value: ColumnValue<S, R>,
   ): ConditionBuilder<S> {
-    let items = this.items.clone();
     const v: QueryValue = value;
-    items.push({ kind: "cmp", column: column, op: op, value: v });
-    return new ConditionBuilder<S>(items);
+    const next = combineCondTrees(
+      this.tree.clone(),
+      leafCondTree({ kind: "cmp", column: column, op: op, value: v }),
+      this.mode,
+    );
+    return new ConditionBuilder<S>(this.mode, next);
   }
 
   or<R extends ColumnRef<S>>(
@@ -1105,31 +1184,35 @@ export class ConditionBuilder<S> {
     op: ComparisonOperator,
     value: ColumnValue<S, R>,
   ): ConditionBuilder<S> {
-    return this.where(column, op, value);
+    const v: QueryValue = value;
+    const next = combineCondTrees(
+      this.tree.clone(),
+      leafCondTree({ kind: "cmp", column: column, op: op, value: v }),
+      "or",
+    );
+    return new ConditionBuilder<S>(this.mode, next);
   }
 
   and(
     this: Ref<this>,
     build: (eb: ConditionBuilder<S>) => ConditionBuilder<S>,
   ): ConditionBuilder<S> {
-    const built = build(new ConditionBuilder<S>());
-    if (built.items.length === 0) return new ConditionBuilder<S>(this.items.clone());
-    let items = this.items.clone();
-    if (built.items.length === 1) items.push(built.items[0]!.clone());
-    else items.push({ kind: "and", items: built.items.clone() });
-    return new ConditionBuilder<S>(items);
+    const built = build(new ConditionBuilder<S>("and"));
+    if (built.tree.root < 0)
+      return new ConditionBuilder<S>(this.mode, this.tree.clone());
+    const next = combineCondTrees(this.tree.clone(), built.tree, this.mode);
+    return new ConditionBuilder<S>(this.mode, next);
   }
 
   orGroup(
     this: Ref<this>,
     build: (eb: ConditionBuilder<S>) => ConditionBuilder<S>,
   ): ConditionBuilder<S> {
-    const built = build(new ConditionBuilder<S>());
-    if (built.items.length === 0) return new ConditionBuilder<S>(this.items.clone());
-    let items = this.items.clone();
-    if (built.items.length === 1) items.push(built.items[0]!.clone());
-    else items.push({ kind: "or", items: built.items.clone() });
-    return new ConditionBuilder<S>(items);
+    const built = build(new ConditionBuilder<S>("or"));
+    if (built.tree.root < 0)
+      return new ConditionBuilder<S>(this.mode, this.tree.clone());
+    const next = combineCondTrees(this.tree.clone(), built.tree, this.mode);
+    return new ConditionBuilder<S>(this.mode, next);
   }
 }
 
@@ -1148,19 +1231,13 @@ export class OnConflictBuilder<DB, T extends keyof DB> {
     this.target = target;
   }
 
-  column(
-    this: Ref<this>,
-    col: keyof DB[T],
-  ): OnConflictBuilder<DB, T> {
+  column(this: Ref<this>, col: keyof DB[T]): OnConflictBuilder<DB, T> {
     let target = this.target.clone();
     target.push(col);
     return new OnConflictBuilder<DB, T>(target);
   }
 
-  columns(
-    this: Ref<this>,
-    cols: (keyof DB[T])[],
-  ): OnConflictBuilder<DB, T> {
+  columns(this: Ref<this>, cols: (keyof DB[T])[]): OnConflictBuilder<DB, T> {
     let target = this.target.clone();
     for (const c of cols) target.push(c);
     return new OnConflictBuilder<DB, T>(target);
@@ -1176,10 +1253,7 @@ export class OnConflictBuilder<DB, T extends keyof DB> {
     });
   }
 
-  doUpdateSet(
-    this: Ref<this>,
-    values: Partial<DB[T]>,
-  ): OnConflictClause {
+  doUpdateSet(this: Ref<this>, values: Partial<DB[T]>): OnConflictClause {
     let setNames: string[] = [];
     let setValues: QueryValue[] = [];
     for (const [k, v] of Object.entries(values)) {
@@ -1220,9 +1294,7 @@ function insertSql(parts: Ref<Parts>): Writer throws TypeError {
   w.text("insert into " + quoted(parts.table));
   if (parts.names.length === 0) w.text(" default values");
   else {
-    w.text(
-      " (" + parts.names.map((n) => quoted(n)).join(", ") + ") values ",
-    );
+    w.text(" (" + parts.names.map((n) => quoted(n)).join(", ") + ") values ");
     let first = true;
     for (const row of parts.rows) {
       w.text(first ? "(" : ", (");
@@ -1277,9 +1349,7 @@ function insertSql(parts: Ref<Parts>): Writer throws TypeError {
 
 function updateSql(parts: Ref<Parts>): Writer throws TypeError {
   if (parts.names.length === 0)
-    throw new TypeError(
-      "an update needs a column to set; add one with set()",
-    );
+    throw new TypeError("an update needs a column to set; add one with set()");
   let w = new Writer(parts.dialect);
   w.text("update " + quoted(parts.table) + " set ");
   // A null value is an element like any other, so the values are read by looping, not by index.
@@ -1773,17 +1843,13 @@ export class SelectQueryBuilder<
     this: Ref<this>,
     build: (eb: ConditionBuilder<S>) => ConditionBuilder<S>,
   ): SelectQueryBuilder<DB, S, TB, O, Sel, Grp, HasGroup, Aliases> {
-    const built = build(new ConditionBuilder<S>());
-    if (built.items.length === 0)
+    const built = build(new ConditionBuilder<S>("or"));
+    if (built.tree.root < 0)
       return new SelectQueryBuilder<DB, S, TB, O, Sel, Grp, HasGroup, Aliases>(
         this.parts.clone(),
       );
     let parts = this.parts.clone();
-    const node: CondNode =
-      built.items.length === 1
-        ? built.items[0]!.clone()
-        : { kind: "or", items: built.items.clone() };
-    parts.whereExpr = appendAndCond(parts.whereExpr, node);
+    parts.whereExpr = combineCondTrees(parts.whereExpr, built.tree, "and");
     return new SelectQueryBuilder<DB, S, TB, O, Sel, Grp, HasGroup, Aliases>(
       parts,
     );
@@ -1794,17 +1860,13 @@ export class SelectQueryBuilder<
     this: Ref<this>,
     build: (eb: ConditionBuilder<S>) => ConditionBuilder<S>,
   ): SelectQueryBuilder<DB, S, TB, O, Sel, Grp, HasGroup, Aliases> {
-    const built = build(new ConditionBuilder<S>());
-    if (built.items.length === 0)
+    const built = build(new ConditionBuilder<S>("and"));
+    if (built.tree.root < 0)
       return new SelectQueryBuilder<DB, S, TB, O, Sel, Grp, HasGroup, Aliases>(
         this.parts.clone(),
       );
     let parts = this.parts.clone();
-    const node: CondNode =
-      built.items.length === 1
-        ? built.items[0]!.clone()
-        : { kind: "and", items: built.items.clone() };
-    parts.whereExpr = appendAndCond(parts.whereExpr, node);
+    parts.whereExpr = combineCondTrees(parts.whereExpr, built.tree, "and");
     return new SelectQueryBuilder<DB, S, TB, O, Sel, Grp, HasGroup, Aliases>(
       parts,
     );
@@ -2320,15 +2382,11 @@ export class UpdateQueryBuilder<DB, T extends keyof DB, O = {}> {
       eb: ConditionBuilder<Record<T, DB[T]>>,
     ) => ConditionBuilder<Record<T, DB[T]>>,
   ): UpdateQueryBuilder<DB, T, O> {
-    const built = build(new ConditionBuilder<Record<T, DB[T]>>());
-    if (built.items.length === 0)
+    const built = build(new ConditionBuilder<Record<T, DB[T]>>("or"));
+    if (built.tree.root < 0)
       return new UpdateQueryBuilder<DB, T, O>(this.parts.clone());
     let parts = this.parts.clone();
-    const node: CondNode =
-      built.items.length === 1
-        ? built.items[0]!.clone()
-        : { kind: "or", items: built.items.clone() };
-    parts.whereExpr = appendAndCond(parts.whereExpr, node);
+    parts.whereExpr = combineCondTrees(parts.whereExpr, built.tree, "and");
     return new UpdateQueryBuilder<DB, T, O>(parts);
   }
 
@@ -2429,15 +2487,11 @@ export class DeleteQueryBuilder<DB, T extends keyof DB, O = {}> {
       eb: ConditionBuilder<Record<T, DB[T]>>,
     ) => ConditionBuilder<Record<T, DB[T]>>,
   ): DeleteQueryBuilder<DB, T, O> {
-    const built = build(new ConditionBuilder<Record<T, DB[T]>>());
-    if (built.items.length === 0)
+    const built = build(new ConditionBuilder<Record<T, DB[T]>>("or"));
+    if (built.tree.root < 0)
       return new DeleteQueryBuilder<DB, T, O>(this.parts.clone());
     let parts = this.parts.clone();
-    const node: CondNode =
-      built.items.length === 1
-        ? built.items[0]!.clone()
-        : { kind: "or", items: built.items.clone() };
-    parts.whereExpr = appendAndCond(parts.whereExpr, node);
+    parts.whereExpr = combineCondTrees(parts.whereExpr, built.tree, "and");
     return new DeleteQueryBuilder<DB, T, O>(parts);
   }
 
