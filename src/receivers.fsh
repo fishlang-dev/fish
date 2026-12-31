@@ -2739,8 +2739,9 @@ export class Receivers<C extends Context> {
   paramRefToMutFix(this: Mut<this>, id: LocalId): Fix[] {
     const local = this.ctx.view().arenas.localOf(id);
     if (!local.param) return [];
+    const curId = this.ctx.checking();
     const arenas: Ref<Arenas> = this.ctx.view().arenas;
-    const body = bodyOf(arenas, arenas.instanceOf(this.ctx.checking()));
+    const body = bodyOf(arenas, arenas.instanceOf(curId));
     if (
       body.start >= STD_BASE ||
       body.foreign === true ||
@@ -2771,8 +2772,9 @@ export class Receivers<C extends Context> {
 
   // Machine-applicable edit adding `this: Mut<this>` (or upgrading `this: Ref<this>`) on the current method.
   thisMutFix(this: Mut<this>): Fix[] {
+    const curId = this.ctx.checking();
     const arenas: Ref<Arenas> = this.ctx.view().arenas;
-    const body = bodyOf(arenas, arenas.instanceOf(this.ctx.checking()));
+    const body = bodyOf(arenas, arenas.instanceOf(curId));
     if (
       body.self === undefined ||
       body.self.constructor ||
@@ -2796,9 +2798,12 @@ export class Receivers<C extends Context> {
       }
       return [];
     }
+    const bodyStart = body.start;
+    const bodyEnd = body.end;
+    const hasParams = body.params.length > 0;
     const written = writtenSpan(this.ctx.view().files, {
-      start: body.start,
-      end: body.end,
+      start: bodyStart,
+      end: bodyEnd,
     });
     let fileSrc = "";
     let fileBase: usize = 0;
@@ -2879,8 +2884,7 @@ export class Receivers<C extends Context> {
         else if (ch === ">" && depth > 0) depth--;
         else if (ch === "(" && depth === 0) {
           const at = fileBase + i + 1;
-          const text =
-            body.params.length > 0 ? "this: Mut<this>, " : "this: Mut<this>";
+          const text = hasParams ? "this: Mut<this>, " : "this: Mut<this>";
           return [
             {
               kind: "mut",

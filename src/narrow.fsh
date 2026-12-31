@@ -17,7 +17,6 @@ import {
   type Typing,
   type UnionType,
 } from "./typing.fsh";
-import { NodeMap } from "./nodes.fsh";
 import { cloneExpr } from "./rebuild.fsh";
 
 // Narrowing: what a condition proves about a variable's type, for the code it guards. A union
@@ -2491,11 +2490,6 @@ function unknownRead(name: string): Type | undefined {
               ? "null"
               : undefined;
 }
-
-// `null`, or `undefined` where no variable takes the name.
-export const isEmpty = (e: Expr, locals: NodeMap<Expr, LocalId>) =>
-  e.kind === "null" ||
-  (e.kind === "ident" && e.name === "undefined" && !locals.has(e));
 
 // Whether a change under `changed` reaches what `key` narrows: the same binding or path, or a path
 // below it.

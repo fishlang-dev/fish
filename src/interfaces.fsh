@@ -807,10 +807,11 @@ export function missingMembers(
 
   for (const m of wanted.methods) {
     if (m.omittable === true || m.name.includes(" overload ")) continue;
+    const hasField = members.typingView().field(type, m.name) !== undefined;
     const arenas = members.arenas();
     if (methodFor(arenas, c, m.name) !== undefined) continue;
     if (
-      members.typingView().field(type, m.name) !== undefined ||
+      hasField ||
       accessorId(arenas, arenas.classOf(c), "getters", m.name) !== undefined ||
       accessorId(arenas, arenas.classOf(c), "setters", m.name) !== undefined
     )

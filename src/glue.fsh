@@ -1483,10 +1483,12 @@ export class Glue<H extends CodegenHost> {
         const owner = this.host.bodyAt(toJsonId).owner!;
         const selfPtr = this.host.upcast(slot, t as ClassType, owner);
         let paramSpecs: { type: Type; rest: boolean }[] = [];
-        for (const p of this.host.bodyAt(toJsonId).params) {
-          const local = this.host.inst(toJsonId).locals.get(p)!;
+        const inst = this.host.tables.arenas.instanceOf(toJsonId);
+        const body = this.host.tables.arenas.bodyOf(inst.body);
+        for (const p of body.params) {
+          const local = inst.locals.get(p)!;
           paramSpecs.push({
-            type: this.host.loc(local).type,
+            type: this.host.tables.arenas.localOf(local).type,
             rest: p.rest,
           });
         }

@@ -611,7 +611,8 @@ export class Calls<C extends Context> {
         cond.end,
       );
     this.ctx.tables().hintCalls.setId(e.id, name);
-    return { type: name === "assume" ? "void" : "boolean", what: `'${name}'` };
+    const ret: Type = name === "assume" ? "void" : "boolean";
+    return { type: ret, what: `'${name}'` };
   }
 
   /** @throws {CompileError} */
