@@ -83,3 +83,29 @@ test(
   },
   { timeout: 300_000 },
 );
+
+test("exercises cover the extended curriculum with unique files and hints", () => {
+  const all = EXERCISES;
+  let files = new Set<string>();
+  for (const e of all) {
+    assert(!files.has(e.file), `duplicate exercise file: ${e.file}`);
+    files.add(e.file.clone());
+    assert(e.title.length > 0, `${e.file} has a title`);
+    assert(e.why.length > 0, `${e.file} has an explanation`);
+    assert(e.error.length > 0, `${e.file} has an error code`);
+    assert(e.hint.length > 0, `${e.file} has a hint`);
+  }
+  for (const expected of [
+    "16_async_tasks.fsh",
+    "17_generics.fsh",
+    "18_interfaces.fsh",
+    "19_closures.fsh",
+    "20_handler_errors.fsh",
+    "21_api_router.fsh",
+    "22_api_params_body.fsh",
+    "23_api_state.fsh",
+    "24_api_testclient.fsh",
+  ]) {
+    assert(files.has(expected), `missing expected exercise: ${expected}`);
+  }
+});
