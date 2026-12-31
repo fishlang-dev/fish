@@ -417,9 +417,15 @@ function copyRegexTables(given: Ref<RegexTables | undefined>): RegexTables {
   let folds = new Map<string, u32[][]>();
   if (given !== undefined) {
     for (const [k, v] of given.properties)
-      properties.set(k, v.map(([a, b]): [u32, u32] => [a, b]));
+      properties.set(
+        k,
+        v.map(([a, b]): [u32, u32] => [a, b]),
+      );
     for (const [k, v] of given.folds)
-      folds.set(k, v.map((m) => [...m]));
+      folds.set(
+        k,
+        v.map((m) => [...m]),
+      );
   }
   return { properties, folds };
 }
@@ -774,8 +780,11 @@ export type Tables = {
   // object it reads, so a generic body's next instance types the literal as the call did.
   objectReads: NodeMap<
     Expr,
-    { name: "keys" | "values" | "entries"; object: Expr }
+    { name: "keys" | "values" | "entries"; object: Expr; forIn?: boolean }
   >;
+  // `Object.keys(o)` calls synthesized by `for (const k in o)` so `k` gets the union of `o`'s
+  // field names rather than `string`.
+  forInKeys: NodeSet<Expr>;
   // The Map method calls a dictionary's reads, writes, deletes and key tests became, the only
   // method calls a dictionary takes. A generic body's next instance meets them already made.
   dictCalls: NodeSet<Expr>;
@@ -1238,8 +1247,9 @@ export function newTables({
     ofElements: new NodeMap<Expr, TypeNode>(),
     objectReads: new NodeMap<
       Expr,
-      { name: "keys" | "values" | "entries"; object: Expr }
+      { name: "keys" | "values" | "entries"; object: Expr; forIn?: boolean }
     >(),
+    forInKeys: new NodeSet<Expr>(),
     dictCalls: new NodeSet<Expr>(),
     dictAs: new NodeSet<Expr>(),
     unionArms: new Map<usize, Type>(),
