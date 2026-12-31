@@ -262,6 +262,46 @@ function main() {
   );
 });
 
+test("dynamic field writes to recursive fields and owned heap arrays", () => {
+  const out = runProgram(
+    "dynamic_recursive_and_heap_writes",
+    `
+type Node = { left: Node | null; right: Node | null };
+
+function main() {
+  let root: Node = { left: null, right: null };
+  for (const k in root) {
+    root[k] = { left: null, right: null };
+  }
+  const hasLeft = root.left !== null;
+  const hasRight = root.right !== null;
+
+  for (const k in root.left!) {
+    root.left![k] = { left: null, right: null };
+  }
+  const hasGrandLeft = root.left!.left !== null;
+  const hasGrandRight = root.left!.right !== null;
+
+  for (const k in root) {
+    root[k] = null;
+  }
+  print(hasLeft, hasRight, hasGrandLeft, hasGrandRight, root.left === null, root.right === null);
+
+  let lists = { a: [1, 2], b: [3, 4] };
+  for (const k in lists) {
+    lists[k] = [10, 20, 30];
+  }
+  print(lists.a.length, lists.a[0], lists.b.length, lists.b[2]);
+}
+`,
+  );
+  same(
+    out,
+    "true true true true true true\n3 10 3 30\n",
+    "recursive and owned heap field writes",
+  );
+});
+
 test("compile-time rejections for invalid writes and invalid Object.keys casts", () => {
   expectError(
     "heterogeneous_write",

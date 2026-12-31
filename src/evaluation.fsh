@@ -2142,7 +2142,9 @@ export class Evaluation<H extends CodegenHost> {
     if (target.kind === "this") return "%this";
     if (this.unwrapsInPlace(target)) return this.unwrappedPlace(target);
     if (target.kind === "index") {
-      const heldObj = this.host.referent(this.host.valueType(target.object));
+      const heldObj = this.host.tables.typing.unfold(
+        this.host.referent(this.host.valueType(target.object)),
+      );
       const keyType = this.host.referent(this.host.valueType(target.index));
       const keyRec = this.host.recOf(keyType);
       const heldKind = this.host.kindOf(heldObj);

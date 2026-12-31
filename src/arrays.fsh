@@ -2671,7 +2671,9 @@ export class Arrays<H extends CodegenHost> {
       const e = walk;
       if (e.kind === "index") {
         const held = this.host.valueType(e.object);
-        const heldKind = this.host.kindOf(this.host.referent(held));
+        const heldKind = this.host.kindOf(
+          this.host.tables.typing.unfold(this.host.referent(held)),
+        );
         if (
           this.host.indexes(held) ||
           heldKind === "object" ||

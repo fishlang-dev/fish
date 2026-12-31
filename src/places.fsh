@@ -17,10 +17,12 @@ import {
   type DynType,
   type Field,
   type FixedType,
+  type LiteralType,
   type MapType,
   type ObjectType,
   type Type,
   type Typing,
+  type UnionType,
 } from "./typing.fsh";
 
 // Where values live, and what handing one over does to the place it is read from. The move check
@@ -412,7 +414,8 @@ function keepsAllIn(
       return fromAll.every((m) => {
         const r = typing.recOf(m);
         return (
-          r?.kind !== "literal" && !(r?.kind === "variant" && r.of !== undefined)
+          r?.kind !== "literal" &&
+          !(r?.kind === "variant" && r.of !== undefined)
         );
       });
     }
@@ -1530,8 +1533,7 @@ export class Places<I extends Instance> {
     const read = membersOf(this.typing, this.typing.unfold(type));
     let seen = new Set<string>();
     for (const h of membersOf(this.typing, this.typing.unfold(held))) {
-      for (const r of read)
-        if (this.memberCanHold(h, r, seen)) return false;
+      for (const r of read) if (this.memberCanHold(h, r, seen)) return false;
     }
     return true;
   }
@@ -1701,6 +1703,30 @@ export class Places<I extends Instance> {
       if (this.indexes(object))
         return this.typing.rec(this.referent(object) as ArrayType | FixedType)
           .element;
+      const held = this.typing.unfold(this.referent(object));
+      const heldKind = this.typing.kindOf(held);
+      if (heldKind === "object" || heldKind === "class") {
+        const key = this.referent(this.valueType(e.index));
+        const keyRec = this.typing.recOf(key);
+        if (
+          keyRec?.kind === "union" &&
+          keyRec.members.length >= 2 &&
+          keyRec.members.every((m) => this.typing.kindOf(m) === "literal")
+        ) {
+          const mr = this.typing.rec(keyRec.members[0]! as LiteralType);
+          const v = mr.value;
+          const name =
+            typeof v === "string"
+              ? v
+              : typeof v === "bigint"
+                ? v.toString()
+                : v
+                  ? "true"
+                  : "false";
+          const field = this.typing.field(held as ObjectType | ClassType, name);
+          if (field !== undefined) return field.type;
+        }
+      }
     }
     if (!this.unknownNumber(e)) return this.typeOf(e);
     const local = this.instance.locals.get(e)!;
