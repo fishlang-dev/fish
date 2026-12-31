@@ -35,6 +35,8 @@ export class BsonError extends Error {
 // names them: a field typed ObjectId reads and writes an ObjectId, and one typed BsonDate a date.
 export type ObjectId = { $oid: string };
 export type BsonDate = { $date: string };
+export type BsonValue = Json;
+export type BsonDoc = Map<string, Json>;
 
 // A find's sort as Mongoose writes it, field names in order, each with a leading '-' when it sorts
 // descending, as "-age name"; and how many documents to skip, give at most, and fetch per round trip.
@@ -44,8 +46,125 @@ export type FindOptions = {
   skip?: i64;
   batchSize?: i64;
 };
-// Whether an update or replace that matches nothing inserts instead.
-export type UpdateOptions = { upsert?: boolean };
+// Whether an update or replace that matches nothing inserts instead, plus optional arrayFilters and hint.
+export type UpdateOptions = {
+  upsert?: boolean;
+  arrayFilters?: BsonValue[];
+  hint?: BsonValue;
+};
+// Options for Collection.aggregate.
+export type AggregateOptions = {
+  allowDiskUse?: boolean;
+  maxTimeMS?: i64;
+  batchSize?: i64;
+  comment?: string;
+  hint?: BsonValue;
+};
+// Options for Collection.createIndex.
+export type CreateIndexOptions = {
+  name?: string;
+  unique?: boolean;
+  sparse?: boolean;
+  expireAfterSeconds?: i64;
+  partialFilterExpression?: BsonValue;
+  background?: boolean;
+};
+// Options for Collection.listIndexes.
+export type ListIndexesOptions = {
+  batchSize?: i64;
+  maxTimeMS?: i64;
+};
+// One index descriptor returned by Collection.listIndexes.
+export type IndexInfo = {
+  v?: i64;
+  key: BsonDoc;
+  name: string;
+  unique?: boolean;
+  sparse?: boolean;
+  expireAfterSeconds?: i64;
+  partialFilterExpression?: BsonValue;
+  background?: boolean;
+};
+// Options for Collection.findOneAndUpdate.
+export type FindOneAndUpdateOptions = {
+  returnDocument?: string;
+  upsert?: boolean;
+  sort?: BsonValue;
+  projection?: BsonValue;
+  arrayFilters?: BsonValue[];
+  hint?: BsonValue;
+  maxTimeMS?: i64;
+};
+// Options for Collection.findOneAndReplace.
+export type FindOneAndReplaceOptions = {
+  returnDocument?: string;
+  upsert?: boolean;
+  sort?: BsonValue;
+  projection?: BsonValue;
+  hint?: BsonValue;
+  maxTimeMS?: i64;
+};
+// Options for Collection.findOneAndDelete.
+export type FindOneAndDeleteOptions = {
+  sort?: BsonValue;
+  projection?: BsonValue;
+  hint?: BsonValue;
+  maxTimeMS?: i64;
+};
+// Options for Collection.distinct.
+export type DistinctOptions = {
+  maxTimeMS?: i64;
+  comment?: string;
+};
+// Individual operations accepted by Collection.bulkWrite.
+export type BulkInsertOne<T> = { document: T };
+export type BulkUpdateOne = {
+  filter: BsonValue;
+  update: BsonValue;
+  upsert?: boolean;
+  arrayFilters?: BsonValue[];
+  hint?: BsonValue;
+};
+export type BulkUpdateMany = {
+  filter: BsonValue;
+  update: BsonValue;
+  upsert?: boolean;
+  arrayFilters?: BsonValue[];
+  hint?: BsonValue;
+};
+export type BulkReplaceOne<T> = {
+  filter: BsonValue;
+  replacement: T;
+  upsert?: boolean;
+  hint?: BsonValue;
+};
+export type BulkDeleteOne = {
+  filter: BsonValue;
+  hint?: BsonValue;
+};
+export type BulkDeleteMany = {
+  filter: BsonValue;
+  hint?: BsonValue;
+};
+export type BulkWriteOperation<T> = {
+  insertOne?: BulkInsertOne<T>;
+  updateOne?: BulkUpdateOne;
+  updateMany?: BulkUpdateMany;
+  replaceOne?: BulkReplaceOne<T>;
+  deleteOne?: BulkDeleteOne;
+  deleteMany?: BulkDeleteMany;
+};
+export type BulkWriteOptions = {
+  ordered?: boolean;
+};
+export type BulkWriteResult = {
+  insertedCount: i64;
+  matchedCount: i64;
+  modifiedCount: i64;
+  deletedCount: i64;
+  upsertedCount: i64;
+  upsertedIds: Map<i64, BsonValue>;
+};
 // The _id the driver gave a document written without one, or null when it had its own.
 export type InsertOneResult = { insertedId: ObjectId | null };
 export type InsertManyResult = {
@@ -56,6 +175,7 @@ export type UpdateResult = {
   matchedCount: i64;
   modifiedCount: i64;
   upsertedCount: i64;
+  upsertedId: BsonValue;
 };
 export type DeleteResult = { deletedCount: i64 };
 
@@ -1107,8 +1227,69 @@ export class Db {
 }
 
 type Inserted = { n: i64 };
-type Updated = { n: i64; nModified: i64; upserted?: { index: i64 }[] };
+type UpsertedEntry = { index: i64; _id?: BsonValue };
+type Updated = { n: i64; nModified: i64; upserted?: UpsertedEntry[] };
 type Cursor<T> = { cursor: { id: i64; firstBatch?: T[]; nextBatch?: T[] } };
+type FindAndModifyReply<T> = { value?: T | null };
+type DistinctReply = { values: BsonValue[] };
+
+// Parses a Mongoose-style sort string ("-age name") into a BSON sort document.
+function sortDoc(sort: string): u8[] throws BsonError {
+  let s = new Doc();
+  for (const field of sort.split(" ")) {
+    if (field.length === 0) continue;
+    if (field.startsWith("-")) s.int32(field.slice(1), -1);
+    else s.int32(field, 1);
+  }
+  return s.done();
+}
+
+// Writes a sort option (string or BSON document) to d under "sort".
+function writeSort(d: Mut<Doc>, sort: Ref<BsonValue>): void throws BsonError {
+  if (typeof sort === "string") d.nested(3, "sort", sortDoc(sort));
+  else d.nested(3, "sort", serialize(sort));
+}
+
+// Writes a hint option (index name string or key document) to d under "hint".
+function writeHint(d: Mut<Doc>, hint: Ref<BsonValue>): void throws BsonError {
+  if (typeof hint === "string") d.string("hint", hint);
+  else d.nested(3, "hint", serialize(hint));
+}
+
+// Writes an arrayFilters option to d under "arrayFilters".
+function writeArrayFilters(
+  d: Mut<Doc>,
+  filters: Ref<BsonValue[]>,
+): void throws BsonError {
+  let docs: u8[][] = [];
+  for (const f of filters) docs.push(serialize(f));
+  d.array("arrayFilters", docs);
+}
+
+// Generates the standard MongoDB index name ("k1_1_k2_-1") from a serialized key specification.
+function indexNameFromKeys(doc: Ref<u8[]>): string throws BsonError {
+  if ((doc.length as i64) < 5)
+    throw new BsonError("the index key document is malformed");
+  const end = (doc.length as i64) - 1;
+  let p: i64 = 4;
+  let parts: string[] = [];
+  while (p < end) {
+    const kind = doc[p as usize];
+    let nameEnd = p + 1;
+    while (nameEnd < end && doc[nameEnd as usize] !== 0) nameEnd++;
+    if (nameEnd >= end)
+      throw new BsonError(
+        "the index key document has an unterminated field name",
+      );
+    const field = new TextDecoder().decode(doc.slice(p + 1, nameEnd));
+    const [text, next] = valueJson(doc, kind, nameEnd + 1, end, 0);
+    let suffix = text;
+    if (kind === 2) suffix = readAs<string>(text);
+    parts.push(field + "_" + suffix);
+    p = next;
+  }
+  return parts.join("_");
+}
 
 // A document's elements but a null _id, which is how JSON.stringify writes an optional one left out,
 // and whether it has an _id of its own.
@@ -1239,7 +1420,7 @@ export class Collection<T> {
       serialize(filter),
       serialize(update),
       false,
-      options.upsert ?? false,
+      options,
     );
   }
 
@@ -1254,7 +1435,7 @@ export class Collection<T> {
       serialize(filter),
       serialize(update),
       true,
-      options.upsert ?? false,
+      options,
     );
   }
 
@@ -1271,7 +1452,7 @@ export class Collection<T> {
       serialize(filter),
       replacement(written),
       false,
-      options.upsert ?? false,
+      options,
     );
   }
 
@@ -1310,32 +1491,547 @@ export class Collection<T> {
     return reply.n;
   }
 
-  private async update(
+  // Runs an aggregation pipeline and drains all cursor batches into R[].
+  async aggregate<R = BsonDoc, P = BsonValue>(
+    this: Ref<this>,
+    pipeline: P[],
+    options: AggregateOptions = {},
+  ): Promise<R[]> throws MongoError | BsonError | IoError | AbortError {
+    let stages: u8[][] = [];
+    for (const stage of pipeline) stages.push(serialize(stage));
+    let d = new Doc();
+    d.string("aggregate", this.collectionName);
+    d.array("pipeline", stages);
+    let cursor = new Doc();
+    const batchSize = options.batchSize;
+    if (batchSize !== undefined) cursor.int64("batchSize", batchSize);
+    d.nested(3, "cursor", cursor.done());
+    if (options.allowDiskUse !== undefined)
+      d.bool("allowDiskUse", options.allowDiskUse);
+    if (options.maxTimeMS !== undefined)
+      d.int64("maxTimeMS", options.maxTimeMS);
+    if (options.comment !== undefined) d.string("comment", options.comment);
+    const hint = options.hint.clone();
+    if (hint !== undefined) writeHint(d, hint);
+    d.string("$db", this.database);
+    const dBytes = d.done();
+
+    const replyJson = await this.client.run(
+      "aggregate " + this.collectionName,
+      dBytes,
+    );
+    return await this.drainCursor<R>(replyJson, this.collectionName, batchSize);
+  }
+
+  // Creates an index on the collection and returns its name.
+  async createIndex<K>(
+    this: Ref<this>,
+    keys: K,
+    options: CreateIndexOptions = {},
+  ): Promise<string> throws MongoError | BsonError | IoError | AbortError {
+    const keyBytes = serialize(keys);
+    const name =
+      options.name !== undefined
+        ? options.name.clone()
+        : indexNameFromKeys(keyBytes);
+    let spec = new Doc();
+    spec.nested(3, "key", keyBytes);
+    spec.string("name", name);
+    if (options.unique !== undefined) spec.bool("unique", options.unique);
+    if (options.sparse !== undefined) spec.bool("sparse", options.sparse);
+    if (options.expireAfterSeconds !== undefined)
+      spec.int64("expireAfterSeconds", options.expireAfterSeconds);
+    if (options.partialFilterExpression !== undefined)
+      spec.nested(
+        3,
+        "partialFilterExpression",
+        serialize(options.partialFilterExpression),
+      );
+    if (options.background !== undefined)
+      spec.bool("background", options.background);
+    const indexes: u8[][] = [spec.done()];
+    let d = new Doc();
+    d.string("createIndexes", this.collectionName);
+    d.array("indexes", indexes);
+    d.string("$db", this.database);
+    const dBytes = d.done();
+
+    await this.client.run("createIndexes " + this.collectionName, dBytes);
+    return name;
+  }
+
+  // Drops a named index from the collection.
+  async dropIndex(
+    this: Ref<this>,
+    indexName: string,
+  ): Promise<void> throws MongoError | BsonError | IoError | AbortError {
+    let d = new Doc();
+    d.string("dropIndexes", this.collectionName);
+    d.string("index", indexName);
+    d.string("$db", this.database);
+    const dBytes = d.done();
+
+    await this.client.run("dropIndexes " + this.collectionName, dBytes);
+  }
+
+  // Lists all indexes on the collection, draining getMore batches if present.
+  async listIndexes(
+    this: Ref<this>,
+    options: ListIndexesOptions = {},
+  ): Promise<IndexInfo[]> throws MongoError | BsonError | IoError | AbortError {
+    let d = new Doc();
+    d.string("listIndexes", this.collectionName);
+    let cursor = new Doc();
+    const batchSize = options.batchSize;
+    if (batchSize !== undefined) cursor.int64("batchSize", batchSize);
+    d.nested(3, "cursor", cursor.done());
+    if (options.maxTimeMS !== undefined)
+      d.int64("maxTimeMS", options.maxTimeMS);
+    d.string("$db", this.database);
+    const dBytes = d.done();
+
+    const replyJson = await this.client.run(
+      "listIndexes " + this.collectionName,
+      dBytes,
+    );
+    return await this.drainCursor<IndexInfo>(
+      replyJson,
+      this.collectionName,
+      batchSize,
+    );
+  }
+
+  // Atomically finds one document matching filter, applies update, and returns the document before or after.
+  async findOneAndUpdate<F, U>(
+    this: Ref<this>,
+    filter: F,
+    update: U,
+    options: FindOneAndUpdateOptions = {},
+  ): Promise<T | null> throws MongoError | BsonError | IoError | AbortError {
+    return await this.findAndModify(
+      serialize(filter),
+      serialize(update),
+      false,
+      options.returnDocument,
+      options.upsert ?? false,
+      options.sort.clone(),
+      options.projection.clone(),
+      options.arrayFilters.clone(),
+      options.hint.clone(),
+      options.maxTimeMS,
+    );
+  }
+
+  // Atomically finds one document matching filter, replaces it with doc, and returns the document before or after.
+  async findOneAndReplace<F>(
+    this: Ref<this>,
+    filter: F,
+    doc: T,
+    options: FindOneAndReplaceOptions = {},
+  ): Promise<T | null> throws MongoError | BsonError | IoError | AbortError {
+    return await this.findAndModify(
+      serialize(filter),
+      replacement(serialize(doc)),
+      false,
+      options.returnDocument,
+      options.upsert ?? false,
+      options.sort.clone(),
+      options.projection.clone(),
+      undefined,
+      options.hint.clone(),
+      options.maxTimeMS,
+    );
+  }
+
+  // Atomically finds one document matching filter, deletes it, and returns the deleted document.
+  async findOneAndDelete<F>(
+    this: Ref<this>,
+    filter: F,
+    options: FindOneAndDeleteOptions = {},
+  ): Promise<T | null> throws MongoError | BsonError | IoError | AbortError {
+    const empty: u8[] = [];
+    return await this.findAndModify(
+      serialize(filter),
+      empty,
+      true,
+      undefined,
+      false,
+      options.sort.clone(),
+      options.projection.clone(),
+      undefined,
+      options.hint.clone(),
+      options.maxTimeMS,
+    );
+  }
+
+  // Finds distinct values for a specified field across the collection.
+  async distinct<F = BsonDoc>(
+    this: Ref<this>,
+    field: string,
+    filter?: F,
+    options: DistinctOptions = {},
+  ): Promise<BsonValue[]> throws MongoError | BsonError | IoError | AbortError {
+    let d = new Doc();
+    d.string("distinct", this.collectionName);
+    d.string("key", field);
+    if (filter !== undefined) d.nested(3, "query", serialize(filter));
+    if (options.maxTimeMS !== undefined)
+      d.int64("maxTimeMS", options.maxTimeMS);
+    if (options.comment !== undefined) d.string("comment", options.comment);
+    d.string("$db", this.database);
+    const dBytes = d.done();
+
+    const replyJson = await this.client.run(
+      "distinct " + this.collectionName,
+      dBytes,
+    );
+    const reply = readAs<DistinctReply>(replyJson);
+    return reply.values;
+  }
+
+  // Executes an array of write operations in bulk, ordered by default.
+  async bulkWrite(
+    this: Ref<this>,
+    operations: BulkWriteOperation<T>[],
+    options: BulkWriteOptions = {},
+  ): Promise<BulkWriteResult> throws
+    MongoError | BsonError | IoError | AbortError {
+    const ordered = options.ordered ?? true;
+    let result: BulkWriteResult = {
+      insertedCount: 0,
+      matchedCount: 0,
+      modifiedCount: 0,
+      deletedCount: 0,
+      upsertedCount: 0,
+      upsertedIds: new Map<i64, BsonValue>(),
+    };
+    if (operations.length === 0) return result;
+
+    // 1 = insert, 2 = update, 3 = delete
+    let batchKinds: i64[] = [];
+    let batchDocs: u8[][][] = [];
+    let batchIndices: i64[][] = [];
+
+    for (let i: usize = 0; i < operations.length; i++) {
+      const op = operations[i].clone();
+      let present: i64 = 0;
+      if (op.insertOne !== undefined) present += 1;
+      if (op.updateOne !== undefined) present += 1;
+      if (op.updateMany !== undefined) present += 1;
+      if (op.replaceOne !== undefined) present += 1;
+      if (op.deleteOne !== undefined) present += 1;
+      if (op.deleteMany !== undefined) present += 1;
+      if (present !== 1)
+        throw new BsonError(
+          "bulkWrite operation at index " +
+            String(i as i64) +
+            " must specify exactly one write action",
+        );
+
+      let kind: i64 = 0;
+      let encoded: u8[] = [];
+      if (op.insertOne !== undefined) {
+        kind = 1;
+        const [written, _id] = withId(serialize(op.insertOne.document));
+        encoded = written;
+      } else if (op.updateOne !== undefined) {
+        kind = 2;
+        encoded = this.encodeUpdateEntry(
+          serialize(op.updateOne.filter),
+          serialize(op.updateOne.update),
+          false,
+          op.updateOne.upsert ?? false,
+          op.updateOne.arrayFilters.clone(),
+          op.updateOne.hint.clone(),
+        );
+      } else if (op.updateMany !== undefined) {
+        kind = 2;
+        encoded = this.encodeUpdateEntry(
+          serialize(op.updateMany.filter),
+          serialize(op.updateMany.update),
+          true,
+          op.updateMany.upsert ?? false,
+          op.updateMany.arrayFilters.clone(),
+          op.updateMany.hint.clone(),
+        );
+      } else if (op.replaceOne !== undefined) {
+        kind = 2;
+        encoded = this.encodeUpdateEntry(
+          serialize(op.replaceOne.filter),
+          replacement(serialize(op.replaceOne.replacement)),
+          false,
+          op.replaceOne.upsert ?? false,
+          undefined,
+          op.replaceOne.hint.clone(),
+        );
+      } else if (op.deleteOne !== undefined) {
+        kind = 3;
+        encoded = this.encodeDeleteEntry(
+          serialize(op.deleteOne.filter),
+          1,
+          op.deleteOne.hint.clone(),
+        );
+      } else if (op.deleteMany !== undefined) {
+        kind = 3;
+        encoded = this.encodeDeleteEntry(
+          serialize(op.deleteMany.filter),
+          0,
+          op.deleteMany.hint.clone(),
+        );
+      }
+
+      if (ordered) {
+        const last = batchKinds.length;
+        if (last > 0 && batchKinds[last - 1] === kind) {
+          batchDocs[last - 1].push(encoded);
+          batchIndices[last - 1].push(i as i64);
+        } else {
+          batchKinds.push(kind);
+          batchDocs.push([encoded]);
+          batchIndices.push([i as i64]);
+        }
+      } else {
+        let slot: i64 = -1;
+        for (let b: usize = 0; b < batchKinds.length; b++) {
+          if (batchKinds[b] === kind) {
+            slot = b as i64;
+            break;
+          }
+        }
+        if (slot >= 0) {
+          batchDocs[slot as usize].push(encoded);
+          batchIndices[slot as usize].push(i as i64);
+        } else {
+          batchKinds.push(kind);
+          batchDocs.push([encoded]);
+          batchIndices.push([i as i64]);
+        }
+      }
+    }
+
+    let firstError: MongoError | null = null;
+    for (let b: usize = 0; b < batchKinds.length; b++) {
+      const kind = batchKinds[b];
+      try {
+        if (kind === 1) {
+          const replyJson = await this.write(
+            "insert",
+            "documents",
+            batchDocs[b],
+            ordered,
+          );
+          const reply = readAs<Inserted>(replyJson);
+          result.insertedCount += reply.n;
+        } else if (kind === 2) {
+          const replyJson = await this.write(
+            "update",
+            "updates",
+            batchDocs[b],
+            ordered,
+          );
+          const reply = readAs<Updated>(replyJson);
+          const upsertedList = reply.upserted;
+          const upsertedCount =
+            upsertedList === undefined ? 0 : (upsertedList.length as i64);
+          if (reply.n < upsertedCount)
+            throw new BsonError(
+              "the MongoDB server's reply counts fewer documents than it upserted",
+            );
+          result.matchedCount += reply.n - upsertedCount;
+          result.modifiedCount += reply.nModified;
+          result.upsertedCount += upsertedCount;
+          if (upsertedList !== undefined) {
+            for (const entry of upsertedList) {
+              const idx = entry.index;
+              const origIdx =
+                idx >= 0 && (idx as usize) < batchIndices[b].length
+                  ? batchIndices[b][idx as usize]
+                  : idx;
+              result.upsertedIds.set(
+                origIdx,
+                entry._id !== undefined ? entry._id.clone() : null,
+              );
+            }
+          }
+        } else {
+          const replyJson = await this.write(
+            "delete",
+            "deletes",
+            batchDocs[b],
+            ordered,
+          );
+          const reply = readAs<Inserted>(replyJson);
+          result.deletedCount += reply.n;
+        }
+      } catch (e) {
+        if (ordered) throw e;
+        if (e instanceof MongoError) {
+          if (firstError === null) firstError = e;
+        } else {
+          throw e;
+        }
+      }
+    }
+    if (firstError !== null) throw firstError;
+    return result;
+  }
+
+  private async findAndModify(
     this: Ref<this>,
     filter: u8[],
     update: u8[],
+    remove: boolean,
+    returnDocument: string | undefined,
+    upsert: boolean,
+    sort: BsonValue | undefined,
+    projection: BsonValue | undefined,
+    arrayFilters: BsonValue[] | undefined,
+    hint: BsonValue | undefined,
+    maxTimeMS: i64 | undefined,
+  ): Promise<T | null> throws MongoError | BsonError | IoError | AbortError {
+    let wantNew = false;
+    if (returnDocument !== undefined) {
+      if (returnDocument === "after") wantNew = true;
+      else if (returnDocument !== "before")
+        throw new BsonError(
+          "returnDocument must be 'before' or 'after', not " +
+            __shown(returnDocument),
+        );
+    }
+    let d = new Doc();
+    d.string("findAndModify", this.collectionName);
+    d.nested(3, "query", filter);
+    if (sort !== undefined) writeSort(d, sort);
+    if (remove) {
+      d.bool("remove", true);
+    } else {
+      d.nested(3, "update", update);
+      d.bool("new", wantNew);
+      if (upsert) d.bool("upsert", true);
+      if (arrayFilters !== undefined) writeArrayFilters(d, arrayFilters);
+    }
+    if (projection !== undefined) d.nested(3, "fields", serialize(projection));
+    if (hint !== undefined) writeHint(d, hint);
+    if (maxTimeMS !== undefined) d.int64("maxTimeMS", maxTimeMS);
+    d.string("$db", this.database);
+    const dBytes = d.done();
+
+    const replyJson = await this.client.run(
+      "findAndModify " + this.collectionName,
+      dBytes,
+    );
+    const reply = readAs<FindAndModifyReply<T>>(replyJson);
+    const v = reply.value;
+    if (v === undefined) return null;
+    return v;
+  }
+
+  private async drainCursor<R>(
+    this: Ref<this>,
+    initialJson: string,
+    collectionName: string,
+    batchSize: i64 | undefined,
+  ): Promise<R[]> throws MongoError | BsonError | IoError | AbortError {
+    let out: R[] = [];
+    let reply = readAs<Cursor<R>>(initialJson);
+    const first = reply.cursor.firstBatch;
+    if (first !== undefined) {
+      let docs: R[] = first;
+      docs.reverse();
+      while (docs.length > 0) out.push(docs.pop()!);
+    }
+    let id = reply.cursor.id;
+    while (id !== 0) {
+      let gm = new Doc();
+      gm.int64("getMore", id);
+      gm.string("collection", collectionName);
+      if (batchSize !== undefined) gm.int64("batchSize", batchSize);
+      gm.string("$db", this.database);
+      const gmBytes = gm.done();
+      const moreJson = await this.client.run(
+        "getMore " + collectionName,
+        gmBytes,
+      );
+      reply = readAs<Cursor<R>>(moreJson);
+      const next = reply.cursor.nextBatch;
+      if (next !== undefined) {
+        let docs: R[] = next;
+        docs.reverse();
+        while (docs.length > 0) out.push(docs.pop()!);
+      }
+      id = reply.cursor.id;
+    }
+    return out;
+  }
+
+  private encodeUpdateEntry(
+    this: Ref<this>,
+    filter: Ref<u8[]>,
+    update: Ref<u8[]>,
     multi: boolean,
     upsert: boolean,
-  ): Promise<UpdateResult> throws
-    MongoError | BsonError | IoError | AbortError {
+    arrayFilters: BsonValue[] | undefined,
+    hint: BsonValue | undefined,
+  ): u8[] throws BsonError {
     let one = new Doc();
     one.nested(3, "q", filter);
     one.nested(3, "u", update);
     one.bool("upsert", upsert);
     one.bool("multi", multi);
-    const updates: u8[][] = [one.done()];
-    const replyJson = await this.write("update", "updates", updates);
+    if (arrayFilters !== undefined) writeArrayFilters(one, arrayFilters);
+    if (hint !== undefined) writeHint(one, hint);
+    return one.done();
+  }
+
+  private encodeDeleteEntry(
+    this: Ref<this>,
+    filter: Ref<u8[]>,
+    limit: i64,
+    hint: BsonValue | undefined,
+  ): u8[] throws BsonError {
+    let one = new Doc();
+    one.nested(3, "q", filter);
+    one.int32("limit", limit);
+    if (hint !== undefined) writeHint(one, hint);
+    return one.done();
+  }
+
+  private async update(
+    this: Ref<this>,
+    filter: u8[],
+    update: u8[],
+    multi: boolean,
+    options: Ref<UpdateOptions>,
+  ): Promise<UpdateResult> throws
+    MongoError | BsonError | IoError | AbortError {
+    const entry = this.encodeUpdateEntry(
+      filter,
+      update,
+      multi,
+      options.upsert ?? false,
+      options.arrayFilters.clone(),
+      options.hint.clone(),
+    );
+    const updates: u8[][] = [entry];
+    const replyJson = await this.write("update", "updates", updates, true);
     const reply = readAs<Updated>(replyJson);
+    const upsertedList = reply.upserted;
     const upserted =
-      reply.upserted === undefined ? 0 : (reply.upserted!.length as i64);
+      upsertedList === undefined ? 0 : (upsertedList.length as i64);
     if (reply.n < upserted)
       throw new BsonError(
         "the MongoDB server's reply counts fewer documents than it upserted",
       );
+    let upsertedId: BsonValue = null;
+    if (upsertedList !== undefined && upsertedList.length > 0) {
+      const id = upsertedList[0]._id.clone();
+      if (id !== undefined) upsertedId = id;
+    }
     return {
       matchedCount: reply.n - upserted,
       modifiedCount: reply.nModified,
       upsertedCount: upserted,
+      upsertedId: upsertedId,
     };
   }
 
@@ -1345,26 +2041,25 @@ export class Collection<T> {
     limit: i64,
   ): Promise<DeleteResult> throws
     MongoError | BsonError | IoError | AbortError {
-    let one = new Doc();
-    one.nested(3, "q", filter);
-    one.int32("limit", limit);
-    const deletes: u8[][] = [one.done()];
-    const replyJson = await this.write("delete", "deletes", deletes);
+    const entry = this.encodeDeleteEntry(filter, limit, undefined);
+    const deletes: u8[][] = [entry];
+    const replyJson = await this.write("delete", "deletes", deletes, true);
     const reply = readAs<Inserted>(replyJson);
     return { deletedCount: reply.n };
   }
 
-  // Runs insert, update or delete with its documents as the array field, in order.
+  // Runs insert, update or delete with its documents as the array field.
   private async write(
     this: Ref<this>,
     command: string,
     field: string,
     docs: Ref<u8[][]>,
+    ordered: boolean = true,
   ): Promise<string> throws MongoError | BsonError | IoError | AbortError {
     let d = new Doc();
     d.string(command, this.collectionName);
     d.array(field, docs);
-    d.bool("ordered", true);
+    d.bool("ordered", ordered);
     d.string("$db", this.database);
     const dBytes = d.done();
 
@@ -1469,15 +2164,7 @@ export class FindCursor<T> {
       d.string("find", this.collection);
       d.nested(3, "filter", this.filter);
       const sort = this.options.sort.clone();
-      if (sort !== undefined) {
-        let s = new Doc();
-        for (const field of sort.split(" ")) {
-          if (field.length === 0) continue;
-          if (field.startsWith("-")) s.int32(field.slice(1), -1);
-          else s.int32(field, 1);
-        }
-        d.nested(3, "sort", s.done());
-      }
+      if (sort !== undefined) d.nested(3, "sort", sortDoc(sort));
       const skip = this.options.skip;
       if (skip !== undefined) d.int64("skip", skip);
       const limit = this.options.limit;
