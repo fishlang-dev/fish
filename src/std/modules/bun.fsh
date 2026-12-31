@@ -556,13 +556,14 @@ async function childWaited(state: shared<ChildState>): Promise<void> {
     );
     state.status.store(status);
     state.signal.store(signo);
+    state.ended.store(true);
     code = status >= 0 ? status : 128 + signo;
     stdout = new TextDecoder().decode(outBytes);
     stderr = new TextDecoder().decode(errBytes);
   } catch (_e) {
     state.status.store(-1);
+    state.ended.store(true);
   }
-  state.ended.store(true);
   await state.out.send(stdout);
   await state.err.send(stderr);
   await state.exit.send(code);

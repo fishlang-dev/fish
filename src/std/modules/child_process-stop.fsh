@@ -49,13 +49,20 @@ function childSignalNumber(name: string): i64 {
   return 0;
 }
 
-// Sends a signal to an entire process group (pgid > 0, never 0 or negative which would target
-// this process's own group or all processes). Returns 0 on success or the errno on failure.
+const MAX_VALID_PGID: i64 = 2147483647;
+
+function isValidProcessGroupId(pgid: i64): boolean {
+  return pgid > 1 && pgid <= MAX_VALID_PGID;
+}
+
+// Sends a signal to an entire process group. Rejects pgid <= 1 or pgid > INT_MAX (2147483647) so
+// -pgid can never target all processes (-1), this process's own group (0 via truncation), or
+// overflow signed pid_t. Returns 0 on success or the errno on failure.
 export function killProcessGroup(
   pgid: i64,
   signal: string | i64 = "SIGTERM",
 ): i64 {
-  if (pgid <= 0) return 22;
+  if (!isValidProcessGroupId(pgid)) return 22;
   const n = typeof signal === "string" ? childSignalNumber(signal) : signal;
   return unsafe { fsh_rt_kill(-pgid, n) };
 }
@@ -102,9 +109,9 @@ export async function stopProcessGroup(
   isEnded: () => boolean,
   options: StopOptions = {},
 ): Promise<ChildExit> throws IoError {
-  if (pgid <= 0) {
+  if (!isValidProcessGroupId(pgid)) {
     let err = new IoError(
-      "stopProcessGroup() requires a positive process group id",
+      "stopProcessGroup() requires a valid process group id (2..2147483647)",
     );
     err.code = "EINVAL";
     err.syscall = "kill";
@@ -316,8 +323,8 @@ export class ChildProcess {
       err.syscall = "kill";
       throw err;
     }
-    if (this.pid <= 0) {
-      let err = new IoError("child.stop() requires a valid child pid");
+    if (!isValidProcessGroupId(this.pid)) {
+      let err = new IoError("child.stop() requires a valid child pid (2..2147483647)");
       err.code = "EINVAL";
       err.syscall = "kill";
       throw err;
@@ -362,8 +369,10 @@ export class ChildProcess {
       err.syscall = "kill";
       throw err;
     }
-    if (this.pid <= 0) {
-      let err = new IoError("child.stopOnCancel() requires a valid child pid");
+    if (!isValidProcessGroupId(this.pid)) {
+      let err = new IoError(
+        "child.stopOnCancel() requires a valid child pid (2..2147483647)",
+      );
       err.code = "EINVAL";
       err.syscall = "kill";
       throw err;

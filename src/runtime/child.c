@@ -203,11 +203,11 @@ void fsh_rt_spawn_release(int64_t handle) {
   if (pid > 0 && waitpid(pid, NULL, WNOHANG) == 0) fsh_reap_add(pid);
 }
 
-// Sends a signal to an entire process group (pgid > 0, never 0 or negative which would target
-// this process's own group or all processes). Gives 0, or the errno that refused it (EINVAL for
-// non-positive pgid, ESRCH when no process remains in the group).
+// Sends a signal to an entire process group. Rejects pgid <= 1 or pgid > INT_MAX so -(pid_t)pgid
+// can never be 0, -1, overflow signed pid_t, or truncate to 0. Gives 0, or the errno that refused
+// it (EINVAL for an invalid pgid, ESRCH when no process remains in the group).
 int64_t fsh_rt_child_kill_group(int64_t pgid, int64_t sig) {
-  if (pgid <= 0) return EINVAL;
+  if (pgid <= 1 || pgid > INT_MAX) return EINVAL;
   return kill(-(pid_t)pgid, (int)sig) == 0 ? 0 : errno;
 }
 

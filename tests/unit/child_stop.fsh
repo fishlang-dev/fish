@@ -1,7 +1,10 @@
 // Tests for process-group stop (`child.stop({ grace })`), cancellation cleanup,
 // refusal when sharing this process's group, already-exited handling, and leak freedom.
 import {
+  killProcessGroup,
   spawn as spawnChild,
+  stopProcessGroup,
+  type ChildExit,
   type ChildProcess,
 } from "../../src/std/modules/child_process-stop.fsh";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "std:fs";
@@ -399,4 +402,40 @@ test(
     }
   },
   { timeout: 15_000 },
+);
+
+async function neverExit(): Promise<ChildExit> {
+  return { code: 0, signal: null };
+}
+
+test(
+  "killProcessGroup and stopProcessGroup reject unsafe pgid values without signalling",
+  async () => {
+    const unsafePgids: i64[] = [0, -1, 1, 2147483648, 4294967296];
+    for (const bad of unsafePgids) {
+      const errNo = killProcessGroup(bad, "SIGKILL");
+      assert(
+        errNo === 22,
+        `expected EINVAL (22) from killProcessGroup(${bad}), got ${errNo}`,
+      );
+
+      let caughtCode = "";
+      try {
+        const _res = await stopProcessGroup(
+          bad,
+          () => neverExit(),
+          () => false,
+          { grace: 10 },
+        );
+        assert(false, `stopProcessGroup(${bad}) should have thrown`);
+      } catch (e) {
+        caughtCode = e.code;
+      }
+      assert(
+        caughtCode === "EINVAL",
+        `expected EINVAL from stopProcessGroup(${bad}), got ${caughtCode}`,
+      );
+    }
+  },
+  { timeout: 10_000 },
 );
