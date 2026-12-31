@@ -4,6 +4,7 @@
 // expect: fetch: count=2 m0=orders.new:order-1:ORDERS:workers:1:1:1:2 m1=orders.new:order-2:1:2:2:1
 // expect: consume: count=2 items=orders.cancel:order-3:d1:s3,orders.new:order-2:d2:s2
 // expect: empty: count=0
+// expect: timeout: count=0 unsub=true leaked=0
 // expect: acks: +WPI,+ACK,-NAK {"delay":25000000},+TERM poison,+ACK
 // expect: cleanup: purged=true:3 del_consumer=true del_stream=true missing=10059
 // expect: invalid: 6/6
@@ -54,6 +55,7 @@ type Sub = {
 type MockState = {
   subs: Sub[];
   conns: i64;
+  unsubs: i64;
   streams: StreamRecord[];
   acks: string[];
 };
@@ -578,7 +580,7 @@ function handlePublish(
       sent += 1;
     }
 
-    if (sent === 0) {
+    if (sent === 0 && req.no_wait === true) {
       for (const s of st.subs) {
         if (subjectMatches(s.subject, reply)) {
           frames.push({
@@ -729,6 +731,7 @@ async function serveConn(
       } else if (op === "UNSUB") {
         const sid = parts[1].clone();
         server.state.update((st) => {
+          st.unsubs += 1;
           let kept: Sub[] = [];
           while (st.subs.length > 0) {
             const x = st.subs.pop()!;
@@ -772,7 +775,13 @@ async function serveConn(
 async function main(): Promise<void> throws
   NatsError | TypeError | IoError | AbortError {
   const mockServer = shared<MockServer>({
-    state: new Lock<MockState>({ subs: [], conns: 0, streams: [], acks: [] }),
+    state: new Lock<MockState>({
+      subs: [],
+      conns: 0,
+      unsubs: 0,
+      streams: [],
+      acks: [],
+    }),
   });
   const port = await startMockJetStream(mockServer.clone());
   const nc = await connect({
@@ -931,6 +940,29 @@ async function main(): Promise<void> throws
     noWait: true,
   });
   console.log("empty:", "count=" + String(empty.length as i64));
+
+  // Timed-out fetch without server 404/408 must still send UNSUB to the server
+  const unsubsBefore = mockServer.state.update((st) => st.unsubs);
+  const timedOut = await js.fetch("ORDERS", "workers", {
+    maxMessages: 1,
+    expires: 50,
+  });
+  await sleep(20);
+  await nc.flush();
+  const unsubsAfter = mockServer.state.update((st) => st.unsubs);
+  const jsSubsLeft = mockServer.state.update((st) => {
+    let count: i64 = 0;
+    for (const s of st.subs) {
+      if (s.subject.includes(".JS.")) count += 1;
+    }
+    return count;
+  });
+  console.log(
+    "timeout:",
+    "count=" + String(timedOut.length as i64),
+    "unsub=" + String(unsubsAfter > unsubsBefore),
+    "leaked=" + String(jsSubsLeft),
+  );
 
   const acks = mockServer.state.update((st) => st.acks.join(","));
   console.log("acks:", acks);

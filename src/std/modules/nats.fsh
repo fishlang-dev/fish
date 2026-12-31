@@ -1384,15 +1384,21 @@ function parseJsReply(reply: string | null): JsMsgInfo throws NatsError {
   );
 }
 
-// Closes a fetch subscription's inbox if the server did not finish the batch before the deadline.
+// Closes a fetch subscription's inbox and unsubscribes on the server if the batch deadline elapses.
 async function expireSub(
+  w: Writer,
   state: shared<State>,
   sid: i64,
   ms: i64,
 ): Promise<void> {
   await sleep(ms);
   const inbox = unsubscribed(state, sid);
-  if (inbox !== null) inbox.close();
+  if (inbox === null) return;
+  inbox.close();
+  while (inbox.tryReceive() !== null) {}
+  try {
+    await send(w, new TextEncoder().encode("UNSUB " + String(sid) + "\r\n"));
+  } catch (_e) {}
 }
 
 // A message delivered from a JetStream consumer, with parsed delivery metadata and ACK controls.
@@ -1626,7 +1632,9 @@ export class JetStreamClient {
     const inbox = this.state.prefix.clone() + ".JS." + token;
     const sub = await nc.subscribe(inbox.clone());
     const deadlineMs = noWait ? this.timeout : expiresMs + 500;
-    spawn(expireSub(this.state.clone(), sub.sid, deadlineMs));
+    spawn(
+      expireSub(this.writer.clone(), this.state.clone(), sub.sid, deadlineMs),
+    );
     const req: PullRequest = noWait
       ? { batch: maxMessages, no_wait: true }
       : { batch: maxMessages, expires: expiresMs * 1000000 };
@@ -1636,7 +1644,7 @@ export class JetStreamClient {
       await nc.publish(subject, JSON.stringify(req), { reply: inbox });
       for await (const msg of sub.messages()) {
         const status = msg.header("Status");
-        if (msg.data.length === 0 && status !== null) {
+        if (msg.reply === null && msg.data.length === 0 && status !== null) {
           if (status === "100") continue;
           if (status === "404" || status === "408") break;
           const desc =
