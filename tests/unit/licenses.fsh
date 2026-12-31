@@ -1,7 +1,7 @@
 // `fishc licenses`: SPDX expression evaluation, dependency license discovery across Fish packages,
 // npm packages and Rust crates, policy enforcement via `[licenses]` in fish.toml, and SBOM license
 // fields.
-import { mkdirSync, writeFileSync } from "std:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "std:fs";
 import { dirname, join } from "std:path";
 import {
   evaluateLicenses,
@@ -16,6 +16,7 @@ import { readManifest } from "../../src/manifest.fsh";
 import {
   cycloneDx,
   gatherDependencies,
+  readCargoMeta,
   sbomOf,
   withNpm,
   type Part,
@@ -367,4 +368,51 @@ test("licenses command is registered in CLI commands table", () => {
     usageOf("licenses").includes("fishc licenses [<dir>] [--json] [--check]"),
     `usage: ${usageOf("licenses")}`,
   );
+});
+
+test("SPDX evaluator rejects deeply nested parentheses and oversized expressions", () => {
+  const allow = ["MIT"];
+  const deep = `${"(".repeat(200)}MIT${")".repeat(200)}`;
+  const deepRes = evaluateSpdx(deep, allow);
+  assert(!deepRes.ok && !deepRes.allowed, "200-deep nested parens rejected");
+
+  const huge = `${"MIT OR ".repeat(700)}MIT`;
+  assert(huge.length > 4096, "oversized expression exceeds 4096 bytes");
+  const hugeRes = evaluateSpdx(huge, allow);
+  assert(!hugeRes.ok && !hugeRes.allowed, "oversized SPDX expression rejected");
+});
+
+test("readCargoMeta blocks path traversal and symlink escapes in license-file", () => {
+  const root = scratch("fish-lic-escape-");
+  const outside = join(root, "outside.txt");
+  write(outside, "SPDX-License-Identifier: MIT\n");
+
+  const travDir = join(root, "crates", "trav");
+  write(
+    join(travDir, "Cargo.toml"),
+    `[package]\nname = "trav"\nversion = "0.1.0"\nlicense-file = "../../outside.txt"\n`,
+  );
+  const travMeta = readCargoMeta(join(travDir, "Cargo.toml"));
+  assert(
+    travMeta.license === undefined,
+    `path traversal license-file must be ignored, got: ${travMeta.license ?? ""}`,
+  );
+
+  const symDir = join(root, "crates", "sym");
+  write(
+    join(symDir, "Cargo.toml"),
+    `[package]\nname = "sym"\nversion = "0.1.0"\nlicense-file = "LICENSE"\n`,
+  );
+  try {
+    symlinkSync(outside, join(symDir, "LICENSE"));
+  } catch (e) {
+    assert(false, `can't create symlink: ${e.message}`);
+  }
+  const symMeta = readCargoMeta(join(symDir, "Cargo.toml"));
+  assert(
+    symMeta.license === undefined,
+    `symlink escaping crate dir must be ignored, got: ${symMeta.license ?? ""}`,
+  );
+
+  removed(root);
 });

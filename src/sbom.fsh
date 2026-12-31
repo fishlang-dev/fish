@@ -5,9 +5,10 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  statSync,
 } from "std:fs";
 import { homedir } from "std:os";
-import { basename, dirname, join, resolve } from "std:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "std:path";
 import { npmLicenseIn, type NpmPart } from "./bundle.fsh";
 import { VERSION } from "./commands.fsh";
 import { CompileError } from "./diag.fsh";
@@ -351,12 +352,22 @@ export function readCargoMeta(cargoTomlPath: string): CargoMeta {
   }
   const licFile = tomlString(pkg.keys, "license-file");
   if (licFile !== undefined && licFile!.trim() !== "") {
-    const filePath = join(dirname(cargoTomlPath), licFile!.trim());
-    try {
-      const content = readFileSync(filePath, "utf8");
-      const m = /SPDX-License-Identifier:\s*([^\r\n]+)/i.exec(content);
-      if (m !== null && m[1]!.trim() !== "") out.license = m[1]!.trim();
-    } catch (_e) {}
+    const trimmed = licFile!.trim();
+    if (!isAbsolute(trimmed)) {
+      try {
+        const crateRoot = realpathSync(dirname(cargoTomlPath));
+        const candidate = resolve(crateRoot, trimmed);
+        const realTarget = realpathSync(candidate);
+        const prefix = crateRoot.endsWith(sep)
+          ? crateRoot
+          : `${crateRoot}${sep}`;
+        if (realTarget.startsWith(prefix) && statSync(realTarget).isFile()) {
+          const content = readFileSync(realTarget, "utf8");
+          const m = /SPDX-License-Identifier:\s*([^\r\n]+)/i.exec(content);
+          if (m !== null && m[1]!.trim() !== "") out.license = m[1]!.trim();
+        }
+      } catch (_e) {}
+    }
   }
   return out;
 }

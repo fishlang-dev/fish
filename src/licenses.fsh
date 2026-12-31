@@ -32,10 +32,13 @@ export type SpdxEval = {
 
 const LICENSE_ID = /^[A-Za-z0-9][A-Za-z0-9.-]*\+?$/;
 const EXCEPTION_ID = /^[A-Za-z0-9][A-Za-z0-9.-]*$/;
+const MAX_SPDX_LENGTH: usize = 4096;
+const MAX_SPDX_DEPTH: usize = 64;
 
 class SpdxParser {
   tokens: string[];
   pos: usize = 0;
+  depth: usize = 0;
   allow: Set<string>;
   error: string | undefined = undefined;
 
@@ -85,8 +88,12 @@ class SpdxParser {
     if (t === undefined)
       return this.fail("unexpected end of SPDX license expression");
     if (t === "(") {
+      if (this.depth >= MAX_SPDX_DEPTH)
+        return this.fail("SPDX license expression nesting depth exceeded");
       this.next();
+      this.depth++;
       const inner = this.parseOr();
+      this.depth--;
       if (this.peek() !== ")")
         return this.fail("missing ')' in SPDX license expression");
       this.next();
@@ -127,6 +134,12 @@ function normalizeAllowEntry(entry: string): string {
 // Evaluates an SPDX license expression (`OR`, `AND`, `WITH`, parentheses) against `allow`.
 // `UNKNOWN`, empty strings, and malformed expressions return `{ ok: false, error }`.
 export function evaluateSpdx(expr: string, allow: Ref<string[]>): SpdxEval {
+  if (expr.length > MAX_SPDX_LENGTH)
+    return {
+      ok: false,
+      allowed: false,
+      error: "SPDX license expression exceeds maximum length",
+    };
   const trimmed = expr.trim();
   if (trimmed === "" || trimmed === "UNKNOWN")
     return { ok: false, allowed: false, error: "missing or unknown license" };
