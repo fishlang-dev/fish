@@ -61,6 +61,12 @@ import {
 import { workspaceOf, loadManifest } from "./workspace.fsh";
 import { cacheDir } from "./target.fsh";
 import { scratchDir } from "./objectcache.fsh";
+import {
+  fetchWithAuth,
+  redactSecret,
+  resolveRegistryToken,
+  sanitizeUrl,
+} from "./registry_auth.fsh";
 
 // A Fish package of a program: its manifest, its real directory, the packages its dependencies
 // name, by the names it imports them under, each by its directory, and for one from git, the
@@ -814,7 +820,7 @@ export function sourceOf(p: Ref<Package>, rootDir: string): string {
   return git !== undefined
     ? `git+${git.url}#${git.commit}`
     : registry !== undefined
-      ? `registry+${registry.url}`
+      ? `registry+${sanitizeUrl(registry.url)}`
       : `path+${near !== "" ? near : "."}`;
 }
 
@@ -1169,7 +1175,7 @@ function lockedVersions(
     const version = stringAt(t, "version");
     const checksum = stringAt(t, "checksum");
     if (
-      stringAt(t, "source") === `registry+${url}` &&
+      stringAt(t, "source") === `registry+${sanitizeUrl(url)}` &&
       version !== undefined &&
       checksum !== undefined
     )
@@ -1438,42 +1444,31 @@ function download(url: string, indexUrl: string): Uint8Array {
     (isLoopbackHttp(indexUrl) || isLocalRegistry(indexUrl));
   if (url.startsWith("http://") && !allowHttp)
     throw new Error(
-      `its archive's URL ${url} must use https (http is only allowed for loopback registries)`,
+      `its archive's URL ${sanitizeUrl(url)} must use https (http is only allowed for loopback registries)`,
     );
-  const proto = allowHttp ? "=https,http" : "=https";
   if (which("curl") === null)
     throw new Error(
       "downloading needs the curl command, which isn't on PATH; install curl",
     );
-  // `-q` first keeps the user's ~/.curlrc out of it, and a time limit keeps a stalled server from
-  // holding the build forever.
-  const got = spawnSync("curl", [
-    "-q",
-    "--fail",
-    "--silent",
-    "--show-error",
-    "--location",
-    "--proto",
-    proto,
-    "--proto-redir",
-    proto,
-    "--max-filesize",
-    String(MAX_DOWNLOAD),
-    "--max-time",
-    "600",
-    "--",
-    url,
-  ]);
-  if (got.status !== 0) {
-    const said = new TextDecoder()
-      .decode(got.stderr)
-      .trim()
-      .replace(/^curl: \(\d+\) /, "");
+  const token = resolveRegistryToken(url, indexUrl);
+  const res = fetchWithAuth(url, {
+    allowHttp,
+    maxSize: MAX_DOWNLOAD,
+    maxTime: 600,
+    maxRedirects: 10,
+    registryUrl: indexUrl,
+    token,
+  });
+  if (res.error !== "" || res.status < 200 || res.status >= 300) {
+    const detail = res.error !== "" ? res.error : `it answered ${res.status}`;
     throw new Error(
-      `can't download ${url}: ${said !== "" ? said : "curl failed"}`,
+      redactSecret(
+        `can't download ${sanitizeUrl(url)}: ${detail}`,
+        token,
+      ),
     );
   }
-  return got.stdout;
+  return res.body;
 }
 
 // A package is depended on by the name its own manifest gives it, however it was reached.

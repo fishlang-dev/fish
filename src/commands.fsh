@@ -173,6 +173,16 @@ export const COMMANDS: Command[] = [
     ],
   },
   {
+    name: "login",
+    summary: "save an authentication token for a registry",
+    usage: ["fishc login [<registry>] [--token <token>] [--no-keychain]"],
+  },
+  {
+    name: "logout",
+    summary: "remove a saved authentication token for a registry",
+    usage: ["fishc logout [<registry>] [--no-keychain]"],
+  },
+  {
     name: "dist",
     summary:
       "build release binaries for the targets fish.toml lists, each packed as a .tar.gz with its sha256",
