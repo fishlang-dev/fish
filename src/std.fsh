@@ -439,6 +439,14 @@ const TLS = readText("src/std/tls.fsh");
 // The std modules a program reaches by a Node specifier, as `node:os` or `os`, or by naming one
 // as a global, each Fish source loaded like a file of the program.
 // node:fs's Stats and descriptor calls, which fs exports and fs/promises' FileHandle runs on.
+const SMTP_MIME_RAW = readText("src/std/modules/smtp-mime.fsh");
+const SMTP_MIME_MARKER = 'from "std:fs";';
+const SMTP_MIME_AT = SMTP_MIME_RAW.indexOf(SMTP_MIME_MARKER);
+const SMTP_MIME = (
+  SMTP_MIME_AT >= 0
+    ? SMTP_MIME_RAW.slice(SMTP_MIME_AT + (SMTP_MIME_MARKER.length as i64))
+    : SMTP_MIME_RAW
+).replaceAll("export function ", "function ");
 const FILES = readText("src/std/files.fsh");
 const FS_PROMISES_OPS_RAW = readText("src/std/modules/fs-promises-ops.fsh");
 const FS_PROMISES_OPS_MARKER = 'from "std:os";';
@@ -694,7 +702,7 @@ export const STD_MODULES: Record<string, string> = {
   webhook: readText("src/std/modules/webhook.fsh"),
   // Email sent over SMTP, imported as std:smtp: Nodemailer's createTransport and sendMail, with
   // STARTTLS or TLS from the start, and AUTH PLAIN or LOGIN.
-  smtp: readText("src/std/modules/smtp.fsh"),
+  smtp: readText("src/std/modules/smtp.fsh") + "\n" + SMTP_MIME,
   // Fixed-point decimals for money, imported as std:decimal: an i128 mantissa and a scale of 0 to 28.
   decimal: readText("src/std/modules/decimal.fsh"),
   // Seeded, explicitly insecure random numbers, imported as std:random: SplitMix64, the same
