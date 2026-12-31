@@ -556,7 +556,12 @@ function equivalents(): Map<string, Equivalent> {
       "std:systemd's ready and watchdog, and listeners taken from LISTEN_FDS by bind",
     ),
   );
-  m.set("eventemitter3", PLANNED("EventTarget and EventEmitter"));
+  m.set(
+    "eventemitter3",
+    IN_STD(
+      "std:events's EventEmitter, with on, once, emit, emitAsync, listenerCount and removeAllListeners",
+    ),
+  );
   add(m, ["open", "opn", "open-cli"], IN_STD("std:cli's openExternal"));
   add(
     m,

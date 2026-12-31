@@ -624,6 +624,8 @@ export const ENGLISH: Record<string, string> = {
     "EventTarget's 'addEventListener' can't take an async listener, since 'dispatchEvent' runs synchronously and does not await it; use EventEmitter's 'emitAsync' for async listeners",
   "expr.eventTargetThrowingListener":
     "EventTarget's 'addEventListener' can't take a listener that throws '{0}', since 'dispatchEvent' does not catch or propagate listener errors; handle the error inside the listener with try/catch",
+  "expr.eventEmitterThrowingListener":
+    "EventEmitter's '{0}' can't take a listener that throws '{1}', since 'emit' and 'emitAsync' do not catch or propagate listener errors; handle the error inside the listener with try/catch",
   "expr.executorAsync":
     "an executor runs at once, so it can't be async; call an async function that awaits and then calls 'resolve' instead",
   "expr.expectedArgs": "expected {0} arguments, but got {1}",

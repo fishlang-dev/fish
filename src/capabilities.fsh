@@ -78,7 +78,7 @@ const MODULES: Row[] = [
   ],
   [
     [],
-    "mcu graphql query build i18n assert mem buffer os crypto util path zlib compress cors logger ratelimit cache httpcache pool io idempotency timers/promises timeout faults async etag problem zod decimal random math encoding text ulid secret date csv toml ffi email peg xml markdown sanitize session csrf security async_hooks perf_hooks diagnostics_channel auth db admin jobs comptime log metrics pprof health collections webauthn search intl testclient load image wasm interp inspect compiler stdin readline punycode querystring string_decoder url",
+    "mcu graphql query build i18n assert mem buffer os crypto util path zlib compress cors logger ratelimit cache httpcache pool io idempotency timers/promises timeout faults async etag events problem zod decimal random math encoding text ulid secret date csv toml ffi email peg xml markdown sanitize session csrf security async_hooks perf_hooks diagnostics_channel auth db admin jobs comptime log metrics pprof health collections webauthn search intl testclient load image wasm interp inspect compiler stdin readline punycode querystring string_decoder url",
   ],
 ];
 
