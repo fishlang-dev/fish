@@ -1323,13 +1323,65 @@ function typedBy(
   fn: Signature | undefined,
 ): Extract<Expr, { kind: "arrow" }> {
   if (fn === undefined) return arrow;
-  if (
-    arrow.params.length > fn.params.length &&
-    !fn.params.some((p) => p.rest)
-  ) {
-    const extra: Ref<Param> = arrow.params[fn.params.length]!;
+  // Expand a trailing tuple-typed rest parameter in the signature when the arrow takes positional
+  // parameters instead of a matching rest parameter.
+  let fnParams: { type: TypeNode | undefined; optional: boolean; rest: boolean }[] =
+    [];
+  let fnHasRest = false;
+  const lastFnRest =
+    fn.params.length > 0 && fn.params[fn.params.length - 1]!.rest;
+  const arrowMatchesRest =
+    lastFnRest &&
+    arrow.params.length === fn.params.length &&
+    arrow.params[arrow.params.length - 1]!.rest;
+  let tupleRest: Extract<TypeNode, { kind: "tuple" }> | undefined = undefined;
+  if (lastFnRest && !arrowMatchesRest) {
+    const lastType: Ref<TypeNode | undefined> =
+      fn.params[fn.params.length - 1]!.type;
+    if (lastType !== undefined) {
+      const inner: Ref<TypeNode> =
+        lastType.kind === "operator" && lastType.op === "readonly"
+          ? lastType.type
+          : lastType;
+      if (inner.kind === "tuple") {
+        let hasMidRest = false;
+        for (let ei: usize = 0; ei + 1 < inner.elements.length; ei++)
+          if (inner.elements[ei]!.rest) hasMidRest = true;
+        if (!hasMidRest) tupleRest = inner.clone();
+      }
+    }
+  }
+  if (tupleRest !== undefined) {
+    for (let i: usize = 0; i + 1 < fn.params.length; i++) {
+      const p: Ref<Param> = fn.params[i]!;
+      fnParams.push({
+        type: p.type === undefined ? undefined : cloneTypeNode(p.type!),
+        optional: p.optional,
+        rest: false,
+      });
+    }
+    for (const el of tupleRest.elements) {
+      fnParams.push({
+        type: cloneTypeNode(el.type),
+        optional: el.optional,
+        rest: el.rest,
+      });
+      if (el.rest) fnHasRest = true;
+    }
+  } else {
+    for (const p of fn.params) {
+      fnParams.push({
+        type: p.type === undefined ? undefined : cloneTypeNode(p.type!),
+        optional: p.optional,
+        rest: p.rest,
+      });
+      if (p.rest) fnHasRest = true;
+    }
+  }
+  if (arrow.params.length > fnParams.length && !fnHasRest) {
+    const extra: Ref<Param> = arrow.params[fnParams.length]!;
     const name = extra.pattern.kind === "ident" ? extra.pattern.name : "";
-    const one = fn.params.length === 1;
+    const one = fnParams.length === 1;
     const key =
       name === ""
         ? one
@@ -1341,7 +1393,7 @@ function typedBy(
     throw catalogued(
       "E0506",
       key,
-      [`${fn.params.length}`, name],
+      [`${fnParams.length}`, name],
       extra.start,
       extra.end,
     );
@@ -1349,15 +1401,15 @@ function typedBy(
   let params: Param[] = [];
   for (let i: usize = 0; i < arrow.params.length; i++) {
     const p: Ref<Param> = arrow.params[i]!;
-    if (p.type !== undefined || i >= fn.params.length) params.push({ ...p });
+    if (p.type !== undefined || i >= fnParams.length) params.push({ ...p });
     else
       params.push({
         ...p,
         type:
-          fn.params[i]!.type === undefined
+          fnParams[i]!.type === undefined
             ? undefined
-            : cloneTypeNode(fn.params[i]!.type!),
-        optional: p.optional || fn.params[i]!.optional,
+            : cloneTypeNode(fnParams[i]!.type!),
+        optional: p.optional || fnParams[i]!.optional,
       });
   }
   return {
@@ -6788,12 +6840,17 @@ class Checker
       names.push(`${named}${left ? "?" : ""}`);
     }
     const params = this.instancing().declaredParams(f);
-    return this.tables.typing.functionType(
+    const expanded = this.tables.typing.expandFunctionRest(
       names,
       params,
+      f.params.length > 0 && f.params[f.params.length - 1]!.rest,
+    );
+    return this.tables.typing.functionType(
+      expanded.names,
+      expanded.params,
       result,
       undefined,
-      f.params.length > 0 && f.params[f.params.length - 1]!.rest,
+      expanded.rest,
     );
   }
 
@@ -12950,6 +13007,125 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     }
     let params: Param[] = [];
     for (const p of e.params) params.push(cloneParam(p));
+    // Lower a tuple-typed rest parameter on an arrow into positional parameters (plus a trailing
+    // array rest if the tuple has one) and a prologue binding that constructs the tuple.
+    if (params.length > 0 && params[params.length - 1]!.rest) {
+      const restParam = cloneParam(params[params.length - 1]!);
+      const fixedCount: usize = params.length - 1;
+      if (
+        restParam.pattern.kind === "ident" &&
+        !restParam.comptime &&
+        restParam.default === undefined &&
+        restParam.modifiers.length === 0 &&
+        restParam.decorators.length === 0
+      ) {
+        let restTuple: ObjectType | undefined = undefined;
+        if (restParam.type !== undefined) {
+          const resolved = this.cx.resolver().resolveType(restParam.type!);
+          const lowered = this.cx.tables.typing.lower(resolved);
+          if (this.cx.tables.typing.isTuple(lowered)) {
+            const candidate = lowered as ObjectType;
+            if (this.cx.tables.typing.tailOf(candidate).length === 0)
+              restTuple = candidate;
+          }
+        }
+        if (restTuple !== undefined) {
+          const tr = this.cx.tables.typing.rec(restTuple);
+          const elems = this.cx.tables.typing.elementsOf(restTuple);
+          const req = tr.required ?? elems.length;
+          const at = { start: restParam.start, end: restParam.end };
+          params.pop();
+          let tupleElems: Extract<Expr, { kind: "array" }>["elements"] = [];
+          for (let j: usize = 0; j < elems.length; j++) {
+            const hidden = `argument ${fixedCount + j}`;
+            const hp: Param = {
+              id: nextId(this.cx.tables.ids),
+              pattern: {
+                id: nextId(this.cx.tables.ids),
+                kind: "ident",
+                name: hidden,
+                ...at,
+              },
+              type: undefined,
+              optional: j >= req,
+              rest: false,
+              default: undefined,
+              modifiers: [],
+              decorators: [],
+              comptime: false,
+              ...at,
+            };
+            this.cx.tables.presetParams.set(cloneParam(hp), elems[j]!);
+            params.push(hp);
+            tupleElems.push({
+              id: nextId(this.cx.tables.ids),
+              kind: "ident",
+              name: hidden,
+              ...at,
+            });
+          }
+          if (tr.rest !== undefined) {
+            const hiddenRest = `argument ${fixedCount + elems.length}`;
+            const hr: Param = {
+              id: nextId(this.cx.tables.ids),
+              pattern: {
+                id: nextId(this.cx.tables.ids),
+                kind: "ident",
+                name: hiddenRest,
+                ...at,
+              },
+              type: undefined,
+              optional: false,
+              rest: true,
+              default: undefined,
+              modifiers: [],
+              decorators: [],
+              comptime: false,
+              ...at,
+            };
+            this.cx.tables.presetParams.set(
+              cloneParam(hr),
+              this.cx.tables.typing.arrayType(tr.rest),
+            );
+            params.push(hr);
+            tupleElems.push({
+              id: nextId(this.cx.tables.ids),
+              kind: "spread",
+              value: {
+                id: nextId(this.cx.tables.ids),
+                kind: "ident",
+                name: hiddenRest,
+                ...at,
+              },
+              ...at,
+            });
+          }
+          const init: Expr = {
+            id: nextId(this.cx.tables.ids),
+            kind: "array",
+            elements: tupleElems,
+            start: at.start,
+            end: at.end,
+          };
+          const decl: Declarator = {
+            id: nextId(this.cx.tables.ids),
+            target: clonePattern(restParam.pattern),
+            type: cloneTypeNode(restParam.type!),
+            init,
+            ...at,
+          };
+          const binding: Stmt = {
+            id: nextId(this.cx.tables.ids),
+            kind: "let",
+            keyword: "const",
+            declarations: [decl],
+            ...at,
+          };
+          this.cx.tables.prologues.add(cloneStmt(binding));
+          stmts.unshift(binding);
+        }
+      }
+    }
     const parent = this.instance().id;
     const self = this.cx.tables.nestedFunctions.get(e);
     const made: true | undefined = this.cx.tables.madeArrows.has(e)
@@ -13241,7 +13417,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
           : undefined;
     let names: string[] = [];
     let paramTypes: Type[] = [];
-    for (const p of e.params) {
+    const bodyParams = this.cx.tables.arenas.bodyOf(bodyId).params;
+    for (const p of bodyParams) {
       const left = p.optional || this.cx.tables.defaulted.has(p);
       names.push(`${writtenName(this.cx.tables, p)}${left ? "?" : ""}`);
       const id = this.cx.tables.arenas.instanceOf(innerId).locals.get(p)!;
@@ -13286,7 +13463,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         }
       }
     }
-    const rest = e.params.length > 0 && e.params[e.params.length - 1]!.rest;
+    const rest =
+      bodyParams.length > 0 && bodyParams[bodyParams.length - 1]!.rest;
     const closureType = this.cx.tables.typing.closureType(
       names,
       paramTypes,

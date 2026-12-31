@@ -899,10 +899,37 @@ export class Interop<C extends Context> {
     receiver: Expr | undefined = undefined,
   ): Expr | undefined {
     const skip: usize = receiver !== undefined ? 1 : 0;
-    const f = this.ctx.view().arenas.bodyOf(fId);
     const noun = construct ? "classes" : "functions";
-    for (const p of f.params) {
-      if (this.ctx.view().defaulted.has(p) || p.comptime || p.rest)
+    // A trailing tuple-typed rest parameter with fixed/optional elements expands to positional
+    // parameters on the wrapper arrow, which calls `callee` with them so `packRest` builds the tuple.
+    let expandedTuple: ObjectType | undefined = undefined;
+    const paramCount = this.ctx.view().arenas.bodyOf(fId).params.length;
+    const lastIsRest =
+      paramCount > skip &&
+      this.ctx.view().arenas.bodyOf(fId).params[paramCount - 1]!.rest;
+    if (lastIsRest && given.length === paramCount) {
+      const lastLowered = this.ctx
+        .tables()
+        .typing.lower(given[given.length - 1]!);
+      if (this.typing().isTuple(lastLowered)) {
+        const tuple = lastLowered as ObjectType;
+        if (
+          this.typing().tailOf(tuple).length === 0 &&
+          this.typing().rec(tuple).rest === undefined
+        )
+          expandedTuple = tuple;
+      }
+    }
+    const f = this.ctx.view().arenas.bodyOf(fId);
+    for (let pi: usize = 0; pi < f.params.length; pi++) {
+      const p: Ref<Param> = f.params[pi]!;
+      const tupleRest =
+        expandedTuple !== undefined && pi + 1 === f.params.length;
+      if (
+        this.ctx.view().defaulted.has(p) ||
+        p.comptime ||
+        (p.rest && !tupleRest)
+      )
         throw unsupported(
           p.comptime
             ? `unsupported.${noun}WithComptimeParametersAsValues`
@@ -912,9 +939,17 @@ export class Interop<C extends Context> {
           e,
         );
     }
+    const fixedEnd: usize =
+      expandedTuple !== undefined ? paramCount - 1 : given.length;
+    let rawTypes: Type[] = [];
+    for (let gi: usize = skip; gi < fixedEnd; gi++) rawTypes.push(given[gi]!);
+    if (expandedTuple !== undefined) {
+      for (const el of this.typing().elementsOf(expandedTuple))
+        rawTypes.push(el);
+    }
     // A function it takes is a stored callable, as a function type's parameters are.
     let types: Type[] = [];
-    for (const t of given.slice(skip as i64)) {
+    for (const t of rawTypes) {
       const bound = boundFunction(this.typing(), t);
       const fn = bound !== undefined ? bound : t;
       const r = recOf(this.typing(), fn);
@@ -936,10 +971,8 @@ export class Interop<C extends Context> {
     let names: string[] = [];
     let optional: boolean[] = [];
     let i: usize = 0;
-    let k: usize = 0;
-    for (const p of declared.params) {
-      k++;
-      if (k <= skip) continue;
+    for (let k: usize = skip; k < fixedEnd; k++) {
+      const p: Ref<Param> = declared.params[k]!;
       names.push(
         p.pattern.kind === "ident" &&
           !avoid.includes(p.pattern.name) &&
@@ -949,6 +982,15 @@ export class Interop<C extends Context> {
       );
       optional.push(p.optional);
       i++;
+    }
+    if (expandedTuple !== undefined) {
+      const elems = this.typing().elementsOf(expandedTuple);
+      const req = this.typing().rec(expandedTuple).required ?? elems.length;
+      for (let j: usize = 0; j < elems.length; j++) {
+        names.push(`${avoid[0]!}-arg${i}`);
+        optional.push(j >= req);
+        i++;
+      }
     }
     let clones: boolean[] = [];
     for (const t of types) clones.push(!this.typing().isCopy(t));
