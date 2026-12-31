@@ -761,8 +761,11 @@ export const STD_MODULES: Record<string, string> = {
   sanitize:
     readText("src/std/modules/sanitize.fsh") + readText("src/std/entities.fsh"),
   // Sessions for a Router, imported as std:session: req.session over a signed cookie, kept in
-  // process memory or Redis.
-  session: readText("src/std/modules/session.fsh"),
+  // process memory, Redis, any std:db Database (SQLite/Postgres), or a custom SessionStore.
+  session:
+    readText("src/std/modules/session-store.fsh") +
+    "\n" +
+    readText("src/std/modules/session.fsh"),
   // CSRF protection for a Router, imported as std:csrf: a token in the session, checked on unsafe
   // methods, bearer-token requests exempt.
   csrf: readText("src/std/modules/csrf.fsh"),
