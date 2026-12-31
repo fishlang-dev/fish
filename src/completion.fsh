@@ -1,12 +1,15 @@
 // Name completion: the names in scope where a word is being typed, and the exports of the
 // package's other files and of std's modules, each with the edit adding the import it needs.
-import { readFileSync, statSync } from "std:fs";
-import { dirname, relative } from "std:path";
+import { existsSync, readFileSync, realpathSync, statSync } from "std:fs";
+import { dirname, relative, resolve, sep } from "std:path";
+import { CompileError, copyFixes, type Source } from "./diag.fsh";
 import { patternNames } from "./flow.fsh";
 import { findManifest } from "./manifest.fsh";
 import type { Ids } from "./ids.fsh";
-import { parse, type Stmt } from "./parser.fsh";
-import { STD_INTERNAL, STD_MODULES, stdModuleNames } from "./std.fsh";
+import { message } from "./messages.fsh";
+import { parse, parseRecovering, type Stmt } from "./parser.fsh";
+import { FILE_SPAN } from "./program.fsh";
+import { STD_BASE, STD_INTERNAL, STD_MODULES, stdModuleNames } from "./std.fsh";
 import { sources } from "./survey.fsh";
 import { unwrapped } from "./typings.fsh";
 import { forEachChild, nodeSpanKey, type AnyNode } from "./walk.fsh";
@@ -44,7 +47,11 @@ export class Importable {
     file: string,
     open: Ref<Map<string, string>>,
   ): Named[] {
-    const text = open.get(file);
+    let text = open.get(file);
+    if (text === undefined) {
+      const canon = canonicalPath(file);
+      if (canon !== file) text = open.get(canon);
+    }
     let stamp = "";
     if (text !== undefined) stamp = `open:${text!}`;
     else {
@@ -258,6 +265,262 @@ export function exportsIn(program: Ref<Stmt[]>): Named[] {
         out.push({ name: sp.alias !== undefined ? sp.alias! : sp.name, kind });
       }
     }
+  }
+  return out;
+}
+
+// A loaded module's path, program offset base, and source text, used to resolve missing-import
+// suggestions after a check has failed.
+export type ImportSource = { path: string; base: usize; src: string };
+
+function canonicalPath(p: string): string {
+  const abs = resolve(p);
+  try {
+    return realpathSync(abs);
+  } catch (_e) {
+    return abs;
+  }
+}
+
+function isVirtualPath(path: string): boolean {
+  return (
+    path === "" ||
+    path === "bun" ||
+    path.startsWith("<") ||
+    path.startsWith("std:") ||
+    path.startsWith("pkg:") ||
+    path.startsWith("rust:") ||
+    path.startsWith("node:") ||
+    path.startsWith("fish:")
+  );
+}
+
+// Every module, among the package's other `.fsh` files and std's modules, that exports `name`,
+// sorted deterministically and excluding `path` itself. When `valuesOnly` is true, type-only
+// exports (interfaces and type aliases) are ignored.
+export function exportingModules(
+  path: string,
+  name: string,
+  open: Ref<Map<string, string>>,
+  cache: Mut<Importable>,
+  valuesOnly = false,
+): string[] {
+  let out: string[] = [];
+  let seen = new Set<string>();
+  if (!isVirtualPath(path)) {
+    const self = canonicalPath(path);
+    const manifest = findManifest(path);
+    const root = dirname(manifest !== undefined ? manifest! : path);
+    const rootCanon = canonicalPath(root);
+    const rootPrefix = rootCanon.endsWith(sep) ? rootCanon : `${rootCanon}${sep}`;
+    let seenFiles = new Set<string>();
+    if (existsSync(root)) {
+      for (const file of sources(root, true)) {
+        if (!file.endsWith(".fsh")) continue;
+        const canon = canonicalPath(file);
+        if (canon === self || seenFiles.has(canon)) continue;
+        seenFiles.add(canon);
+        let spec = relative(dirname(path), file);
+        if (!spec.startsWith(".")) spec = `./${spec}`;
+        if (seen.has(spec)) continue;
+        for (const n of cache.exportsOf(file, open)) {
+          if (n.name === name && (!valuesOnly || n.kind !== INTERFACE)) {
+            seen.add(spec);
+            out.push(spec);
+            break;
+          }
+        }
+      }
+    }
+    for (const file of open.keys()) {
+      if (!file.endsWith(".fsh")) continue;
+      const canon = canonicalPath(file);
+      if (canon === self || seenFiles.has(canon)) continue;
+      if (!canon.startsWith(rootPrefix)) continue;
+      seenFiles.add(canon);
+      let spec = relative(dirname(path), file);
+      if (!spec.startsWith(".")) spec = `./${spec}`;
+      if (seen.has(spec)) continue;
+      for (const n of cache.exportsOf(file, open)) {
+        if (n.name === name && (!valuesOnly || n.kind !== INTERFACE)) {
+          seen.add(spec);
+          out.push(spec);
+          break;
+        }
+      }
+    }
+  }
+  for (const m of stdModuleNames()) {
+    const raw = STD_MODULES[m];
+    if (raw === undefined || !raw!.includes(name)) continue;
+    const spec = `std:${m}`;
+    if (seen.has(spec)) continue;
+    for (const n of cache.stdExports(m)) {
+      if (n.name === name && (!valuesOnly || n.kind !== INTERFACE)) {
+        seen.add(spec);
+        out.push(spec);
+        break;
+      }
+    }
+  }
+  out.sort();
+  return out;
+}
+
+function isMissingNameError(e: Ref<CompileError>): boolean {
+  return (
+    (e.key === "expr.unknownFunction" || e.key === "expr.cannotFindName") &&
+    e.args.length > 0 &&
+    e.args[0]! !== ""
+  );
+}
+
+function hasMissingNameError(e: Ref<CompileError>): boolean {
+  if (e.errors.length === 0) return isMissingNameError(e);
+  for (const x of e.errors) if (isMissingNameError(x)) return true;
+  return false;
+}
+
+function importHint(specs: Ref<string[]>): string {
+  if (specs.length === 1) return `; import it from ${JSON.stringify(specs[0]!)}`;
+  if (specs.length === 2)
+    return `; import it from ${JSON.stringify(specs[0]!)} or ${JSON.stringify(specs[1]!)}`;
+  let listed: string[] = [];
+  for (let i: usize = 0; i + 1 < specs.length; i++)
+    listed.push(JSON.stringify(specs[i]!));
+  return `; import it from ${listed.join(", ")} or ${JSON.stringify(specs[specs.length - 1]!)}`;
+}
+
+function ownerModule(
+  files: Ref<ImportSource[]>,
+  offset: usize,
+): ImportSource | undefined {
+  let found: ImportSource | undefined = undefined;
+  for (const f of files) {
+    if (offset >= f.base && offset < f.base + (FILE_SPAN as usize))
+      found = { path: f.path, base: f.base, src: f.src };
+  }
+  return found;
+}
+
+function currentText(
+  m: Ref<ImportSource>,
+  sources: Ref<Source[]>,
+  open: Ref<Map<string, string>>,
+): string {
+  const fromOpen = open.get(m.path);
+  if (fromOpen !== undefined) return fromOpen!;
+  const canon = canonicalPath(m.path);
+  if (canon !== m.path) {
+    const fromCanon = open.get(canon);
+    if (fromCanon !== undefined) return fromCanon!;
+  }
+  for (const s of sources) if (s.base === m.base) return s.src;
+  return m.src;
+}
+
+function mapOffsetBack(
+  offset: usize,
+  base: usize,
+  sources: Ref<Source[]>,
+): usize {
+  for (const s of sources) {
+    if (s.base !== base || s.moves === undefined) continue;
+    for (const [a, b, x] of s.moves!)
+      if (b > a && offset >= x && offset < x + (b - a))
+        return base + a + (offset - x);
+    for (const [a, b, x] of s.moves!)
+      if (b > a && offset === x + (b - a)) return base + b;
+  }
+  return base + offset;
+}
+
+function parsedForImport(text: string): Stmt[] | undefined {
+  let ids: Ids = { last: 0 };
+  try {
+    return parse(text, ids);
+  } catch (_e) {
+    let recIds: Ids = { last: 0 };
+    try {
+      return parseRecovering(text, recIds).program;
+    } catch (_e2) {
+      return undefined;
+    }
+  }
+}
+
+function enrichOneMissingImport(
+  err: Mut<CompileError>,
+  files: Ref<ImportSource[]>,
+  sources: Ref<Source[]>,
+  open: Ref<Map<string, string>>,
+  cache: Mut<Importable>,
+): boolean {
+  if (!isMissingNameError(err) || err.start >= STD_BASE) return false;
+  const m = ownerModule(files, err.start);
+  if (m === undefined || isVirtualPath(m!.path)) return false;
+  const name = err.args[0]!;
+  const specs = exportingModules(m!.path, name, open, cache, true);
+  if (specs.length === 0) return false;
+  const hint = importHint(specs);
+  const prev = err.args.length > 1 ? err.args[1]! : "";
+  if (err.args.length > 1) err.args[1] = `${prev}${hint}`;
+  else err.args.push(hint);
+  err.message = message(err.key, err.args);
+  if (specs.length === 1) {
+    const spec = specs[0]!;
+    const text = currentText(m!, sources, open);
+    const program = parsedForImport(text);
+    if (program !== undefined) {
+      const edit = importEdit(program!, text, name, spec);
+      const at = mapOffsetBack(edit.at, m!.base, sources);
+      err.fixes.push({
+        message: `Import ${name} from ${JSON.stringify(spec)}`,
+        edits: [{ start: at, end: at, text: edit.text }],
+        kind: "import",
+      });
+    }
+  }
+  return true;
+}
+
+// Enriches unknown-function and unresolved-name errors in `e` with the module(s) exporting the
+// missing symbol, and attaches an automatic import fix whenever exactly one module exports it.
+// Performs no lookups unless `e` contains such an error.
+export function withMissingImports(
+  e: CompileError,
+  files: Ref<ImportSource[]>,
+  open: Ref<Map<string, string>>,
+): CompileError {
+  if (!hasMissingNameError(e)) return e;
+  let out = e;
+  let cache = new Importable();
+  let sources: Source[] = [];
+  for (const s of out.sources)
+    sources.push(
+      s.moves !== undefined
+        ? { base: s.base, src: s.src, file: s.file, moves: [...s.moves!] }
+        : { base: s.base, src: s.src, file: s.file },
+    );
+  if (out.errors.length === 0) {
+    enrichOneMissingImport(out, files, sources, open, cache);
+    return out;
+  }
+  let changedFirst = false;
+  for (let i: usize = 0; i < out.errors.length; i++) {
+    const changed = enrichOneMissingImport(
+      out.errors[i]!,
+      files,
+      sources,
+      open,
+      cache,
+    );
+    if (i === 0 && changed) changedFirst = true;
+  }
+  if (changedFirst) {
+    out.message = out.errors[0]!.message;
+    out.args = [...out.errors[0]!.args];
+    out.fixes = copyFixes(out.errors[0]!.fixes);
   }
   return out;
 }
