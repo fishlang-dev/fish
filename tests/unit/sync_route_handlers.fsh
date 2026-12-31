@@ -275,6 +275,11 @@ async function main(): Promise<void> {
     mustHaveKey(req);
     return loadAsync(req);
   });
+  app.get("/boom-boxed", (req) => {
+    mustHaveKey(req);
+    const p: Promise<Response> = loadAsync(req);
+    return p;
+  });
   app.notFound(() => new Response("nope", { status: 404 }));
 
   const c1 = testClient(app);
@@ -296,6 +301,12 @@ async function main(): Promise<void> {
   okHeaders.set("x-key", "1");
   const b8 = await c1.get("/boom-async", { headers: okHeaders });
   console.log(b8.status, await b8.text());
+  const b9 = await c1.get("/boom-boxed");
+  console.log(b9.status, await b9.text());
+  let okHeaders2 = new Headers();
+  okHeaders2.set("x-key", "1");
+  const b10 = await c1.get("/boom-boxed", { headers: okHeaders2 });
+  console.log(b10.status, await b10.text());
   const nf = await c1.get("/missing");
   console.log(nf.status, await nf.text());
 
@@ -343,6 +354,8 @@ async function main(): Promise<void> {
         '500 {"error":"Internal Server Error"}',
         "404 nf:nokey",
         "200 loaded:/boom-async",
+        "404 nf:nokey",
+        "200 loaded:/boom-boxed",
         "404 nope",
         "403 blocked-arrow",
         "403 blocked-fn",

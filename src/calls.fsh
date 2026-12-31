@@ -2363,8 +2363,10 @@ export class Calls<C extends Context> {
     const retRec =
       loweredRet !== undefined ? recOf(this.typing(), loweredRet!) : undefined;
     const promiseResponse =
-      ret !== undefined &&
-      (this.typing().promiseElement(ret!) === responseType ||
+      loweredRet !== undefined &&
+      (this.typing().promiseElement(loweredRet!) === responseType ||
+        (retRec?.kind === "dyn" &&
+          this.typing().promiseElement(retRec.of) === responseType) ||
         (retRec?.kind === "future" && retRec.gives === responseType));
     const throwingRoute =
       catches &&
@@ -2386,9 +2388,15 @@ export class Calls<C extends Context> {
           this.ctx.view().arenas.instanceOf(cb).returns === "void";
       }
       let hasReturn = true;
-      if (currentArg.kind === "arrow" && Array.isArray(currentArg.body)) {
+      const bodyStmts: Ref<Stmt[]> | undefined =
+        currentArg.kind === "arrow" && Array.isArray(currentArg.body)
+          ? currentArg.body
+          : currentArg.kind === "function"
+            ? currentArg.body
+            : undefined;
+      if (bodyStmts !== undefined) {
         hasReturn = false;
-        walkWhile({ of: "stmts", node: currentArg.body }, (n) => {
+        walkWhile({ of: "stmts", node: bodyStmts }, (n) => {
           if (hasReturn) return false;
           if (
             n.of === "expr" &&
