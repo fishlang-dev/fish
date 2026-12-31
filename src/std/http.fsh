@@ -4534,7 +4534,7 @@ class Router {
       const kept = limits.clone();
       const chosen: string = res.headers.get("sec-websocket-protocol") ?? "";
       const session: __wsUpgrade = async (
-        conn: TcpStream,
+        conn: __wsLink,
         start: u8[],
         stop: AbortSignal,
       ) => {
@@ -5743,12 +5743,108 @@ type WebSocketOptions = {
 };
 type __wsLimits = { maxMessageSize: i64; maxBuffered: i64; idleTimeout: i64 };
 type __wsWhy = { code: i64; reason: string; heard: boolean };
+// One end of an in-memory bidirectional byte pipe for in-process WebSocket sessions.
+class __WsPipe {
+  rx: Channel<u8[]>;
+  tx: Channel<u8[]>;
+  closed: AbortController;
+  peerClosed: AbortController;
+
+  constructor(
+    rx: Channel<u8[]>,
+    tx: Channel<u8[]>,
+    closed: AbortController,
+    peerClosed: AbortController,
+  ) {
+    this.rx = rx;
+    this.tx = tx;
+    this.closed = closed;
+    this.peerClosed = peerClosed;
+  }
+}
+type __wsLink = TcpStream | __WsPipe;
 type __wsUpgrade = (
-  conn: TcpStream,
+  conn: __wsLink,
   start: u8[],
   stop: AbortSignal,
 ) => Promise<void>;
 type __wsHandler = (ws: ServerWebSocket, req: Request) => Promise<void>;
+
+// Creates a connected in-memory pipe pair for in-process WebSocket sessions.
+function __wsPipePair(): { client: __WsPipe; server: __WsPipe } {
+  const c2s = new Channel<u8[]>(64);
+  const s2c = new Channel<u8[]>(64);
+  const clientClosed = new AbortController();
+  const serverClosed = new AbortController();
+  return {
+    client: new __WsPipe(
+      s2c.clone(),
+      c2s.clone(),
+      clientClosed.clone(),
+      serverClosed.clone(),
+    ),
+    server: new __WsPipe(c2s, s2c, serverClosed, clientClosed),
+  };
+}
+
+async function __wsLinkWrite(
+  link: Ref<__wsLink>,
+  bytes: u8[],
+  signal: AbortSignal,
+): Promise<void> throws IoError | AbortError {
+  if (link instanceof __WsPipe) {
+    if (link.closed.signal.aborted)
+      throw new IoError("the WebSocket pipe is closed");
+    const either = AbortSignal.any([signal, link.closed.signal.clone()]);
+    try {
+      await link.tx.send(bytes, either);
+    } catch (e) {
+      if (link.closed.signal.aborted)
+        throw new IoError("the WebSocket pipe is closed");
+      throw e;
+    }
+    return;
+  }
+  await link.write(bytes, signal);
+}
+
+async function __wsLinkRead(
+  link: Ref<__wsLink>,
+  stop: Ref<AbortSignal>,
+  deadline: i64,
+): Promise<u8[] | null> throws IoError {
+  if (link instanceof __WsPipe) {
+    if (stop.aborted || link.closed.signal.aborted) return [];
+    try {
+      let signal = AbortSignal.any([stop.clone(), link.closed.signal.clone()]);
+      if (deadline > 0) {
+        const left = deadline - nowMs();
+        if (left <= 0) return null;
+        signal = AbortSignal.any([
+          stop.clone(),
+          link.closed.signal.clone(),
+          AbortSignal.timeout(left),
+        ]);
+      }
+      const got = await link.rx.receive(signal);
+      if (got === null) return [];
+      return got;
+    } catch (_e) {
+      if (stop.aborted || link.closed.signal.aborted) return [];
+      return null;
+    }
+  }
+  return await Http1.readBy(link, stop, deadline);
+}
+
+function __wsLinkShut(link: Ref<__wsLink>) {
+  if (link instanceof __WsPipe) {
+    link.closed.abort();
+    link.tx.close();
+    return;
+  }
+  link.shutdown("both");
+}
 // Frames waiting to be written, whether a close frame has been queued or the connection has
 // broken, after which nothing more is sent, the bell a send aborts to wake the writer, and the
 // code of a close the client sent, or 0.
@@ -5764,7 +5860,7 @@ type __wsOut = {
 // id names the connection in the rooms it subscribes to. deflate is the window permessage-deflate
 // compresses with, in bits, or 0 when it wasn't agreed.
 type __wsState = {
-  conn: Lock<TcpStream[]>;
+  conn: Lock<__wsLink[]>;
   out: Lock<__wsOut>;
   writing: Semaphore;
   ending: AbortController;
@@ -6258,7 +6354,16 @@ class WebSocketSender {
   // Closes the connection under a write its client isn't reading.
   __wsShut() {
     this.#state.conn.update((c) => {
-      for (const conn of c) conn.shutdown("both");
+      for (const conn of c) __wsLinkShut(conn);
+    });
+  }
+
+  // Closes the server-to-client channel of an in-memory pipe once the session finishes.
+  __wsClosePipe() {
+    this.#state.conn.update((c) => {
+      for (const conn of c) {
+        if (conn instanceof __WsPipe) conn.tx.close();
+      }
     });
   }
 
@@ -6475,7 +6580,7 @@ async function __wsFlush(state: shared<__wsState>): Promise<void> {
       const n = bytes.length as i64;
       while (from < n) {
         const to = from + __WS_PIECE < n ? from + __WS_PIECE : n;
-        await conn.write(Http1.take(bytes, from, to), by.clone());
+        await __wsLinkWrite(conn, Http1.take(bytes, from, to), by.clone());
         state.taken.add(to - from);
         from = to;
       }
@@ -6495,7 +6600,7 @@ async function __wsFlush(state: shared<__wsState>): Promise<void> {
 // or 1001 when the server stops and it hasn't returned a second later. The client's own close
 // is waited for 5 seconds, then the connection ends.
 async function __wsSession(
-  conn: TcpStream,
+  conn: __wsLink,
   start: u8[],
   stop: AbortSignal,
   limits: __wsLimits,
@@ -6506,7 +6611,7 @@ async function __wsSession(
 ): Promise<void> {
   const incoming = new Channel<string | u8[]>(16);
   const ending = new AbortController();
-  const streams: TcpStream[] = [conn.clone()];
+  const streams: __wsLink[] = [conn.clone()];
   const socket = new WebSocketSender(
     shared<__wsState>({
       conn: new Lock(streams),
@@ -6551,6 +6656,7 @@ async function __wsSession(
   await Promise.race([__wsJoined(reader), Http1.late(5000)]);
   ending.abort();
   __wsLeave(socket.__wsId(), null);
+  socket.__wsClosePipe();
   socket.__wsRelease();
 }
 
@@ -6616,7 +6722,7 @@ async function __wsJoined(reader: JoinHandle<void>): Promise<boolean> {
 // are answered, and a frame breaking the protocol closes the connection with the code RFC 6455
 // gives for it. Ends with the messages closed, so the handler's loop ends too.
 async function __wsRead(
-  conn: TcpStream,
+  conn: __wsLink,
   start: u8[],
   socket: WebSocketSender,
   incoming: Channel<string | u8[]>,
@@ -6671,7 +6777,7 @@ const __WS_MAX_FRAGMENTS: i64 = 1024;
 // The frames' loop: null once the client went, or the code and reason to close with, which the
 // client gave when it was heard closing.
 async function __wsFrames(
-  conn: Ref<TcpStream>,
+  conn: Ref<__wsLink>,
   buffer: Mut<u8[]>,
   socket: Ref<WebSocketSender>,
   incoming: Ref<Channel<string | u8[]>>,
@@ -6860,7 +6966,7 @@ async function __wsFrames(
 // Whether the buffer holds need bytes, reading more until it does: false once the connection
 // ends, or the client sent nothing for two idle timeouts, a ping going out after the first.
 async function __wsFill(
-  conn: Ref<TcpStream>,
+  conn: Ref<__wsLink>,
   buffer: Mut<u8[]>,
   need: i64,
   socket: Ref<WebSocketSender>,
@@ -6869,7 +6975,7 @@ async function __wsFill(
 ): Promise<boolean> throws IoError {
   let pinged = false;
   while ((buffer.length as i64) < need) {
-    const got = await Http1.readBy(conn, signal, Http1.after(idle));
+    const got = await __wsLinkRead(conn, signal, Http1.after(idle));
     if (got === null) {
       if (pinged) return false;
       socket.__wsPing();
