@@ -150,7 +150,7 @@ function main() {
 }
 
 // case: json_stringify_replacer_function
-// error: 'JSON.stringify' replacer functions are not supported yet
+// error: is not assignable to
 function main() {
   console.log(JSON.stringify([1], (k: string, v: i64) => v));
 }

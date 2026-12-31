@@ -2127,12 +2127,6 @@ function callRules(e: Ref<Extract<Expr, { kind: "call" }>>, s: Mut<Scan>) {
       noteZod(s, name, at);
     }
   }
-  // Fish's stringify takes a list of keys but no replacer function.
-  const replacer =
-    e.args.length > 1 &&
-    (e.args[1]!.kind === "arrow" || e.args[1]!.kind === "function");
-  if (named(callee.object, "JSON") && name === "stringify" && replacer)
-    note(s, "json", at);
   // Object.entries(process.env) and Object.keys(process.env) read the whole environment.
   if (
     named(callee.object, "Object") &&
