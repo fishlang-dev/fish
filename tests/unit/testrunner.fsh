@@ -2316,7 +2316,7 @@ test(
     const wrong = fishcTest(dir, ["--reporter", "tap"]);
     assert(
       wrong.code !== 0 &&
-        wrong.err.includes("--reporter is 'junit' or 'json', not 'tap'"),
+        wrong.err.includes("--reporter is 'junit', 'json' or 'github', not 'tap'"),
       `an unknown reporter:\n${shown(wrong)}`,
     );
     const covered = fishcTest(dir, ["--reporter", "json", "--coverage"]);

@@ -439,7 +439,12 @@ import {
   type RunOptions,
   type Test,
 } from "./tests.fsh";
-import { testReport } from "./testreport.fsh";
+import {
+  githubCompileSummary,
+  githubStepSummary,
+  testReport,
+  writeGithubStepSummary,
+} from "./testreport.fsh";
 import { savedLine, saveSnapshots, stageSnapshots } from "./snapshots.fsh";
 import {
   checkRules,
@@ -4447,7 +4452,14 @@ async function testsBuilt(
   } catch (e) {
     if (!(e instanceof CompileError)) throw e;
     // The harness's own text is generated, and an error in it would be the compiler's.
-    console.error(painted(e, relative(process.cwd(), join(dir, MANIFEST)), ""));
+    const path = relative(process.cwd(), join(dir, MANIFEST));
+    if (options.reporter === "github") {
+      const annotations = githubAnnotations(e, path, "");
+      console.error(annotations);
+      writeGithubStepSummary(githubCompileSummary(annotations));
+    } else {
+      console.error(painted(e, path, ""));
+    }
     return 1;
   }
 }
@@ -4468,8 +4480,11 @@ function testNote(options: Ref<RunOptions>, text: string) {
 // A run that ran no test, with `note` saying why: a reporter's stdout still gets its empty report.
 function nothingRan(options: Ref<RunOptions>, note: string | undefined) {
   if (note !== undefined) testNote(options, note!);
-  if (options.reporter !== undefined)
+  if (options.reporter !== undefined) {
     process.stdout.write(testReport(options.reporter!, [], 0));
+    if (options.reporter === "github")
+      writeGithubStepSummary(githubStepSummary([], 0));
+  }
 }
 
 // `times` keyed by each file's path relative to the package at `dir`.
@@ -13220,8 +13235,15 @@ async function main(): Promise<void> {
       options.coverageSince = sinceCommit;
     }
     const format = values.reporter;
-    if (format !== undefined && format !== "junit" && format !== "json")
-      fail(`fishc test: --reporter is 'junit' or 'json', not '${format}'`);
+    if (
+      format !== undefined &&
+      format !== "junit" &&
+      format !== "json" &&
+      format !== "github"
+    )
+      fail(
+        `fishc test: --reporter is 'junit', 'json' or 'github', not '${format}'`,
+      );
     if (
       format !== undefined &&
       (values.watch === true || values.coverage === true)
@@ -13229,8 +13251,15 @@ async function main(): Promise<void> {
       fail(
         "fishc test: --reporter writes one report on stdout; it can't be given with --watch or --coverage",
       );
-    if (format !== undefined)
-      options.reporter = format === "junit" ? "junit" : "json";
+    if (format !== undefined) {
+      options.reporter =
+        format === "junit"
+          ? "junit"
+          : format === "json"
+            ? "json"
+            : "github";
+      if (format === "github") GITHUB.store(true);
+    }
     // Each mutant is a fresh native build of the same tests, so modes that change which tests run or
     // how are refused rather than half applied.
     const alone = [

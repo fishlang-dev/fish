@@ -4,7 +4,9 @@ import { spawn, type ChildProcess } from "std:child_process";
 import { dirname, join, relative } from "std:path";
 import type { Reporter } from "./coverage.fsh";
 import {
+  githubStepSummary,
   testReport,
+  writeGithubStepSummary,
   type ReportFormat,
   type TestRecord,
   type TestStatus,
@@ -68,12 +70,20 @@ export type Test = {
   name: string;
   module: { file: string; path: string };
   index: usize;
+  line?: usize;
   async: boolean;
   timeout: usize | undefined;
   leaks: boolean;
   expect?: string[];
   mark?: string;
 };
+
+function lineAt(src: string, offset: usize): usize {
+  const end = Math.min(offset as i64, src.length as i64) as usize;
+  let line: usize = 1;
+  for (let i: usize = 0; i < end; i++) if (src.charCodeAt(i) === 10) line++;
+  return line;
+}
 
 // A top-level statement's test: its name, where the name is, whether its body is async, and the
 // limit its options give it.
@@ -1034,10 +1044,15 @@ export function liftTests(
               found.start,
               found.end,
             );
+          const line = lineAt(
+            module.src,
+            found.start >= module.base ? found.start - module.base : 0,
+          );
           tests.push({
             name,
             module: { file: module.file, path: module.path },
             index: tests.length,
+            line,
             async: found.async,
             timeout: found.timeout,
             leaks: found.leaks,
@@ -1137,6 +1152,7 @@ export function liftTests(
           name,
           module: { file: module.file, path: module.path },
           index: tests.length,
+          line: e.line,
           async: e.async,
           timeout: undefined,
           leaks: true,
@@ -2121,6 +2137,71 @@ export async function runTests(
   savedSeeds: Ref<Map<usize, u64>>,
   failingSeeds: Mut<Map<usize, u64>>,
 ): Promise<i64> {
+  let unused: string[] = [];
+  return await runTestsCore(
+    running,
+    binary,
+    tests,
+    first,
+    cwd,
+    options,
+    known,
+    times,
+    failing,
+    savedSeeds,
+    failingSeeds,
+    unused,
+    false,
+  );
+}
+
+// Like `runTests`, capturing any `--reporter` output into `captured` instead of writing stdout.
+export async function runTestsCapturing(
+  running: Mut<Set<i32>>,
+  binary: string,
+  tests: Ref<Test[]>,
+  first: Ref<usize[]>,
+  cwd: string,
+  options: Ref<RunOptions>,
+  known: Ref<Map<usize, Outcome>>,
+  times: Mut<Map<string, f64>>,
+  failing: Mut<Set<usize>>,
+  savedSeeds: Ref<Map<usize, u64>>,
+  failingSeeds: Mut<Map<usize, u64>>,
+  captured: Mut<string[]>,
+): Promise<i64> {
+  return await runTestsCore(
+    running,
+    binary,
+    tests,
+    first,
+    cwd,
+    options,
+    known,
+    times,
+    failing,
+    savedSeeds,
+    failingSeeds,
+    captured,
+    true,
+  );
+}
+
+async function runTestsCore(
+  running: Mut<Set<i32>>,
+  binary: string,
+  tests: Ref<Test[]>,
+  first: Ref<usize[]>,
+  cwd: string,
+  options: Ref<RunOptions>,
+  known: Ref<Map<usize, Outcome>>,
+  times: Mut<Map<string, f64>>,
+  failing: Mut<Set<usize>>,
+  savedSeeds: Ref<Map<usize, u64>>,
+  failingSeeds: Mut<Map<usize, u64>>,
+  captured: Mut<string[]>,
+  capture: boolean,
+): Promise<i64> {
   const begun = performance.now();
   let order: usize[] = [];
   for (let ti: usize = 0; ti < tests.length; ti++) order.push(ti);
@@ -2235,7 +2316,12 @@ export async function runTests(
       else skipped++;
       const status: TestStatus = marked.mark === "todo" ? "todo" : "skipped";
       if (reporting)
-        records.push({ file: marked.module.file, name: marked.name, status });
+        records.push({
+          file: marked.module.file,
+          name: marked.name,
+          status,
+          line: marked.line,
+        });
       else
         process.stdout.write(
           `${marked.mark!} ${marked.module.file} > ${marked.name}\n`,
@@ -2305,6 +2391,7 @@ export async function runTests(
           file: test.module.file,
           name: test.name,
           status,
+          line: test.line,
           ms,
           output: fails > 0 ? first : undefined,
           reason:
@@ -2379,6 +2466,7 @@ export async function runTests(
           file: test.module.file,
           name: test.name,
           status,
+          line: test.line,
           ms,
           seed: c.seed,
           output: o.passed ? undefined : o.output,
@@ -2457,11 +2545,14 @@ export async function runTests(
   }
   const reported = (shown - marksShown) / per + marksShown;
   const unrun = (cases.length - marks) / per + marks - reported;
-  if (reporting)
-    process.stdout.write(
-      testReport(options.reporter!, records, performance.now() - begun),
-    );
-  else if (options.quiet !== true)
+  if (reporting) {
+    const elapsed = performance.now() - begun;
+    const report = testReport(options.reporter!, records, elapsed);
+    if (capture) captured.push(report);
+    else process.stdout.write(report);
+    if (options.reporter === "github")
+      writeGithubStepSummary(githubStepSummary(records, elapsed));
+  } else if (options.quiet !== true)
     console.log(
       `${reported - failed - skipped - flaky - todo} passed, ${failed} failed${flaky > 0 ? `, ${flaky} flaky` : ""}${skipped > 0 ? `, ${skipped} skipped` : ""}${todo > 0 ? `, ${todo} todo` : ""}${unrun > 0 ? `, ${unrun} not run` : ""}${total}`,
     );

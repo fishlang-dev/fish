@@ -229,7 +229,7 @@ export const COMMANDS: Command[] = [
     name: "test",
     summary: "run a package's test blocks",
     usage: [
-      "fishc test [<file> | <filter>] [-p <member>] [--release] [--offline] [--timeout <ms>] [--jobs <n>] [--shard <i>/<n>] [--repeat <n>] [--failed] [--fail-on-skip] [--bail] [--shuffle] [-u | --update] [--no-doc] [--seed <n>] [--sim [--seed <n>] [--seeds <count>]] [--show-output] [--reporter junit|json] [--comptime-steps <n>] [--comptime-depth <n>] [--target <triple> [--sysroot <dir>]] [--watch | --interpret | --check-unsafe | --coverage [--coverage-reporter text|lcov] [--min <percent>] [--since <commit>] | --mutate]",
+      "fishc test [<file> | <filter>] [-p <member>] [--release] [--offline] [--timeout <ms>] [--jobs <n>] [--shard <i>/<n>] [--repeat <n>] [--failed] [--fail-on-skip] [--bail] [--shuffle] [-u | --update] [--no-doc] [--seed <n>] [--sim [--seed <n>] [--seeds <count>]] [--show-output] [--reporter junit|json|github] [--comptime-steps <n>] [--comptime-depth <n>] [--target <triple> [--sysroot <dir>]] [--watch | --interpret | --check-unsafe | --coverage [--coverage-reporter text|lcov] [--min <percent>] [--since <commit>] | --mutate]",
       "fishc test [<file> | <filter>] -g -o <out> [--release]",
       "fishc test [<file> | <filter>] --list [--shard <i>/<n>] [--no-doc]",
     ],
