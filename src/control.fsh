@@ -2406,7 +2406,14 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           return undefined;
         }
         if (s.finalizer !== undefined) this.host.state.finalizing++;
-        if (s.paramType !== undefined)
+        if (
+          s.paramType !== undefined &&
+          !(
+            s.paramType.kind === "ref" &&
+            s.paramType.args.length === 0 &&
+            (s.paramType.name === "unknown" || s.paramType.name === "any")
+          )
+        )
           throw catalogued(
             "E0004",
             "control.catchAnnotation",

@@ -2589,7 +2589,7 @@ export const ENGLISH: Record<string, string> = {
     "this '{0}' leaves the scope of 'await using {1}' where another '{1}' hides it, so its disposer can't be awaited here; give the inner '{1}' another name",
   "control.caseNotComparable": "type '{0}' is not comparable to type '{1}'",
   "control.catchAnnotation":
-    "a catch parameter takes no type annotation: its type is what the 'try' can throw",
+    "a catch parameter's type annotation must be 'unknown' or 'any' if specified: its type is what the 'try' can throw",
   "control.catchNeverRuns":
     "nothing in this 'try' can throw, so its 'catch' never runs; remove the try/catch",
   "control.constFunctionArrow":
