@@ -726,7 +726,7 @@ function isOddIntegerF64(x: f64): boolean {
 export function mathExp(x: f64): f64 {
   if (isNaNF64(x)) return f64NaN();
   if (x === 0.0) return 1.0;
-  if (x >= 709.782712893384) return f64Inf(false);
+  if (x > 709.782712893384) return f64Inf(false);
   if (x <= -745.1332191019412) return 0.0;
   const s = ddExpScaled(ddFrom(x));
   return scaleAndRoundDD(s.m, s.scale, false);
@@ -736,9 +736,13 @@ export function mathExpm1(x: f64): f64 {
   if (isNaNF64(x)) return f64NaN();
   if (x === 0.0) return x; // preserves -0.0
   if (isInfF64(x)) return x > 0.0 ? f64Inf(false) : -1.0;
-  if (x >= 709.782712893384) return f64Inf(false);
+  if (x > 709.782712893384) return f64Inf(false);
   if (x <= -37.42994775023705) return -1.0;
   if (absF64(x) < 5.551115123125783e-17) return x; // < 2^-54
+  if (x > 40.0) {
+    const s = ddExpScaled(ddFrom(x));
+    return scaleAndRoundDD(s.m, s.scale, false);
+  }
   return ddToF64(ddExpm1(ddFrom(x)));
 }
 
@@ -834,8 +838,11 @@ export function mathPow(x: f64, y: f64): f64 {
 
   // General case: exp(y * ln(|x|)) in 106-bit double-double
   const lnx = ddLog(ddFrom(ax));
+  const approx = lnx.hi * y;
+  if (approx > 720.0) return f64Inf(negResult);
+  if (approx < -760.0) return f64Zero(negResult);
   const ylnx = ddMulD(lnx, y);
-  if (ylnx.hi >= 709.782712893384) return f64Inf(negResult);
+  if (ylnx.hi > 709.782712893384) return f64Inf(negResult);
   if (ylnx.hi <= -745.1332191019412) return f64Zero(negResult);
   const s = ddExpScaled(ylnx);
   return scaleAndRoundDD(s.m, s.scale, negResult);

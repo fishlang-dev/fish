@@ -135,6 +135,11 @@ test("exponential and logarithmic special values and accuracy", () => {
   assertBitExact(mathExp(POS_INF), POS_INF, "exp(+Inf)");
   assertBitExact(mathExp(NEG_INF), 0.0, "exp(-Inf)");
   assertBitExact(mathExp(710.0), POS_INF, "exp(710)");
+  assertBitExact(
+    mathExp(709.782712893384),
+    Math.exp(709.782712893384),
+    "exp(709.782712893384)",
+  );
   assertBitExact(mathExp(-746.0), 0.0, "exp(-746)");
   for (const x of [
     -745.0, -720.5, -708.5, -10.0, -1.0, -0.5, 0.5, 1.0, 10.0, 709.0,
@@ -148,6 +153,11 @@ test("exponential and logarithmic special values and accuracy", () => {
   assertBitExact(mathExpm1(-0.0), -0.0, "expm1(-0)");
   assertBitExact(mathExpm1(POS_INF), POS_INF, "expm1(+Inf)");
   assertBitExact(mathExpm1(NEG_INF), -1.0, "expm1(-Inf)");
+  assertBitExact(
+    mathExpm1(709.782712893384),
+    Math.expm1(709.782712893384),
+    "expm1(709.782712893384)",
+  );
   for (const x of [-100.0, -1.0, -1e-12, 1e-15, 0.25, 1.0, 20.0]) {
     assertWithin1Ulp(mathExpm1(x), Math.expm1(x), `expm1(${x})`);
   }
@@ -212,6 +222,9 @@ test("pow, cbrt, and hypot special values and accuracy", () => {
     Math.pow(1.0001, 10000.0),
     "pow(1.0001, 10000)",
   );
+  assertBitExact(mathPow(1.5, 1e305), POS_INF, "pow(1.5, 1e305)");
+  assertBitExact(mathPow(1.5, -1e305), 0.0, "pow(1.5, -1e305)");
+  assertBitExact(mathPow(3.0, MAX_FINITE), POS_INF, "pow(3.0, MAX_FINITE)");
 
   // cbrt
   assertBitExact(mathCbrt(NAN), NAN, "cbrt(NaN)");
