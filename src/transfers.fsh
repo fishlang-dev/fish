@@ -1502,6 +1502,11 @@ export class Transfers<H extends CodegenHost> {
       `declare ${cStructOf(this.host.tables.typing, returns) ? "void" : crossed(this.host.tables.typing, returns)} @"fsh_cshim_${name}"(${params.join(", ")})`,
     );
     this.host.out.push("");
+    if (this.host.bodyAt(instance).weak === true) {
+      const sym = this.host.symbol(instance);
+      this.host.out.push(`declare extern_weak void ${sym}()`);
+      this.host.out.push("");
+    }
     if (this.host.cShims.has(name)) return;
     const ret = returns === "void" ? "void" : this.cType(returns);
     let types: string[] = [];
@@ -1521,8 +1526,10 @@ export class Transfers<H extends CodegenHost> {
       : returns === "void"
         ? `${call};`
         : `return ${call};`;
+    const weakAttr =
+      this.host.bodyAt(instance).weak === true ? "__attribute__((weak)) " : "";
     this.host.cShims.set(name, [
-      `${ret} ${name}(${types.length === 0 ? "void" : types.join(", ")});`,
+      `${weakAttr}${ret} ${name}(${types.length === 0 ? "void" : types.join(", ")});`,
       `${cStructOf(this.host.tables.typing, returns) ? "void" : ret} fsh_cshim_${name}(${taken.length === 0 ? "void" : taken.join(", ")}) { ${body} }`,
     ]);
   }

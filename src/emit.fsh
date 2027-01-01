@@ -751,7 +751,7 @@ export interface CodegenHost extends PrintHost {
   // Takes a value `holding` kept pending off again, once nothing before its write can panic.
   letGo(this: Mut<this>, v: string, held: boolean): void;
   // Where an assignment target lives: a variable's slot, or a field inside one.
-  address(this: Mut<this>, targetGiven: Ref<Expr>): string;
+  address(this: Mut<this>, targetGiven: Ref<Expr>, write?: boolean): string;
   // A field read a check narrowed to one member, whose place is inside its union's payload,
   // where it is stored as it is read.
   inPayload(this: Mut<this>, e: Ref<Expr>): boolean;

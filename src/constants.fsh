@@ -27,6 +27,7 @@ import { regexStringType } from "./context.fsh";
 import {
   type CodegenHost,
   Hooks,
+  escaped,
   exprKey,
   floatConstant,
   plain,
@@ -176,6 +177,11 @@ export class Constants<H extends CodegenHost> {
       const arrType = type as ArrayType;
       const half = this.arrays().isHalf(arrType);
       const n = String(v.items.length);
+      if (!half && r.element === "u8") {
+        if (v.items.length === 0) return "zeroinitializer";
+        const table = this.byteTable(v.items);
+        return `{ ptr ${table}, i64 ${n}, i64 -1 }`;
+      }
       const [data, t] = [this.host.temp(), this.arrays().storageType(arrType)];
       const line2 = `${data} = call ptr @fsh_rt_array_alloc(i64 ${this.arrays().storageBytes(arrType, n)})`;
       this.host.emit(line2);
@@ -305,6 +311,11 @@ export class Constants<H extends CodegenHost> {
       (r.kind === "array" ||
         (r.kind === "fixed" && r.simd !== true && r.size === v.items.length))
     ) {
+      if (r.kind === "array" && r.element === "u8") {
+        if (v.items.length === 0) return "zeroinitializer";
+        const table = this.byteTable(v.items);
+        return `{ ptr ${table}, i64 ${v.items.length}, i64 -1 }`;
+      }
       const t = this.host.llvm(r.element);
       let items: string[] = [];
       for (const item of v.items) {
@@ -346,6 +357,29 @@ export class Constants<H extends CodegenHost> {
       parts.push(`${this.host.llvm(f.type)} ${d}`);
     }
     return parts.length === 0 ? "zeroinitializer" : `{ ${parts.join(", ")} }`;
+  }
+
+  // A u8[]'s bytes as a read-only LLVM byte-string constant (`c"..."`), deduplicated across
+  // top-level constants and comptime expressions.
+  private byteTable(this: Mut<this>, items: Ref<Value[]>): string {
+    let bytes: u8[] = [];
+    for (const item of items) {
+      const raw = plain(item);
+      assert(
+        typeof raw === "bigint",
+        "internal error: a comptime u8[] element isn't an integer",
+      );
+      bytes.push(Number(raw.toString())! as u8);
+    }
+    const lit = escaped(bytes);
+    const contents = `[${bytes.length} x i8] c"${lit}"`;
+    const table = `@.data.${this.host.stableId("data", contents, contents)}`;
+    if (!this.host.emittedTables.has(table))
+      this.host.globals.push(
+        `${table} = private unnamed_addr constant ${contents}`,
+      );
+    this.host.emittedTables.add(table);
+    return table;
   }
 
   // A literal's string block: a count below zero, so it is never freed, its length, a pointer

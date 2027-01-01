@@ -21,6 +21,7 @@ import { newSession, stopAfter, type Session } from "./compilation.fsh";
 import { structCost } from "./layout.fsh";
 import { joinBuilds } from "./objectcache.fsh";
 import { runtimeUnitCacheKey } from "./runtime_units.fsh";
+import { seedFromBundled } from "./runtimeseed.fsh";
 import { cacheDir, vendoredFlags } from "./target.fsh";
 
 // The runtime's `Math` functions: src/runtime/math.cpp over LLVM libc's correctly rounded ones,
@@ -611,6 +612,7 @@ export function cachedObjects(
   let shared: Shared = "miss";
   for (let i: usize = 0; i < units.length; i++) {
     const out = objectPath(session, units[i]!);
+    if (!existsSync(out)) seedFromBundled(out);
     if (!existsSync(out)) shared = shared === "down" ? "down" : fromShared(out);
     if (!existsSync(out)) missing.push(i);
     else if (session.timings !== undefined) session.timings!.objects.cached++;
@@ -705,7 +707,11 @@ export async function objectAsync(
       continue;
     }
     try {
-      if (!existsSync(out) && fromShared(out) !== "hit") {
+      if (
+        !existsSync(out) &&
+        !seedFromBundled(out) &&
+        fromShared(out) !== "hit"
+      ) {
         await compiledAsync(cc, u, out);
         toShared(out);
       }

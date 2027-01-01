@@ -1031,7 +1031,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
             continue;
           }
           if (!DECLARED.has(this.bodyAt(instance).name)) {
-            const line2 = `declare ${crossed(this.tables.typing, this.inst(instance).returns)} ${this.symbol(instance)}(${this.stdCalls().cParams(instance)})`;
+            const linkage =
+              this.bodyAt(instance).weak === true ? "extern_weak " : "";
+            const line2 = `declare ${linkage}${crossed(this.tables.typing, this.inst(instance).returns)} ${this.symbol(instance)}(${this.stdCalls().cParams(instance)})`;
             this.out.push(line2);
             this.out.push("");
           }
@@ -1434,7 +1436,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
                 ? `ptr %frame, ${this.llvm(sends)} %sent, i1 %sent.has`
                 : "ptr %frame";
           const pollType = this.futures().resultType(instance);
-          const line6 = `define internal ${pollType} ${this.symbol(instance)}(${takes}) ${this.hinted(instance)}${this.unwinds} {`;
+          const linkage =
+            this.bodyAt(instance).weak === true ? "weak" : "internal";
+          const line6 = `define ${linkage} ${pollType} ${this.symbol(instance)}(${takes}) ${this.hinted(instance)}${this.unwinds} {`;
           this.out.push(line6);
           this.out.push("entry:");
           for (const pushed of this.allocas) this.out.push(pushed);
@@ -1454,7 +1458,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           pointers.result !== undefined
             ? "void"
             : this.futures().resultType(instance);
-        const line7 = `define internal ${gives} ${named}(${params.join(", ")}) ${this.hinted(instance)}${this.unwinds} {`;
+        const linkage =
+          this.bodyAt(instance).weak === true ? "weak" : "internal";
+        const line7 = `define ${linkage} ${gives} ${named}(${params.join(", ")}) ${this.hinted(instance)}${this.unwinds} {`;
         const frame = this.pushFrame(instance);
         const budget = this.pushBudget(instance);
         this.out.push(line7);
@@ -1711,8 +1717,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     const call = `${pointerSymbol(this.symbol(i))}(${given.join(", ")})`;
     const symbol = this.symbol(i);
     const hinted = this.hinted(i);
+    const linkage = this.bodyAt(i).weak === true ? "weak" : "internal";
     this.out.push(
-      `define internal ${result} ${symbol}(${taken.join(", ")}) ${hinted}${this.unwinds} {`,
+      `define ${linkage} ${result} ${symbol}(${taken.join(", ")}) ${hinted}${this.unwinds} {`,
     );
     this.out.push("entry:");
     for (const line of lines) this.out.push(line);
@@ -4434,11 +4441,11 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         if (
           this.tables.typing.lower(stored) === this.tables.typing.lower(held)
         ) {
-          const at = this.evaluation().address(object);
+          const at = this.evaluation().address(object, mutable);
           return this.transfers().blockOf(at, stored);
         }
         if (this.evaluation().holdsMember(stored, held)) {
-          const at = this.evaluation().address(object);
+          const at = this.evaluation().address(object, mutable);
           return this.evaluation().narrowedPlace(at, stored, held);
         }
       }
@@ -4451,7 +4458,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       ) {
         const field = this.evaluation().stored(object);
         if (this.evaluation().holdsMember(field, held)) {
-          const at = this.evaluation().address(object);
+          const at = this.evaluation().address(object, mutable);
           return this.evaluation().narrowedPlace(at, field, held);
         }
       }
@@ -4499,7 +4506,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       return this.ownCopy(read, get4);
     }
     if (this.evaluation().lendable(object, true)) {
-      const address2 = this.evaluation().address(object);
+      const address2 = this.evaluation().address(object, mutable);
       const stored2 = this.evaluation().stored(object);
       return this.transfers().blockOf(address2, stored2);
     }
@@ -5229,7 +5236,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     )
       return undefined;
     if (this.evaluation().lendable(e, true)) {
-      const at = this.evaluation().address(e);
+      const at = this.evaluation().address(e, mutable);
       const stored = this.evaluation().stored(e);
       return this.conversions().lend(at, stored, type);
     }
@@ -5509,7 +5516,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         this.tables.typing.lower(held) === this.tables.typing.lower(to);
     }
     if (direct) {
-      const address2 = this.evaluation().address(e);
+      const address2 = this.evaluation().address(e, mutable);
       const stored2 = this.evaluation().stored(e);
       this.placedNow();
       return this.transfers().blockOf(address2, stored2);
@@ -5576,7 +5583,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.evaluation().stored(e) === get2
     ) {
       if (this.conversions().boxHolding(to as UnionType, get2) !== undefined) {
-        const place = this.evaluation().address(e);
+        const place = this.evaluation().address(e, mutable);
         this.placedNow();
         return this.conversions().lend(place, get2, to);
       }
@@ -5588,7 +5595,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     if (this.evaluation().lendable(e, true)) {
       const stored = this.evaluation().stored(e);
       if (this.transfers().remakes(stored, get2)) {
-        const place = this.evaluation().address(e);
+        const place = this.evaluation().address(e, mutable);
         const v = this.temp();
         this.emit(`${v} = load ${this.llvm(stored)}, ptr ${place}`);
         const copy = this.lentCopy(v, stored, to, slot);
@@ -6351,8 +6358,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.evaluation().letGo(v, held);
   }
 
-  address(this: Mut<this>, targetGiven: Ref<Expr>): string {
-    return this.evaluation().address(targetGiven);
+  address(this: Mut<this>, targetGiven: Ref<Expr>, write?: boolean): string {
+    return this.evaluation().address(targetGiven, write ?? true);
   }
 
   inPayload(this: Mut<this>, e: Ref<Expr>): boolean {

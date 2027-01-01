@@ -191,6 +191,7 @@ function bare(s: Ref<Stmt>, module: boolean, ids: Mut<Ids>): Stmt | undefined {
       d.blocking = undefined;
       d.hints = undefined;
       d.probe = undefined;
+      d.weak = undefined;
       bareParams(d.params);
       return d;
     case "class": {

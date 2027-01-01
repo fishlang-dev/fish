@@ -845,14 +845,25 @@ static int64_t fsh_array_bytes(int64_t count, int64_t size) {
   return bytes;
 }
 
+// Detaches a static read-only array buffer (capacity < 0) into a writable heap copy.
+void fsh_rt_array_detach(fsh_array *a, int64_t size) {
+  if (a->capacity >= 0) return;
+  int64_t capacity = a->length;
+  char *data = capacity ? fsh_rt_alloc(fsh_array_bytes(capacity, size)) : NULL;
+  if (capacity) memcpy(data, a->data, (size_t)fsh_array_bytes(capacity, size));
+  a->data = data;
+  a->capacity = capacity;
+}
+
 // Makes room for one more element of size bytes, doubling the buffer when it is full.
 void fsh_rt_array_reserve(fsh_array *a, int64_t size) {
   if (a->length < a->capacity) return;
   int64_t capacity = 4;
-  if (a->capacity && __builtin_mul_overflow(a->capacity, 2, &capacity)) fsh_rt_panic("capacity overflow\n");
+  int64_t cur = a->capacity < 0 ? a->length : a->capacity;
+  if (cur && __builtin_mul_overflow(cur, 2, &capacity)) fsh_rt_panic("capacity overflow\n");
   char *data = fsh_rt_alloc(fsh_array_bytes(capacity, size));
   if (a->length) memcpy(data, a->data, a->length * size);
-  fsh_rt_free(a->data);
+  if (a->capacity >= 0) fsh_rt_free(a->data);
   a->data = data;
   a->capacity = capacity;
 }
@@ -863,11 +874,12 @@ static void fsh_array_room(fsh_array *a, int64_t more, int64_t size) {
   int64_t need = 0;
   if (more < 0 || __builtin_add_overflow(a->length, more, &need)) fsh_rt_panic("capacity overflow\n");
   if (need <= a->capacity) return;
-  int64_t capacity = a->capacity ? a->capacity : 4;
+  int64_t cur = a->capacity < 0 ? a->length : a->capacity;
+  int64_t capacity = cur ? cur : 4;
   while (capacity < need) capacity = capacity > INT64_MAX / 2 ? need : capacity * 2;
   char *data = fsh_rt_alloc(fsh_array_bytes(capacity, size));
   if (a->length) memcpy(data, a->data, a->length * size);
-  fsh_rt_free(a->data);
+  if (a->capacity >= 0) fsh_rt_free(a->data);
   a->data = data;
   a->capacity = capacity;
 }
@@ -882,10 +894,11 @@ void fsh_rt_array_grow(fsh_array *a, int64_t more, int64_t size, const char *at)
   if (a->length + more <= a->capacity) return;
   // Growing at least doubles, as pushes do, so a reserve before each push stays linear; from
   // nothing it gives exactly what was asked, as Rust's does.
-  int64_t capacity = a->capacity <= INT64_MAX / 2 && a->capacity * 2 > a->length + more ? a->capacity * 2 : a->length + more;
+  int64_t cur = a->capacity < 0 ? 0 : a->capacity;
+  int64_t capacity = cur <= INT64_MAX / 2 && cur * 2 > a->length + more ? cur * 2 : a->length + more;
   char *data = fsh_rt_alloc(fsh_array_bytes(capacity, size));
   if (a->length) memcpy(data, a->data, a->length * size);
-  fsh_rt_free(a->data);
+  if (a->capacity >= 0) fsh_rt_free(a->data);
   a->data = data;
   a->capacity = capacity;
 }

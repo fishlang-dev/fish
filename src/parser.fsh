@@ -692,6 +692,8 @@ export type Func = Span &
     hints?: string[];
     // `@probe` on a `declare function`: a call fires the USDT tracepoint of its name.
     probe?: true;
+    // `@weak` on a `declare function` or top-level `function`: weak symbol linkage.
+    weak?: true;
     doc?: string;
     // Decorators the checker reads rather than run as macros, as `@mustUse`, taken off `decorators`
     // when compiling; formatting keeps them where they are written.
@@ -1093,11 +1095,7 @@ export function allowingIn<T>(
 // A program is a list of statements; which of them may appear at the top level is the
 // checker's call. Its nodes' ids come from `ids`.
 /** @throws {CompileError} */
-export function parse(
-  src: string,
-  ids: Mut<Ids>,
-  tsCompat = false,
-): Stmt[] {
+export function parse(src: string, ids: Mut<Ids>, tsCompat = false): Stmt[] {
   return parseWithComments(src, ids, true, tsCompat).program;
 }
 
@@ -1658,7 +1656,9 @@ export function budgetMark(marks: Ref<Expr[] | undefined>): bigint | undefined {
 }
 
 // The first `@budget` mark in `marks`, for error spans.
-export function budgetExpr(marks: Ref<Expr[] | undefined>): Ref<Expr> | undefined {
+export function budgetExpr(
+  marks: Ref<Expr[] | undefined>,
+): Ref<Expr> | undefined {
   if (marks === undefined) return undefined;
   for (const d of marks) if (markName(d) === "budget") return d;
   return undefined;
@@ -1732,6 +1732,13 @@ function isHintMark(d: Ref<Expr>): boolean {
   );
 }
 
+export function isWeakMark(d: Ref<Expr>): boolean {
+  if (d.kind === "ident") return d.name === "weak";
+  return (
+    d.kind === "call" && d.callee.kind === "ident" && d.callee.name === "weak"
+  );
+}
+
 // The LLVM attribute a decorator asks for when it is `@inline`, `@inline("always")`,
 // `@inline("never")` or `@cold`, which the compiler reads as `@blocking` is read, not as macros.
 /** @throws {CompileError} */
@@ -1761,11 +1768,18 @@ function hintOf(d: Ref<Expr>): string | undefined {
 /** @throws {CompileError} */
 export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
   const next = c.token(1);
-  // `@blocking`, `@noPanic` and `@probe` are no macros: the checker reads them, so they cost no
-  // macro round.
+  // `@blocking`, `@noPanic`, `@probe` and `@weak` are no macros: the compiler reads them, so they
+  // cost no macro round.
   const blocking = given.some((d) => isMark(d, "blocking"));
   const noPanic = given.some((d) => isMark(d, "noPanic"));
   const probe = given.some((d) => isMark(d, "probe"));
+  let weak = false;
+  for (const d of given) {
+    if (!isWeakMark(d)) continue;
+    if (d.kind === "call")
+      throw catalogued("E1104", "parser.weakArg", [], d.start, d.end);
+    weak = true;
+  }
   let hints: string[] = [];
   for (const d of given) {
     const hint = hintOf(d);
@@ -1784,6 +1798,7 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
         !isMark(d, "blocking") &&
         !isMark(d, "noPanic") &&
         !isMark(d, "probe") &&
+        !isWeakMark(d) &&
         !isHintMark(d),
     ),
   );
@@ -1799,16 +1814,22 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     (c.at("const") && isToken(next, "enum")) ||
     foreign ||
     ambient;
-  if (!at) throw c.error("parser.afterDecorators", []);
+  if (!at) {
+    if (weak) throw catalogued("E1104", "parser.weak", [], start, c.peek().end);
+    throw c.error("parser.afterDecorators", []);
+  }
   let s = statement(c);
   // `@component.import declare interface`: the decorators are the interface's.
   if (s.kind === "declare" && s.body.kind === "interface") {
+    if (weak) throw catalogued("E1104", "parser.weak", [], start, s.end);
     s.start = start;
     s.body.decorators = decorators;
     return s;
   }
   if (s.kind === "declare" && s.body.kind === "function") {
     if (noPanic) throw catalogued("E1104", "parser.noPanic", [], start, s.end);
+    if (weak && probe)
+      throw catalogued("E1104", "parser.weakProbe", [], start, s.end);
     if (hints.length > 0)
       throw catalogued("E1104", "parser.hintsBody", [], start, s.end);
     const badBudget = budgetExpr(marks);
@@ -1824,11 +1845,14 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     if (marks !== undefined) s.body.marks = marks;
     if (blocking) s.body.blocking = true;
     if (probe) s.body.probe = true;
+    if (weak) s.body.weak = true;
     // A C declaration's decorators are macros on it, as on a function: std:ffi's ownership ones.
     if (decorators.length > 0) s.body.decorators = decorators;
     return s;
   }
   if (probe) throw catalogued("E1104", "parser.probe", [], start, s.end);
+  if (weak && (s.kind !== "function" || s.body === undefined))
+    throw catalogued("E1104", "parser.weak", [], start, s.end);
   if (blocking && s.kind !== "function")
     throw catalogued("E1104", "parser.blocking", [], start, s.end);
   if (noPanic && s.kind !== "function")
@@ -1862,6 +1886,7 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     s.start = start;
     if (blocking) s.blocking = true;
     if (noPanic) s.noPanic = true;
+    if (weak) s.weak = true;
     if (hints.length > 0) s.hints = hints;
     s.decorators = decorators.length > 0 ? decorators : undefined;
     if (marks !== undefined) s.marks = marks;
