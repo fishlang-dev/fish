@@ -1218,21 +1218,23 @@ export function brotliDecode(
     const postfixMask: i64 = (1 << npostfix) - 1;
     let metaRem = mlen;
     while (metaRem > 0) {
-      if (blen[1] === 0) {
-        brSwitchBlock(
-          input,
-          st,
-          1,
-          nbltypes,
-          btype,
-          prevBtype,
-          blen,
-          btypeTrees,
-          bcountTrees,
-        );
-        if (st.status !== 0) break;
+      if (nbltypes[1] > 1) {
+        if (blen[1] === 0) {
+          brSwitchBlock(
+            input,
+            st,
+            1,
+            nbltypes,
+            btype,
+            prevBtype,
+            blen,
+            btypeTrees,
+            bcountTrees,
+          );
+          if (st.status !== 0) break;
+        }
+        blen[1] = blen[1] - 1;
       }
-      blen[1] = blen[1] - 1;
       const cmdSym = brDecodeSymbol(input, st, cmdTrees[btype[1] as usize]);
       if (st.status !== 0) break;
 
@@ -1258,21 +1260,23 @@ export function brotliDecode(
 
       // Decode literals.
       for (let i: i64 = 0; i < insertLen; i++) {
-        if (blen[0] === 0) {
-          brSwitchBlock(
-            input,
-            st,
-            0,
-            nbltypes,
-            btype,
-            prevBtype,
-            blen,
-            btypeTrees,
-            bcountTrees,
-          );
-          if (st.status !== 0) break;
+        if (nbltypes[0] > 1) {
+          if (blen[0] === 0) {
+            brSwitchBlock(
+              input,
+              st,
+              0,
+              nbltypes,
+              btype,
+              prevBtype,
+              blen,
+              btypeTrees,
+              bcountTrees,
+            );
+            if (st.status !== 0) break;
+          }
+          blen[0] = blen[0] - 1;
         }
-        blen[0] = blen[0] - 1;
         const outLen = out.length as i64;
         const p1: i64 = outLen >= 1 ? (out[(outLen - 1) as usize] as i64) : 0;
         const p2: i64 = outLen >= 2 ? (out[(outLen - 2) as usize] as i64) : 0;
@@ -1291,21 +1295,23 @@ export function brotliDecode(
       // Decode distance.
       let dcode: i64 = 0;
       if (cmdSym >= 128) {
-        if (blen[2] === 0) {
-          brSwitchBlock(
-            input,
-            st,
-            2,
-            nbltypes,
-            btype,
-            prevBtype,
-            blen,
-            btypeTrees,
-            bcountTrees,
-          );
-          if (st.status !== 0) break;
+        if (nbltypes[2] > 1) {
+          if (blen[2] === 0) {
+            brSwitchBlock(
+              input,
+              st,
+              2,
+              nbltypes,
+              btype,
+              prevBtype,
+              blen,
+              btypeTrees,
+              bcountTrees,
+            );
+            if (st.status !== 0) break;
+          }
+          blen[2] = blen[2] - 1;
         }
-        blen[2] = blen[2] - 1;
         const distCtx: i64 = copyLen < 5 ? copyLen - 2 : 3;
         const distTreeIdx = cmapD[(btype[2] * 4 + distCtx) as usize];
         dcode = brDecodeSymbol(input, st, distTrees[distTreeIdx as usize]);
