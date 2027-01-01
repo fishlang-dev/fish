@@ -220,22 +220,32 @@ import {
   IMAGE_NATIVE,
   imageStub,
   NATIVE,
+  nativeCoreSource,
   PIXELS_NATIVE,
   SQLITE_NATIVE,
   TLS_NATIVE,
   tlsStub,
   UNICODE_NATIVE,
+  usesCRuntimeUnit,
   WASM_NATIVE,
   ZLIB_NATIVE,
   ZONES_NATIVE,
   ZSTD_NATIVE,
   zstdStub,
 } from "./native.fsh";
+import {
+  copyRuntimeUnitOverrides,
+  fishRuntimeUnits,
+  parseRuntimeUnitFlags,
+  runtimeUnitCacheKey,
+  type RuntimeUnitOverride,
+} from "./runtime_units.fsh";
 import { objectOf } from "./macho.fsh";
 import { evaluate } from "./eval.fsh";
 import {
   cachedObjects,
   files,
+  FISH_RUNTIME_UNIT,
   MATH_RUNTIME,
   NATIVE_UNIT,
   mathObjects,
@@ -960,6 +970,7 @@ function apart(session: BuildSession): { core: Session; caches: Caches } {
       comptimeSteps: session.comptimeSteps,
       comptimeDepth: session.comptimeDepth,
       layoutSeed: session.layoutSeed,
+      runtimeUnits: session.runtimeUnits,
       buildScripts: session.buildScripts,
     },
     caches: {
@@ -985,6 +996,7 @@ function together(core: Session, caches: Caches): BuildSession {
     comptimeSteps: core.comptimeSteps,
     comptimeDepth: core.comptimeDepth,
     layoutSeed: core.layoutSeed,
+    runtimeUnits: core.runtimeUnits,
     buildScripts: core.buildScripts,
     clang: caches.clang,
     clangCc: caches.clangCc,
@@ -1464,6 +1476,10 @@ export function buildLibrary(
 ): { warnings: CompileError[]; looked: string[] } {
   const src = readFileSync(file, "utf8");
   let { core, caches } = apart(session);
+  const libRuntimeUnits =
+    core.runtimeUnits === undefined
+      ? undefined
+      : copyRuntimeUnitOverrides(core.runtimeUnits!);
   core.build = buildFor(core.build, target.triple, release);
   let looked: string[] = [];
   const made = compiledIn(
@@ -1497,14 +1513,23 @@ export function buildLibrary(
   const none: string[] = [];
   const g = debug ? ["-g"] : [...none];
   // A library is never timed, so its objects are built within a session holding only the caches.
-  let building = together(newSession(), caches);
+  let libSession = newSession();
+  libSession.runtimeUnits = libRuntimeUnits;
+  let building = together(libSession, caches);
   try {
     let objects: string[] = [];
-    for (const o of cachedObjects(
-      building,
-      runtimeUnits(pieces, release, true, copyTarget(target)),
-    ))
-      objects.push(o);
+    const rtUnits = runtimeUnits(
+      pieces,
+      release,
+      true,
+      copyTarget(target),
+      false,
+      false,
+      building.runtimeUnits === undefined
+        ? undefined
+        : copyRuntimeUnitOverrides(building.runtimeUnits!),
+    );
+    for (const o of cachedObjects(building, rtUnits)) objects.push(o);
     for (const o of mathObjects(building, [...target.compile])) objects.push(o);
     if (kind === "shared") {
       const darwin =
@@ -1709,7 +1734,7 @@ export function buildDev(
   let objects: string[] = [];
   for (const o of cachedObjects(
     building,
-    runtimeUnits(pieces, false, handlers, copyTarget(target)),
+    runtimeUnits(pieces, false, handlers, copyTarget(target), false, false, []),
   ))
     objects.push(o);
   for (const o of mathObjects(building, [...target.compile])) objects.push(o);
@@ -2261,8 +2286,16 @@ function readied(
   if (keeping)
     writeOutput(key, split.cached, split.program, marks, names, made.warnings);
   const building = together(session, caches);
+  const natives = nativesOf(
+    chosenBy(marks, split),
+    release,
+    target,
+    leaks,
+    profile,
+    building.runtimeUnits ?? [],
+  );
   return {
-    natives: nativesOf(chosenBy(marks, split), release, target, leaks, profile),
+    natives,
     split,
     shim,
     warnings: made.warnings,
@@ -2310,6 +2343,7 @@ function linkedFrom(
       target,
       leaks,
       profile,
+      session.runtimeUnits ?? [],
     ),
     split,
     shim: undefined,
@@ -2471,15 +2505,17 @@ export function builtKept(
   tables.session = scriptedSession();
   let known = new Map<string, string[]>();
   if (units !== undefined) known = units;
+  const natives = nativesOf(
+    chosenBy(runtimeMarks(ir), split),
+    release,
+    target,
+    leaks,
+    profile,
+    building.runtimeUnits ?? [],
+  );
   linked(
     building,
-    nativesOf(
-      chosenBy(runtimeMarks(ir), split),
-      release,
-      target,
-      leaks,
-      profile,
-    ),
+    natives,
     split,
     out,
     release,
@@ -3158,10 +3194,19 @@ function nativesOf(
   release: boolean,
   target: Ref<Target>,
   leaks: boolean,
-  profile: Profiling = false,
+  profile: Profiling,
+  overrides: Ref<RuntimeUnitOverride[]>,
 ): Natives {
   return {
-    units: runtimeUnits(ir, release, false, copyTarget(target), leaks, profile),
+    units: runtimeUnits(
+      ir,
+      release,
+      false,
+      copyTarget(target),
+      leaks,
+      profile,
+      copyRuntimeUnitOverrides(overrides),
+    ),
     links: runtimeLinks(ir, target),
     tls: callsTls(ir),
   };
@@ -3502,7 +3547,17 @@ export async function buildAsync(
   // ponytail: each object in turn, as Fish can't map to promises yet; Promise.all over them once it can.
   let objects: string[] = [];
   const cc = building.cc ?? "clang";
-  for (const u of runtimeUnits(made.ir, release)) {
+  for (const u of runtimeUnits(
+    made.ir,
+    release,
+    false,
+    hostTarget(),
+    false,
+    false,
+    building.runtimeUnits === undefined
+      ? undefined
+      : copyRuntimeUnitOverrides(building.runtimeUnits!),
+  )) {
     const object = await objectAsync(u, objectPath(building, u), cc);
     objects.push(object);
   }
@@ -3676,9 +3731,17 @@ export function buildTests(
   let building = together(made.checked.tables.session, caches);
   if (target.cc !== undefined) building.cc = target.cc;
   let known = new Map<string, string[]>();
+  const natives = nativesOf(
+    made.ir,
+    release,
+    target,
+    false,
+    false,
+    building.runtimeUnits ?? [],
+  );
   linked(
     building,
-    nativesOf(made.ir, release, target, false),
+    natives,
     halves,
     out,
     release,
@@ -5074,9 +5137,17 @@ function buildFuzzTarget(
     building.cc = cc;
     building.clang = undefined;
     let none = new Map<string, string[]>();
+    const natives = nativesOf(
+      ir,
+      release,
+      platform,
+      false,
+      false,
+      building.runtimeUnits ?? [],
+    );
     linked(
       building,
-      nativesOf(ir, release, platform, false),
+      natives,
       halves,
       out,
       release,
@@ -5501,9 +5572,17 @@ function buildBenches(
     );
     let building = together(made.checked.tables.session, caches);
     let known = new Map<string, string[]>();
+    const natives = nativesOf(
+      made.ir,
+      release,
+      host,
+      false,
+      false,
+      building.runtimeUnits ?? [],
+    );
     linked(
       building,
-      nativesOf(made.ir, release, host, false),
+      natives,
       { cached: split.cached, program: split.program },
       out,
       release,
@@ -6782,9 +6861,12 @@ export function runtimeUnits(
   target: Target = hostTarget(),
   leaks = false,
   profile: Profiling = false,
+  overrides?: RuntimeUnitOverride[],
 ): Unit[] {
+  const activeOverrides: RuntimeUnitOverride[] = overrides ?? [];
   const js = callsEngine(ir);
-  const openssl = callsTls(ir) ? findOpenSsl(target) : undefined;
+  const useTlsC = usesCRuntimeUnit("tls", activeOverrides);
+  const openssl = callsTls(ir) && useTlsC ? findOpenSsl(target) : undefined;
   const none: string[] = [];
   if (js && isWasm(target.triple))
     throw new IoError(
@@ -6806,13 +6888,29 @@ export function runtimeUnits(
       : findAllocator(target, target.allocator!);
   if (allocator !== undefined && "missing" in allocator)
     throw new IoError(allocator.missing);
-  const brotlienc = callsBrotli(ir) ? findBrotli(target) : undefined;
-  const zstdenc = callsZstd(ir) ? findZstd(target) : undefined;
-  const codecs = callsImage(ir) ? findImageCodecs(target) : undefined;
+  const brotlienc =
+    callsBrotli(ir) && usesCRuntimeUnit("brotli", activeOverrides)
+      ? findBrotli(target)
+      : undefined;
+  const zstdenc =
+    callsZstd(ir) && usesCRuntimeUnit("zstd", activeOverrides)
+      ? findZstd(target)
+      : undefined;
+  const usePixelsC = usesCRuntimeUnit("pixels", activeOverrides);
+  const useImageC = usesCRuntimeUnit("image", activeOverrides);
+  const codecs =
+    callsImage(ir) && (usePixelsC || useImageC)
+      ? findImageCodecs(target)
+      : undefined;
   if (target.sanitize === "memory") {
     let linked: string[] = [];
     if (openssl !== undefined && "compile" in openssl) linked.push("OpenSSL");
-    if (callsZlib(ir) && !bundlesZlib(target.triple)) linked.push("zlib");
+    if (
+      callsZlib(ir) &&
+      usesCRuntimeUnit("zlib", activeOverrides) &&
+      !bundlesZlib(target.triple)
+    )
+      linked.push("zlib");
     if (brotlienc !== undefined && "compile" in brotlienc)
       linked.push("libbrotlienc");
     if (zstdenc !== undefined && "compile" in zstdenc) linked.push("libzstd");
@@ -6829,14 +6927,19 @@ export function runtimeUnits(
     allocator !== undefined && "compile" in allocator
       ? [...allocator.compile, `-DFSH_ALLOC_${target.allocator!.toUpperCase()}`]
       : [...none];
-  const name = `${js ? "runtime-js" : "runtime"}${tls}${leaks ? "-leaks" : ""}${target.ownership === true ? "-ownership" : ""}${profile === false ? "" : profilingFlag(profile).slice(1)}${target.allocator === undefined ? "" : `-${target.allocator!}`}`;
+  const unitKey = runtimeUnitCacheKey(activeOverrides);
+  const unitTag =
+    unitKey === ""
+      ? ""
+      : `-ru-${createHash("sha256").update(unitKey).digest("hex").slice(0, 8)}`;
+  const name = `${js ? "runtime-js" : "runtime"}${tls}${leaks ? "-leaks" : ""}${target.ownership === true ? "-ownership" : ""}${profile === false ? "" : profilingFlag(profile).slice(1)}${target.allocator === undefined ? "" : `-${target.allocator!}`}${unitTag}`;
   // A debug build's runtime checks the order Locks are taken in.
   // A release build's runtime writes a crash report on a panic, naming the fishc that built it.
   const source = [
     ...(release
       ? ["#define FSH_RELEASE", `#define FSH_FISHC ${JSON.stringify(VERSION)}`]
       : ["#define FSH_LOCK_ORDER"]),
-    NATIVE,
+    nativeCoreSource(activeOverrides),
     ...(js ? [JS_NATIVE] : none),
     ...(openssl === undefined
       ? none
@@ -6866,7 +6969,7 @@ export function runtimeUnits(
               : none),
     ],
     stdin: source,
-    inputs: js ? files(engineDir()) : none,
+    inputs: js ? files(engineDir()) : none.clone(),
   };
   const engine: Unit[] = js
     ? engineSources().map((source): Unit => ({
@@ -6875,10 +6978,11 @@ export function runtimeUnits(
         inputs: files(engineDir()),
       }))
     : [];
-  const vendoredZlib = callsZlib(ir) && bundlesZlib(target.triple);
+  const useZlibC = callsZlib(ir) && usesCRuntimeUnit("zlib", activeOverrides);
+  const vendoredZlib = useZlibC && bundlesZlib(target.triple);
   const zlibFlags: string[] = vendoredZlib ? ["-I", zlibDir()] : [];
   const zlibInputs: string[] = vendoredZlib ? files(zlibDir()) : [];
-  let zlib: Unit[] = callsZlib(ir)
+  let zlib: Unit[] = useZlibC
     ? [
         {
           name: "zlib",
@@ -6936,8 +7040,16 @@ export function runtimeUnits(
         ? [
             {
               name: "image",
-              args: ["-x", "c", "-", ...flags, ...codecs.compile],
-              stdin: PIXELS_NATIVE + IMAGE_NATIVE,
+              args: [
+                "-x",
+                "c",
+                "-",
+                ...flags,
+                ...(useImageC ? codecs.compile : none),
+              ],
+              stdin:
+                (usePixelsC ? PIXELS_NATIVE : "") +
+                (useImageC ? IMAGE_NATIVE : ""),
               inputs: [],
             },
           ]
@@ -6945,41 +7057,79 @@ export function runtimeUnits(
             {
               name: "image-missing",
               args: ["-x", "c", "-", ...flags],
-              stdin: PIXELS_NATIVE + imageStub(codecs.missing),
+              stdin:
+                (usePixelsC ? PIXELS_NATIVE : "") +
+                (useImageC ? imageStub(codecs.missing) : ""),
               inputs: [],
             },
           ];
-  const sqlite: Unit[] = callsSqlite(ir)
-    ? [
-        {
-          name: "sqlite",
-          args: ["-x", "c", "-", ...flags],
-          stdin: SQLITE_NATIVE,
-          inputs: [],
-        },
-      ]
-    : [];
-  const unicode: Unit[] = callsUnicode(ir)
-    ? [
-        {
-          name: "unicode",
-          args: ["-x", "c", "-", ...flags],
-          stdin: UNICODE_NATIVE,
-          inputs: [],
-        },
-      ]
-    : [];
-  const zones: Unit[] = callsZones(ir)
-    ? [
-        {
-          name: "zones",
-          args: ["-x", "c", "-", ...flags],
-          stdin: ZONES_NATIVE,
-          inputs: [],
-        },
-      ]
-    : [];
-  const wasm: Unit[] = callsWasm(ir) ? wasmUnits(target, flags) : [];
+  const sqlite: Unit[] =
+    callsSqlite(ir) && usesCRuntimeUnit("sqlite", activeOverrides)
+      ? [
+          {
+            name: "sqlite",
+            args: ["-x", "c", "-", ...flags],
+            stdin: SQLITE_NATIVE,
+            inputs: [],
+          },
+        ]
+      : [];
+  const unicode: Unit[] =
+    callsUnicode(ir) && usesCRuntimeUnit("unicode", activeOverrides)
+      ? [
+          {
+            name: "unicode",
+            args: ["-x", "c", "-", ...flags],
+            stdin: UNICODE_NATIVE,
+            inputs: [],
+          },
+        ]
+      : [];
+  const zones: Unit[] =
+    callsZones(ir) && usesCRuntimeUnit("zones", activeOverrides)
+      ? [
+          {
+            name: "zones",
+            args: ["-x", "c", "-", ...flags],
+            stdin: ZONES_NATIVE,
+            inputs: [],
+          },
+        ]
+      : [];
+  const wasm: Unit[] =
+    callsWasm(ir) && usesCRuntimeUnit("wasm", activeOverrides)
+      ? wasmUnits(target, flags)
+      : [];
+  let fishPorts: Unit[] = [];
+  for (const spec of fishRuntimeUnits(activeOverrides)) {
+    const needed =
+      spec.group === "core" ||
+      (spec.name === "unicode" && callsUnicode(ir)) ||
+      (spec.name === "zones" && callsZones(ir)) ||
+      (spec.name === "tls" && callsTls(ir)) ||
+      (spec.name === "zlib" && callsZlib(ir)) ||
+      (spec.name === "brotli" && callsBrotli(ir)) ||
+      (spec.name === "zstd" && callsZstd(ir)) ||
+      ((spec.name === "pixels" || spec.name === "image") && callsImage(ir)) ||
+      (spec.name === "sqlite" && callsSqlite(ir)) ||
+      (spec.name === "wasm" && callsWasm(ir));
+    if (!needed) continue;
+    const fishPath = join(sourceRoot(), spec.fishSource);
+    if (!existsSync(fishPath))
+      throw new IoError(
+        `fishc: runtime unit '${spec.name}' has no Fish port at ${fishPath}`,
+      );
+    fishPorts.push({
+      name: `runtime-fish-${spec.name}`,
+      args: [
+        FISH_RUNTIME_UNIT,
+        fishPath,
+        ...(release ? ["--release"] : none),
+        ...(target.triple !== "" ? ["--target", target.triple] : none),
+      ],
+      inputs: [fishPath],
+    });
+  }
   const shim = cShimLines(ir);
   const identity: Unit[] = callsIdentity(ir)
     ? [
@@ -7009,6 +7159,7 @@ export function runtimeUnits(
       : [];
   return [
     runtime,
+    ...fishPorts,
     ...engine,
     ...zlib,
     ...brotli,
@@ -10571,7 +10722,7 @@ function linkedReactor(
   let objects: string[] = [];
   for (const o of cachedObjects(
     building,
-    runtimeUnits(pieces, release, false, copyTarget(target)),
+    runtimeUnits(pieces, release, false, copyTarget(target), false, false, []),
   ))
     objects.push(o);
   for (const o of mathObjects(building, [...target.compile])) objects.push(o);
@@ -11600,6 +11751,7 @@ async function main(): Promise<void> {
           "comptime-steps": { type: "string" },
           "comptime-depth": { type: "string" },
           "layout-seed": { type: "string" },
+          "runtime-unit": { type: "string", multiple: true },
           "trace-comptime": { type: "boolean" },
           "trace-format": { type: "string" },
           "trace-filter": { type: "string" },
@@ -11752,6 +11904,13 @@ async function main(): Promise<void> {
         fail(
           `fishc: --layout-seed takes an unsigned 64-bit integer, not '${rawLayoutSeed}'`,
         ));
+  const rawRuntimeUnits: string[] =
+    values["runtime-unit"] === undefined ? [] : [...values["runtime-unit"]!];
+  const parsedRuntimeUnits = parseRuntimeUnitFlags(rawRuntimeUnits, {
+    sourceRoot: sourceRoot(),
+  });
+  if (!parsedRuntimeUnits.ok) fail(`fishc: ${parsedRuntimeUnits.error}`);
+  const runtimeUnitOverrides = parsedRuntimeUnits.overrides;
   const command = positionals.length > 0 ? positionals[0] : undefined;
   const named = positionals.length > 1 ? positionals[1] : undefined;
   if (
@@ -11831,11 +11990,14 @@ async function main(): Promise<void> {
     made.comptimeSteps = comptimeSteps;
     made.comptimeDepth = comptimeDepth;
     made.layoutSeed = layoutSeed;
-    // A check made under other limits or layout seeds may have ended otherwise, so none is read or kept.
+    if (runtimeUnitOverrides.length > 0)
+      made.runtimeUnits = copyRuntimeUnitOverrides(runtimeUnitOverrides);
+    // A check made under other limits, layout seeds, or runtime units may differ, so none is read or kept.
     if (
       comptimeSteps !== undefined ||
       comptimeDepth !== undefined ||
-      layoutSeed !== undefined
+      layoutSeed !== undefined ||
+      runtimeUnitOverrides.length > 0
     )
       made.checkCache = false;
     // A check or a build read from the cache runs no comptime code to trace or bodies to time.
@@ -13573,6 +13735,7 @@ async function main(): Promise<void> {
           k !== "comptime-steps" &&
           k !== "comptime-depth" &&
           k !== "layout-seed" &&
+          k !== "runtime-unit" &&
           k !== "target" &&
           k !== "sysroot" &&
           k !== "list",
@@ -15746,6 +15909,7 @@ async function main(): Promise<void> {
       "comptime-steps",
       "comptime-depth",
       "layout-seed",
+      "runtime-unit",
       "overflow-checks",
       "trace-comptime",
       "trace-format",
@@ -15904,6 +16068,7 @@ async function main(): Promise<void> {
       "comptime-steps",
       "comptime-depth",
       "layout-seed",
+      "runtime-unit",
       "overflow-checks",
       "trace-comptime",
       "trace-format",
@@ -15971,6 +16136,7 @@ async function main(): Promise<void> {
       "comptime-steps",
       "comptime-depth",
       "layout-seed",
+      "runtime-unit",
       "overflow-checks",
       "trace-comptime",
       "trace-format",
@@ -16128,6 +16294,7 @@ async function main(): Promise<void> {
       "comptime-steps",
       "comptime-depth",
       "layout-seed",
+      "runtime-unit",
       "overflow-checks",
       "error-format",
       "all-errors",
@@ -16163,6 +16330,7 @@ async function main(): Promise<void> {
       "comptime-steps",
       "comptime-depth",
       "layout-seed",
+      "runtime-unit",
       "overflow-checks",
       "clear",
       "debounce",

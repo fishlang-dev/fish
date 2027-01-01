@@ -40,6 +40,10 @@ import type {
   TypeParam,
 } from "./parser.fsh";
 import type { RegexTables } from "./regex.fsh";
+import {
+  copyRuntimeUnitOverrides,
+  type RuntimeUnitOverride,
+} from "./runtime_units.fsh";
 import type { RustName, RustTables } from "./rust.fsh";
 import type { Suppression } from "./suppress.fsh";
 import {
@@ -305,6 +309,8 @@ export type Session = {
   comptimeDepth?: i64;
   // Seed for shuffled-layout test mode (`--layout-seed`); undefined keeps canonical field order.
   layoutSeed?: u64;
+  // Per-unit runtime backend overrides (`--runtime-unit <unit>=<c|fish>`).
+  runtimeUnits?: RuntimeUnitOverride[];
   // What `std:build` tells a program: the target, whether the build is a release one, and each
   // `--flag`; undefined is a dev build for the host with no flags.
   build?: BuildInfo;
@@ -329,6 +335,8 @@ export type ScriptSettings = {
   comptimeDepth?: i64;
   // Seed for shuffled-layout test mode (`--layout-seed`); undefined keeps canonical field order.
   layoutSeed?: u64;
+  // Per-unit runtime backend overrides (`--runtime-unit <unit>=<c|fish>`).
+  runtimeUnits?: RuntimeUnitOverride[];
 };
 export type BuildScripts = (
   from: ScriptSettings,
@@ -348,6 +356,11 @@ export function scriptSettings(session: Ref<Session>): ScriptSettings {
     build,
     comptimeSteps: session.comptimeSteps,
     comptimeDepth: session.comptimeDepth,
+    layoutSeed: session.layoutSeed,
+    runtimeUnits:
+      session.runtimeUnits === undefined
+        ? undefined
+        : copyRuntimeUnitOverrides(session.runtimeUnits!),
   };
 }
 
@@ -491,6 +504,10 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
       comptimeSteps: c.session.comptimeSteps,
       comptimeDepth: c.session.comptimeDepth,
       layoutSeed: c.session.layoutSeed,
+      runtimeUnits:
+        c.session.runtimeUnits === undefined
+          ? undefined
+          : copyRuntimeUnitOverrides(c.session.runtimeUnits!),
     },
     ids: { last: c.ids.last },
     rewrites: new Rewrites(),

@@ -2,7 +2,8 @@
 // checks it against the expectations its comments state.
 //   fishc run tests/run.fsh -- [--fishc <path>] [--jobs <n>] [--shard <i>/<n>] [--list]
 //                               [--wine <llvm-mingw>] [--fail-fast] [--no-retry] [--slowest [<n>]]
-//                               [--no-cache] [--update] [--spec] [--release] [<pattern>]
+//                               [--no-cache] [--update] [--spec] [--release]
+//                               [--diff-runtime <unit>] [<pattern>]
 //
 // Each program states its expectations in comments:
 //   // expect: <line>   the next line of stdout, in order
@@ -78,11 +79,48 @@
 // build fails, a stated panic means exit 101 (or SIGABRT under `mode: abort`), and stdout and the
 // exit status are as stated. The wording of messages, warnings, notes, leak reports and allocation
 // counts are fishc's own and go unchecked. `scripts/spec.fsh` runs this and scores it.
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { binaryName, directive, environment, noteProblem, programsOf, ran, type Outcome, type Program } from "./harness.fsh";
-import { buildKey, cacheable, cacheRoot, compilerRuntimeHash, contentHash, generation, irCacheDir, irKey, keep, keepIr, keepTimings, keptBinary, keptBuild, keptIr, parseShard, readTimings, runInputsOf, shardIndices, slowestFirst, type Shard } from "./goldencache.fsh";
+import {
+  binaryName,
+  directive,
+  environment,
+  noteProblem,
+  programsOf,
+  ran,
+  type Outcome,
+  type Program,
+} from "./harness.fsh";
+import {
+  buildKey,
+  cacheable,
+  cacheRoot,
+  compilerRuntimeHash,
+  contentHash,
+  generation,
+  irCacheDir,
+  irKey,
+  keep,
+  keepIr,
+  keepTimings,
+  keptBinary,
+  keptBuild,
+  keptIr,
+  parseShard,
+  readTimings,
+  runInputsOf,
+  shardIndices,
+  slowestFirst,
+  type Shard,
+} from "./goldencache.fsh";
 import { caseReplaced, rewritten } from "./goldenupdate.fsh";
 
 // How many errors a build's printed output names.
@@ -118,17 +156,27 @@ const MAX_TIMEOUT = 120;
 function limit(p: Ref<Program>): i64 {
   const given = directive(p.src, "timeout");
   if (given.length > 0) return (parseInt(given[0]!.trim()) ?? 10) * 1000;
-  return p.label.startsWith("http_") || p.label.startsWith("tcp_") ? 30000 : 10000;
+  return p.label.startsWith("http_") || p.label.startsWith("tcp_")
+    ? 30000
+    : 10000;
 }
 
 // The modes `// mode:` may name.
-const MODES = ["release", "overflow-checks", "abort", "all-errors", "parse", "llvm"];
+const MODES = [
+  "release",
+  "overflow-checks",
+  "abort",
+  "all-errors",
+  "parse",
+  "llvm",
+];
 
 // Why a program's `// mode:` lines can't be used, or "" when they can or it has none.
 function modeProblem(src: string): string {
   for (const given of directive(src, "mode")) {
     const mode = given.trim();
-    if (!MODES.includes(mode)) return `'// mode:' names one of ${MODES.join(", ")}, not '${mode}'`;
+    if (!MODES.includes(mode))
+      return `'// mode:' names one of ${MODES.join(", ")}, not '${mode}'`;
   }
   return "";
 }
@@ -138,7 +186,9 @@ const SYSTEMS = ["linux", "darwin"];
 
 // Why a program's `// os:` lines can't be used, or "" when they can or it has none.
 function osProblem(src: string): string {
-  for (const named of directive(src, "os")) if (!SYSTEMS.includes(named.trim())) return `'// os:' names one of ${SYSTEMS.join(", ")}, not '${named.trim()}'`;
+  for (const named of directive(src, "os"))
+    if (!SYSTEMS.includes(named.trim()))
+      return `'// os:' names one of ${SYSTEMS.join(", ")}, not '${named.trim()}'`;
   return "";
 }
 
@@ -153,13 +203,17 @@ function allocsProblem(src: string): string {
   const given = directive(src, "allocs");
   if (given.length === 0) return "";
   if (given.length > 1) return "a program gives at most one '// allocs:'";
-  return /^(0|[1-9][0-9]*)$/.test(given[0]!.trim()) ? "" : `'// allocs:' takes a whole number, not '${given[0]!.trim()}'`;
+  return /^(0|[1-9][0-9]*)$/.test(given[0]!.trim())
+    ? ""
+    : `'// allocs:' takes a whole number, not '${given[0]!.trim()}'`;
 }
 
 // What the runtime says a FISH_ALLOCS=1 run allocated from `main` on, or -1 when it said nothing.
 function allocated(stderr: string): i64 {
   const prefix = "fish: allocated ";
-  for (const line of stderr.split("\n")) if (line.startsWith(prefix)) return parseInt(line.slice(prefix.length as i64)) ?? -1;
+  for (const line of stderr.split("\n"))
+    if (line.startsWith(prefix))
+      return parseInt(line.slice(prefix.length as i64)) ?? -1;
   return -1;
 }
 
@@ -170,23 +224,60 @@ function timeoutProblem(src: string): string {
   if (given.length > 1) return "a program gives at most one '// timeout:'";
   const text = given[0]!.trim();
   const seconds = /^[1-9][0-9]{0,2}$/.test(text) ? (parseInt(text) ?? 0) : 0;
-  return seconds >= 1 && seconds <= MAX_TIMEOUT ? "" : `'// timeout:' takes whole seconds from 1 to ${MAX_TIMEOUT}, not '${text}'`;
+  return seconds >= 1 && seconds <= MAX_TIMEOUT
+    ? ""
+    : `'// timeout:' takes whole seconds from 1 to ${MAX_TIMEOUT}, not '${text}'`;
 }
 
 // What runs a built program: itself, or Wine in Docker for a Windows build.
 // A program's `env:` lines reach Wine through Docker's `-e`, as the runner's FISH_LEAKS does.
-function runner(wine: string, tmp: string, binary: string, vars: string[]): string[] {
+function runner(
+  wine: string,
+  tmp: string,
+  binary: string,
+  vars: string[],
+): string[] {
   if (wine === "") return [binary];
-  let cmd = ["docker", "run", "--rm", "-i", "--platform", "linux/amd64", "-e", "FISH_LEAKS=1"];
+  let cmd = [
+    "docker",
+    "run",
+    "--rm",
+    "-i",
+    "--platform",
+    "linux/amd64",
+    "-e",
+    "FISH_LEAKS=1",
+  ];
   for (const v of vars) {
     cmd.push("-e");
     cmd.push(v);
   }
-  return [...cmd, "-v", `${tmp}:${tmp}`, "-v", `${process.cwd()}:${process.cwd()}`, "-w", process.cwd(), "fish-wine", "wine", binary];
+  return [
+    ...cmd,
+    "-v",
+    `${tmp}:${tmp}`,
+    "-v",
+    `${process.cwd()}:${process.cwd()}`,
+    "-w",
+    process.cwd(),
+    "fish-wine",
+    "wine",
+    binary,
+  ];
 }
 
 function nothing(): Outcome {
-  return { failed: false, printed: "", warnings: [], notes: [], stdout: "", stderr: "", exitCode: 0, signal: "", timedOut: false };
+  return {
+    failed: false,
+    printed: "",
+    warnings: [],
+    notes: [],
+    stdout: "",
+    stderr: "",
+    exitCode: 0,
+    signal: "",
+    timedOut: false,
+  };
 }
 
 // Details needed to record a passing run in the IR-reuse cache once verdict() confirms it passed.
@@ -203,22 +294,59 @@ type PendingIr = {
 
 // What building and running a program gave, and how the cache handled it:
 // 0 = built, 1 = primary cache hit, 2 = IR-reuse hit, -1 = not cached.
-type OutcomeResult = { run: Outcome; cacheKind: i64; pendingIr: PendingIr | undefined };
+type OutcomeResult = {
+  run: Outcome;
+  cacheKind: i64;
+  pendingIr: PendingIr | undefined;
+};
 
-async function outcome(fishc: string, tmp: string, p: Program, wine: string, cache: string, irCache: string, rtHash: string, irTarget: string, release: boolean): Promise<OutcomeResult> {
+async function outcome(
+  fishc: string,
+  tmp: string,
+  p: Program,
+  wine: string,
+  cache: string,
+  irCache: string,
+  rtHash: string,
+  irTarget: string,
+  release: boolean,
+  runtimeUnit = "",
+): Promise<OutcomeResult> {
   const empty = nothing();
   const buildEnv = environment("NO_COLOR");
   try {
     const parseOnly = p.src.includes("// mode: parse");
     const llvm = p.src.includes("// mode: llvm");
-    const out = parseOnly || llvm ? "" : join(tmp, binaryName(p.name) + (wine === "" ? "" : ".exe"));
+    const unitSuffix =
+      runtimeUnit === "" ? "" : `-${runtimeUnit.replaceAll("=", "-")}`;
+    const out =
+      parseOnly || llvm
+        ? ""
+        : join(
+            tmp,
+            binaryName(p.name) + unitSuffix + (wine === "" ? "" : ".exe"),
+          );
     let extraFlags: string[] = [];
     if (!parseOnly) {
-      if (wine !== "") for (const a of ["--target", "x86_64-w64-windows-gnu", "--sysroot", wine]) extraFlags.push(a);
-      if (p.src.includes("// mode: release") || (release && !llvm)) extraFlags.push("--release");
-      if (p.src.includes("// mode: overflow-checks")) extraFlags.push("--overflow-checks");
+      if (wine !== "")
+        for (const a of [
+          "--target",
+          "x86_64-w64-windows-gnu",
+          "--sysroot",
+          wine,
+        ])
+          extraFlags.push(a);
+      if (p.src.includes("// mode: release") || (release && !llvm))
+        extraFlags.push("--release");
+      if (p.src.includes("// mode: overflow-checks"))
+        extraFlags.push("--overflow-checks");
       if (p.src.includes("// mode: abort")) extraFlags.push("--panic=abort");
-      if (p.src.includes("// mode: all-errors")) extraFlags.push("--all-errors");
+      if (p.src.includes("// mode: all-errors"))
+        extraFlags.push("--all-errors");
+      if (!llvm && runtimeUnit !== "") {
+        extraFlags.push("--runtime-unit");
+        extraFlags.push(runtimeUnit);
+      }
       for (const l of directive(p.src, "link")) {
         extraFlags.push("--link");
         extraFlags.push(l.split(" ")[0]!);
@@ -233,7 +361,16 @@ async function outcome(fishc: string, tmp: string, p: Program, wine: string, cac
       : llvm
         ? [fishc, "build", basename(p.file), "--emit-llvm", ...extraFlags]
         : [fishc, "build", basename(p.file), "-o", out, ...extraFlags];
-    const entry = cache === "" || !cacheable(p.src) ? "" : join(cache, buildKey(args.filter((a) => a !== fishc && a !== out), p));
+    const entry =
+      cache === "" || !cacheable(p.src)
+        ? ""
+        : join(
+            cache,
+            buildKey(
+              args.filter((a) => a !== fishc && a !== out),
+              p,
+            ),
+          );
     const hit = entry === "" ? undefined : keptBuild(entry);
     let binary = hit === undefined || out === "" ? out : keptBinary(entry, p);
     const missed = hit === undefined;
@@ -244,10 +381,30 @@ async function outcome(fishc: string, tmp: string, p: Program, wine: string, cac
     let irFlags: string[] = [];
     let runIn = "";
     if (missed) {
-      const canIrReuse = irCache !== "" && rtHash !== "" && wine === "" && !parseOnly && !llvm && cacheable(p.src) && directive(p.src, "error").length === 0;
+      const canIrReuse =
+        irCache !== "" &&
+        rtHash !== "" &&
+        runtimeUnit === "" &&
+        wine === "" &&
+        !parseOnly &&
+        !llvm &&
+        cacheable(p.src) &&
+        directive(p.src, "error").length === 0;
       if (canIrReuse) {
-        const irArgs = [fishc, "build", basename(p.file), "--emit-llvm", ...extraFlags];
-        const irBuilt = await ran(irArgs, dirname(p.file), buildEnv.clone(), null, 300000);
+        const irArgs = [
+          fishc,
+          "build",
+          basename(p.file),
+          "--emit-llvm",
+          ...extraFlags,
+        ];
+        const irBuilt = await ran(
+          irArgs,
+          dirname(p.file),
+          buildEnv.clone(),
+          null,
+          300000,
+        );
         if (irBuilt.exitCode !== 0 || irBuilt.timedOut) {
           if (entry !== "") keep(entry, irBuilt, "", p);
           const text = `${irBuilt.stderr}${irBuilt.stdout}`;
@@ -255,7 +412,10 @@ async function outcome(fishc: string, tmp: string, p: Program, wine: string, cac
             run: {
               ...empty,
               failed: true,
-              printed: text === "" ? `fishc exited with ${irBuilt.signal === "" ? String(irBuilt.exitCode) : irBuilt.signal}` : text,
+              printed:
+                text === ""
+                  ? `fishc exited with ${irBuilt.signal === "" ? String(irBuilt.exitCode) : irBuilt.signal}`
+                  : text,
               exitCode: irBuilt.exitCode,
               signal: irBuilt.signal,
               timedOut: irBuilt.timedOut,
@@ -267,8 +427,18 @@ async function outcome(fishc: string, tmp: string, p: Program, wine: string, cac
         irHash = contentHash(irBuilt.stdout);
         irFlags = ["build", basename(p.file), ...extraFlags];
         runIn = runInputsOf(p);
-        irEntry = join(irCache, irKey(irBuilt.stdout, rtHash, irFlags, irTarget, runIn));
-        const reused = keptIr(irEntry, irHash, rtHash, irFlags, irTarget, runIn);
+        irEntry = join(
+          irCache,
+          irKey(irBuilt.stdout, rtHash, irFlags, irTarget, runIn),
+        );
+        const reused = keptIr(
+          irEntry,
+          irHash,
+          rtHash,
+          irFlags,
+          irTarget,
+          runIn,
+        );
         if (reused !== undefined) {
           return {
             run: {
@@ -296,7 +466,10 @@ async function outcome(fishc: string, tmp: string, p: Program, wine: string, cac
         run: {
           ...empty,
           failed: true,
-          printed: text === "" ? `fishc exited with ${built.signal === "" ? String(built.exitCode) : built.signal}` : text,
+          printed:
+            text === ""
+              ? `fishc exited with ${built.signal === "" ? String(built.exitCode) : built.signal}`
+              : text,
           exitCode: built.exitCode,
           signal: built.signal,
           timedOut: built.timedOut,
@@ -306,7 +479,17 @@ async function outcome(fishc: string, tmp: string, p: Program, wine: string, cac
       };
     }
     if (parseOnly) return { run: empty, cacheKind, pendingIr: undefined };
-    if (llvm) return { run: { ...empty, stdout: built.stdout, warnings: reportedOf(built.stderr, "warning"), notes: reportedOf(built.stderr, "note:") }, cacheKind, pendingIr: undefined };
+    if (llvm)
+      return {
+        run: {
+          ...empty,
+          stdout: built.stdout,
+          warnings: reportedOf(built.stderr, "warning"),
+          notes: reportedOf(built.stderr, "note:"),
+        },
+        cacheKind,
+        pendingIr: undefined,
+      };
     const input = directive(p.src, "stdin");
     let joined = "";
     for (const i of input) joined += JSON.parse<string>(i);
@@ -324,14 +507,45 @@ async function outcome(fishc: string, tmp: string, p: Program, wine: string, cac
       const at = e.indexOf("=");
       if (at > 0) env[e.slice(0, at)] = e.slice(at + 1);
     }
-    const run = await ran(cmd, process.cwd(), env, stdin, limit(p) * (wine === "" ? 1 : 3));
+    const run = await ran(
+      cmd,
+      process.cwd(),
+      env,
+      stdin,
+      limit(p) * (wine === "" ? 1 : 3),
+    );
     const pendingIr: PendingIr | undefined =
       irEntry !== "" && !run.timedOut
-        ? { entry: irEntry, irHash, rtHash, flags: irFlags, target: irTarget, runInputs: runIn, buildStderr: built.stderr, binary }
+        ? {
+            entry: irEntry,
+            irHash,
+            rtHash,
+            flags: irFlags,
+            target: irTarget,
+            runInputs: runIn,
+            buildStderr: built.stderr,
+            binary,
+          }
         : undefined;
-    return { run: { ...run, warnings: reportedOf(built.stderr, "warning"), notes: reportedOf(built.stderr, "note:") }, cacheKind, pendingIr };
+    return {
+      run: {
+        ...run,
+        warnings: reportedOf(built.stderr, "warning"),
+        notes: reportedOf(built.stderr, "note:"),
+      },
+      cacheKind,
+      pendingIr,
+    };
   } catch (e) {
-    return { run: { ...empty, failed: true, printed: `the runner failed: ${e.message}` }, cacheKind: -1, pendingIr: undefined };
+    return {
+      run: {
+        ...empty,
+        failed: true,
+        printed: `the runner failed: ${e.message}`,
+      },
+      cacheKind: -1,
+      pendingIr: undefined,
+    };
   }
 }
 
@@ -347,12 +561,26 @@ function inOrder(text: string, parts: Ref<string[]>): boolean {
 }
 
 // A `mode: llvm` program only builds, so what it states about running has nothing to check.
-const RUN_DIRECTIVES = ["expect", "panic", "fails", "stderr", "stdin", "args", "env", "exit", "allocs"];
+const RUN_DIRECTIVES = [
+  "expect",
+  "panic",
+  "fails",
+  "stderr",
+  "stdin",
+  "args",
+  "env",
+  "exit",
+  "allocs",
+];
 
 function irVerdict(src: string, ir: string): string {
-  for (const key of RUN_DIRECTIVES) if (directive(src, key).length > 0) return `'// ${key}:' states what running gives, but a 'mode: llvm' program isn't run`;
-  for (const text of directive(src, "ir")) if (!ir.includes(text)) return `expected the IR to contain '${text}'`;
-  for (const text of directive(src, "ir-not")) if (ir.includes(text)) return `expected the IR not to contain '${text}'`;
+  for (const key of RUN_DIRECTIVES)
+    if (directive(src, key).length > 0)
+      return `'// ${key}:' states what running gives, but a 'mode: llvm' program isn't run`;
+  for (const text of directive(src, "ir"))
+    if (!ir.includes(text)) return `expected the IR to contain '${text}'`;
+  for (const text of directive(src, "ir-not"))
+    if (ir.includes(text)) return `expected the IR not to contain '${text}'`;
   return "";
 }
 
@@ -377,47 +605,90 @@ function verdict(p: Program, run: Outcome, spec: boolean): string {
     if (errors.length === 0) return run.printed;
     if (spec) {
       if (run.timedOut) return "the build timed out";
-      if (run.signal !== "") return `fishc died with ${run.signal}:\n${run.printed}`;
-      if (run.exitCode !== 1) return `expected exit 1 with a diagnostic, got exit ${run.exitCode}:\n${run.printed}`;
-      if (run.printed.trim() === "" || run.printed.startsWith("fishc exited with ")) return "expected a diagnostic with exit 1, got none";
+      if (run.signal !== "")
+        return `fishc died with ${run.signal}:\n${run.printed}`;
+      if (run.exitCode !== 1)
+        return `expected exit 1 with a diagnostic, got exit ${run.exitCode}:\n${run.printed}`;
+      if (
+        run.printed.trim() === "" ||
+        run.printed.startsWith("fishc exited with ")
+      )
+        return "expected a diagnostic with exit 1, got none";
       return "";
     }
     const stated = directive(src, "errors");
     const counted = stated.length > 0 ? (parseInt(stated[0]!) ?? 1) : 1;
     const got = errorCount(run.printed);
-    if (got !== counted) return `expected ${counted} error(s), got ${got}:\n${run.printed}`;
-    if (counted > 1 && !inOrder(run.printed, errors)) return `expected the errors in order:\n  ${errors.join("\n  ")}\ngot:\n${run.printed}`;
-    for (const e of errors) if (!run.printed.includes(e)) return `expected an error containing '${e}', got:\n${run.printed}`;
+    if (got !== counted)
+      return `expected ${counted} error(s), got ${got}:\n${run.printed}`;
+    if (counted > 1 && !inOrder(run.printed, errors))
+      return `expected the errors in order:\n  ${errors.join("\n  ")}\ngot:\n${run.printed}`;
+    for (const e of errors)
+      if (!run.printed.includes(e))
+        return `expected an error containing '${e}', got:\n${run.printed}`;
     return notesVerdict(src, reportedOf(run.printed, "note:"));
   }
-  if (errors.length > 0) return `expected an error containing '${errors[0]!}', but it built`;
+  if (errors.length > 0)
+    return `expected an error containing '${errors[0]!}', but it built`;
   if (src.includes("// mode: parse")) return "";
   if (spec) return outcomeVerdict(p, run);
   const all = run.warnings.join("\n");
-  for (const text of warned) if (!all.includes(text)) return `expected a warning containing '${text}', got:\n${all}`;
-  if (warned.length > 0) for (const w of run.warnings) if (!warned.some((text) => w.includes(text))) return `an unexpected warning:\n${w}`;
+  for (const text of warned)
+    if (!all.includes(text))
+      return `expected a warning containing '${text}', got:\n${all}`;
+  if (warned.length > 0)
+    for (const w of run.warnings)
+      if (!warned.some((text) => w.includes(text)))
+        return `an unexpected warning:\n${w}`;
   const notes = notesVerdict(src, run.notes);
   if (notes !== "") return notes;
   if (src.includes("// mode: llvm")) return irVerdict(src, run.stdout);
-  if (run.timedOut) return `it ran past ${limit(p) / 1000} seconds${directive(src, "timeout").length > 0 ? ", its '// timeout:'," : ""} and was killed`;
+  if (run.timedOut)
+    return `it ran past ${limit(p) / 1000} seconds${directive(src, "timeout").length > 0 ? ", its '// timeout:'," : ""} and was killed`;
   let expected = "";
   for (const line of directive(src, "expect")) expected += line + "\n";
-  if (run.stdout !== expected) return `stdout differs:\n--- expected\n${expected}--- got\n${run.stdout}--- stderr\n${run.stderr}`;
-  for (const text of [...panics, ...failures]) if (!run.stderr.includes(text)) return `expected stderr containing '${text}', got:\n${run.stderr}`;
-  if (lines.length > 0 && !`\n${run.stderr.replaceAll(dirname(p.file) + "/", "")}`.includes(`\n${lines.join("\n")}\n`)) return `expected stderr lines:\n${lines.join("\n")}\ngot:\n${run.stderr}`;
+  if (run.stdout !== expected)
+    return `stdout differs:\n--- expected\n${expected}--- got\n${run.stdout}--- stderr\n${run.stderr}`;
+  for (const text of [...panics, ...failures])
+    if (!run.stderr.includes(text))
+      return `expected stderr containing '${text}', got:\n${run.stderr}`;
+  if (
+    lines.length > 0 &&
+    !`\n${run.stderr.replaceAll(dirname(p.file) + "/", "")}`.includes(
+      `\n${lines.join("\n")}\n`,
+    )
+  )
+    return `expected stderr lines:\n${lines.join("\n")}\ngot:\n${run.stderr}`;
   const abort = src.includes("// mode: abort");
   // A panic that unwinds drops everything on the way out, so it leaks nothing either.
-  if (!abort && run.stderr.includes("fish: leaked")) return `it leaked:\n${run.stderr}`;
-  if (panics.length > 0 && abort) return run.signal === "SIGABRT" ? "" : `expected SIGABRT, got ${run.signal === "" ? `exit ${run.exitCode}` : run.signal}`;
+  if (!abort && run.stderr.includes("fish: leaked"))
+    return `it leaked:\n${run.stderr}`;
+  if (panics.length > 0 && abort)
+    return run.signal === "SIGABRT"
+      ? ""
+      : `expected SIGABRT, got ${run.signal === "" ? `exit ${run.exitCode}` : run.signal}`;
   const exit = directive(src, "exit");
-  const want = exit.length > 0 ? (parseInt(exit[0]!) ?? 0) : panics.length > 0 ? 101 : failures.length > 0 ? 1 : 0;
-  if (run.signal !== "") return `expected exit ${want}, got ${run.signal}:\n${run.stderr}`;
-  if (run.exitCode !== want) return `expected exit ${want}, got ${run.exitCode}:\n${run.stderr}`;
+  const want =
+    exit.length > 0
+      ? (parseInt(exit[0]!) ?? 0)
+      : panics.length > 0
+        ? 101
+        : failures.length > 0
+          ? 1
+          : 0;
+  if (run.signal !== "")
+    return `expected exit ${want}, got ${run.signal}:\n${run.stderr}`;
+  if (run.exitCode !== want)
+    return `expected exit ${want}, got ${run.exitCode}:\n${run.stderr}`;
   const allocs = directive(src, "allocs");
   if (allocs.length === 0) return "";
   const counted = allocated(run.stderr);
   const stated = parseInt(allocs[0]!.trim()) ?? 0;
-  return counted === stated ? "" : counted < 0 ? `expected ${stated} allocation(s) from main, but the runtime reported none:\n${run.stderr}` : `expected ${stated} allocation(s) from main, got ${counted}`;
+  return counted === stated
+    ? ""
+    : counted < 0
+      ? `expected ${stated} allocation(s) from main, but the runtime reported none:\n${run.stderr}`
+      : `expected ${stated} allocation(s) from main, got ${counted}`;
 }
 
 // What `--spec` checks of a program that built: whether it finished in time, its stdout, and how
@@ -425,20 +696,76 @@ function verdict(p: Program, run: Outcome, spec: boolean): string {
 function outcomeVerdict(p: Ref<Program>, run: Ref<Outcome>): string {
   const src = p.src;
   if (src.includes("// mode: llvm")) return "";
-  if (run.timedOut) return `it ran past ${limit(p) / 1000} seconds and was killed`;
+  if (run.timedOut)
+    return `it ran past ${limit(p) / 1000} seconds and was killed`;
   let expected = "";
   for (const line of directive(src, "expect")) expected += line + "\n";
-  if (run.stdout !== expected) return `stdout differs:\n--- expected\n${expected}--- got\n${run.stdout}--- stderr\n${run.stderr}`;
+  if (run.stdout !== expected)
+    return `stdout differs:\n--- expected\n${expected}--- got\n${run.stdout}--- stderr\n${run.stderr}`;
   const panics = directive(src, "panic").length > 0;
-  if (panics && src.includes("// mode: abort")) return run.signal === "SIGABRT" ? "" : `expected SIGABRT, got ${run.signal === "" ? `exit ${run.exitCode}` : run.signal}`;
+  if (panics && src.includes("// mode: abort"))
+    return run.signal === "SIGABRT"
+      ? ""
+      : `expected SIGABRT, got ${run.signal === "" ? `exit ${run.exitCode}` : run.signal}`;
   const exit = directive(src, "exit");
-  const want = exit.length > 0 ? (parseInt(exit[0]!) ?? 0) : panics ? 101 : directive(src, "fails").length > 0 ? 1 : 0;
-  if (run.signal !== "") return `expected exit ${want}, got ${run.signal}:\n${run.stderr}`;
-  return run.exitCode === want ? "" : `expected exit ${want}, got ${run.exitCode}:\n${run.stderr}`;
+  const want =
+    exit.length > 0
+      ? (parseInt(exit[0]!) ?? 0)
+      : panics
+        ? 101
+        : directive(src, "fails").length > 0
+          ? 1
+          : 0;
+  if (run.signal !== "")
+    return `expected exit ${want}, got ${run.signal}:\n${run.stderr}`;
+  return run.exitCode === want
+    ? ""
+    : `expected exit ${want}, got ${run.exitCode}:\n${run.stderr}`;
+}
+
+// Compares the C runtime run and Fish runtime run of the same program for `--diff-runtime`.
+function diffVerdict(
+  unit: string,
+  cRun: Ref<Outcome>,
+  fishRun: Ref<Outcome>,
+): string {
+  if (cRun.failed !== fishRun.failed) {
+    return cRun.failed
+      ? `runtime unit '${unit}' differential mismatch: ${unit}=c failed to build while ${unit}=fish succeeded\n--- c\n${cRun.printed}`
+      : `runtime unit '${unit}' differential mismatch: ${unit}=c built while ${unit}=fish failed to build\n--- fish\n${fishRun.printed}`;
+  }
+  if (cRun.timedOut !== fishRun.timedOut)
+    return `runtime unit '${unit}' differential mismatch: timedOut c=${cRun.timedOut} vs fish=${fishRun.timedOut}`;
+  if (cRun.signal !== fishRun.signal)
+    return `runtime unit '${unit}' differential mismatch: signal c='${cRun.signal}' vs fish='${fishRun.signal}'`;
+  if (cRun.exitCode !== fishRun.exitCode)
+    return `runtime unit '${unit}' differential mismatch: exit code c=${cRun.exitCode} vs fish=${fishRun.exitCode}\n--- c stderr\n${cRun.stderr}--- fish stderr\n${fishRun.stderr}`;
+  if (cRun.stdout !== fishRun.stdout)
+    return `runtime unit '${unit}' differential mismatch: stdout differs\n--- ${unit}=c\n${cRun.stdout}--- ${unit}=fish\n${fishRun.stdout}`;
+  if (cRun.stderr !== fishRun.stderr)
+    return `runtime unit '${unit}' differential mismatch: stderr differs\n--- ${unit}=c\n${cRun.stderr}--- ${unit}=fish\n${fishRun.stderr}`;
+  return "";
 }
 
 // `stop` is set once a program fails under `--fail-fast`, `started` counts the programs taken.
-type Queue = { programs: Program[]; next: Atomic<i64>; fishc: string; tmp: string; wine: string; cache: string; irCache: string; rtHash: string; irTarget: string; failFast: boolean; update: boolean; spec: boolean; release: boolean; stop: Atomic<i64>; started: Atomic<i64> };
+type Queue = {
+  programs: Program[];
+  next: Atomic<i64>;
+  fishc: string;
+  tmp: string;
+  wine: string;
+  cache: string;
+  irCache: string;
+  rtHash: string;
+  irTarget: string;
+  failFast: boolean;
+  update: boolean;
+  spec: boolean;
+  release: boolean;
+  diffRuntime: string;
+  stop: Atomic<i64>;
+  started: Atomic<i64>;
+};
 
 // A program's place in the queue and how long it took, in milliseconds.
 type Timed = { at: i64; ms: f64 };
@@ -448,7 +775,14 @@ type Update = { at: i64; src: string; changes: string[]; still: string };
 
 // What a worker saw: the programs that failed, by their place in the queue, each one's time,
 // under `--update` the programs it rewrote, and cache hit counts.
-type Seen = { failed: i64[]; times: Timed[]; updates: Update[]; primaryHits: i64; irHits: i64; builtCount: i64 };
+type Seen = {
+  failed: i64[];
+  times: Timed[];
+  updates: Update[];
+  primaryHits: i64;
+  irHits: i64;
+  builtCount: i64;
+};
 
 // More failures than this are no accident of timing, and running each again alone would take longer
 // than the run did.
@@ -462,13 +796,27 @@ async function worker(q: shared<Queue>): Promise<Seen> {
   let irHits: i64 = 0;
   let builtCount: i64 = 0;
   while (true) {
-    if (q.stop.load() === 1) return { failed, times, updates, primaryHits, irHits, builtCount };
+    if (q.stop.load() === 1)
+      return { failed, times, updates, primaryHits, irHits, builtCount };
     const i = q.next.add(1);
-    if (i >= (q.programs.length as i64)) return { failed, times, updates, primaryHits, irHits, builtCount };
+    if (i >= (q.programs.length as i64))
+      return { failed, times, updates, primaryHits, irHits, builtCount };
     q.started.add(1);
     const p = q.programs[i as usize]!.clone();
     const began = performance.now();
-    const seen = await checked(q.fishc, q.tmp, p.clone(), q.wine, q.cache, q.irCache, q.rtHash, q.irTarget, q.spec, q.release);
+    const seen = await checked(
+      q.fishc,
+      q.tmp,
+      p.clone(),
+      q.wine,
+      q.cache,
+      q.irCache,
+      q.rtHash,
+      q.irTarget,
+      q.spec,
+      q.release,
+      q.diffRuntime,
+    );
     if (seen.cacheKind === 1) primaryHits++;
     else if (seen.cacheKind === 2) irHits++;
     else if (seen.cacheKind === 0) builtCount++;
@@ -477,7 +825,11 @@ async function worker(q: shared<Queue>): Promise<Seen> {
     if (why !== "" && q.update && p.problem === "") {
       const r = rewritten(p.src, seen.run);
       if (r.problem === "" && r.changes.length > 0) {
-        const still = verdict({ ...p.clone(), src: r.src.clone() }, seen.run.clone(), false);
+        const still = verdict(
+          { ...p.clone(), src: r.src.clone() },
+          seen.run.clone(),
+          false,
+        );
         updates.push({ at: i, src: r.src, changes: r.changes, still });
         if (still !== "") failed.push(i);
         continue;
@@ -507,8 +859,21 @@ function retryable(p: Ref<Program>): boolean {
   );
 }
 
-async function checked(fishc: string, tmp: string, p: Program, wine: string, cache: string, irCache: string, rtHash: string, irTarget: string, spec: boolean, release: boolean): Promise<Checked> {
-  if (p.problem !== "") return { why: p.problem, run: nothing(), cacheKind: -1 };
+async function checked(
+  fishc: string,
+  tmp: string,
+  p: Program,
+  wine: string,
+  cache: string,
+  irCache: string,
+  rtHash: string,
+  irTarget: string,
+  spec: boolean,
+  release: boolean,
+  diffRuntime = "",
+): Promise<Checked> {
+  if (p.problem !== "")
+    return { why: p.problem, run: nothing(), cacheKind: -1 };
   const mode = modeProblem(p.src);
   if (mode !== "") return { why: mode, run: nothing(), cacheKind: -1 };
   const timing = timeoutProblem(p.src);
@@ -517,30 +882,131 @@ async function checked(fishc: string, tmp: string, p: Program, wine: string, cac
   if (os !== "") return { why: os, run: nothing(), cacheKind: -1 };
   const allocs = allocsProblem(p.src);
   if (allocs !== "") return { why: allocs, run: nothing(), cacheKind: -1 };
-  const res = await outcome(fishc, tmp, p.clone(), wine, cache, irCache, rtHash, irTarget, release);
+  if (
+    diffRuntime !== "" &&
+    !p.src.includes("// mode: parse") &&
+    !p.src.includes("// mode: llvm") &&
+    directive(p.src, "error").length === 0
+  ) {
+    const cRes = await outcome(
+      fishc,
+      tmp,
+      p.clone(),
+      wine,
+      cache,
+      "",
+      "",
+      "",
+      release,
+      `${diffRuntime}=c`,
+    );
+    const cWhy = verdict(p.clone(), cRes.run.clone(), spec);
+    if (cWhy !== "")
+      return {
+        why: `[${diffRuntime}=c] ${cWhy}`,
+        run: cRes.run,
+        cacheKind: cRes.cacheKind,
+      };
+    const fishRes = await outcome(
+      fishc,
+      tmp,
+      p.clone(),
+      wine,
+      cache,
+      "",
+      "",
+      "",
+      release,
+      `${diffRuntime}=fish`,
+    );
+    const diff = diffVerdict(diffRuntime, cRes.run, fishRes.run);
+    if (diff !== "")
+      return { why: diff, run: fishRes.run, cacheKind: fishRes.cacheKind };
+    const fishWhy = verdict(p.clone(), fishRes.run.clone(), spec);
+    if (fishWhy !== "")
+      return {
+        why: `[${diffRuntime}=fish] ${fishWhy}`,
+        run: fishRes.run,
+        cacheKind: fishRes.cacheKind,
+      };
+    return { why: "", run: fishRes.run, cacheKind: fishRes.cacheKind };
+  }
+  const res = await outcome(
+    fishc,
+    tmp,
+    p.clone(),
+    wine,
+    cache,
+    irCache,
+    rtHash,
+    irTarget,
+    release,
+  );
   const why = verdict(p.clone(), res.run.clone(), spec);
   if (why === "" && res.pendingIr !== undefined && !res.run.timedOut) {
     const pi = res.pendingIr!;
-    keepIr(pi.entry, pi.irHash, pi.rtHash, pi.flags, pi.target, pi.runInputs, pi.buildStderr, res.run, pi.binary, p);
+    keepIr(
+      pi.entry,
+      pi.irHash,
+      pi.rtHash,
+      pi.flags,
+      pi.target,
+      pi.runInputs,
+      pi.buildStderr,
+      res.run,
+      pi.binary,
+      p,
+    );
   }
   return { why, run: res.run, cacheKind: res.cacheKind };
 }
 
 // Why a program fails, or "" when it passes.
-async function failure(fishc: string, tmp: string, p: Program, wine: string, cache: string, irCache: string, rtHash: string, irTarget: string, spec: boolean, release: boolean): Promise<string> {
-  const seen = await checked(fishc, tmp, p, wine, cache, irCache, rtHash, irTarget, spec, release);
+async function failure(
+  fishc: string,
+  tmp: string,
+  p: Program,
+  wine: string,
+  cache: string,
+  irCache: string,
+  rtHash: string,
+  irTarget: string,
+  spec: boolean,
+  release: boolean,
+  diffRuntime = "",
+): Promise<string> {
+  const seen = await checked(
+    fishc,
+    tmp,
+    p,
+    wine,
+    cache,
+    irCache,
+    rtHash,
+    irTarget,
+    spec,
+    release,
+    diffRuntime,
+  );
   return seen.why;
 }
 
 // Writes an updated program back: its own file, or its case's lines in the file holding it.
-function written(dir: string, p: Ref<Program>, src: string): void throws IoError {
+function written(
+  dir: string,
+  p: Ref<Program>,
+  src: string,
+): void throws IoError {
   const at = p.name.indexOf(" > ");
   if (at < 0) {
     writeFileSync(p.file, src);
     return;
   }
   const file = join(dir, p.name.slice(0, at));
-  writeFileSync(file, caseReplaced(readFileSync(file, "utf8"), p.name.slice(at + 3), src));
+  writeFileSync(
+    file,
+    caseReplaced(readFileSync(file, "utf8"), p.name.slice(at + 3), src),
+  );
 }
 
 async function main(): Promise<void> throws IoError {
@@ -550,7 +1016,9 @@ async function main(): Promise<void> throws IoError {
   if (envJobs !== "") {
     const parsed = /^[1-9][0-9]*$/.test(envJobs) ? (parseInt(envJobs) ?? 0) : 0;
     if (parsed < 1) {
-      console.error(`FISH_TEST_JOBS takes a positive whole number, not '${envJobs}'`);
+      console.error(
+        `FISH_TEST_JOBS takes a positive whole number, not '${envJobs}'`,
+      );
       process.exit(2);
     }
     jobs = parsed;
@@ -565,6 +1033,7 @@ async function main(): Promise<void> throws IoError {
   let update = false;
   let spec = false;
   let release = false;
+  let diffRuntime = "";
   let shard: Shard | undefined = undefined;
   const args = process.argv.slice(2);
   for (let i = 0; i < args.length; i++) {
@@ -584,10 +1053,13 @@ async function main(): Promise<void> throws IoError {
       }
       jobs = parsed;
     } else if (a === "--shard" || a.startsWith("--shard=")) {
-      const raw = a === "--shard" ? (i + 1 < args.length ? args[++i]! : "") : a.slice(8);
+      const raw =
+        a === "--shard" ? (i + 1 < args.length ? args[++i]! : "") : a.slice(8);
       const parsed = parseShard(raw);
       if (parsed === undefined) {
-        console.error(`--shard takes <index>/<count>, the index from 1 to the count, as in '--shard 2/4', not '${raw}'`);
+        console.error(
+          `--shard takes <index>/<count>, the index from 1 to the count, as in '--shard 2/4', not '${raw}'`,
+        );
         process.exit(2);
       }
       shard = parsed;
@@ -604,9 +1076,24 @@ async function main(): Promise<void> throws IoError {
     else if (a === "--update") update = true;
     else if (a === "--spec") spec = true;
     else if (a === "--release") release = true;
-    else if (a === "--slowest") {
+    else if (a === "--diff-runtime" || a.startsWith("--diff-runtime=")) {
+      const raw =
+        a === "--diff-runtime"
+          ? i + 1 < args.length
+            ? args[++i]!
+            : ""
+          : a.slice(15);
+      if (raw === "" || raw.startsWith("-") || raw.includes("=")) {
+        console.error(
+          `--diff-runtime takes a runtime unit name (for example '--diff-runtime strings'), not '${raw}'`,
+        );
+        process.exit(2);
+      }
+      diffRuntime = raw;
+    } else if (a === "--slowest") {
       slowest = 10;
-      if (i + 1 < args.length && /^[1-9][0-9]*$/.test(args[i + 1]!)) slowest = parseInt(args[++i]!) ?? slowest;
+      if (i + 1 < args.length && /^[1-9][0-9]*$/.test(args[i + 1]!))
+        slowest = parseInt(args[++i]!) ?? slowest;
     } else if (a.startsWith("-")) {
       console.error(`unknown option '${a}'`);
       process.exit(2);
@@ -616,22 +1103,42 @@ async function main(): Promise<void> throws IoError {
     console.error("--update needs a pattern naming the programs to rewrite");
     process.exit(2);
   }
+  if (update && diffRuntime !== "") {
+    console.error("--update cannot be combined with --diff-runtime");
+    process.exit(2);
+  }
   if (update) retry = false;
   const dir = join(import.meta.dir, "programs");
   const tmp = mkdtempSync(join(tmpdir(), "fishc-"));
   let exitCode: i64 = 0;
   try {
     let programs: Program[] = [];
-    let entries = readdirSync(dir).filter((f) => f.endsWith(".fsh") || existsSync(join(dir, f, "main.fsh")));
+    let entries = readdirSync(dir).filter(
+      (f) => f.endsWith(".fsh") || existsSync(join(dir, f, "main.fsh")),
+    );
     entries.sort();
-    for (const entry of entries) for (const p of programsOf(dir, tmp, entry)) if (p.name.includes(pattern) && (!spec || directive(p.src, "spec").length > 0)) programs.push(p.clone());
+    for (const entry of entries)
+      for (const p of programsOf(dir, tmp, entry))
+        if (
+          p.name.includes(pattern) &&
+          (!spec || directive(p.src, "spec").length > 0)
+        )
+          programs.push(p.clone());
     const matched = programs.length;
     const timingsDir = cacheRoot();
-    const savedTimings = shard !== undefined || !list ? readTimings(timingsDir) : new Map<string, f64>();
+    const savedTimings =
+      shard !== undefined || !list
+        ? readTimings(timingsDir)
+        : new Map<string, f64>();
     if (shard !== undefined && matched > 0) {
       let names: string[] = [];
       for (const p of programs) names.push(p.name.clone());
-      const picked = shardIndices(names, shard!.index, shard!.count, savedTimings);
+      const picked = shardIndices(
+        names,
+        shard!.index,
+        shard!.count,
+        savedTimings,
+      );
       let sliced: Program[] = [];
       for (const idx of picked) sliced.push(programs[idx]!.clone());
       programs = sliced;
@@ -650,12 +1157,17 @@ async function main(): Promise<void> throws IoError {
       let elsewhere: Program[] = [];
       let kept: Program[] = [];
       for (const p of programs) {
-        if (osProblem(p.src) === "" && !runsOn(p.src, here)) elsewhere.push(p.clone());
+        if (osProblem(p.src) === "" && !runsOn(p.src, here))
+          elsewhere.push(p.clone());
         else kept.push(p.clone());
       }
       programs = kept;
       if (programs.length === 0 && elsewhere.length === 0) {
-        console.error(pattern === "" ? "no programs found" : `no programs matched '${pattern}'`);
+        console.error(
+          pattern === ""
+            ? "no programs found"
+            : `no programs matched '${pattern}'`,
+        );
         exitCode = 1;
       } else {
         // A kept build can't stand in for one when the compiler or clang can't be named; then nothing is kept.
@@ -665,7 +1177,13 @@ async function main(): Promise<void> throws IoError {
         let irTarget = "";
         if (caching && wine === "") {
           try {
-            const clang = await ran(["clang", "--version"], process.cwd(), environment("NO_COLOR"), null, 30000);
+            const clang = await ran(
+              ["clang", "--version"],
+              process.cwd(),
+              environment("NO_COLOR"),
+              null,
+              30000,
+            );
             if (clang.exitCode === 0) {
               cache = generation(fishc, clang.stdout);
               rtHash = compilerRuntimeHash(fishc);
@@ -686,7 +1204,24 @@ async function main(): Promise<void> throws IoError {
         }
         const started = performance.now();
         const total = programs.length as i64;
-        const q = shared<Queue>({ programs: programs.clone(), next: new Atomic(0), fishc, tmp, wine, cache, irCache, rtHash, irTarget, failFast, update, spec, release, stop: new Atomic(0), started: new Atomic(0) });
+        const q = shared<Queue>({
+          programs: programs.clone(),
+          next: new Atomic(0),
+          fishc,
+          tmp,
+          wine,
+          cache,
+          irCache,
+          rtHash,
+          irTarget,
+          failFast,
+          update,
+          spec,
+          release,
+          diffRuntime,
+          stop: new Atomic(0),
+          started: new Atomic(0),
+        });
         let workers: JoinHandle<Seen>[] = [];
         for (let w = 0; w < jobs; w++) workers.push(spawn(worker(q.clone())));
         let again: i64[] = [];
@@ -709,7 +1244,8 @@ async function main(): Promise<void> throws IoError {
         // sharing the same cache compute the exact same partition.
         if (wine === "" && !update && shard === undefined && times.length > 0) {
           let measured = new Map<string, f64>();
-          for (const t of times) measured.set(programs[t.at as usize]!.name.clone(), t.ms);
+          for (const t of times)
+            measured.set(programs[t.at as usize]!.name.clone(), t.ms);
           keepTimings(timingsDir, measured);
         }
         // Written here, one at a time, since two cases of one file may both have changed.
@@ -718,7 +1254,10 @@ async function main(): Promise<void> throws IoError {
           const p = programs[u.at as usize]!.clone();
           written(dir, p, u.src);
           console.log(`updated ${p.name}\n  ${u.changes.join("\n  ")}\n`);
-          if (u.still !== "") console.log(`fail ${p.name}, still, after the update\n${u.still.trimEnd()}\n`);
+          if (u.still !== "")
+            console.log(
+              `fail ${p.name}, still, after the update\n${u.still.trimEnd()}\n`,
+            );
         }
         let failed = again.length as i64;
         let second = 0;
@@ -727,33 +1266,63 @@ async function main(): Promise<void> throws IoError {
           for (const i of again) {
             const p = programs[i as usize]!.clone();
             if (p.problem !== "" || !retryable(p)) continue;
-            const why = await failure(fishc, tmp, p.clone(), wine, cache, "", "", "", spec, release);
+            const why = await failure(
+              fishc,
+              tmp,
+              p.clone(),
+              wine,
+              cache,
+              "",
+              "",
+              "",
+              spec,
+              release,
+              diffRuntime,
+            );
             if (why === "") {
               failed--;
               second++;
               console.log(`pass ${p.name}, on a second run alone\n`);
-            } else console.log(`fail ${p.name}, on a second run alone\n${why.trimEnd()}\n`);
+            } else
+              console.log(
+                `fail ${p.name}, on a second run alone\n${why.trimEnd()}\n`,
+              );
           }
         }
         if (slowest > 0) {
           times.sort((a, b) => b.ms - a.ms);
           console.log(`slowest ${Math.min(slowest, times.length as i64)}:`);
-          for (const t of times.slice(0, slowest)) console.log(`  ${(t.ms / 1000).toFixed(1)}s ${programs[t.at as usize]!.name}`);
+          for (const t of times.slice(0, slowest))
+            console.log(
+              `  ${(t.ms / 1000).toFixed(1)}s ${programs[t.at as usize]!.name}`,
+            );
           console.log("");
         }
         if (elsewhere.length > 0) {
           console.log(`skipped on ${here}:`);
-          for (const p of elsewhere) console.log(`  ${p.name} (os: ${directive(p.src, "os").map((n) => n.trim()).join(", ")})`);
+          for (const p of elsewhere)
+            console.log(
+              `  ${p.name} (os: ${directive(p.src, "os")
+                .map((n) => n.trim())
+                .join(", ")})`,
+            );
           console.log("");
         }
         const skipped = total - q.started.load();
         const seconds = second === 0 ? "" : ` (${second} on a second run)`;
         const unrun = skipped === 0 ? "" : `, ${skipped} not run`;
-        const away = elsewhere.length === 0 ? "" : `, ${elsewhere.length} skipped`;
+        const away =
+          elsewhere.length === 0 ? "" : `, ${elsewhere.length} skipped`;
         const rewrote = update ? `, ${updates.length} updated` : "";
-        const cacheNote = cache === "" ? "" : ` (${primaryHits} cached, ${irHits} ir-reused, ${builtCount} built)`;
-        console.log(`${total - failed - skipped} pass${seconds}, ${failed} fail${unrun}${away}${rewrote}, ${total + (elsewhere.length as i64)} programs${cacheNote} in ${((performance.now() - started) / 1000).toFixed(0)}s`);
-        if (failed > 0 || ((process.env.CI ?? "") !== "" && second > 0)) exitCode = 1;
+        const cacheNote =
+          cache === ""
+            ? ""
+            : ` (${primaryHits} cached, ${irHits} ir-reused, ${builtCount} built)`;
+        console.log(
+          `${total - failed - skipped} pass${seconds}, ${failed} fail${unrun}${away}${rewrote}, ${total + (elsewhere.length as i64)} programs${cacheNote} in ${((performance.now() - started) / 1000).toFixed(0)}s`,
+        );
+        if (failed > 0 || ((process.env.CI ?? "") !== "" && second > 0))
+          exitCode = 1;
       }
     }
   } finally {
