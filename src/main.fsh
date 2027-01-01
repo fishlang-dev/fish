@@ -413,6 +413,7 @@ import { rewriteTruthinessInText, truthinessHits } from "./port_truthiness.fsh";
 import {
   keepCompiler,
   keepFailed,
+  keepShardTimes,
   keepTimes,
   parseShard,
   parseSimSeed,
@@ -4486,19 +4487,23 @@ async function testsBuilt(
             : failedAfter(dir, chosen, failing, failingSeeds, options.failed),
         );
       if (code < 2) keepCompiler(dir, compilerDigest());
-      // Only a whole native run of each file says how long the file takes. A shard's run keeps none,
-      // so the shards after it in the same cache slice the files as it did.
+      // Only a whole native run of each file says how long the file takes. A shard's run writes its
+      // own sidecar file so sibling shards reading this cache still slice the files identically,
+      // and CI can merge the shard timings into the cache between runs.
       if (
         code < 2 &&
         !(options.bail && code === 1) &&
         wanted === undefined &&
-        options.shard === undefined &&
         options.since === undefined &&
         !options.interpret &&
         !options.sim &&
         savedSeeds.size === 0
-      )
-        keepTimes(dir, relativeTimes(dir, times));
+      ) {
+        const rel = relativeTimes(dir, times);
+        if (options.shard === undefined) keepTimes(dir, rel);
+        else
+          keepShardTimes(dir, options.shard!.index, options.shard!.count, rel);
+      }
       if (options.coverage === undefined || code > 1) return code;
       try {
         const result = coverageReport(
