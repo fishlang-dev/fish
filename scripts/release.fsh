@@ -10,7 +10,7 @@
 // The fishc that runs scripts/build.fsh is FISHC when set, as the workflow sets it to stage 0, and
 // build/fishc otherwise.
 // `<version> --dry-run` prints the version bump and the changelog section, writing nothing.
-//   fishc run scripts/release.fsh -- <version> [--dry-run] | --nightly | --pack <version>
+//   fishc run scripts/release.fsh -- <version> [--dry-run] | --nightly | --pack <version> | --check-libs <binary>
 import { spawn, spawnSync } from "std:child_process";
 import {
   existsSync,
@@ -22,6 +22,7 @@ import {
 import { tmpdir } from "std:os";
 import { join, resolve } from "std:path";
 import { createHash } from "std:crypto";
+import { checkLinkedLibs } from "./linkcheck.fsh";
 import { hostKey, unpacked } from "./stage0.fsh";
 
 const ROOT = resolve(import.meta.dir, "..");
@@ -176,16 +177,22 @@ async function pack(
   const stage = join(dist, name);
   rmSync(stage, { recursive: true, force: true });
   mkdirSync(join(stage, "bin"), { recursive: true });
+  const packedBin = join(stage, "bin", "fishc");
   await shown([
     fishc(),
     "run",
     "scripts/build.fsh",
     "--",
     "-o",
-    join(stage, "bin", "fishc"),
+    packedBin,
     "--source",
     tree,
   ]);
+  const badLibs = checkLinkedLibs(packedBin, ROOT);
+  if (badLibs.length > 0)
+    fail(
+      `${packedBin} links libraries neither the system nor Formula/fishc.rb provides: ${badLibs.join(", ")}`,
+    );
   const share = join(stage, "share", "fishc");
   mkdirSync(join(share, "src"), { recursive: true });
   run("cp", ["-R", join(tree, "vendor"), join(share, "vendor")]);
@@ -258,13 +265,24 @@ async function main(): Promise<void> throws IoError | Error {
     await pack(`fishc-${args[1]!}-${hostKey()}`, tagged);
     return;
   }
+  if (args.length === 2 && args[0]! === "--check-libs") {
+    const bin = resolve(args[1]!);
+    if (!existsSync(bin)) fail(`no binary at ${bin}`);
+    const badLibs = checkLinkedLibs(bin, ROOT);
+    if (badLibs.length > 0)
+      fail(
+        `${bin} links libraries neither the system nor Formula/fishc.rb provides: ${badLibs.join(", ")}`,
+      );
+    console.log(`linked libraries ok: ${bin}`);
+    return;
+  }
   const dryRun = args.length === 2 && args[1]! === "--dry-run";
   if (
     (args.length !== 1 && !dryRun) ||
     !/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(args[0]!)
   )
     fail(
-      "usage: fishc run scripts/release.fsh -- <major.minor.patch> [--dry-run] | --nightly | --pack <version>",
+      "usage: fishc run scripts/release.fsh -- <major.minor.patch> [--dry-run] | --nightly | --pack <version> | --check-libs <binary>",
     );
   const version = args[0]!;
   const tag = `v${version}`;
