@@ -1619,8 +1619,12 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             );
           if (this.host.state.targets.some((t) => t.kind === "arm"))
             throw unsupported("unsupported.forAwaitLoopsInsideMatchArms", s);
-          if (this.host.state.finalizing > 0)
-            throw unsupported("unsupported.forAwaitLoopsInTryWith", s);
+          if (this.host.state.finalizing > 0) {
+            const future = this.host.state.future;
+            const generator = this.host.state.generatorType;
+            if (future !== undefined) this.finalizes(future);
+            else if (generator !== undefined) this.finalizes(generator);
+          }
         }
         const left: Ref<Stmt | Pattern> = s.left;
         if (left.kind === "let" && isUsing(left.keyword))
@@ -3763,8 +3767,6 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         e.start,
         e.end,
       );
-    if (this.host.state.finalizers.length > 0)
-      throw unsupported("unsupported.awaitStatementsInFinally", e);
     if (this.host.state.finalizing > 0) {
       const future = this.host.state.future;
       const generator = this.host.state.generatorType;

@@ -417,6 +417,7 @@ async function main() {
 }
 
 // case: finally_await_in_finally
+// expect: a
 async function one(): Promise<i64> {
   return 1;
 }
@@ -427,7 +428,6 @@ async function main() {
     await one();
   }
 }
-// error: 'await' statements in a 'finally' are not supported yet
 
 // case: finally_generator_dropped
 // expect: 1

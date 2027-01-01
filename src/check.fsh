@@ -812,6 +812,7 @@ function frameOf(
   // of an array. All are laid out after the walk, since laying one out changes the types the walked
   // body is lent from.
   let matches = new NodeMap<Expr, usize>();
+  let finallies = new NodeMap<Stmt, usize>();
   let met: Kept[] = [];
   let reading = false;
   let ending = false;
@@ -916,6 +917,12 @@ function frameOf(
       loops.set(s, at);
       continue;
     }
+    if (k.kind === "finally") {
+      const at = fields.length;
+      fields.push(...leftFields(tables, id, k.within));
+      finallies.set(k.s, at);
+      continue;
+    }
     const e = k.e;
     // An `if`'s names borrow from a place, unless that is a part of a value made for the test.
     if (e.kind === "matchesPattern") {
@@ -997,13 +1004,15 @@ function frameOf(
     loops,
     awaits,
     matches,
+    finallies,
     copies,
     lent,
   };
 }
 
-// What a `for await` loop keeps while it awaits the end of the generator it was left early over. An
-// error raised in it goes to the `catch` of the `try` with the id `within`, or out.
+// What a `for await` loop or a pausing `finally` keeps in the frame while it awaits cleanup
+// before carrying on the way the region was left. An error raised in it goes to the `catch` of
+// the `try` with the id `within`, or out.
 function leftFields(
   tables: Ref<Tables>,
   id: InstanceId,
@@ -1012,7 +1021,12 @@ function leftFields(
   const inst = tables.arenas.instanceOf(id);
   const r = tables.typing.recOf(inst.future ?? inst.generator);
   let fields: Field[] = [{ name: LEFT_BY, type: "i32" }];
-  const gives = r?.kind === "future" ? r.gives : undefined;
+  const gives =
+    r?.kind === "future"
+      ? r.gives
+      : r?.kind === "generator"
+        ? r.returns
+        : undefined;
   if (gives !== undefined && gives !== "void" && gives !== "never")
     fields.push({ name: LEFT_RETURN, type: gives });
   const error =
@@ -1026,14 +1040,16 @@ function leftFields(
   return fields;
 }
 
-// What a frame keeps: a variable, the future an `await` waits on, a `for...of` loop's state, or
-// the subject of a match or an `if`'s pattern whose names are used across a pause. `within` is the id
-// of the innermost `try` with a `catch` the loop is inside.
+// What a frame keeps: a variable, the future an `await` waits on, a `for...of` loop's state,
+// the subject of a match or an `if`'s pattern whose names are used across a pause, or the exit
+// state of a `try` whose `finally` pauses. `within` is the id of the innermost `try` with a
+// `catch` the loop or `try` is inside.
 type Kept =
   | { kind: "local"; local: LocalId }
   | { kind: "await"; e: Expr }
   | { kind: "loop"; s: Stmt; within: usize | undefined }
-  | { kind: "match"; e: Expr };
+  | { kind: "match"; e: Expr }
+  | { kind: "finally"; s: Stmt; within: usize | undefined };
 
 // Adds what `n` keeps in the frame to `met`, in the order it is made: a variable after the value
 // it starts with, a subject before the names bound from it. A closure keeps its own.
@@ -1088,6 +1104,11 @@ function keptIn(
     const hasHandler =
       n.node.handler !== undefined && caught.get(n.node) !== undefined;
     const block = hasHandler ? n.node.id : within;
+    if (
+      n.node.finalizer !== undefined &&
+      pausesIn({ of: "stmts", node: n.node.finalizer! })
+    )
+      met.push({ kind: "finally", s: { ...n.node }, within });
     keptIn(locals, caught, { of: "stmts", node: n.node.block }, met, block);
     if (hasHandler) {
       if (n.node.param !== undefined) meet(locals, n, met);

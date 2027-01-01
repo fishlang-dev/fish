@@ -683,7 +683,9 @@ export class Statements<H extends CodegenHost> {
     let closedEnd = "";
     if (close !== undefined) {
       const closing = this.taken(close, "boolean");
-      this.host.emit(`br i1 ${closing}, label %${doClose}, label %${afterClose}`);
+      this.host.emit(
+        `br i1 ${closing}, label %${doClose}, label %${afterClose}`,
+      );
       this.host.startBlock(doClose);
       const outer = this.host.cur().generator!;
       const outerReturns = this.host.tables.typing.rec(outer).returns;
@@ -699,7 +701,9 @@ export class Statements<H extends CodegenHost> {
       const doneArr: Type[] = [finished];
       const done = new Conversions(this.host).holds(closedVal, type, doneArr);
       const [doneBlock, yieldedBlock] = [this.host.label(), this.host.label()];
-      this.host.emit(`br i1 ${done}, label %${doneBlock}, label %${yieldedBlock}`);
+      this.host.emit(
+        `br i1 ${done}, label %${doneBlock}, label %${yieldedBlock}`,
+      );
       this.host.startBlock(doneBlock);
       this.host.pending.length = savedPending as i64;
       if (this.host.needsDrop(type)) this.host.dispose(closedVal, type);
@@ -2116,7 +2120,14 @@ export class Statements<H extends CodegenHost> {
       // A `finally` runs however the two are left, then carries on the way they were left.
       case "try": {
         const finishes = s.finalizer !== undefined;
-        if (finishes) this.futures().enter();
+        const pausing =
+          finishes && this.host.resuming !== undefined
+            ? this.host.cur().frame!.finallies.get(s)
+            : undefined;
+        if (pausing !== undefined) {
+          const slots = this.leftSlots(pausing)!.clone();
+          this.futures().enter(`%loop${pausing}`, slots);
+        } else if (finishes) this.futures().enter();
         const after = this.host.label();
         const done = (cg: Mut<H>) => {
           if (finishes)
@@ -2180,7 +2191,25 @@ export class Statements<H extends CodegenHost> {
           this.host.scopes.push({ transient: false, held: [] });
           for (const { slot, type } of region.slots.values())
             this.transfers().own(slot, type);
-          this.transfers().scoped(s.finalizer!);
+          if (pausing !== undefined && this.futures().closesAtAwaits()) {
+            // Rule for a future dropped or cancelled while suspended: dropping an unpolled or
+            // suspended future drops its frame synchronously and cannot await async `finally`
+            // blocks (just as Rust cannot run async drop on drop). The async `finally` runs on
+            // all polled completion paths (normal fallthrough, return, break/continue, throw),
+            // while synchronous `finally` blocks and `Symbol.dispose` destructors still run on
+            // cancel/drop.
+            const runFinally = this.host.label();
+            const skipFinally = this.host.label();
+            this.host.emit(
+              `br i1 %closing, label %${skipFinally}, label %${runFinally}`,
+            );
+            this.host.startBlock(runFinally);
+            this.transfers().scoped(s.finalizer!);
+            this.host.emit(`br label %${skipFinally}`);
+            this.host.startBlock(skipFinally);
+          } else {
+            this.transfers().scoped(s.finalizer!);
+          }
           this.leftBy(region);
           this.host.scopes.pop();
         }
@@ -2204,11 +2233,7 @@ export class Statements<H extends CodegenHost> {
         const given =
           init !== undefined ? this.transfers().owned(init) : "zeroinitializer";
         const boxed = this.host.boxed.clone();
-        if (
-          s.keyword === "const" &&
-          boxed !== undefined &&
-          boxed.dyn === given
-        )
+        if (s.keyword === "const" && boxed !== undefined && boxed.dyn === given)
           this.host.knownTables.set(local, boxed.vtable);
         const line6 = `store ${this.host.llvm(part8)} ${given}, ptr ${this.slot(local)}`;
         this.host.emit(line6);

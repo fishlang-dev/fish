@@ -2560,7 +2560,8 @@ async function main(): Promise<void> {
 }
 
 // case: async_for_await_in_try_finally
-// error: 'for await' loops in a 'try' with a 'finally' are not supported yet
+// expect: got 1
+// expect: cleaned up
 async function* nums(): AsyncGenerator<i64> {
   await yieldNow();
   yield 1;
@@ -2575,7 +2576,8 @@ async function main(): Promise<void> {
 }
 
 // case: async_await_solely_in_finally
-// error: 'await' statements in a 'finally' are not supported yet
+// expect: try body
+// expect: finally awaited 7
 async function after(n: i64): Promise<i64> {
   await yieldNow();
   return n;
