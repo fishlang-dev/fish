@@ -370,7 +370,7 @@ function send(body: string) {
 
 // Answers one message; a notification, such as `notifications/initialized`, needs nothing.
 function receive(body: string, cwd: string) {
-  let message: Message | undefined = undefined;
+  let message: Message | undefined;
   try {
     message = JSON.parse<Message>(body);
   } catch (e) {
@@ -395,7 +395,8 @@ function receive(body: string, cwd: string) {
 }
 
 // Serves the protocol over stdin and stdout until input ends. Paths in tool arguments are read
-// from the directory it runs in.
+// from the directory it runs in. Processes stdin JSON-RPC requests sequentially.
+@allow("blocking")
 export async function serveMcp(): Promise<void> {
   const cwd = process.cwd();
   let pending: Buffer = Buffer.alloc(0);

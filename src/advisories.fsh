@@ -304,7 +304,7 @@ function readPackage(
   found: Mut<Installed[]>,
   seen: Mut<string[]>,
 ): void {
-  let real = "";
+  let real: string;
   try {
     real = realpathSync(at);
   } catch (_e) {
@@ -389,7 +389,7 @@ function fetchNpm(installed: Ref<Installed[]>): void {
       `can't read npm's advisories from '${url}': ${said !== "" ? said : `it answered ${status}`}`,
     );
   }
-  let answer: Record<string, NpmAdvisory[]> = {};
+  let answer: Record<string, NpmAdvisory[]>;
   try {
     answer = JSON.parse<Record<string, NpmAdvisory[]>>(
       readFileSync(response, "utf8"),

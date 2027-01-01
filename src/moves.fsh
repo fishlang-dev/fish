@@ -113,9 +113,6 @@ type Move = {
   late?: Span;
 };
 
-/** @throws {CompileError} */
-type MoveStep = () => void;
-
 // A place lent to references: shared or mutable, where it was lent, and who holds it, the
 // reference variables or, for an argument or receiver, the call it was lent to.
 // A `for...of` loop lends its array for as long as it runs, as a call lends for its duration.
@@ -5933,8 +5930,6 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // mutably for the call itself.
     // A callee that is itself a value, like an arrow called at once, runs first.
     const dyn = cx.tables.dynCalls.get(e);
-    const dynMutable = dyn !== undefined && (dyn.mutable || dyn.owned);
-    const dynOwned = dyn !== undefined && dyn.owned;
     const dynCallable = dyn?.callable !== undefined;
     let calleeLoans: CalleeLoan[] = [];
     if (
@@ -6616,7 +6611,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   }
 
   // Once a call returns, what was lent to it alone is free again.
-  callEnded(this: Mut<this>, cx: Ref<MoveCx<T, B, I>>, call: Ref<Expr>): void {
+  callEnded(this: Mut<this>, _cx: Ref<MoveCx<T, B, I>>, call: Ref<Expr>): void {
     this.releaseCallAt(call.id);
   }
 
@@ -8584,7 +8579,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const self = bodyOf(
       cx.tables.arenas,
       cx.tables.arenas.instanceOf(target),
-    ).self;
+    ).self?.clone();
     if (self === undefined || self.owned === true) return false;
     const given = cx.instance.types.get(e);
     return given === undefined || this.mayReferInto(cx, given, type);
@@ -9127,7 +9122,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // A reference to a temporary or a copy holds that, so it is never returned.
   temporary(
     this: Mut<this>,
-    cx: Ref<MoveCx<T, B, I>>,
+    _cx: Ref<MoveCx<T, B, I>>,
     holder: LocalId,
     e: Ref<Expr>,
   ): void {
@@ -10197,7 +10192,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   }
 
   // A reference pointed elsewhere, or declared again, lets go of what it held.
-  release(this: Mut<this>, cx: Ref<MoveCx<T, B, I>>, holder: LocalId): void {
+  release(this: Mut<this>, _cx: Ref<MoveCx<T, B, I>>, holder: LocalId): void {
     if (this.state === null) return;
     let held: f64[] = [];
     for (const [at, loan] of this.state.loans)
@@ -11914,7 +11909,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   // Records a way out through the finally at frame `i`, joining this state into the times it
   // was taken.
-  note(this: Mut<this>, cx: Ref<MoveCx<T, B, I>>, i: usize, exit: Exit): void {
+  note(this: Mut<this>, _cx: Ref<MoveCx<T, B, I>>, i: usize, exit: Exit): void {
     const acc = join(null, this.state);
     for (let k: usize = 0; k < this.frames[i]!.exits.length; k++) {
       const e: Ref<Exit> = this.frames[i]!.exits[k]!;
@@ -11938,7 +11933,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     });
   }
 
-  revive(this: Mut<this>, cx: Ref<MoveCx<T, B, I>>, place: string): void {
+  revive(this: Mut<this>, _cx: Ref<MoveCx<T, B, I>>, place: string): void {
     if (this.state === null) return;
     for (const moved of [...this.state.moves.keys()]) {
       const shadowed = moved.startsWith(SHADOW)
@@ -13460,14 +13455,6 @@ function declaresNames(
     st.born.set(local, p.end);
     st.matched.set(local, p.end);
   }
-}
-
-// The local an id names, or nothing without one.
-function localRecord<A extends Lifetime>(
-  arenas: Ref<Arenas, A>,
-  id: LocalId | undefined,
-): Ref<Local, A> | undefined {
-  return id !== undefined ? arenas.localOf(id) : undefined;
 }
 
 // The node id of what the first optional link of the chain `e` ends, itself included, reads

@@ -410,6 +410,8 @@ type RawAppliedRow = {
 };
 
 // Reads applied migrations from SQLite without creating or modifying the database file.
+// One-shot CLI command; sync existence check blocks no other task.
+@allow("blocking")
 async function readAppliedSqlite(
   connectPath: string,
 ): Promise<AppliedMigration[]> throws Error {
@@ -686,6 +688,8 @@ async function applyMysql(
 
 // Runs `fishc db migrate` with the given options, returning exit code, stdout, stderr, and the
 // names of any migrations applied. Passwords in `opts.url` are never included in output or errors.
+// One-shot CLI command; sync directory checks block no other task.
+@allow("blocking")
 export async function runDbMigrate(
   opts: MigrateOptions,
 ): Promise<MigrateResult> {
@@ -702,7 +706,7 @@ export async function runDbMigrate(
     };
   }
 
-  let local: LocalMigration[] = [];
+  let local: LocalMigration[];
   try {
     local = await loadMigrationsDir(migDir);
   } catch (e) {
@@ -715,7 +719,7 @@ export async function runDbMigrate(
     };
   }
 
-  let appliedRows: AppliedMigration[] = [];
+  let appliedRows: AppliedMigration[];
   try {
     appliedRows = await readApplied(target);
   } catch (e) {
@@ -792,7 +796,7 @@ export async function runDbMigrate(
   }
 
   try {
-    let applied: string[] = [];
+    let applied: string[];
     if (target.dialect === "sqlite")
       applied = await applySqlite(target.connectUrl, local);
     else if (target.dialect === "postgres")

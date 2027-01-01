@@ -52,7 +52,7 @@ export class Importable {
       const canon = canonicalPath(file);
       if (canon !== file) text = open.get(canon);
     }
-    let stamp = "";
+    let stamp: string;
     if (text !== undefined) stamp = `open:${text!}`;
     else {
       try {
@@ -65,7 +65,7 @@ export class Importable {
     const known = this.files.get(file);
     if (known !== undefined && known!.stamp === stamp)
       return copied(known!.names);
-    let names: Named[] = [];
+    let names: Named[];
     try {
       let ids: Ids = { last: 0 };
       const program = parse(
@@ -116,7 +116,7 @@ export function offered(
   open: Ref<Map<string, string>>,
   cache: Mut<Importable>,
 ): Offered[] | undefined {
-  let program: Stmt[] = [];
+  let program: Stmt[];
   let ids: Ids = { last: 0 };
   try {
     program = parse(text, ids);

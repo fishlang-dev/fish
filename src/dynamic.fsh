@@ -2312,7 +2312,7 @@ export class Dynamic<H extends CodegenHost> {
   // than by assigning fields of plain values. A string or bigint is counted, so one being read lives
   // on.
   private replaces(this: Mut<this>, target: InstanceId): boolean {
-    const params = this.host.bodyAt(target).params;
+    const params = this.host.bodyAt(target).params.clone();
     if (params.length === 0) return false;
     const p: Ref<Param> = params[0]!;
     const hir = this.host.hirFor(target);

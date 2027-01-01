@@ -341,14 +341,14 @@ export class Registry<H extends RegistryHost> {
         let params: (Type | undefined)[] = [];
         const count = this.host.tables.arenas.bodyOf(found).params.length;
         for (let i: usize = 0; i < count; i++) {
-          const written = this.host.tables.arenas.bodyOf(found).params[i]!.type;
+          const written = this.host.tables.arenas.bodyOf(found).params[i]!.type?.clone();
           params.push(
             written !== undefined
               ? this.resolveIn(found, cloneTypeNode(written))
               : undefined,
           );
         }
-        const returns = this.host.tables.arenas.bodyOf(found).returnType;
+        const returns = this.host.tables.arenas.bodyOf(found).returnType?.clone();
         return {
           name,
           params,
@@ -428,7 +428,7 @@ export class Registry<H extends RegistryHost> {
   // A type a member writes, in its scope, or nothing when it doesn't resolve.
   private resolveIn(this: Mut<this>, f: BodyId, t: TypeNode): Type | undefined {
     let scope = new Map<string, Type>();
-    const written = this.host.tables.arenas.bodyOf(f).scope;
+    const written = this.host.tables.arenas.bodyOf(f).scope?.clone();
     if (written !== undefined) for (const [n, x] of written) scope.set(n, x);
     try {
       return this.host.resolveIn(scope, t);
@@ -502,7 +502,7 @@ export class Registry<H extends RegistryHost> {
           at.end,
         );
     }
-    const returnType = this.host.tables.arenas.bodyOf(own).returnType;
+    const returnType = this.host.tables.arenas.bodyOf(own).returnType?.clone();
     if (returnType === undefined) return;
     const at = { start: returnType.start, end: returnType.end };
     const got = this.resolveIn(own, cloneTypeNode(returnType));
@@ -540,7 +540,7 @@ export class Registry<H extends RegistryHost> {
         at.start,
         at.end,
       );
-    const written = this.host.tables.arenas.classNodeOf(c).extends;
+    const written = this.host.tables.arenas.classNodeOf(c).extends?.clone();
     let args: TypeNode[] = [];
     const instantiated =
       written !== undefined && written.kind === "instantiation";
@@ -710,7 +710,7 @@ export class Registry<H extends RegistryHost> {
   ) {
     const base = this.host.tables.typing.rec(type).base;
     if (base !== undefined && !this.host.tables.typing.isCopy(base)) {
-      const at = this.host.tables.arenas.classNodeOf(c).extends!;
+      const at = this.host.tables.arenas.classNodeOf(c).extends!.clone();
       throw catalogued(
         "E1104",
         "registry.copyBase",

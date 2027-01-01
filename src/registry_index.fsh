@@ -225,7 +225,7 @@ export function cachedIndex(url: string): Index | undefined {
 
 /** @throws {Error | IoError} */
 function readIndex(url: string, dir: string): Index {
-  let dl: unknown = undefined;
+  let dl: unknown;
   try {
     dl = JSON.parse<{ dl?: string }>(
       readFileSync(join(dir, "config.json"), "utf8"),
@@ -382,7 +382,7 @@ const PLAIN =
 // A package's versions from its index file, two letters deep as crates.io keeps it, each line one
 // version; a line that isn't one is refused naming where it is.
 /** @throws {Error | IoError} */
-export function versions(url: string, dir: string, name: string): IndexEntry[] {
+export function versions(_url: string, dir: string, name: string): IndexEntry[] {
   if (!validName(name)) throw new Error(`'${name}' isn't a package name`);
   const file = join(dir, name.slice(0, 2), name);
   if (!existsSync(file))
@@ -513,7 +513,7 @@ export function advisoriesIn(dir: string, name: string): Advisory[] {
     const at = `the registry's advisories for '${name}' are malformed at line ${i + 1}`;
     if (!line.trimStart().startsWith("{"))
       throw new Error(`${at}: it isn't a JSON object`);
-    let raw: AdvisoryLine = {};
+    let raw: AdvisoryLine;
     try {
       raw = JSON.parse<AdvisoryLine>(line);
     } catch (_e) {

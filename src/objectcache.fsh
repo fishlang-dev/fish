@@ -86,7 +86,7 @@ export function scratchDir(prefix: string): string {
 // an entry of that name in a shared temporary directory, so only a directory as `scratchDir` makes
 // them is removed: this user's own, which no one else can swap a part of for a link meanwhile.
 export function sweepScratch(mine: boolean): void {
-  let names: string[] = [];
+  let names: string[];
   try {
     names = readdirSync(tmpdir());
   } catch (_unreadable) {
@@ -113,7 +113,7 @@ export function sweepScratch(mine: boolean): void {
 // The pid of the clean running, if one is; a mark left by a clean that died is removed.
 /** @throws {IoError} */
 function cleaner(): i64 | undefined {
-  let text = "";
+  let text: string;
   try {
     text = readFileSync(cleaningPath(), "utf8");
   } catch (_none) {

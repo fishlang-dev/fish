@@ -100,6 +100,8 @@ function removed(path: string): void {
 }
 
 // Serves builds one at a time until SIGINT or SIGTERM, `build` doing each from what the last kept.
+// Socket setup runs at startup and each build runs sequentially against the shared `kept` cache.
+@allow("blocking")
 /** @throws {IoError} */
 export async function serveDaemon(
   build: (r: Ref<DaemonRequest>, kept: Kept | undefined) => Served,

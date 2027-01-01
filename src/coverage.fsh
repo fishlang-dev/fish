@@ -77,8 +77,8 @@ export function md5Low(bytes: Ref<u8[]>): u64 {
     let [a, b, c, d] = [state[0]!, state[1]!, state[2]!, state[3]!];
     for (let i: usize = 0; i < 64; i++) {
       const round = i / 16;
-      let f: u64 = 0;
-      let g: usize = 0;
+      let f: u64;
+      let g: usize;
       if (round === 0) {
         f = (b & c) | (~b & WORD & d);
         g = i;

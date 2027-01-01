@@ -250,6 +250,8 @@ async function joined(task: JoinHandle<Event>): Promise<Event> {
 // A change to any of `files`. A directory that doesn't exist can't be watched; a later build
 // watches it once it does. Each wait is a task, so one that loses a race still ends, and closes
 // what it opened, once `round` is aborted.
+// Single-command watcher; sync fs check runs before starting watch tasks.
+@allow("blocking")
 export async function changes(
   files: Ref<string[]>,
   s: Ref<Signals>,
@@ -259,7 +261,7 @@ export async function changes(
   for (const [dir, names] of directories(files))
     if (existsSync(dir))
       waits.push(joined(spawn(changeIn(dir, [...names], round.signal))));
-  const ending = round.signal;
+  const ending = round.signal.clone();
   if (waits.length === 0) return await signalled(s, 1, ending);
   return await Promise.race(waits);
 }
@@ -272,6 +274,8 @@ type Started = {
 };
 
 // Builds and starts the program, giving the files to watch from now on and their contents.
+// Runs sequentially per watch cycle, blocking no other task.
+@allow("blocking")
 /** @throws {IoError} */
 async function start(
   w: Ref<Watching>,
@@ -388,6 +392,8 @@ export function allChanged(
 // The files of `before` that change next, once a burst of saves has settled, or undefined when a
 // signal arrives first.
 // ponytail: one settle per burst, so saves spread over more than SETTLE_MS can make two runs
+// Single-command watcher; sync snapshot runs sequentially between watch cycles.
+@allow("blocking")
 /** @throws {IoError} */
 export async function nextChanges(
   before: Ref<Map<string, string | undefined>>,
@@ -414,7 +420,8 @@ export async function nextChanges(
 }
 
 // Builds and runs the program, then rebuilds and restarts it each time a file it was built from
-// changes, until SIGINT or SIGTERM.
+// changes, until SIGINT or SIGTERM. Runs sequentially per cycle, blocking no other task.
+@allow("blocking")
 /** @throws {IoError} */
 export async function watchProgram(w: Watching): Promise<never> {
   const s = listening();

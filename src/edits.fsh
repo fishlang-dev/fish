@@ -45,25 +45,11 @@ type Cut = {
 
 // How the file's text `after` differs from `before`, when both parse.
 export function classified(before: string, after: string): Edit {
-  let was: Cut = {
-    skeleton: "",
-    bodies: [],
-    alone: [],
-    members: [],
-    pieces: [],
-    labels: [],
-  };
-  let now: Cut = {
-    skeleton: "",
-    bodies: [],
-    alone: [],
-    members: [],
-    pieces: [],
-    labels: [],
-  };
-  let std = false;
-  let getters = false;
-  let unknownDefault = false;
+  let was: Cut;
+  let now: Cut;
+  let std: boolean;
+  let getters: boolean;
+  let unknownDefault: boolean;
   try {
     const [old, edited] = [
       parse(before, { last: 0 }),

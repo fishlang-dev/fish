@@ -120,7 +120,7 @@ export function listedFiles(reads: Ref<Reads>): string[] {
   let pending = fixedDirs(reads.globs);
   while (pending.length > 0) {
     const at = pending.shift()!;
-    let names: string[] = [];
+    let names: string[];
     try {
       names = readdirSync(join(reads.dir, at));
     } catch (_e) {
@@ -128,7 +128,7 @@ export function listedFiles(reads: Ref<Reads>): string[] {
     }
     for (const name of names) {
       const path = at === "" ? name : `${at}/${name}`;
-      let directory = false;
+      let directory: boolean;
       try {
         directory = statSync(join(reads.dir, path)).isDirectory();
       } catch (_e) {

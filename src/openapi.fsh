@@ -126,7 +126,7 @@ export function classFields(typing: Ref<Typing>, c: ClassType): Field[] {
 export function formShape(typing: Ref<Typing>, t: Type): string | undefined {
   if (typeof t === "string") return undefined;
   const r = typing.rec(t);
-  let fields: Field[] = [];
+  let fields: Field[];
   if (r.kind === "class") fields = classFields(typing, t as ClassType);
   else if (r.kind === "object" && r.tuple !== true)
     fields = typing.fieldsAsWritten(t as ObjectType);

@@ -2189,7 +2189,6 @@ export function rebuiltOneOf1(n: Stmt | Pattern, r: Ref<Replacements>): Stmt | P
     case "or":
       return rebuiltPattern(n, r) as Stmt | Pattern;
   }
-  return n;
 }
 
 // PropertyName
@@ -2298,7 +2297,6 @@ export function rebuiltOneOf3(n: Expr | Extract<Stmt, { kind: "block" }>, r: Ref
       if (block.kind !== "block") panic("internal error: a match arm's block became another statement");
       return block;
   }
-  return n;
 }
 
 export function withIdExpr(n: Expr, id: usize, by: i64, at?: [usize, usize]): Expr {

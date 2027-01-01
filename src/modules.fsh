@@ -577,7 +577,7 @@ class Loader {
     if (base > 0) this.sources.push({ base, src: text, file });
     if (text.length >= (FILE_SPAN as usize))
       throw catalogued("E0909", "modules.fileTooLarge", [file], base, base);
-    let parsed: Stmt[] = [];
+    let parsed: Stmt[];
     try {
       // A TS-compat file isn't compiled, whether or not it parses.
       if (!std) refuseCompat(text, this.packaged(key));
@@ -1134,7 +1134,7 @@ class Loader {
       throw catalogued("E1120", "i18n.noSource", [], s.start, s.end);
     const dir = dirname(named!.path);
     const own = basename(named!.path);
-    let names: string[] = [];
+    let names: string[];
     try {
       names = readdirSync(dir).filter((f) => f.endsWith(".json") && f !== own);
     } catch (_e) {
@@ -1154,7 +1154,7 @@ class Loader {
       const path = join(dir, name);
       const written = at === "." ? name : `${at}/${name}`;
       cx.looked.push(resolve(path));
-      let text = "";
+      let text: string;
       try {
         text = readWith(read, path);
       } catch (_e) {
@@ -1254,8 +1254,8 @@ class Loader {
       s.end,
     );
     const base = this.modules.length * (FILE_SPAN as usize);
-    let text = "";
-    let statements: Stmt[] = [];
+    let text: string;
+    let statements: Stmt[];
     if (type === "bytes") {
       const bytes = readFileSync(target);
       if (tooLarge(bytes.length)) throw limit;
@@ -1273,7 +1273,7 @@ class Loader {
         );
       const given = read !== undefined ? read(target) : undefined;
       const raw = given !== undefined ? given! : readFileSync(target, "utf8");
-      let doc: Json = null;
+      let doc: Json;
       try {
         doc = JSON.parse(raw);
       } catch (e) {
@@ -1329,7 +1329,7 @@ class Loader {
         }
       } else text = readFileSync(target, "utf8");
       if (tooLarge(text.length)) throw limit;
-      let value: Expr | undefined = undefined;
+      let value: Expr | undefined;
       if (type === "text")
         value = {
           id: nextId(cx.ids),
@@ -1489,7 +1489,7 @@ class Loader {
       )
         found = i;
     }
-    let index: usize = 0;
+    let index: usize;
     if (found !== undefined) index = found;
     else {
       index = this.packages.length;
@@ -1836,7 +1836,7 @@ class Loader {
     this.rustBlocks.set(key, []);
     if (!text.includes("rust:")) return [];
     const base = this.declarationFile(file, text);
-    let parsed: Stmt[] = [];
+    let parsed: Stmt[];
     try {
       parsed = parse(text, cx.ids);
     } catch (e) {

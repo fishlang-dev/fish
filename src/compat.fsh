@@ -139,7 +139,7 @@ function exportsOf(
   seen.add(file);
   const src = readFileSync(file, "utf8");
   let ids: Ids = { last: 0 };
-  let program: Stmt[] = [];
+  let program: Stmt[];
   try {
     program = parse(src, ids);
   } catch (e) {
@@ -250,7 +250,7 @@ function fromModule(
   seen: Mut<Set<string>>,
 ): ApiEntry[] {
   let looked: string[] = [];
-  let found = "";
+  let found: string;
   try {
     found = resolveSpecifier(file, specifier, at, looked);
   } catch (e) {

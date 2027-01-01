@@ -386,7 +386,7 @@ export class Expressions<C extends Context> implements Union<C> {
           .members.some((m) => m.kind === "constructor")
       )
         this.interop().constructorOverload(e, e.args, baseType, undefined);
-      const params = this.ctx.view().arenas.bodyOf(constructor).params;
+      const params = this.ctx.view().arenas.bodyOf(constructor).params.clone();
       if (params.length > 0 && params[params.length - 1]!.rest) {
         const packed = this.builtins().packRest(e, e.args, params);
         if (packed !== undefined && packed.kind === "call")
@@ -3666,7 +3666,7 @@ export class Expressions<C extends Context> implements Union<C> {
     p: Ref<Param>,
   ): void {
     if (a.kind !== "ident" || p.pattern.kind !== "ident") return;
-    const replaces = this.ctx.view().arenas.bodyOf(target).replaces;
+    const replaces = this.ctx.view().arenas.bodyOf(target).replaces?.clone();
     if (replaces === undefined) return;
     if (!replaces.includes(p.pattern.name)) {
       if (takesLocal(p)) this.ctx.exprsState.keepsHeld.add(a.id);

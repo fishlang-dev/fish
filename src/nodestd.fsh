@@ -131,7 +131,7 @@ const STD_GLOBAL_CLASSES = new Set<string>([
 function stdShapes(name: string): Map<string, Shape> {
   let out = new Map<string, Shape>();
   let ids: Ids = { last: 0 };
-  let program: Stmt[] = [];
+  let program: Stmt[];
   // Std's modules always parse; one that didn't would export nothing.
   try {
     program = parse(STD_MODULES[name]!, ids);
@@ -196,7 +196,7 @@ function compared(
 // directory's own files before those of its subdirectories, which skip `ts5.6` and the like,
 // written for older TypeScript.
 function declaredModules(dir: string, into: Mut<Map<string, string>>): void {
-  let entries: string[] = [];
+  let entries: string[];
   try {
     entries = readdirSync(dir);
   } catch (_e) {
@@ -206,7 +206,7 @@ function declaredModules(dir: string, into: Mut<Map<string, string>>): void {
   let dirs: string[] = [];
   for (const e of entries) {
     const path = join(dir, e);
-    let isDir = false;
+    let isDir: boolean;
     try {
       isDir = statSync(path).isDirectory();
     } catch (_e) {
@@ -217,7 +217,7 @@ function declaredModules(dir: string, into: Mut<Map<string, string>>): void {
       continue;
     }
     if (!e.endsWith(".d.ts")) continue;
-    let text = "";
+    let text: string;
     try {
       text = readFileSync(path, "utf8");
     } catch (_e) {
@@ -268,7 +268,7 @@ export function nodeCoverage(
       problems: [],
     };
     if (std !== undefined) out.std = std;
-    let exports: Exports | string = "";
+    let exports: Exports | string;
     try {
       exports = reader.exportsOf(ids, file, specifier);
     } catch (e) {

@@ -678,7 +678,7 @@ function resolveEquivType(
       if (decl !== undefined) {
         const d: Ref<TypeDecl> = decl!;
         visiting.add(t.name);
-        let res: EquivType | undefined = undefined;
+        let res: EquivType | undefined;
         if (d.kind === "alias") {
           res = resolveEquivType(d.type, fshTypes, tsTypes, false, visiting);
         } else {
@@ -1351,8 +1351,8 @@ function testFilePair(
     functions: [],
   };
 
-  let tsSrc = "";
-  let fshSrc = "";
+  let tsSrc: string;
+  let fshSrc: string;
   try {
     tsSrc = readFileSync(tsPath, "utf8").replace(/^﻿/, "");
     fshSrc = readFileSync(fshPath, "utf8").replace(/^﻿/, "");
@@ -1361,8 +1361,8 @@ function testFilePair(
     return result;
   }
 
-  let tsProgram: Stmt[] = [];
-  let fshProgram: Stmt[] = [];
+  let tsProgram: Stmt[];
+  let fshProgram: Stmt[];
   try {
     let tsIds: { last: usize } = { last: 0 };
     tsProgram = parse(tsSrc, tsIds);

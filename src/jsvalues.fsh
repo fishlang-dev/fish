@@ -749,7 +749,7 @@ export class JsValues<H extends CodegenHost> {
       }
       return new Conversions(this.host).joined(b, box);
     }
-    let box = "";
+    let box: string;
     if (
       r?.kind === "class" &&
       this.host.tables.typing.field(type as ClassType, "name")?.type ===

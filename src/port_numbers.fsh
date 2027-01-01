@@ -2730,7 +2730,7 @@ function evalCallback(
     bindPatternInto(st, fileIndex, cb.params[i]!.pattern, ps, local);
   }
   scopes.push(local);
-  let res = emptyInfo();
+  let res: ExprInfo;
   if (Array.isArray(cb.body)) {
     let cbRet = emptyShape();
     cbRet.numSlot = newFlowSlot(st, fileIndex) as i64;

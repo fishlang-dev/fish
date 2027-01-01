@@ -11,7 +11,7 @@ import {
   statSync,
 } from "std:fs";
 import { tmpdir } from "std:os";
-import { dirname, join, relative, resolve } from "std:path";
+import { join, relative, resolve } from "std:path";
 import { bodyOf } from "./arenas.fsh";
 import { capabilityReport, type Reached } from "./capabilities.fsh";
 import { newSession, type Tables } from "./compilation.fsh";
@@ -123,7 +123,7 @@ export function parseReviewRange(
 ): { base: string; head: string } throws Error {
   if (spec === "") throw new Error("commit range cannot be empty");
   const dots = spec.indexOf("..");
-  let base = "";
+  let base: string;
   let head = "HEAD";
   if (dots >= 0) {
     base = spec.slice(0, dots);
@@ -476,7 +476,7 @@ function extractImplicitCopies(
 }
 
 function collectFishFiles(dir: string, baseDir: string, out: Mut<string[]>): void {
-  let entries: string[] = [];
+  let entries: string[];
   try {
     entries = readdirSync(dir);
   } catch (_e) {
@@ -493,7 +493,7 @@ function collectFishFiles(dir: string, baseDir: string, out: Mut<string[]>): voi
     )
       continue;
     const full = join(dir, name);
-    let isDir = false;
+    let isDir: boolean;
     try {
       isDir = statSync(full).isDirectory();
     } catch (_e) {
@@ -1001,7 +1001,7 @@ export function reviewCommits(
   }
 
   const checkoutAndAnalyze = (rev: string): RevisionSnapshot throws Error => {
-    let dir = "";
+    let dir: string;
     try {
       dir = realpathSync(mkdtempSync(join(tmpdir(), "fishc-review-")));
     } catch (e) {

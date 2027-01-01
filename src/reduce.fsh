@@ -171,7 +171,7 @@ export function reduceProgram(file: string, out: string | undefined): i64 {
   const candidate = join(dir, `.${stem}.reduce.fsh`);
   // The candidate's name first: it may hold the file's.
   const names = [basename(candidate), basename(file)];
-  let scratch = "";
+  let scratch: string;
   try {
     scratch = scratchDir("fishc-reduce-");
   } catch (e) {
@@ -179,7 +179,7 @@ export function reduceProgram(file: string, out: string | undefined): i64 {
     return 1;
   }
   const binary = join(scratch, "program");
-  let text = "";
+  let text: string;
   try {
     text = readFileSync(file, "utf8");
   } catch (e) {

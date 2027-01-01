@@ -2302,7 +2302,7 @@ export class Statements<H extends CodegenHost> {
     const given = this.host.loc(local).type;
     const gives = this.host.inst(c!).returns;
     const init: Ref<Expr> = s.declarations[0]!.init!;
-    let kept = "";
+    let kept: string;
     // Another const's value, read where it lives, is copied out.
     if (this.host.isRef(given)) {
       const at = this.host.value(init, false);
@@ -5082,7 +5082,7 @@ export class Statements<H extends CodegenHost> {
     const r = this.host.tables.typing.rec(type);
     let element: Type = "never";
     let data = at;
-    let count = "0";
+    let count: string;
     if (r.kind === "fixed") {
       element = r.element;
       count = String(r.size);

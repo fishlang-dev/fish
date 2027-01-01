@@ -287,7 +287,6 @@ function sourceOf(dir: string): string | undefined {
 function publishedManifest(file: string, manifest: Ref<Manifest>): string {
   const src = readFileSync(file, "utf8");
   const ws = workspaceOf(manifest.dir);
-  let listed: string[] | undefined = undefined;
   let edits: { start: usize; end: usize; text: string }[] = [];
   const parsed = readManifest(src, manifest.dir);
   for (const raw of parsed.dependencies) {
@@ -443,7 +442,7 @@ function visitUnpacked(
 ): void {
   if (seen.has(file)) return;
   seen.add(file);
-  let program: Stmt[] = [];
+  let program: Stmt[];
   let ids: Ids = { last: 0 };
   try {
     program = parse(readFileSync(file, "utf8"), ids);
@@ -485,7 +484,7 @@ export function unsafeUses(
     if (!f.path.endsWith(".fsh")) continue;
     const path = f.path;
     const text = f.text;
-    let program: Stmt[] = [];
+    let program: Stmt[];
     let ids: Ids = { last: 0 };
     try {
       program = parse(text, ids);
@@ -568,7 +567,7 @@ export function checkCompatible(packed: Ref<Packed>): void {
   if (previous === undefined) return;
   const range = parseRange(`^${previous!.text}`);
   if (range === undefined || !satisfies(own!, range!)) return;
-  let dir = "";
+  let dir: string;
   try {
     dir = unpacked(index, previous!);
   } catch (e) {
@@ -576,7 +575,7 @@ export function checkCompatible(packed: Ref<Packed>): void {
       `can't read ${name} ${previous!.text} from the registry to compare its public API: ${(e as Error).message}`,
     );
   }
-  let lib = "";
+  let lib: string;
   try {
     lib = normalize(
       readManifest(readFileSync(join(dir, MANIFEST), "utf8"), dir).lib,

@@ -1528,7 +1528,7 @@ function handleTypeArguments(a: Mut<Attacher>, c: Ref<Context>): boolean {
   const e = c.e;
   const f = c.f;
   const k = kindAt(a.tree, e);
-  let args: usize[] = [];
+  let args: usize[];
   if (
     ofAt(a.tree, e) === "expr" &&
     (k === "tagged" || k === "call" || k === "new" || k === "instantiation")

@@ -773,7 +773,7 @@ function fallbackCondOn(
 function buildFallback(
   src: string,
   nodes: Ref<NodeRec[]>,
-  binIdx: i64,
+  _binIdx: i64,
   leftIdx: i64,
   rightIdx: i64,
   leftInfo: Ref<TypeInfo>,
@@ -1395,7 +1395,7 @@ function collectPlannedForFile(
   respectSuppressions: boolean = true,
 ): PlannedEdit[] {
   let ids: Ids = { last: 0 };
-  let program: Stmt[] = [];
+  let program: Stmt[];
   try {
     program = parseWithComments(src, ids).program;
   } catch (_e) {
@@ -1404,7 +1404,7 @@ function collectPlannedForFile(
   if (!mayHaveTruthiness(program)) return [];
   const checkText = checkableText(src);
   const checkFile = checkablePath(resolve(file));
-  let caught: CompileError | undefined = undefined;
+  let caught: CompileError | undefined;
   try {
     analyze(cachedSession(), checkText, checkFile);
     return [];
@@ -1539,7 +1539,7 @@ export function truthinessStepFromError(
   for (const [ownerFile, items] of byFile) {
     const ownerText = texts.get(ownerFile)!;
     let ids: Ids = { last: 0 };
-    let program: Stmt[] = [];
+    let program: Stmt[];
     try {
       program = parseWithComments(ownerText, ids).program;
     } catch (_e) {

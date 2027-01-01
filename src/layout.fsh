@@ -257,7 +257,7 @@ function colored(
   }
   // The rest are partitioned by what they hold until the partition splits no further.
   let cls: i64[] = [];
-  let count: usize = 0;
+  let count: usize;
   {
     let ids = new Map<string, i64>();
     for (let i: usize = 0; i < types.length; i++) {
@@ -433,7 +433,7 @@ function signatureOf(
   colorA: Ref<i64[]>,
   colorB: Ref<i64[]>,
   primitiveA: Ref<i64[]>,
-  primitiveB: Ref<i64[]>,
+  _primitiveB: Ref<i64[]>,
 ): string {
   let key = `${shapeA}.${shapeB}`;
   for (const c of edges)
@@ -2791,7 +2791,7 @@ export class Conversions<H extends Slots> {
         this.host.refusesCopy(from, toBlock);
       // A block on the stack is gone at a pause; keep it inside the frame's copy buffer when one
       // is active, and refuse otherwise.
-      let block = "";
+      let block: string;
       if (framed && this.host.keeping !== undefined) {
         const kept = this.host.keptBlock(toBlock);
         if (kept !== undefined) block = kept;
@@ -3317,7 +3317,7 @@ export class Conversions<H extends Slots> {
     const held =
       into.length === 1 ? this.host.tables.typing.unboxed(into[0]!) : undefined;
     if (held !== undefined && held !== into[0]!) {
-      let block = "";
+      let block: string;
       if (this.host.keeping !== undefined) {
         const kept = this.host.keptBlock(held);
         if (kept !== undefined) block = kept;
@@ -3724,7 +3724,7 @@ export class Conversions<H extends Slots> {
     for (let i: usize = 0; i < held.length; i++) {
       const member = held[i]!;
       this.host.startBlock(cases[i]!);
-      let made = "";
+      let made: string;
       if (same[i]!)
         made = this.reworded(v, from, to, `${targets.indexOf(member)}`);
       else {

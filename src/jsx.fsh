@@ -509,7 +509,7 @@ function element(
       continue;
     }
     const attribute = name(c);
-    let value: Expr | undefined = undefined;
+    let value: Expr | undefined;
     if (!c.eat("="))
       value = {
         id: nextId(c.ids),

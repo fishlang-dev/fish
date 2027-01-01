@@ -528,13 +528,13 @@ function capturedFrom(
   at: InstanceId,
   local: LocalId,
 ): LocalId | "this" | undefined {
-  const captures = arenas.instanceOf(at).captures;
+  const captures = arenas.instanceOf(at).captures?.clone();
   return captures !== undefined ? captures.get(local) : undefined;
 }
 
 // The instance a closure is written in.
 function parentOf(arenas: Ref<Arenas>, at: InstanceId): InstanceId | undefined {
-  const closure = bodyOf(arenas, arenas.instanceOf(at)).closure;
+  const closure = bodyOf(arenas, arenas.instanceOf(at)).closure?.clone();
   return closure !== undefined ? closure.parent : undefined;
 }
 
@@ -882,7 +882,7 @@ function frameOf(
   // An async arrow's frame holds what it captured, first, and an async method's its object.
   if (bodyOf(tables.arenas, tables.arenas.instanceOf(id)).closure !== undefined)
     fields.push({ name: "env", type: "void" });
-  const declared = bodyOf(tables.arenas, tables.arenas.instanceOf(id)).self;
+  const declared = bodyOf(tables.arenas, tables.arenas.instanceOf(id)).self?.clone();
   const self = declared === undefined ? undefined : { ...declared };
   const concrete = tables.arenas.instanceOf(id).concrete;
   if (self !== undefined && !self.constructor)
@@ -920,7 +920,7 @@ function frameOf(
   // A copy lent to a future or a generator that runs across a pause is kept in such a buffer too.
   let lent = new Map<usize, usize>();
   let across: usize[] = [];
-  const marked = tables.arenas.instanceOf(id).lentAcross;
+  const marked = tables.arenas.instanceOf(id).lentAcross?.clone();
   if (marked !== undefined) for (const at of marked) across.push(at);
   across.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   for (const at of across) {
@@ -983,7 +983,7 @@ function frameOf(
       const s = k.s;
       const at = fields.length;
       if (s.kind === "forOf") {
-        const iterators = tables.arenas.instanceOf(id).iterators;
+        const iterators = tables.arenas.instanceOf(id).iterators?.clone();
         const viaIterator =
           iterators === undefined ? undefined : iterators.get(s);
         const kept =
@@ -2939,7 +2939,6 @@ function namedIn(
   );
 }
 
-/** @throws {CompileError} */
 function recoverInto(top: Mut<TopLevel>, e: CompileError): void {
   if (e.code === "E0113") top.unending = true;
   for (const x of top.errors)
@@ -3070,8 +3069,8 @@ function checkAll(
   let tables = newTables(compilation);
   tables.checkFloor = defaultCheckFloor();
   let decls = newDeclarations();
-  let program: Stmt[] = [];
-  let top: TopLevel | undefined = undefined;
+  let program: Stmt[];
+  let top: TopLevel | undefined;
   try {
     program = lowered(tables, written, exportsToC !== false);
     top = declareTop(tables, program, decls);
@@ -3093,8 +3092,7 @@ function checkAll(
     module,
   );
   let outcome:
-    { instances: InstanceId[]; warnings: CompileError[] } | undefined =
-    undefined;
+    { instances: InstanceId[]; warnings: CompileError[] } | undefined;
   try {
     checker.prepare();
     outcome = checker.run();
@@ -3128,8 +3126,8 @@ async function checkAllAsync(
   let tables = newTables(compilation);
   tables.checkFloor = defaultCheckFloor();
   let decls = newDeclarations();
-  let program: Stmt[] = [];
-  let top: TopLevel | undefined = undefined;
+  let program: Stmt[];
+  let top: TopLevel | undefined;
   try {
     program = lowered(tables, written, exportsToC !== false);
     top = declareTop(tables, program, decls);
@@ -3162,8 +3160,7 @@ async function checkAllAsync(
   checker.parallelMoves = workers > 1 && !macros;
   checker.moveWorkersExplicit = configured !== undefined;
   let outcome:
-    { instances: InstanceId[]; warnings: CompileError[] } | undefined =
-    undefined;
+    { instances: InstanceId[]; warnings: CompileError[] } | undefined;
   try {
     checker.prepare();
     outcome = await checker.runAsync();
@@ -3251,8 +3248,7 @@ export function recheckKept(
     };
   }
   let outcome:
-    { instances: InstanceId[]; warnings: CompileError[] } | undefined =
-    undefined;
+    { instances: InstanceId[]; warnings: CompileError[] } | undefined;
   try {
     outcome = checker.finish();
   } catch (e) {
@@ -4252,7 +4248,7 @@ class Checker
       const closure = bodyOf(
         this.tables.arenas,
         this.tables.arenas.instanceOf(at),
-      ).closure;
+      ).closure?.clone();
       if (closure === undefined) return at;
       at = closure.parent;
     }
@@ -4488,7 +4484,7 @@ class Checker
     // Overloads are lowered on the tree, where an implementation lists its signatures' names;
     // as a body it names them by id.
     for (const id of [...this.funcs]) {
-      const names = this.tables.arenas.bodyOf(id).overloadNames;
+      const names = this.tables.arenas.bodyOf(id).overloadNames?.clone();
       if (names === undefined) continue;
       let ids: BodyId[] = [];
       for (const w of names) ids.push(this.byName.get(w)!);
@@ -4559,7 +4555,6 @@ class Checker
     );
   }
 
-  /** @throws {CompileError} */
   // A generic function whose definition needs a type only each instance can compute: what its
   // definition's check reported is dropped, its recorded failure with it, and each call's instance
   // is checked instead.
@@ -5193,7 +5188,7 @@ class Checker
   /** @throws {CompileError} */
   private evalComptimeBody(this: Mut<this>, instance: InstanceId): Value {
     while (true) {
-      let need: InstanceId | undefined = undefined;
+      let need: InstanceId | undefined;
       const notes = this.tables.comptimeNotes.length;
       {
         let host = new ComptimeHost(this.tables, {
@@ -5238,7 +5233,7 @@ class Checker
     arg: Ref<Expr>,
   ): Value {
     while (true) {
-      let need: InstanceId | undefined = undefined;
+      let need: InstanceId | undefined;
       const notes = this.tables.comptimeNotes.length;
       {
         let host = new ComptimeHost(this.tables, {
@@ -5626,10 +5621,11 @@ class Checker
     return this.finish();
   }
 
-  /** @throws {CompileError} */
+  // Compiler check pipeline; async only to await parallel move-check workers.
+  @allow("blocking")
   async runAsync(
     this: Mut<this>,
-  ): Promise<{ instances: InstanceId[]; warnings: CompileError[] }> {
+  ): Promise<{ instances: InstanceId[]; warnings: CompileError[] }> throws CompileError {
     this.runBodies();
     await this.drainDeferredMoves();
     stopAfter(this.tables.session, "moves");
@@ -5803,8 +5799,9 @@ class Checker
 
   // Runs all deferred independent move checks across worker threads (when enough work is queued)
   // and merges their results, logs, lowering, and diagnostics in exact encounter order.
-  /** @throws {CompileError} */
-  private async drainDeferredMoves(this: Mut<this>): Promise<void> {
+  // Compiler check pipeline; timingEnd reads memory stats once workers complete.
+  @allow("blocking")
+  private async drainDeferredMoves(this: Mut<this>): Promise<void> throws CompileError {
     if (this.deferredMoves.length === 0) return;
     const mark = timingStart(this.tables);
     const jobs = this.deferredMoves.splice(0);
@@ -5887,6 +5884,8 @@ class Checker
         while (true) {
           const h = handles.pop();
           if (h === null) break;
+          // The enclosing finally block restores `this.tables` even on cancellation.
+          // fish-ignore-next-line cancel-hazard
           let part = await h;
           part.reverse();
           while (part.length > 0) outcomes.push(part.pop()!);
@@ -6485,7 +6484,7 @@ class Checker
     if (c === undefined || !this.calledOnly(c, body)) return e;
     let at: Span | undefined = undefined;
     for (let i: usize = 1; i <= this.tables.arenas.instanceCount(); i++) {
-      const calls = this.tables.arenas.instanceOf(i as InstanceId).calls;
+      const calls = this.tables.arenas.instanceOf(i as InstanceId).calls.clone();
       for (const site of calls.ids()) {
         if (calls.getById(site) !== id) continue;
         const span = calls.spanById(site);
@@ -7057,7 +7056,7 @@ class Checker
         let swap = new TypeMap<Type, Type>();
         const concrete = this.tables.arenas.instanceOf(id).concrete;
         let calls: [usize, InstanceId][] = [];
-        const called = this.tables.arenas.instanceOf(id).calls;
+        const called = this.tables.arenas.instanceOf(id).calls.clone();
         for (const site of called.ids())
           calls.push([site, called.getById(site)!]);
         for (const [site, target] of calls) {
@@ -7362,7 +7361,7 @@ class Checker
     let known = new TypeMap<ClassType | VariantType, boolean>();
     let toJsons = new TypeMap<ClassType, Type>();
     let checked = new TypeSet<ClassType | VariantType>();
-    let part: Type | undefined = undefined;
+    let part: Type | undefined;
     for (;;) {
       part = this.tables.typing.unjson(
         unknown,
@@ -7650,7 +7649,7 @@ class Checker
       return false;
     }
     const declared = this.registry().classOf(t as ClassType).classId;
-    const derives = this.tables.arenas.classNodeOf(declared).derives;
+    const derives = this.tables.arenas.classNodeOf(declared).derives?.clone();
     return derives !== undefined && derives.includes("Json");
   }
 
@@ -8486,7 +8485,7 @@ class Checker
     }
     let localIds: LocalId[] = [];
     let seenLocals = new Set<LocalId>();
-    const localsOf = this.tables.arenas.instanceOf(id).locals;
+    const localsOf = this.tables.arenas.instanceOf(id).locals.clone();
     for (const l of localsOf.values()) {
       if (seenLocals.has(l)) continue;
       seenLocals.add(l);
@@ -8526,7 +8525,7 @@ class Checker
       if (run !== target) instance.calls.setValueById(at, run);
     }
     let setters: [Expr, InstanceId][] = [];
-    const settersOf = this.tables.arenas.instanceOf(id).setters;
+    const settersOf = this.tables.arenas.instanceOf(id).setters.clone();
     for (const [e, target] of settersOf) setters.push([cloneExpr(e), target]);
     for (let i: usize = 0; i < setters.length; i++)
       setters[i]![1] = this.counterpart(setters[i]![1]);
@@ -8583,7 +8582,7 @@ class Checker
       implicit.push(`#${i}`);
     // Its comptime parameters' values carry over too, as do a generic method's own type
     // arguments.
-    const bindings = this.tables.arenas.instanceOf(target).bindings;
+    const bindings = this.tables.arenas.instanceOf(target).bindings.clone();
     let ordered = copyScope(body.scope!);
     for (const p of typeParamsOf(body))
       ordered.set(p.name, bindings.get(p.name)!);
@@ -8724,7 +8723,6 @@ class Checker
       );
     if (f.returnType === undefined)
       throw catalogued("E1002", "check.cReturnType", [], f.start, f.end);
-    const instance = this.tables.arenas.instanceOf(id);
     foreignDefaults(f.params, false);
     const scope = this.instancing().scopeOf(id);
     const params = this.instancing().paramTypes(id, scope);
@@ -9441,7 +9439,7 @@ class Checker
     const throws = bodyOf(
       this.tables.arenas,
       this.tables.arenas.instanceOf(id),
-    ).throws;
+    ).throws?.clone();
     if (throws === undefined) return undefined;
     const written = cloneTypeNode(throws);
     const scope = copyScope(this.tables.arenas.instanceOf(id).bindings);
@@ -9914,7 +9912,7 @@ class Checker
   // Whether an instance is a generic body's with its type arguments known.
   private standsForTypes(id: InstanceId): boolean {
     const instance = this.tables.arenas.instanceOf(id);
-    const scope = bodyOf(this.tables.arenas, instance).scope;
+    const scope = bodyOf(this.tables.arenas, instance).scope?.clone();
     return (
       instance.concrete &&
       (instance.bindings.size > 0 || (scope?.size ?? 0) > 0)
@@ -10236,8 +10234,10 @@ class Checker
     if (this.deferredMoveIds.has(from)) {
       this.deferredMoveIds.add(id);
       let deps = this.lentMoveDependents.get(from);
-      if (deps !== undefined) deps.push(id);
-      else this.lentMoveDependents.set(from, [id]);
+      if (deps !== undefined) {
+        deps.push(id);
+        this.lentMoveDependents.set(from, deps);
+      } else this.lentMoveDependents.set(from, [id]);
     }
     let closures = new Map<InstanceId, InstanceId>();
     let theirs: Type[] = [];
@@ -10471,7 +10471,7 @@ class Checker
     const closure = bodyOf(
       this.tables.arenas,
       this.tables.arenas.instanceOf(c),
-    ).closure;
+    ).closure?.clone();
     return closure !== undefined && this.within(closure.parent, root);
   }
 
@@ -10644,7 +10644,7 @@ class ClassMembers implements Members {
 
   /** @throws {CompileError} */
   throwsOf(this: Mut<this>, id: BodyId): Type | undefined {
-    const throws = this.cx.tables.arenas.bodyOf(id).throws;
+    const throws = this.cx.tables.arenas.bodyOf(id).throws?.clone();
     if (throws === undefined) return undefined;
     const written = cloneTypeNode(throws);
     const def = this.cx.definition(id);
@@ -10657,7 +10657,7 @@ class ClassMembers implements Members {
 
   /** @throws {CompileError} */
   thisPredicateOf(this: Mut<this>, id: BodyId): Type | undefined {
-    const r = this.cx.tables.arenas.bodyOf(id).returnType;
+    const r = this.cx.tables.arenas.bodyOf(id).returnType?.clone();
     if (
       r === undefined ||
       r.kind !== "predicate" ||
@@ -10697,7 +10697,7 @@ class ClassMembers implements Members {
     const def = this.cx.definition(id);
     const scope = this.cx.instancing().scopeOf(def);
     let out: Type[] = [];
-    const params = this.cx.tables.arenas.bodyOf(id).typeParams;
+    const params = this.cx.tables.arenas.bodyOf(id).typeParams?.clone();
     if (params !== undefined)
       for (const p of params) if (!isLifetime(p)) out.push(scope.get(p.name)!);
     return out;
@@ -12665,7 +12665,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       return;
     }
     let moved = this.movesChecked(origins.slice());
-    const assumed = this.instance().keepsAssumedBy;
+    const assumed = this.instance().keepsAssumedBy?.clone();
     if (moved.keeps && assumed !== undefined) {
       // A body calling itself took itself to keep nothing; since it keeps, its calls are checked
       // again as calls that keep.
@@ -14751,7 +14751,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         const nestedCaptures = [
           ...this.cx.tables.arenas.instanceOf(of).captures!,
         ];
-        const nestedChanged = this.cx.tables.arenas.instanceOf(of).changed;
+        const nestedChanged = this.cx.tables.arenas.instanceOf(of).changed?.clone();
         const changedAliases: LocalId[] =
           nestedChanged !== undefined ? [...nestedChanged] : [];
         let env: LocalId[] = [];
@@ -14931,7 +14931,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
           : undefined;
     let names: string[] = [];
     let paramTypes: Type[] = [];
-    const bodyParams = this.cx.tables.arenas.bodyOf(bodyId).params;
+    const bodyParams = this.cx.tables.arenas.bodyOf(bodyId).params.clone();
     for (const p of bodyParams) {
       const left = p.optional || this.cx.tables.defaulted.has(p);
       names.push(`${writtenName(this.cx.tables, p)}${left ? "?" : ""}`);
@@ -15553,7 +15553,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       target,
     );
     const id = this.cx.byName.get(symbol)!;
-    const had = this.cx.tables.arenas.bodyOf(implementation).overloads;
+    const had = this.cx.tables.arenas.bodyOf(implementation).overloads?.clone();
     let ids: BodyId[] = had !== undefined ? had!.slice() : [];
     if (!ids.includes(id)) ids.push(id);
     // In the order the signatures are written, which messages list and calls try them in, whatever
@@ -15617,7 +15617,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
 
   // The names the scope of a generic class's instance gives its type parameters.
   scopeNames(): string[] {
-    const scope = this.f().scope;
+    const scope = this.f().scope?.clone();
     return scope === undefined ? [] : [...scope.keys()];
   }
 
@@ -15697,7 +15697,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       for (const symbol of called) {
         const body = this.cx.byName.get(symbol);
         if (body === undefined) continue;
-        const theirs = this.cx.tables.arenas.bodyOf(body).replaces;
+        const theirs = this.cx.tables.arenas.bodyOf(body).replaces?.clone();
         if (theirs !== undefined && theirs.includes(n)) replaced = true;
       }
       if (replaced) out.push(n);
@@ -15928,7 +15928,6 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   // Adds a lifted function as `symbol`, taking the locals `env` names after its own parameters.
   // Its calls of itself and of `siblings` call what they were lifted to, passing on what each
   // takes; an overload signature's function calls its implementation, `implFrom`, as `implTo`.
-  /** @throws {CompileError} */
   liftedAs(
     this: Mut<this>,
     key: Stmt | Expr,
@@ -16454,9 +16453,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
 
   // Notes the captures among the places a closure's body lent mutably, whether there are any.
   private lendsOn(this: Mut<this>, places: Ref<Set<string>>): boolean {
-    const captures = this.held().captures;
+    const captures = this.held().captures?.clone();
     if (captures === undefined || places.size === 0) return false;
-    const changed = this.held().changed;
+    const changed = this.held().changed?.clone();
     let found = new Map<LocalId, string[]>();
     for (const [alias, from] of captures) {
       if (changed !== undefined && changed.has(alias)) continue;
@@ -16578,7 +16577,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
 
   // Where a closure's use of a capture is, for messages, or the closure when none is recorded.
   captureSpan(inner: InstanceId, alias: LocalId, closure: Ref<Span>): Span {
-    const uses = this.cx.tables.arenas.instanceOf(inner).captureUses;
+    const uses = this.cx.tables.arenas.instanceOf(inner).captureUses?.clone();
     const use = uses !== undefined ? uses.get(alias) : undefined;
     return use !== undefined
       ? { start: use.start, end: use.end }
@@ -17355,7 +17354,7 @@ function comparedInto(
 }
 
 function closureRoot(arenas: Ref<Arenas>, i: InstanceId): InstanceId {
-  const closure = bodyOf(arenas, arenas.instanceOf(i)).closure;
+  const closure = bodyOf(arenas, arenas.instanceOf(i)).closure?.clone();
   return closure !== undefined ? closureRoot(arenas, closure.parent) : i;
 }
 

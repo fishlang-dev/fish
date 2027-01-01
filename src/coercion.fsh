@@ -3983,7 +3983,7 @@ export class Coercion<C extends Context> {
         e.start,
         e.end,
       );
-    const changedIds = this.ctx.view().arenas.instanceOf(body).changed;
+    const changedIds = this.ctx.view().arenas.instanceOf(body).changed?.clone();
     let firstChanged: LocalId | undefined = undefined;
     if (changedIds !== undefined)
       for (const l of changedIds)

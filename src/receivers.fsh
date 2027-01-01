@@ -2292,7 +2292,7 @@ export class Receivers<C extends Context> {
       );
     }
     this.bodyVisible(found, name, callee);
-    const self = this.ctx.view().arenas.bodyOf(found).self!;
+    const self = this.ctx.view().arenas.bodyOf(found).self!.clone();
     const owned = self.owned === true;
     const mutable = self.mutable;
     if (owned) this.takesOver(callee.object, name);
@@ -2598,7 +2598,7 @@ export class Receivers<C extends Context> {
       if (copied) found = whole;
     }
     this.bodyVisible(found, callee.name, callee);
-    const flags = this.ctx.view().arenas.bodyOf(found).self!;
+    const flags = this.ctx.view().arenas.bodyOf(found).self!.clone();
     const mutable = flags.mutable;
     const owned = flags.owned === true;
     // Inside a closure, `super` borrows the `this` the closure captures.

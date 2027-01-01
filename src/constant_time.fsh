@@ -670,7 +670,7 @@ function closureAt(
   e: Ref<Expr>,
 ): InstanceId | undefined {
   if (e.kind !== "arrow" && e.kind !== "function") return undefined;
-  const inner = tables.arenas.instanceOf(id).inner;
+  const inner = tables.arenas.instanceOf(id).inner?.clone();
   if (inner === undefined) return undefined;
   for (const c of inner) {
     const x = tables.arenas.instanceOf(c);

@@ -150,7 +150,7 @@ export function replaysOf(json: string): {
   replays: Replay[];
   skipped: usize;
 } throws Error {
-  let doc: Json = null;
+  let doc: Json;
   try {
     doc = JSON.parse(json);
   } catch (e) {
