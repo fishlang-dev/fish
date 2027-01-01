@@ -348,7 +348,7 @@ export class Futures<H extends CodegenHost> {
   // An error raised by a `throw` or a failed call, which goes to the innermost catch, or else
   // leaves the function with it.
   raised(this: Mut<this>, at: Ref<Expr | Stmt>, error: string): void {
-    const raise = this.host.cur().raises.get(at);
+    const raise = this.host.tree().raiseOf(at.id);
     if (raise === undefined) {
       this.host.emit("unreachable");
       return;
