@@ -75,6 +75,15 @@ import {
 import { bindings, templateBounds } from "./match.fsh";
 import { integerMethod, isDyn } from "./context.fsh";
 import { category, ofKind } from "./narrow.fsh";
+import type { BytecodeChunk } from "./compilation.fsh";
+import {
+  executeBytecode,
+  getOrCompileBytecode,
+  isPlainBytecodeTarget,
+  type BcExecOutcome,
+  type BcHost,
+  type BcResult,
+} from "./comptime_bc.fsh";
 
 // Comptime: Fish code run while compiling, by interpreting the checked program. What it computes
 // is baked into the binary. It is pure computation: anything that would reach outside the
@@ -272,6 +281,8 @@ export class ComptimeHost<T extends Tables> {
   tables: Mut<T>;
   private checking: CheckingHost | undefined;
   needCheck: InstanceId | undefined = undefined;
+  // When true, skips bytecode compilation and executes every function in the tree walker.
+  forceTreeWalker = false;
 
   constructor(tables: Mut<T>, checking?: CheckingHost) {
     this.tables = tables;
@@ -886,7 +897,7 @@ const constName = (arenas: Ref<Arenas>, c: InstanceId) =>
 // What comptime code may throw out of a run.
 type Failure = CompileError | Stop | Return | Jump | Thrown;
 
-class Interpreter {
+class Interpreter implements BcHost {
   host: Mut<ComptimeHost<Tables>>;
   // When set, `console.*` calls are kept here, each its arguments' values and types, rather than
   // refused: how the playground runs `main()`.
@@ -935,6 +946,130 @@ class Interpreter {
   finish(this: Mut<this>) {
     if (this.outermost) this.host.tables.comptimeFloor = undefined;
     timingEnd(this.host.tables, "comptime", this.started);
+  }
+
+  private failureToBc(e: Failure): BcResult {
+    if (e instanceof CompileError) return { kind: "compileError", error: e };
+    if (e instanceof Thrown)
+      return {
+        kind: "throw",
+        value: e.value,
+        start: e.at.start,
+        end: e.at.end,
+      };
+    if (e instanceof Stop) {
+      if (e.exited)
+        return {
+          kind: "exited",
+          exitCode: e.exitCode,
+          start: e.at.start,
+          end: e.at.end,
+        };
+      if (e.panic || e.assertion)
+        return {
+          kind: "panic",
+          message: e.message,
+          assertion: e.assertion,
+          start: e.at.start,
+          end: e.at.end,
+        };
+      return {
+        kind: "stop",
+        key: e.key,
+        args: e.args,
+        start: e.at.start,
+        end: e.at.end,
+      };
+    }
+    return {
+      kind: "panic",
+      message: "internal error: unexpected control transfer in comptime",
+      assertion: false,
+      start: 0,
+      end: 0,
+    };
+  }
+
+  callFn(
+    this: Mut<this>,
+    callee: InstanceId,
+    args: Value[],
+    start: usize,
+    end: usize,
+    steps: i64,
+  ): BcExecOutcome {
+    this.steps = steps;
+    const at: Span = { start, end };
+    try {
+      const v = this.call(callee, args, undefined, at);
+      return { result: { kind: "return", value: v }, steps: this.steps };
+    } catch (e) {
+      return { result: this.failureToBc(e as Failure), steps: this.steps };
+    }
+  }
+
+  readConst(
+    this: Mut<this>,
+    id: InstanceId,
+    start: usize,
+    end: usize,
+    steps: i64,
+  ): BcExecOutcome {
+    this.steps = steps;
+    const at: Span = { start, end };
+    try {
+      const v = this.constant(id, at);
+      return { result: { kind: "return", value: v }, steps: this.steps };
+    } catch (e) {
+      return { result: this.failureToBc(e as Failure), steps: this.steps };
+    }
+  }
+
+  ensureChecked(this: Mut<this>, id: InstanceId): BcResult | undefined {
+    try {
+      if (!this.host.ensureChecked(id))
+        return {
+          kind: "stop",
+          key: "comptime.stillChecking",
+          args: [this.body(id).name.clone()],
+          start: 0,
+          end: 0,
+        };
+      return undefined;
+    } catch (e) {
+      return { kind: "compileError", error: e as CompileError };
+    }
+  }
+
+  getCompiledChunk(
+    this: Mut<this>,
+    callee: InstanceId,
+  ): BytecodeChunk | undefined {
+    const chunk = getOrCompileBytecode(this.host.tables, callee);
+    if (chunk === undefined) return undefined;
+    this.host.tables.ranWhileCompiling.add(callee);
+    return chunk;
+  }
+
+  calleeName(this: Ref<this>, callee: InstanceId): string {
+    return this.body(callee).name.clone();
+  }
+
+  recordUnwound(this: Mut<this>, name: string, start: usize, end: usize): void {
+    this.unwound.push({ name, start, end });
+  }
+
+  clearUnwound(this: Mut<this>): void {
+    this.unwound = [];
+  }
+
+  isFastDirectEligible(this: Ref<this>, callee: InstanceId): boolean {
+    return (
+      !this.tracing &&
+      !this.programMode &&
+      !this.checkingUnsafe &&
+      isPlainBytecodeTarget(this.host.tables, callee)
+    );
   }
 
   // A panic, a refusal or an error comptime code didn't catch, as the compile error at the
@@ -1861,6 +1996,54 @@ class Interpreter {
       if (!this.host.ensureChecked(callee))
         throw stopped("comptime.stillChecking", [name], span(at));
       this.host.tables.ranWhileCompiling.add(callee);
+      const broken = this.claimed(callee, args);
+      if (
+        !this.host.forceTreeWalker &&
+        !generator &&
+        !isAsync &&
+        self === undefined &&
+        broken === undefined &&
+        !this.checkingUnsafe
+      ) {
+        const chunk = getOrCompileBytecode(this.host.tables, callee);
+        if (chunk !== undefined) {
+          const limit =
+            this.limit ?? this.host.tables.session.comptimeSteps ?? STEPS;
+          const curSteps = this.steps;
+          const curFloor = this.floor;
+          const curDepth = this.depth;
+          const out = executeBytecode(
+            this,
+            chunk,
+            args,
+            curSteps,
+            limit,
+            curFloor,
+            curDepth,
+            deepest,
+          );
+          this.steps = out.steps;
+          const res = out.result;
+          if (res.kind === "return") return res.value;
+          if (res.kind === "throw")
+            throw new Thrown(res.value, { start: res.start, end: res.end });
+          if (res.kind === "panic")
+            throw new Stop(
+              res.message,
+              { start: res.start, end: res.end },
+              true,
+              res.assertion,
+            );
+          if (res.kind === "stop")
+            throw stopped(res.key, res.args, {
+              start: res.start,
+              end: res.end,
+            });
+          if (res.kind === "exited")
+            throw exitedStop(res.exitCode, { start: res.start, end: res.end });
+          throw res.error;
+        }
+      }
       const by: Loop[] = generator ? this.reader(callee, at) : [];
       this.serials++;
       let frame: Frame = {
@@ -1874,7 +2057,6 @@ class Interpreter {
         yields: [],
         serial: this.serials,
       };
-      const broken = this.claimed(callee, args);
       let given = args;
       const params = this.body(callee).params.clone();
       const instance = this.host.tables.arenas.instanceOf(callee);
