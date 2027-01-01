@@ -839,6 +839,12 @@ export function preflightAttach(
   return { ok: true, error: undefined, warning: undefined };
 }
 
+// Quotes a path for lldb command lines, also escaping backticks so lldb does not
+// evaluate embedded expressions inside double-quoted arguments.
+function lldbQuote(p: string): string {
+  return JSON.stringify(p).replaceAll("`", "\\`");
+}
+
 // Builds the `lldb` argument list for `--attach <pid>` or `--core <file> <binary>`,
 // loading Fish's display rules, configuring split debug info, and ensuring detach leaves
 // attached processes running.
@@ -847,14 +853,11 @@ export function buildLldbArgs(
   rulesPath: string,
   debugInfo: Ref<DebugInfoResult>,
 ): string[] {
-  let args: string[] = [
-    "-O",
-    `command script import ${JSON.stringify(rulesPath)}`,
-  ];
+  let args: string[] = ["-O", `command script import ${lldbQuote(rulesPath)}`];
 
   if (debugInfo.searchPaths.length > 0) {
     const quotedPaths = debugInfo.searchPaths
-      .map((p) => JSON.stringify(p))
+      .map((p) => lldbQuote(p))
       .join(" ");
     args.push("-O");
     args.push(`settings set target.debug-file-search-paths ${quotedPaths}`);
@@ -863,14 +866,14 @@ export function buildLldbArgs(
   if (mode.kind === "attach") {
     // Ensure detaching resumes the target and leaves the program running.
     args.push("-O");
-    args.push("settings set target.detach-keeps-stopped false");
+    args.push("settings set target.process.detach-keeps-stopped false");
     args.push("-O");
     args.push("settings set target.detach-on-error true");
     args.push("-o");
     args.push(`process attach --pid ${mode.pid}`);
     if (debugInfo.symbolFile !== undefined) {
       args.push("-o");
-      args.push(`target symbols add ${JSON.stringify(debugInfo.symbolFile!)}`);
+      args.push(`target symbols add ${lldbQuote(debugInfo.symbolFile!)}`);
     }
     return args;
   }
@@ -879,7 +882,7 @@ export function buildLldbArgs(
   args.push(mode.coreFile);
   if (debugInfo.symbolFile !== undefined) {
     args.push("-o");
-    args.push(`target symbols add ${JSON.stringify(debugInfo.symbolFile!)}`);
+    args.push(`target symbols add ${lldbQuote(debugInfo.symbolFile!)}`);
   }
   args.push("--");
   args.push(mode.binary);

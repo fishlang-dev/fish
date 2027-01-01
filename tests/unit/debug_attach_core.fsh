@@ -519,7 +519,9 @@ test("buildLldbArgs loads display rules, split symbols, detach-running settings,
     "attach loads fish_lldb.py",
   );
   assert(
-    attachArgs.includes("settings set target.detach-keeps-stopped false"),
+    attachArgs.includes(
+      "settings set target.process.detach-keeps-stopped false",
+    ),
     "attach leaves program running on detach",
   );
   assert(
@@ -557,6 +559,43 @@ test("buildLldbArgs loads display rules, split symbols, detach-running settings,
   assert(
     coreArgs.includes('target symbols add "/tmp/syms/app.debug"'),
     "core adds split symbols",
+  );
+});
+
+test("buildLldbArgs escapes spaces, quotes, backslashes, and backticks in lldb paths", () => {
+  const trickyDir = '/tmp/my "syms"\\dir/`expr`';
+  const trickySym = '/tmp/my "syms"\\dir/`expr`/app.debug';
+  const trickyRules = '/tmp/my "rules"\\`id`/fish_lldb.py';
+  const info: DebugInfoResult = {
+    buildId: "abcdef0123456789",
+    symbolFile: trickySym,
+    searchPaths: [trickyDir],
+    embedded: false,
+    warning: undefined,
+  };
+
+  const args = buildLldbArgs(
+    { kind: "attach", pid: 42, symbolsDir: trickyDir },
+    trickyRules,
+    info,
+  );
+  assert(
+    args.includes(
+      'command script import "/tmp/my \\"rules\\"\\\\\\`id\\`/fish_lldb.py"',
+    ),
+    `escaped rules path: ${args.join(" | ")}`,
+  );
+  assert(
+    args.includes(
+      'settings set target.debug-file-search-paths "/tmp/my \\"syms\\"\\\\dir/\\`expr\\`"',
+    ),
+    `escaped search path: ${args.join(" | ")}`,
+  );
+  assert(
+    args.includes(
+      'target symbols add "/tmp/my \\"syms\\"\\\\dir/\\`expr\\`/app.debug"',
+    ),
+    `escaped symbol path: ${args.join(" | ")}`,
   );
 });
 
