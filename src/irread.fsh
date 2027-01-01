@@ -295,9 +295,22 @@ export class Data {
   relAdd: i64[] = [];
 }
 
+// One parsed or constructed global variable or constant.
+export type Global = {
+  sym: i64;
+  constant: boolean;
+  data: Data;
+  ctors: boolean;
+  skip: boolean;
+  align: i64;
+};
+
 export class Ir {
   src: u8[];
   pos: usize = 0;
+  // When true, refusals record their message in `refusal` instead of exiting the process.
+  softRefuse: boolean = false;
+  refusal: string = "";
   // Types.
   tk: i64[] = [];
   tsize: i64[] = [];
@@ -392,7 +405,7 @@ export class Ir {
     if (!this.eat(word)) this.fail(`expected '${word}'`);
   }
 
-  fail(message: string): never {
+  fail(this: Mut<this>, message: string): i64 {
     let end = this.pos;
     while (
       end < this.src.length &&
@@ -403,9 +416,13 @@ export class Ir {
     let start = this.pos;
     while (start > 0 && this.src[start - 1]! !== NL && this.pos - start < 80)
       start--;
-    return refuse(
-      `${message} at '${new TextDecoder().decode(this.src.slice(start as i64, end as i64))}'`,
-    );
+    const detail = `${message} at '${new TextDecoder().decode(this.src.slice(start as i64, end as i64))}'`;
+    if (this.softRefuse) {
+      if (this.refusal === "") this.refusal = detail;
+      this.pos = this.src.length;
+      return 0;
+    }
+    return refuse(detail);
   }
 
   // A word: letters, digits, `.`, `_`, `$`, `-`.
@@ -545,30 +562,29 @@ export class Ir {
       return this.named(at, this.pos - at);
     }
     const n = this.word();
-    const w: Ref<u8[]> = this.src;
     if (
       n === 3 &&
-      w[start]! === 112 &&
-      w[start + 1]! === 116 &&
-      w[start + 2]! === 114
+      this.src[start]! === 112 &&
+      this.src[start + 1]! === 116 &&
+      this.src[start + 2]! === 114
     )
       return T_PTR;
-    if (w[start]! === 105 && n >= 2) {
+    if (this.src[start]! === 105 && n >= 2) {
       let bits: i64 = 0;
       for (let i = start + 1; i < start + n; i++)
-        bits = bits * 10 + ((w[i]! - 48) as i64);
+        bits = bits * 10 + ((this.src[i]! - 48) as i64);
       if (bits === 1) return T_I1;
       if (bits === 8) return T_I8;
       if (bits === 16) return T_I16;
       if (bits === 32) return T_I32;
       if (bits === 64) return T_I64;
       if (bits === 128) return T_I128;
-      this.fail(`i${bits} has no layout here`);
+      return this.fail(`i${bits} has no layout here`);
     }
-    if (n === 4 && w[start]! === 118) return T_VOID;
-    if (n === 6 && w[start]! === 100) return T_DOUBLE;
-    if (n === 5 && w[start]! === 102) return T_FLOAT;
-    if (n === 5 && w[start]! === 108) return T_LABEL;
+    if (n === 4 && this.src[start]! === 118) return T_VOID;
+    if (n === 6 && this.src[start]! === 100) return T_DOUBLE;
+    if (n === 5 && this.src[start]! === 102) return T_FLOAT;
+    if (n === 5 && this.src[start]! === 108) return T_LABEL;
     this.pos = start;
     return this.fail("expected a type");
   }
@@ -842,17 +858,7 @@ export class Ir {
 
   // A global's line, from its start: its symbol, its type, whether it is constant, and its bytes.
   // External globals and `llvm.` globals other than the constructor list give no data.
-  global(
-    this: Mut<this>,
-    line: usize,
-  ): {
-    sym: i64;
-    constant: boolean;
-    data: Data;
-    ctors: boolean;
-    skip: boolean;
-    align: i64;
-  } {
+  global(this: Mut<this>, line: usize): Global {
     this.pos = line + 1;
     const at = this.name();
     const sym = this.symbolAt(at, this.pos - at);
@@ -939,15 +945,15 @@ export class Ir {
         if (this.at() !== QUOTE) this.fail("expected a string constant");
         this.pos++;
         let o = offset;
-        while (this.at() !== QUOTE) {
+        while (this.pos < this.src.length && this.at() !== QUOTE) {
           let b = this.at();
           this.pos++;
-          if (b === 92) {
+          if (b === 92 && this.pos + 1 < this.src.length) {
             b = ((hexDigit(this.at()) << 4) |
               hexDigit(this.src[this.pos + 1]!)) as u8;
             this.pos += 2;
           }
-          data.bytes[o as usize] = b;
+          if (o < (data.bytes.length as i64)) data.bytes[o as usize] = b;
           o++;
         }
         this.pos++;
@@ -1141,7 +1147,7 @@ export class Ir {
     this.expectByte(41);
     this.skipLine();
     let block: i64 = -1;
-    while (this.pos < this.src.length) {
+    while (this.pos < this.src.length && this.refusal === "") {
       const c = this.at();
       if (c === 125) break;
       if (c === NL) {
@@ -1151,7 +1157,7 @@ export class Ir {
       if (c !== SPACE) {
         // A block's label.
         const n = this.pos;
-        while (this.at() !== 58) this.pos++;
+        while (this.pos < this.src.length && this.at() !== 58) this.pos++;
         block = this.label(n, this.pos - n);
         this.f.bfirst[block as usize] = this.f.iop.length as i64;
         this.skipLine();
@@ -1162,6 +1168,7 @@ export class Ir {
         this.f.bfirst[block as usize] = 0;
       }
       this.instruction();
+      if (this.refusal !== "") break;
       this.f.bcount[block as usize] =
         (this.f.iop.length as i64) - this.f.bfirst[block as usize]!;
       this.skipLine();
@@ -1210,9 +1217,11 @@ export class Ir {
         !this.eat("noalias") &&
         !this.eat("nonnull") &&
         !this.eat("noundef")
-      )
+      ) {
         // Others, such as `byval` and `sret`, may change how the value is passed.
         this.fail("an attribute the native backend doesn't read");
+        return signedArg;
+      }
     }
   }
 
@@ -1553,13 +1562,13 @@ export class Ir {
       this.expectByte(COMMA);
       this.labelOperand();
       this.expectByte(91);
-      while (true) {
+      while (this.refusal === "") {
         this.spaces();
         if (this.at() === NL) {
           this.pos++;
           continue;
         }
-        if (this.at() === 93) break;
+        if (this.at() === 93 || this.pos >= this.src.length) break;
         this.type();
         this.operand(t);
         this.expectByte(COMMA);
@@ -1692,9 +1701,9 @@ export class Ir {
       // A function type: `(ptr, ...)`.
       this.pos++;
       let n: i64 = 0;
-      while (true) {
+      while (this.refusal === "") {
         this.spaces();
-        if (this.at() === 41) break;
+        if (this.at() === 41 || this.pos >= this.src.length) break;
         if (this.at() === 46) {
           this.pos += 3;
           fixed = n;
@@ -1707,12 +1716,15 @@ export class Ir {
       this.pos++;
     }
     this.spaces();
-    if (this.eat("asm")) this.fail("inline assembly");
+    if (this.eat("asm")) {
+      this.fail("inline assembly");
+      return [ret, fixed];
+    }
     this.operand(T_PTR);
     this.expectByte(40);
     this.spaces();
     if (this.at() !== 41) {
-      while (true) {
+      while (this.refusal === "") {
         const t = this.type();
         const signedArg = this.attributes();
         const o = this.operand(t);

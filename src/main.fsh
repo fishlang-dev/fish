@@ -247,6 +247,7 @@ import {
   type RuntimeUnitOverride,
 } from "./runtime_units.fsh";
 import { objectOf } from "./macho.fsh";
+import { buildMirUnit, type MirUnit } from "./mir.fsh";
 import { evaluate } from "./eval.fsh";
 import {
   cachedObjects,
@@ -3552,19 +3553,27 @@ function nativeObjects(
   units: Ref<Unit[]>,
   known: Mut<Map<string, string[]>> | undefined,
 ): string[] {
+  let mirNames: string[] = [];
+  let mirUnits: MirUnit[] = [];
   let native: Unit[] = [];
-  for (const u of units)
-    native.push(
-      isIr(u)
-        ? {
-            name: u.name,
-            args: [NATIVE_UNIT],
-            stdin: u.stdin,
-            kept: u.kept,
-            inputs: [],
-          }
-        : u.clone(),
-    );
+  for (const u of units) {
+    if (isIr(u)) {
+      const nu: Unit = {
+        name: u.name,
+        args: [NATIVE_UNIT],
+        stdin: u.stdin,
+        kept: u.kept,
+        inputs: [],
+      };
+      if (!existsSync(objectPath(session, nu))) {
+        mirNames.push(nu.name);
+        mirUnits.push(buildMirUnit(unitText(nu)));
+      }
+      native.push(nu);
+    } else native.push(u.clone());
+  }
+  session.mirNames = mirNames;
+  session.mirUnits = mirUnits;
   try {
     return knownObjects(session, [...native], known);
   } catch (e) {
@@ -3583,6 +3592,9 @@ function nativeObjects(
           : native[i]!.clone(),
       );
     return knownObjects(session, mixed, known);
+  } finally {
+    session.mirNames = undefined;
+    session.mirUnits = undefined;
   }
 }
 

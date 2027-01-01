@@ -71,6 +71,7 @@ import {
   I_STORE,
   I_SWITCH,
   I_UNREACHABLE,
+  Func,
   Ir,
   K_ARRAY,
   K_DOUBLE,
@@ -254,6 +255,14 @@ export class Lowering {
     this.ir = ir;
   }
 
+  private fail(this: Mut<this>, message: string): void {
+    if (this.ir.softRefuse) {
+      if (this.ir.refusal === "") this.ir.refusal = message;
+      return;
+    }
+    refuse(message);
+  }
+
   // ---- emitting
 
   emit(this: Mut<this>, w: i64): void {
@@ -364,7 +373,10 @@ export class Lowering {
       if ((a & 4095) !== 0) this.addImm12(rd, rd, a & 4095, false, sub);
       return;
     }
-    if (rd === rn) refuse("an offset past 16 MB from a register it replaces");
+    if (rd === rn) {
+      this.fail("an offset past 16 MB from a register it replaces");
+      return;
+    }
     this.movImm(rd, imm);
     // add rd, rn, rd (extended register, so rn may be sp)
     this.emit(0x8b206000 | (rd << 16) | (rn << 5) | rd);
@@ -625,11 +637,13 @@ export class Lowering {
     else if (k === O_SYM) {
       // Finding a thread-local clobbers x0 and x16, so only an instruction's own address, read
       // into x16 before anything else, may be one.
-      if (rd !== X16 && this.ir.symTls[this.opValue(o) as usize]!)
-        refuse("a thread-local's address as a value");
+      if (rd !== X16 && this.ir.symTls[this.opValue(o) as usize]!) {
+        this.fail("a thread-local's address as a value");
+        return;
+      }
       this.symbolAddress(rd, this.opValue(o));
       if (this.opExtra(o) !== 0) this.addImm(rd, rd, this.opExtra(o));
-    } else refuse("a constant aggregate where a scalar was expected");
+    } else this.fail("a constant aggregate where a scalar was expected");
   }
 
   // An i128 operand into two registers.
@@ -844,8 +858,10 @@ export class Lowering {
         this.code.relType.pop();
       }
       this.far = true;
-      if (!this.body()) refuse("a branch that doesn't reach");
+      if (!this.body() && this.ir.refusal === "")
+        this.fail("a branch that doesn't reach");
     }
+    if (this.ir.refusal !== "") return;
     this.code.funcSym.push(this.ir.f.symbol);
     this.code.funcStart.push(this.start * 4);
     this.code.funcLength.push((this.here() - this.start) * 4);
@@ -1007,7 +1023,10 @@ export class Lowering {
       }
     }
     const frame = ((this.scratchEnd + 15) / 16) * 16;
-    if (frame >= 16777216) refuse("a frame past 16 MB");
+    if (frame >= 16777216) {
+      this.fail("a frame past 16 MB");
+      return true;
+    }
     this.code.words[sizing as usize] =
       0xd1000000 | (1 << 22) | ((frame >> 12) << 10) | (SP << 5) | SP;
     this.code.words[(sizing + 1) as usize] =
@@ -1015,7 +1034,10 @@ export class Lowering {
     for (let k: usize = 0; k < this.fixAt.length; k++) {
       const at = this.fixAt[k]!;
       const target = this.labelAt[this.fixLabel[k]! as usize]!;
-      if (target < 0) refuse("a branch to a block that isn't there");
+      if (target < 0) {
+        this.fail("a branch to a block that isn't there");
+        return true;
+      }
       const delta = target - at;
       const w = this.code.words[at as usize]!;
       if (this.fixWide[k]!)
@@ -1029,7 +1051,10 @@ export class Lowering {
       const at = this.jtAt[k]!;
       const base = this.jtBase[k]!;
       const target = this.labelAt[this.jtLabel[k]! as usize]!;
-      if (target < 0) refuse("a jump table target that isn't there");
+      if (target < 0) {
+        this.fail("a jump table target that isn't there");
+        return true;
+      }
       this.code.words[at as usize] = ((target - base) * 4) & 0xffffffff;
     }
     return true;
@@ -1717,7 +1742,8 @@ export class Lowering {
         this.select(o0, ty, res);
         return;
       case I_PHI:
-        refuse("a phi after a block's first instructions");
+        this.fail("a phi after a block's first instructions");
+        return;
       case I_CALL:
       case I_INVOKE:
         this.call(i);
@@ -1776,7 +1802,8 @@ export class Lowering {
         this.emit(0xd5033bbf);
         return;
       default:
-        refuse(`opcode ${op} has no lowering`);
+        this.fail(`opcode ${op} has no lowering`);
+        return;
     }
   }
 
@@ -1912,7 +1939,8 @@ export class Lowering {
         this.r3(0xca000000, X9, X9, X10);
         break;
       default:
-        refuse(`binary operator ${op} has no lowering`);
+        this.fail(`binary operator ${op} has no lowering`);
+        return;
     }
     this.zeroExtend(X9, X9, bits);
     this.store(res, X9);
@@ -1977,7 +2005,8 @@ export class Lowering {
         this.r3(0xca000000, X10, X10, X12);
         break;
       default:
-        refuse(`i128 operator ${op} has no lowering`);
+        this.fail(`i128 operator ${op} has no lowering`);
+        return;
     }
     this.storePair(res, X9, X10);
   }
@@ -2251,7 +2280,10 @@ export class Lowering {
           break;
         }
       }
-      if (found < 0) refuse("a phi with no value for an edge");
+      if (found < 0) {
+        this.fail("a phi with no value for an edge");
+        return;
+      }
       if (this.shadow[r as usize]! >= 0)
         this.toSlot(found, this.shadow[r as usize]!);
       else {
@@ -2432,7 +2464,10 @@ export class Lowering {
     const invoke = this.ir.f.iop[i as usize]! === I_INVOKE;
     const count = this.callArgs(i);
     if (this.opKind(o0) === O_SYM && this.ir.isIntrinsic(this.opValue(o0))) {
-      if (invoke) refuse("an invoked intrinsic");
+      if (invoke) {
+        this.fail("an invoked intrinsic");
+        return;
+      }
       this.intrinsic(this.ir.symbolText(this.opValue(o0)), o0, res, ty);
       return;
     }
@@ -2441,8 +2476,10 @@ export class Lowering {
     // A tail call's callee has the caller's prototype, so its stack arguments replace the caller's
     // own, which `parameters` has already copied into this frame.
     const tail = this.ir.f.iaux[i as usize]! === 1;
-    if (tail && (this.isAgg(ty) || fixed >= 0))
-      refuse("a guaranteed tail call of this form");
+    if (tail && (this.isAgg(ty) || fixed >= 0)) {
+      this.fail("a guaranteed tail call of this form");
+      return;
+    }
     const out = tail ? FP : SP;
     const outAt: i64 = tail ? 16 : 0;
     // Aggregate arguments made from constants get their temporaries first, then the stack
@@ -2537,8 +2574,10 @@ export class Lowering {
     }
     const after = o0 + 1 + count;
     if (invoke) {
-      if (this.hasPhis(this.opValue(after + 1)))
-        refuse("a phi in a landing pad's block");
+      if (this.hasPhis(this.opValue(after + 1))) {
+        this.fail("a phi in a landing pad's block");
+        return;
+      }
       this.siteAt.push(this.here() - 1);
       this.siteLabel.push(this.opValue(after + 1));
     }
@@ -2839,7 +2878,7 @@ export class Lowering {
       this.store(res, X9);
       return;
     }
-    refuse(`the intrinsic ${name} has no lowering`);
+    this.fail(`the intrinsic ${name} has no lowering`);
   }
 
   // `{ iN, i1 }` from the checked arithmetic intrinsics, for N up to 64.
@@ -3081,8 +3120,10 @@ export class Lowering {
       if (op === R_SUB) this.r3(0xcb000000, X10, ZR, X10);
       // ldclr clears the bits set, so and takes the complement.
       if (op === R_AND) this.r3(0xaa200000, X10, ZR, X10);
-      if ((op === R_MAX || op === R_MIN) && log < 3)
-        refuse("a narrow signed atomic min or max");
+      if ((op === R_MAX || op === R_MIN) && log < 3) {
+        this.fail("a narrow signed atomic min or max");
+        return;
+      }
       this.emit(base | sz | (X10 << 16) | (X16 << 5) | X9);
     }
     this.zeroExtend(X9, X9, this.bits(ty));
@@ -3094,7 +3135,20 @@ export class Lowering {
   // Every function in the unit, lowered.
   unit(this: Mut<this>, defines: Ref<usize[]>): void {
     for (const d of defines) {
+      if (this.ir.refusal !== "") return;
       this.ir.func(d);
+      if (this.ir.refusal !== "") return;
+      this.func();
+    }
+  }
+
+  // Every in-memory function in the unit, lowered without re-parsing IR text.
+  unitFuncs(this: Mut<this>, funcs: Func[]): void {
+    let queue = funcs;
+    queue.reverse();
+    while (queue.length > 0) {
+      if (this.ir.refusal !== "") return;
+      this.ir.f = queue.pop()!;
       this.func();
     }
   }
