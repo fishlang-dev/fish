@@ -5,10 +5,10 @@
 import { mkdtempSync, rmSync, writeFileSync } from "std:fs";
 import { tmpdir } from "std:os";
 import { join } from "std:path";
+import { fsh_rt_zone_offset } from "../../src/runtime/fish/zones.fsh";
 import {
   embeddedZoneBytes,
   FSH_NO_ZONE,
-  fsh_rt_zone_offset,
   isValidZoneName,
   parsePosixTz,
   parseTzif,
@@ -19,7 +19,7 @@ import {
   zoneDays,
   zoneOffset,
   zoneYear,
-} from "../../src/runtime/fish/zones.fsh";
+} from "../../src/runtime/fish/zones_core.fsh";
 
 function pushU32BE(out: Mut<u8[]>, v: i64): void {
   out.push(((v >> 24) & 255) as u8);
@@ -664,4 +664,67 @@ test("fsh_rt_zone_offset C ABI matches zoneOffset and rejects invalid pointers/b
 
   const gotNull = unsafe { fsh_rt_zone_offset(nullPtr<u8>(), 3, 0) };
   assert(gotNull === FSH_NO_ZONE, "C ABI rejects null pointer");
+});
+
+test("TZif v3 negative and extended transition hours and TZif v4 version byte", () => {
+  // RFC 8536 TZif v3 extends POSIX transition times to -167:00:00..+167:00:00.
+  const negHour = parsePosixTz("<-03>3<-02>,M3.5.0/-1,M10.5.0/26");
+  assert(negHour !== undefined && negHour!.hasDst, "v3 /-1 and /26 parse");
+  assert(negHour!.start.time === -3600, "start time -1h");
+  assert(negHour!.end.time === 93600, "end time 26h");
+  // M3.5.0 in 2026 is Sun Mar 29; local -1h = Mar 28 23:00 (-03) = Mar 29 02:00 UTC
+  assert(
+    posixOffsetAt(negHour!, utcSeconds(2026, 3, 29, 1, 59, 59)) === -10800,
+    "before /-1 transition",
+  );
+  assert(
+    posixOffsetAt(negHour!, utcSeconds(2026, 3, 29, 2, 0, 0)) === -7200,
+    "at /-1 transition",
+  );
+  // M10.5.0 in 2026 is Sun Oct 25; local 26h = Oct 26 02:00 (-02) = Oct 26 04:00 UTC
+  assert(
+    posixOffsetAt(negHour!, utcSeconds(2026, 10, 26, 3, 59, 59)) === -7200,
+    "before /26 transition",
+  );
+  assert(
+    posixOffsetAt(negHour!, utcSeconds(2026, 10, 26, 4, 0, 0)) === -10800,
+    "at /26 transition",
+  );
+
+  // Extreme RFC 8536 transition hours: /-167 and /167
+  const extreme = parsePosixTz("STD0DST,M3.5.0/-167,M10.5.0/167");
+  assert(extreme !== undefined && extreme!.hasDst, "v3 /-167 and /167 parse");
+  assert(extreme!.start.time === -167 * 3600, "start time -167h");
+  assert(extreme!.end.time === 167 * 3600, "end time +167h");
+  // Mar 29 00:00Z - 167h = Mar 22 01:00Z
+  assert(
+    posixOffsetAt(extreme!, utcSeconds(2026, 3, 22, 0, 59, 59)) === 0,
+    "before /-167 transition",
+  );
+  assert(
+    posixOffsetAt(extreme!, utcSeconds(2026, 3, 22, 1, 0, 0)) === 3600,
+    "at /-167 transition",
+  );
+
+  // TZif v4 (version byte '4' = 52)
+  const v4 = buildTzifV2OrV3(
+    52,
+    [utcSeconds(2026, 1, 1, 0, 0, 0)],
+    [0],
+    [{ utoff: 7200, isDst: false, abbrIndex: 0 }],
+    "EET\0",
+    [],
+    "EET-2EEST,M3.5.0/3,M10.5.0/4",
+  );
+  const parsed4 = parseTzif(v4);
+  assert(parsed4 !== undefined, "v4 payload parses");
+  assert(parsed4!.version === 52, "version byte 52 for v4");
+  assert(
+    tzOffsetAt(parsed4!, utcSeconds(2026, 7, 15, 12, 0, 0)) === 10800,
+    "v4 summer EEST (+3h)",
+  );
+  assert(
+    tzOffsetAt(parsed4!, utcSeconds(2026, 1, 15, 12, 0, 0)) === 7200,
+    "v4 winter EET (+2h)",
+  );
 });
