@@ -3,6 +3,7 @@
 //   fishc run tests/run.fsh -- [--fishc <path>] [--jobs <n>] [--shard <i>/<n>] [--list]
 //                               [--wine <llvm-mingw>] [--fail-fast] [--no-retry] [--slowest [<n>]]
 //                               [--no-cache] [--update] [--spec] [--release]
+//                               [--batch-files | --no-batch-files]
 //                               [--diff-runtime <unit>] [<pattern>]
 //
 // Each program states its expectations in comments:
@@ -121,6 +122,13 @@ import {
   slowestFirst,
   type Shard,
 } from "./goldencache.fsh";
+import {
+  batchBuildKey,
+  keepBatchBuild,
+  keptBatchBinary,
+  planFileBatches,
+  writeBatchFiles,
+} from "./goldenbatch.fsh";
 import { caseReplaced, rewritten } from "./goldenupdate.fsh";
 
 // How many errors a build's printed output names.
@@ -747,9 +755,17 @@ function diffVerdict(
   return "";
 }
 
+// A unit of work for a worker: either a single program (`batchFile === ""`) or a file batch
+// compiling multiple eligible cases from one multi-case file into a single binary.
+type WorkItem = {
+  batchFile: string;
+  programIndices: usize[];
+};
+
 // `stop` is set once a program fails under `--fail-fast`, `started` counts the programs taken.
 type Queue = {
   programs: Program[];
+  work: WorkItem[];
   next: Atomic<i64>;
   fishc: string;
   tmp: string;
@@ -788,6 +804,77 @@ type Seen = {
 // than the run did.
 const SECOND_RUNS = 20;
 
+function finishOutcome(
+  q: shared<Queue>,
+  i: i64,
+  p: Ref<Program>,
+  run: Ref<Outcome>,
+  initialWhy: string,
+  elapsedMs: f64,
+  failed: Mut<i64[]>,
+  times: Mut<Timed[]>,
+  updates: Mut<Update[]>,
+): void {
+  let why = initialWhy;
+  times.push({ at: i, ms: elapsedMs });
+  if (why !== "" && q.update && p.problem === "") {
+    const r = rewritten(p.src, run);
+    if (r.problem === "" && r.changes.length > 0) {
+      const still = verdict(
+        { ...p.clone(), src: r.src.clone() },
+        run.clone(),
+        false,
+      );
+      updates.push({ at: i, src: r.src, changes: r.changes, still });
+      if (still !== "") failed.push(i);
+      return;
+    }
+    why = `${why.trimEnd()}\nnot updated: ${r.problem === "" ? "its '// expect:' and '// error:' lines already hold" : r.problem}`;
+  }
+  if (why !== "") {
+    failed.push(i);
+    if (q.failFast) q.stop.store(1);
+    console.log(`fail ${p.name}\n${why.trimEnd()}\n`);
+  }
+}
+
+async function runSingle(
+  q: shared<Queue>,
+  progIdx: usize,
+  failed: Mut<i64[]>,
+  times: Mut<Timed[]>,
+  updates: Mut<Update[]>,
+): Promise<i64> {
+  q.started.add(1);
+  const p = q.programs[progIdx]!.clone();
+  const began = performance.now();
+  const seen = await checked(
+    q.fishc,
+    q.tmp,
+    p.clone(),
+    q.wine,
+    q.cache,
+    q.irCache,
+    q.rtHash,
+    q.irTarget,
+    q.spec,
+    q.release,
+    q.diffRuntime,
+  );
+  finishOutcome(
+    q.clone(),
+    progIdx as i64,
+    p,
+    seen.run,
+    seen.why,
+    performance.now() - began,
+    failed,
+    times,
+    updates,
+  );
+  return seen.cacheKind;
+}
+
 async function worker(q: shared<Queue>): Promise<Seen> {
   let failed: i64[] = [];
   let times: Timed[] = [];
@@ -798,48 +885,143 @@ async function worker(q: shared<Queue>): Promise<Seen> {
   while (true) {
     if (q.stop.load() === 1)
       return { failed, times, updates, primaryHits, irHits, builtCount };
-    const i = q.next.add(1);
-    if (i >= (q.programs.length as i64))
+    const wi = q.next.add(1);
+    if (wi >= (q.work.length as i64))
       return { failed, times, updates, primaryHits, irHits, builtCount };
-    q.started.add(1);
-    const p = q.programs[i as usize]!.clone();
-    const began = performance.now();
-    const seen = await checked(
-      q.fishc,
-      q.tmp,
-      p.clone(),
-      q.wine,
-      q.cache,
-      q.irCache,
-      q.rtHash,
-      q.irTarget,
-      q.spec,
-      q.release,
-      q.diffRuntime,
-    );
-    if (seen.cacheKind === 1) primaryHits++;
-    else if (seen.cacheKind === 2) irHits++;
-    else if (seen.cacheKind === 0) builtCount++;
-    let why = seen.why;
-    times.push({ at: i, ms: performance.now() - began });
-    if (why !== "" && q.update && p.problem === "") {
-      const r = rewritten(p.src, seen.run);
-      if (r.problem === "" && r.changes.length > 0) {
-        const still = verdict(
-          { ...p.clone(), src: r.src.clone() },
-          seen.run.clone(),
-          false,
-        );
-        updates.push({ at: i, src: r.src, changes: r.changes, still });
-        if (still !== "") failed.push(i);
-        continue;
-      }
-      why = `${why.trimEnd()}\nnot updated: ${r.problem === "" ? "its '// expect:' and '// error:' lines already hold" : r.problem}`;
+    const item = q.work[wi as usize]!.clone();
+    if (item.batchFile === "") {
+      const kind = await runSingle(
+        q.clone(),
+        item.programIndices[0]!,
+        failed,
+        times,
+        updates,
+      );
+      if (kind === 1) primaryHits++;
+      else if (kind === 2) irHits++;
+      else if (kind === 0) builtCount++;
+      continue;
     }
-    if (why !== "") {
-      failed.push(i);
-      if (q.failFast) q.stop.store(1);
-      console.log(`fail ${p.name}\n${why.trimEnd()}\n`);
+    let batchPrograms: Program[] = [];
+    for (const idx of item.programIndices)
+      batchPrograms.push(q.programs[idx]!.clone());
+    let extraFlags: string[] = [];
+    if (q.wine !== "") {
+      for (const a of [
+        "--target",
+        "x86_64-w64-windows-gnu",
+        "--sysroot",
+        q.wine,
+      ])
+        extraFlags.push(a);
+    }
+    if (q.release) extraFlags.push("--release");
+    const batchDir = join(q.tmp, "batches", binaryName(item.batchFile));
+    let batchBin = "";
+    let buildMs: f64 = 0;
+    let batchOk = false;
+    try {
+      const materialized = writeBatchFiles(batchDir, batchPrograms);
+      if (materialized !== undefined) {
+        const entry =
+          q.cache === ""
+            ? ""
+            : join(
+                q.cache,
+                batchBuildKey(item.batchFile, extraFlags, batchPrograms),
+              );
+        const hit =
+          entry === "" ? undefined : keptBatchBinary(entry, item.batchFile);
+        if (hit !== undefined) {
+          batchBin = hit!;
+          primaryHits++;
+          batchOk = true;
+        } else {
+          const buildStart = performance.now();
+          const out = join(
+            q.tmp,
+            `batch_${binaryName(item.batchFile)}${q.wine === "" ? "" : ".exe"}`,
+          );
+          const args = [
+            q.fishc,
+            "build",
+            "batch_main.fsh",
+            "-o",
+            out,
+            ...extraFlags,
+          ];
+          const built = await ran(
+            args,
+            batchDir,
+            environment("NO_COLOR"),
+            null,
+            300000,
+          );
+          buildMs = performance.now() - buildStart;
+          if (built.exitCode === 0 && !built.timedOut) {
+            batchBin =
+              entry === ""
+                ? out
+                : keepBatchBuild(entry, built, out, item.batchFile);
+            builtCount++;
+            batchOk = true;
+          }
+        }
+      }
+    } catch (_e) {
+      batchOk = false;
+    }
+    if (!batchOk) {
+      // Fall back to building and running each case individually so one case's compile error
+      // fails only that case while the other cases in the file still pass.
+      for (const idx of item.programIndices) {
+        if (q.stop.load() === 1) break;
+        const kind = await runSingle(q.clone(), idx, failed, times, updates);
+        if (kind === 1) primaryHits++;
+        else if (kind === 2) irHits++;
+        else if (kind === 0) builtCount++;
+      }
+      continue;
+    }
+    const buildShare = buildMs / (item.programIndices.length as f64);
+    for (let c: usize = 0; c < item.programIndices.length; c++) {
+      if (q.stop.load() === 1) break;
+      q.started.add(1);
+      const progIdx = item.programIndices[c]!;
+      const p = q.programs[progIdx]!.clone();
+      const caseStart = performance.now();
+      let cmd = runner(q.wine, q.tmp, batchBin, []);
+      cmd.push(String(c));
+      let env = environment("FISH_LEAKS");
+      env["FISH_CRASH_DIR"] = q.tmp;
+      let run: Outcome;
+      try {
+        run = await ran(
+          cmd,
+          process.cwd(),
+          env,
+          null,
+          limit(p) * (q.wine === "" ? 1 : 3),
+        );
+      } catch (e) {
+        run = {
+          ...nothing(),
+          failed: true,
+          printed: `the runner failed: ${e.message}`,
+        };
+      }
+      const why = verdict(p.clone(), run.clone(), q.spec);
+      finishOutcome(
+        q.clone(),
+        progIdx as i64,
+        p,
+        run,
+        why,
+        buildShare + (performance.now() - caseStart),
+        failed,
+        times,
+        updates,
+      );
     }
   }
 }
@@ -1033,6 +1215,7 @@ async function main(): Promise<void> throws IoError {
   let update = false;
   let spec = false;
   let release = false;
+  let batchFiles = true;
   let diffRuntime = "";
   let shard: Shard | undefined = undefined;
   const args = process.argv.slice(2);
@@ -1076,6 +1259,8 @@ async function main(): Promise<void> throws IoError {
     else if (a === "--update") update = true;
     else if (a === "--spec") spec = true;
     else if (a === "--release") release = true;
+    else if (a === "--batch-files") batchFiles = true;
+    else if (a === "--no-batch-files") batchFiles = false;
     else if (a === "--diff-runtime" || a.startsWith("--diff-runtime=")) {
       const raw =
         a === "--diff-runtime"
@@ -1202,10 +1387,25 @@ async function main(): Promise<void> throws IoError {
           for (const idx of order) ordered.push(programs[idx]!.clone());
           programs = ordered;
         }
+        let work: WorkItem[] = [];
+        if (batchFiles && diffRuntime === "") {
+          const plan = planFileBatches(programs);
+          for (const b of plan.batches)
+            work.push({
+              batchFile: b.fileName.clone(),
+              programIndices: b.programIndices.clone(),
+            });
+          for (const idx of plan.singles)
+            work.push({ batchFile: "", programIndices: [idx] });
+        } else {
+          for (let i: usize = 0; i < programs.length; i++)
+            work.push({ batchFile: "", programIndices: [i] });
+        }
         const started = performance.now();
         const total = programs.length as i64;
         const q = shared<Queue>({
           programs: programs.clone(),
+          work,
           next: new Atomic(0),
           fishc,
           tmp,
