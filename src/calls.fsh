@@ -1343,15 +1343,22 @@ export class Calls<C extends Context> {
           if (
             sf.path !== undefined &&
             wc.end >= sf.base &&
-            ws.end >= wc.end &&
+            ws.end > wc.end &&
             ws.end - sf.base <= sf.src.length
           ) {
-            inlineSite = {
-              file: sf.path!,
-              argsStart: wc.end - sf.base,
-              argsEnd: ws.end - sf.base,
-              hash: inlineSourceHash(sf.src),
-            };
+            const argsStart = wc.end - sf.base;
+            const argsEnd = ws.end - sf.base;
+            const argsSlice = sf.src
+              .slice(argsStart as i64, argsEnd as i64)
+              .trim();
+            if (argsSlice.startsWith("(") && argsSlice.endsWith(")")) {
+              inlineSite = {
+                file: sf.path!,
+                argsStart,
+                argsEnd,
+                hash: inlineSourceHash(sf.src),
+              };
+            }
           }
         }
       }

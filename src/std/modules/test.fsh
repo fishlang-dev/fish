@@ -5,6 +5,8 @@ import { inspect } from "std:util";
 // How many snapshots this process has matched. Each test runs in a process of its own, so a test's
 // snapshots are numbered from 1, as Jest numbers them.
 const matched = new Atomic(0);
+// Separate counter for inline snapshots so they never shift external snapshot numbering.
+const inlineMatched = new Atomic(0);
 
 // Limits on formatted failure diffs so very large values stay fast and bounded in memory and output.
 const DIFF_CONTEXT: i64 = 3;
@@ -297,7 +299,7 @@ export class Expectation<T> {
         panic(
           "toMatchInlineSnapshot() couldn't determine the source file to write the snapshot into",
         );
-      const n = matched.add(1) + 1;
+      const n = inlineMatched.add(1) + 1;
       const edit: __InlineSnapshotEdit = {
         file,
         start: argsStart,
@@ -327,7 +329,7 @@ export class Expectation<T> {
         panic(
           "toMatchInlineSnapshot() couldn't determine the source file to update the snapshot in",
         );
-      const n = matched.add(1) + 1;
+      const n = inlineMatched.add(1) + 1;
       const edit: __InlineSnapshotEdit = {
         file,
         start: argsStart,
