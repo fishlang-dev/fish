@@ -385,3 +385,143 @@ export function say(): string {
   assert(out[0]!.text.includes(`const greeting = "hi";`), out[0]!.text);
   assert(!out[0]!.text.includes("new Lock"), out[0]!.text);
 });
+
+test("self-referencing Lock expressions avoid nested deadlock and hoist overlapping borrows", () => {
+  const src = `let items: usize[] = [];
+let tags: string[] = [];
+const kv = new Map<string, string>();
+
+export function appendLen(): void {
+  items.push(items.length);
+}
+
+export function concatTag(): void {
+  tags = tags.concat(["a"]);
+}
+
+export function copyKey(k: string, v: string): void {
+  kv.set(kv.get(k) ?? k, v);
+}
+`;
+  const res = migrateSharedState("self_lock.fsh", src);
+  assert(
+    res.text.includes(
+      "items.update((s) => { const __a0 = s.length; s.push(__a0); });",
+    ),
+    `expected hoisted self-referencing push:\n${res.text}`,
+  );
+  assert(
+    res.text.includes(
+      `tags.update((s) => { const __a0 = s.concat(["a"]); s = __a0; });`,
+    ),
+    `expected non-nested self-referencing assignment:\n${res.text}`,
+  );
+  assert(
+    res.text.includes(
+      "kv.update((s) => { const __a0 = s.get(k) ?? k; s.set(__a0, v); });",
+    ),
+    `expected hoisted self-referencing Map.set:\n${res.text}`,
+  );
+
+  const dir = scratch("port-state-self-lock-");
+  try {
+    const file = join(dir, "self_lock.fsh");
+    writeFileSync(file, res.text);
+    assertChecksClean(res.text, file);
+  } catch (e) {
+    assert(false, `self-referencing Lock test threw: ${e.message}`);
+  } finally {
+    removed(dir);
+  }
+});
+
+test("LOCK_AWAIT_COMMENT triggered inside rewriteSubExpr is preserved", () => {
+  const src = `class CounterStore {
+  n: i64 = 0;
+
+  add(this: Mut<this>, x: i64): void {
+    this.n += x;
+  }
+
+  async save(this: Ref<this>): Promise<i64> {
+    return this.n;
+  }
+}
+
+let counter = 0;
+const store = new CounterStore();
+
+export async function syncCounter(): Promise<void> {
+  store.add(1);
+  counter = await store.save();
+}
+`;
+  const res = migrateSharedState("subexpr_await.fsh", src);
+  assert(res.text.includes("const counter = new Atomic<i64>(0);"), res.text);
+  assert(
+    res.text.includes("const store = new Lock(new CounterStore());"),
+    res.text,
+  );
+  assert(
+    res.text.includes(
+      `${LOCK_AWAIT_COMMENT}\n  counter.store(await store.save());`,
+    ),
+    `expected LOCK_AWAIT_COMMENT above counter.store(await store.save()):\n${res.text}`,
+  );
+  assert(res.guided === 1, `expected 1 guided marker, got ${res.guided}`);
+});
+
+test("cross-file barrel re-exports (named and wildcard) propagate shared state", () => {
+  const out = migrateProjectSharedState([
+    {
+      path: "/proj/store.fsh",
+      text: `export class TodoStore {
+  items: string[] = [];
+  add(this: Mut<this>, title: string): void {
+    this.items.push(title);
+  }
+}
+export const store = new TodoStore();
+export let hits = 0;
+`,
+    },
+    {
+      path: "/proj/named_barrel.fsh",
+      text: `export { store as appStore } from "./store.fsh";
+export * from "./wild_barrel.fsh";
+`,
+    },
+    {
+      path: "/proj/wild_barrel.fsh",
+      text: `export * from "./store.fsh";
+export * from "./named_barrel.fsh";
+`,
+    },
+    {
+      path: "/proj/routes.fsh",
+      text: `import { appStore, hits } from "./named_barrel.fsh";
+
+export function handle(title: string): i64 {
+  hits++;
+  appStore.add(title);
+  return hits;
+}
+`,
+    },
+  ]);
+  assert(out.length === 4, "four file results");
+  assert(
+    out[0]!.text.includes("export const store = new Lock(new TodoStore());"),
+    out[0]!.text,
+  );
+  assert(
+    out[0]!.text.includes("export const hits = new Atomic<i64>(0);"),
+    out[0]!.text,
+  );
+  assert(out[3]!.text.includes("hits.add(1);"), out[3]!.text);
+  assert(
+    out[3]!.text.includes("appStore.update((s) => s.add(title));"),
+    out[3]!.text,
+  );
+  assert(out[3]!.text.includes("return hits.load();"), out[3]!.text);
+});

@@ -72,6 +72,12 @@ type ImportRef = {
   localName: string;
 };
 
+type NamedReExportEdge = {
+  targetFile: usize;
+  importedName: string;
+  exportedName: string;
+};
+
 type ClassInfo = {
   mutatingMethods: Set<string>;
   asyncMethods: Set<string>;
@@ -89,7 +95,9 @@ type RewriteCtx = {
   src: string;
   vars: Map<string, StateVar>;
   classes: Map<string, ClassInfo>;
+  heldLocks: Map<string, string>;
   markedStmts: Set<usize>;
+  stmtEdits: Edit[];
   guided: usize;
   count: usize;
 };
@@ -286,40 +294,81 @@ export function migrateProjectSharedState(
     }
   }
 
-  // Pass 3: resolve relative imports across project files.
+  // Pass 3: resolve relative imports and barrel re-exports across project files.
   let fileImports: ImportRef[][] = [];
+  let fileNamedReExports: NamedReExportEdge[][] = [];
+  let fileWildcardReExports: usize[][] = [];
   for (let i: usize = 0; i < parsed.length; i++) {
     let refs: ImportRef[] = [];
+    let namedEdges: NamedReExportEdge[] = [];
+    let wildcardEdges: usize[] = [];
     const pf: Ref<ParsedFile> = parsed[i]!;
     if (pf.parsed) {
       const baseDir = dirname(pf.resolved);
       for (const st of pf.program) {
-        if (st.kind !== "import" || st.typeOnly) continue;
-        if (st.named === undefined) continue;
-        const targetIdx = resolveImportTarget(baseDir, st.module, pathToIndex);
-        if (targetIdx === undefined) continue;
-        for (const spec of st.named!) {
-          if (spec.typeOnly) continue;
-          refs.push({
-            targetFile: targetIdx!,
-            exportName: spec.name,
-            localName: spec.alias ?? spec.name,
-          });
+        if (st.kind === "import" && !st.typeOnly && st.named !== undefined) {
+          const targetIdx = resolveImportTarget(
+            baseDir,
+            st.module,
+            pathToIndex,
+          );
+          if (targetIdx === undefined) continue;
+          for (const spec of st.named!) {
+            if (spec.typeOnly) continue;
+            refs.push({
+              targetFile: targetIdx!,
+              exportName: spec.name,
+              localName: spec.alias ?? spec.name,
+            });
+          }
+        } else if (
+          st.kind === "exportNamed" &&
+          !st.typeOnly &&
+          st.module !== undefined
+        ) {
+          const targetIdx = resolveImportTarget(
+            baseDir,
+            st.module!,
+            pathToIndex,
+          );
+          if (targetIdx === undefined) continue;
+          for (const spec of st.specifiers) {
+            if (spec.typeOnly) continue;
+            namedEdges.push({
+              targetFile: targetIdx!,
+              importedName: spec.name,
+              exportedName: spec.alias ?? spec.name,
+            });
+          }
+        } else if (
+          st.kind === "exportAll" &&
+          !st.typeOnly &&
+          st.alias === undefined
+        ) {
+          const targetIdx = resolveImportTarget(
+            baseDir,
+            st.module,
+            pathToIndex,
+          );
+          if (targetIdx === undefined) continue;
+          wildcardEdges.push(targetIdx!);
         }
       }
     }
     fileImports.push(refs);
+    fileNamedReExports.push(namedEdges);
+    fileWildcardReExports.push(wildcardEdges);
   }
 
-  // Map (fileIndex, exportName) -> candidate index.
-  let exportedCandidates: Map<string, usize>[] = [];
+  // Map (fileIndex, exportName) -> candidate index (direct exports).
+  let directExports: Map<string, usize>[] = [];
   for (let i: usize = 0; i < parsed.length; i++) {
-    exportedCandidates.push(new Map<string, usize>());
+    directExports.push(new Map<string, usize>());
   }
   for (let ci: usize = 0; ci < candidates.length; ci++) {
     const c: Ref<Candidate> = candidates[ci]!;
     for (const en of c.exportNames) {
-      exportedCandidates[c.fileIndex]!.set(en, ci);
+      directExports[c.fileIndex]!.set(en, ci);
     }
   }
 
@@ -330,7 +379,15 @@ export function migrateProjectSharedState(
     let visible = new Map<string, usize>();
     for (const [name, ci] of fileCandidates[i]!) visible.set(name, ci);
     for (const imp of fileImports[i]!) {
-      const ci = exportedCandidates[imp.targetFile]!.get(imp.exportName);
+      let visited = new Set<string>();
+      const ci = resolveExportedCandidate(
+        imp.targetFile,
+        imp.exportName,
+        directExports,
+        fileNamedReExports,
+        fileWildcardReExports,
+        visited,
+      );
       if (ci !== undefined) visible.set(imp.localName, ci!);
     }
     if (visible.size === 0) continue;
@@ -375,7 +432,15 @@ export function migrateProjectSharedState(
       }
     }
     for (const imp of fileImports[i]!) {
-      const ci = exportedCandidates[imp.targetFile]!.get(imp.exportName);
+      let visited = new Set<string>();
+      const ci = resolveExportedCandidate(
+        imp.targetFile,
+        imp.exportName,
+        directExports,
+        fileNamedReExports,
+        fileWildcardReExports,
+        visited,
+      );
       if (ci === undefined) continue;
       const sv = decided.get(ci!);
       if (sv === undefined || sv.kind === "const_only") continue;
@@ -396,7 +461,9 @@ export function migrateProjectSharedState(
       src: pf.text,
       vars: activeVars,
       classes: classes.clone(),
+      heldLocks: new Map<string, string>(),
       markedStmts: new Set<usize>(),
+      stmtEdits: [],
       guided: 0,
       count: 0,
     };
@@ -423,6 +490,10 @@ export function migrateProjectSharedState(
       }
     }
 
+    for (const se of ctx.stmtEdits) {
+      edits.push({ start: se.start, end: se.end, text: se.text });
+    }
+
     const outText =
       edits.length === 0 ? pf.text : applied(pf.text, 0, pf.text.length, edits);
     results.push({
@@ -434,6 +505,49 @@ export function migrateProjectSharedState(
   }
 
   return results;
+}
+
+function resolveExportedCandidate(
+  fileIdx: usize,
+  exportName: string,
+  directExports: Ref<Map<string, usize>[]>,
+  namedReExports: Ref<NamedReExportEdge[][]>,
+  wildcardReExports: Ref<usize[][]>,
+  visited: Mut<Set<string>>,
+): usize | undefined {
+  const key = `${fileIdx}:${exportName}`;
+  if (visited.has(key)) return undefined;
+  visited.add(key);
+
+  const direct = directExports[fileIdx]!.get(exportName);
+  if (direct !== undefined) return direct!;
+
+  for (const edge of namedReExports[fileIdx]!) {
+    if (edge.exportedName !== exportName) continue;
+    const hit = resolveExportedCandidate(
+      edge.targetFile,
+      edge.importedName,
+      directExports,
+      namedReExports,
+      wildcardReExports,
+      visited,
+    );
+    if (hit !== undefined) return hit!;
+  }
+
+  for (const targetFile of wildcardReExports[fileIdx]!) {
+    const hit = resolveExportedCandidate(
+      targetFile,
+      exportName,
+      directExports,
+      namedReExports,
+      wildcardReExports,
+      visited,
+    );
+    if (hit !== undefined) return hit!;
+  }
+
+  return undefined;
 }
 
 function resolveImportTarget(
@@ -1175,23 +1289,28 @@ function rewriteBlock(
   }
 }
 
-function markLockAcrossAwait(
-  ctx: Mut<RewriteCtx>,
-  stmtStart: usize,
-  edits: Mut<Edit[]>,
-): void {
+function markLockAcrossAwait(ctx: Mut<RewriteCtx>, stmtStart: usize): void {
   if (ctx.markedStmts.has(stmtStart)) return;
   ctx.markedStmts.add(stmtStart);
   const lineStart = (ctx.src.lastIndexOf("\n", stmtStart as i64) + 1) as usize;
   const indent = /^[ \t]*/.exec(
     ctx.src.slice(lineStart as i64, stmtStart as i64),
   )![0]!;
-  edits.push({
+  ctx.stmtEdits.push({
     start: lineStart,
     end: lineStart,
     text: `${indent}${LOCK_AWAIT_COMMENT}\n`,
   });
   ctx.guided++;
+}
+
+function heldLockParam(
+  ctx: Ref<RewriteCtx>,
+  name: string,
+  shadowed: Ref<Set<string>>,
+): string | undefined {
+  if (shadowed.has(name)) return undefined;
+  return ctx.heldLocks.get(name);
 }
 
 function rewriteSubExpr(
@@ -1238,7 +1357,7 @@ function rewriteExpr(
     if (awaitedRoot !== undefined) {
       const sv = activeStateVar(ctx, awaitedRoot!, shadowed);
       if (sv !== undefined && sv.kind === "lock") {
-        markLockAcrossAwait(ctx, stmtStart, edits);
+        markLockAcrossAwait(ctx, stmtStart);
         return;
       }
     }
@@ -1249,6 +1368,15 @@ function rewriteExpr(
   // 2. Update expressions (`x++`, `++x`, `x--`, `--x`, or `store.n++`).
   if (e.kind === "update") {
     if (e.operand.kind === "ident") {
+      const held = heldLockParam(ctx, e.operand.name, shadowed);
+      if (held !== undefined) {
+        edits.push({
+          start: e.operand.start,
+          end: e.operand.end,
+          text: held!,
+        });
+        return;
+      }
       const sv = activeStateVar(ctx, e.operand.name, shadowed);
       if (sv !== undefined) {
         const name = e.operand.name;
@@ -1276,13 +1404,35 @@ function rewriteExpr(
     } else {
       const root = rootIdentName(e.operand);
       if (root !== undefined) {
+        const held = heldLockParam(ctx, root!, shadowed);
+        if (held !== undefined) {
+          let noHoist: string[] = [];
+          const targetBody = replaceRootInChain(
+            ctx,
+            e.operand,
+            root!,
+            held!,
+            shadowed,
+            stmtStart,
+            noHoist,
+            false,
+          );
+          const exprText = e.prefix
+            ? `${e.op}${targetBody}`
+            : `${targetBody}${e.op}`;
+          edits.push({ start: e.start, end: e.end, text: exprText });
+          return;
+        }
         const sv = activeStateVar(ctx, root!, shadowed);
         if (sv !== undefined && sv.kind === "lock") {
           if (containsDirectAwait({ of: "expr", node: e })) {
-            markLockAcrossAwait(ctx, stmtStart, edits);
+            markLockAcrossAwait(ctx, stmtStart);
             return;
           }
           const param = freshParam(e, root!);
+          const prev = ctx.heldLocks.get(root!);
+          ctx.heldLocks.set(root!, param);
+          let hoisted: string[] = [];
           const targetBody = replaceRootInChain(
             ctx,
             e.operand,
@@ -1290,13 +1440,22 @@ function rewriteExpr(
             param,
             shadowed,
             stmtStart,
+            hoisted,
+            true,
           );
+          if (prev === undefined) ctx.heldLocks.delete(root!);
+          else ctx.heldLocks.set(root!, prev!);
           const exprText = e.prefix
             ? `${e.op}${targetBody}`
             : `${targetBody}${e.op}`;
-          const replacement = asStmt
-            ? `${root!}.update((${param}) => { ${exprText}; })`
-            : `${root!}.update((${param}) => ${exprText})`;
+          const replacement =
+            hoisted.length > 0
+              ? asStmt
+                ? `${root!}.update((${param}) => { ${hoisted.join(" ")} ${exprText}; })`
+                : `${root!}.update((${param}) => { ${hoisted.join(" ")} return ${exprText}; })`
+              : asStmt
+                ? `${root!}.update((${param}) => { ${exprText}; })`
+                : `${root!}.update((${param}) => ${exprText})`;
           edits.push({ start: e.start, end: e.end, text: replacement });
           ctx.count++;
           return;
@@ -1310,6 +1469,16 @@ function rewriteExpr(
   // 3. Assignment expressions (`x = rhs`, `x += rhs`, `store.prop = rhs`, `store[k] = rhs`).
   if (e.kind === "assign") {
     if (e.target.kind === "ident") {
+      const held = heldLockParam(ctx, e.target.name, shadowed);
+      if (held !== undefined) {
+        const rhs = rewriteSubExpr(ctx, e.value, shadowed, stmtStart);
+        edits.push({
+          start: e.start,
+          end: e.end,
+          text: `${held!} ${e.op} ${rhs}`,
+        });
+        return;
+      }
       const sv = activeStateVar(ctx, e.target.name, shadowed);
       if (sv !== undefined) {
         const name = e.target.name;
@@ -1328,15 +1497,23 @@ function rewriteExpr(
         }
         if (sv.kind === "lock") {
           if (containsDirectAwait({ of: "expr", node: e.value })) {
-            markLockAcrossAwait(ctx, stmtStart, edits);
+            markLockAcrossAwait(ctx, stmtStart);
             return;
           }
-          const rhs = rewriteSubExpr(ctx, e.value, shadowed, stmtStart);
           const param = freshParam(e, name);
+          const prev = ctx.heldLocks.get(name);
+          ctx.heldLocks.set(name, param);
+          const rhs = rewriteSubExpr(ctx, e.value, shadowed, stmtStart);
+          if (prev === undefined) ctx.heldLocks.delete(name);
+          else ctx.heldLocks.set(name, prev!);
+          const selfRef = exprRefsIdent(e.value, name, shadowed);
+          const body = selfRef
+            ? `const __a0 = ${rhs}; ${param} ${e.op} __a0;`
+            : `${param} ${e.op} ${rhs};`;
           edits.push({
             start: e.start,
             end: e.end,
-            text: `${name}.update((${param}) => { ${param} ${e.op} ${rhs}; })`,
+            text: `${name}.update((${param}) => { ${body} })`,
           });
           ctx.count++;
           return;
@@ -1345,16 +1522,40 @@ function rewriteExpr(
     } else {
       const root = rootIdentName(e.target);
       if (root !== undefined) {
+        const held = heldLockParam(ctx, root!, shadowed);
+        if (held !== undefined) {
+          let noHoist: string[] = [];
+          const targetBody = replaceRootInChain(
+            ctx,
+            e.target,
+            root!,
+            held!,
+            shadowed,
+            stmtStart,
+            noHoist,
+            false,
+          );
+          const rhs = rewriteSubExpr(ctx, e.value, shadowed, stmtStart);
+          edits.push({
+            start: e.start,
+            end: e.end,
+            text: `${targetBody} ${e.op} ${rhs}`,
+          });
+          return;
+        }
         const sv = activeStateVar(ctx, root!, shadowed);
         if (sv !== undefined && sv.kind === "lock") {
           if (
             containsDirectAwait({ of: "expr", node: e.target }) ||
             containsDirectAwait({ of: "expr", node: e.value })
           ) {
-            markLockAcrossAwait(ctx, stmtStart, edits);
+            markLockAcrossAwait(ctx, stmtStart);
             return;
           }
           const param = freshParam(e, root!);
+          const prev = ctx.heldLocks.get(root!);
+          ctx.heldLocks.set(root!, param);
+          let hoisted: string[] = [];
           const targetBody = replaceRootInChain(
             ctx,
             e.target,
@@ -1362,12 +1563,22 @@ function rewriteExpr(
             param,
             shadowed,
             stmtStart,
+            hoisted,
+            true,
           );
-          const rhs = rewriteSubExpr(ctx, e.value, shadowed, stmtStart);
+          let rhs = rewriteSubExpr(ctx, e.value, shadowed, stmtStart);
+          if (exprRefsIdent(e.value, root!, shadowed)) {
+            const tmp = `__a${hoisted.length}`;
+            hoisted.push(`const ${tmp} = ${rhs};`);
+            rhs = tmp;
+          }
+          if (prev === undefined) ctx.heldLocks.delete(root!);
+          else ctx.heldLocks.set(root!, prev!);
+          const prefix = hoisted.length > 0 ? `${hoisted.join(" ")} ` : "";
           edits.push({
             start: e.start,
             end: e.end,
-            text: `${root!}.update((${param}) => { ${targetBody} ${e.op} ${rhs}; })`,
+            text: `${root!}.update((${param}) => { ${prefix}${targetBody} ${e.op} ${rhs}; })`,
           });
           ctx.count++;
           return;
@@ -1383,16 +1594,35 @@ function rewriteExpr(
   if (e.kind === "call" || e.kind === "member" || e.kind === "index") {
     const root = rootIdentName(e);
     if (root !== undefined) {
+      const held = heldLockParam(ctx, root!, shadowed);
+      if (held !== undefined) {
+        let noHoist: string[] = [];
+        const body = replaceRootInChain(
+          ctx,
+          e,
+          root!,
+          held!,
+          shadowed,
+          stmtStart,
+          noHoist,
+          false,
+        );
+        edits.push({ start: e.start, end: e.end, text: body });
+        return;
+      }
       const sv = activeStateVar(ctx, root!, shadowed);
       if (sv !== undefined && sv.kind === "lock") {
         if (
           containsDirectAwait({ of: "expr", node: e }) ||
           callsAsyncClassMethod(e, sv.className, ctx.classes)
         ) {
-          markLockAcrossAwait(ctx, stmtStart, edits);
+          markLockAcrossAwait(ctx, stmtStart);
           return;
         }
         const param = freshParam(e, root!);
+        const prev = ctx.heldLocks.get(root!);
+        ctx.heldLocks.set(root!, param);
+        let hoisted: string[] = [];
         const body = replaceRootInChain(
           ctx,
           e,
@@ -1400,11 +1630,21 @@ function rewriteExpr(
           param,
           shadowed,
           stmtStart,
+          hoisted,
+          true,
         );
+        if (prev === undefined) ctx.heldLocks.delete(root!);
+        else ctx.heldLocks.set(root!, prev!);
+        const replacement =
+          hoisted.length > 0
+            ? asStmt
+              ? `${root!}.update((${param}) => { ${hoisted.join(" ")} ${body}; })`
+              : `${root!}.update((${param}) => { ${hoisted.join(" ")} return ${body}; })`
+            : `${root!}.update((${param}) => ${body})`;
         edits.push({
           start: e.start,
           end: e.end,
-          text: `${root!}.update((${param}) => ${body})`,
+          text: replacement,
         });
         ctx.count++;
         return;
@@ -1414,6 +1654,11 @@ function rewriteExpr(
 
   // 5. Plain identifier read (`counter`, `ready`, `items`).
   if (e.kind === "ident") {
+    const held = heldLockParam(ctx, e.name, shadowed);
+    if (held !== undefined) {
+      edits.push({ start: e.start, end: e.end, text: held! });
+      return;
+    }
     const sv = activeStateVar(ctx, e.name, shadowed);
     if (sv !== undefined) {
       if (sv.kind === "atomic_int" || sv.kind === "atomic_bool") {
@@ -1495,6 +1740,15 @@ function rewriteObjectProp(
 ): void {
   switch (prop.kind) {
     case "shorthand": {
+      const held = heldLockParam(ctx, prop.name, shadowed);
+      if (held !== undefined) {
+        edits.push({
+          start: prop.start,
+          end: prop.end,
+          text: `${prop.name}: ${held!}`,
+        });
+        return;
+      }
       const sv = activeStateVar(ctx, prop.name, shadowed);
       if (sv !== undefined) {
         if (sv.kind === "atomic_int" || sv.kind === "atomic_bool") {
@@ -1579,7 +1833,9 @@ function atomicAssignText(
 }
 
 // Rewrites a member/index/call chain rooted at `rootName`, replacing the root identifier with
-// `param` and recursively rewriting any nested arguments or index expressions.
+// `param` and recursively rewriting any nested arguments or index expressions. When `hoistSelf` is
+// true, any call argument or index expression that references `rootName` is hoisted into `hoisted`
+// so the outer call does not hold overlapping borrows of `param`.
 function replaceRootInChain(
   ctx: Mut<RewriteCtx>,
   e: Ref<Expr>,
@@ -1587,9 +1843,21 @@ function replaceRootInChain(
   param: string,
   shadowed: Ref<Set<string>>,
   stmtStart: usize,
+  hoisted: Mut<string[]>,
+  hoistSelf: boolean,
 ): string {
   let innerEdits: Edit[] = [];
-  collectChainEdits(ctx, e, rootName, param, shadowed, stmtStart, innerEdits);
+  collectChainEdits(
+    ctx,
+    e,
+    rootName,
+    param,
+    shadowed,
+    stmtStart,
+    innerEdits,
+    hoisted,
+    hoistSelf,
+  );
   return applied(ctx.src, e.start, e.end, innerEdits);
 }
 
@@ -1601,6 +1869,8 @@ function collectChainEdits(
   shadowed: Ref<Set<string>>,
   stmtStart: usize,
   edits: Mut<Edit[]>,
+  hoisted: Mut<string[]>,
+  hoistSelf: boolean,
 ): void {
   if (e.kind === "ident" && e.name === rootName) {
     edits.push({ start: e.start, end: e.end, text: param });
@@ -1615,6 +1885,8 @@ function collectChainEdits(
       shadowed,
       stmtStart,
       edits,
+      hoisted,
+      hoistSelf,
     );
     return;
   }
@@ -1627,8 +1899,17 @@ function collectChainEdits(
       shadowed,
       stmtStart,
       edits,
+      hoisted,
+      hoistSelf,
     );
-    rewriteExpr(ctx, e.index, shadowed, false, stmtStart, edits);
+    if (hoistSelf && exprRefsIdent(e.index, rootName, shadowed)) {
+      const idxText = rewriteSubExpr(ctx, e.index, shadowed, stmtStart);
+      const tmp = `__a${hoisted.length}`;
+      hoisted.push(`const ${tmp} = ${idxText};`);
+      edits.push({ start: e.index.start, end: e.index.end, text: tmp });
+    } else {
+      rewriteExpr(ctx, e.index, shadowed, false, stmtStart, edits);
+    }
     return;
   }
   if (e.kind === "call") {
@@ -1640,16 +1921,94 @@ function collectChainEdits(
       shadowed,
       stmtStart,
       edits,
+      hoisted,
+      hoistSelf,
     );
     for (const a of e.args) {
-      rewriteExpr(ctx, a, shadowed, false, stmtStart, edits);
+      if (hoistSelf && exprRefsIdent(a, rootName, shadowed)) {
+        const argText = rewriteSubExpr(ctx, a, shadowed, stmtStart);
+        const tmp = `__a${hoisted.length}`;
+        hoisted.push(`const ${tmp} = ${argText};`);
+        edits.push({ start: a.start, end: a.end, text: tmp });
+      } else {
+        rewriteExpr(ctx, a, shadowed, false, stmtStart, edits);
+      }
     }
     return;
   }
   if (e.kind === "nonNull") {
-    collectChainEdits(ctx, e.expr, rootName, param, shadowed, stmtStart, edits);
+    collectChainEdits(
+      ctx,
+      e.expr,
+      rootName,
+      param,
+      shadowed,
+      stmtStart,
+      edits,
+      hoisted,
+      hoistSelf,
+    );
     return;
   }
+}
+
+function exprRefsIdent(
+  e: Ref<Expr>,
+  name: string,
+  shadowed: Ref<Set<string>>,
+): boolean {
+  if (shadowed.has(name)) return false;
+  if (e.kind === "ident") return e.name === name;
+  if (e.kind === "arrow") {
+    let inner = cloneSet(shadowed);
+    for (const p of e.params) {
+      if (p.default !== undefined && exprRefsIdent(p.default!, name, inner))
+        return true;
+      collectPatternNames(p.pattern, inner);
+    }
+    if (inner.has(name)) return false;
+    if (Array.isArray(e.body)) {
+      for (const st of e.body) {
+        if (nodeRefsIdent({ of: "stmt", node: st }, name)) return true;
+      }
+      return false;
+    }
+    return exprRefsIdent(e.body, name, inner);
+  }
+  if (e.kind === "function") {
+    let inner = cloneSet(shadowed);
+    for (const p of e.params) {
+      if (p.default !== undefined && exprRefsIdent(p.default!, name, inner))
+        return true;
+      collectPatternNames(p.pattern, inner);
+    }
+    if (inner.has(name)) return false;
+    for (const st of e.body) {
+      if (nodeRefsIdent({ of: "stmt", node: st }, name)) return true;
+    }
+    return false;
+  }
+  let found = false;
+  forEachChild({ of: "expr", node: e }, (c) => {
+    if (found) return;
+    if (c.of === "expr") {
+      if (exprRefsIdent(c.node, name, shadowed)) found = true;
+    } else if (nodeRefsIdent(c, name)) {
+      found = true;
+    }
+  });
+  return found;
+}
+
+function nodeRefsIdent(n: AnyNode, name: string): boolean {
+  if (n.of === "expr" && n.node.kind === "ident" && n.node.name === name) {
+    return true;
+  }
+  let found = false;
+  forEachChild(n, (c) => {
+    if (!found && nodeRefsIdent(c, name)) found = true;
+  });
+  return found;
 }
 
 function callsAsyncClassMethod(
