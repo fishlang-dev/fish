@@ -1,6 +1,11 @@
-import type { Expr, Span } from "./parser.fsh";
-import type { InstanceId } from "./arenas.fsh";
+import type { Expr, Span, Stmt } from "./parser.fsh";
+import type { Arenas, InstanceId, LocalId } from "./arenas.fsh";
+import { statementsOf } from "./arenas.fsh";
+import type { Hir } from "./hir.fsh";
 import { ARRAY, Conversions } from "./layout.fsh";
+import { byteSize } from "./sizes.fsh";
+import { forEachChild, type AnyNode } from "./walk.fsh";
+import { madeConst } from "./startup.fsh";
 import { made } from "./match.fsh";
 import { innerOf, membersOf, partOf } from "./places.fsh";
 import {
@@ -340,7 +345,7 @@ export class Arrays<H extends CodegenHost> {
             const line = new Arrays(cg).elementDrop(element, glue, at);
             cg.emit(line);
           });
-          cg.emit(`call void @fsh_rt_free(ptr ${data})`);
+          new Arrays(cg).freeBuffer(type, "%v", data);
         });
       });
     } else if (this.host.needsDrop(element)) {
@@ -349,33 +354,20 @@ export class Arrays<H extends CodegenHost> {
         cg.droppedAt(at, old, element);
       });
     }
-    if (element === "u8" && !this.isHalf(type)) {
-      const cap = this.host.temp();
-      this.host.emit(`${cap} = extractvalue ${ARRAY} %v, 2`);
-      this.freeIfOwned(data, cap);
-    } else {
-      this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
-    }
+    this.freeBuffer(type, "%v", data);
     return "%v";
   }
 
-  // Frees an array's buffer, skipping static read-only u8[] buffers (capacity < 0).
+  // Frees an array's buffer, skipping non-owned buffers (static u8[] or stack-backed, cap < 0).
   freeBuffer(
     this: Mut<this>,
-    type: ArrayType,
+    _type: ArrayType,
     whole: string,
     data: string,
   ): void {
-    if (
-      this.host.tables.typing.rec(type).element === "u8" &&
-      !this.isHalf(type)
-    ) {
-      const cap = this.host.temp();
-      this.host.emit(`${cap} = extractvalue ${ARRAY} ${whole}, 2`);
-      this.freeIfOwned(data, cap);
-    } else {
-      this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
-    }
+    const cap = this.host.temp();
+    this.host.emit(`${cap} = extractvalue ${ARRAY} ${whole}, 2`);
+    this.freeIfOwned(data, cap);
   }
 
   // Frees an array's buffer unless it points to static read-only data (capacity < 0).
@@ -548,13 +540,9 @@ export class Arrays<H extends CodegenHost> {
         fromHalf,
       );
       if (taken) {
-        if (from === "u8" && !fromHalf) {
-          const cap = this.host.temp();
-          this.host.emit(`${cap} = extractvalue ${ARRAY} ${whole}, 2`);
-          this.freeIfOwned(data, cap);
-        } else {
-          this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
-        }
+        const cap = this.host.temp();
+        this.host.emit(`${cap} = extractvalue ${ARRAY} ${whole}, 2`);
+        this.freeIfOwned(data, cap);
       }
     }
     const v = this.host.temp();
@@ -2578,13 +2566,9 @@ export class Arrays<H extends CodegenHost> {
         `call void @llvm.memcpy.p0.p0.i64(ptr ${to}, ptr ${data}, i64 ${moved}, i1 false)`,
       );
     }
-    if (element === "u8" && !half) {
-      const cap = this.host.temp();
-      this.host.emit(`${cap} = extractvalue ${ARRAY} ${gathered}, 2`);
-      this.freeIfOwned(data, cap);
-    } else {
-      this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
-    }
+    const cap = this.host.temp();
+    this.host.emit(`${cap} = extractvalue ${ARRAY} ${gathered}, 2`);
+    this.freeIfOwned(data, cap);
     return undefined;
   }
 
@@ -3191,4 +3175,235 @@ export class Arrays<H extends CodegenHost> {
   ): Ref<Expr, A> {
     return this.host.places().handedOn(eGiven);
   }
+}
+
+const STACK_ARRAY_MAX_BYTES: usize = 1024;
+
+// Eager read-only array methods that finish before the call returns and never mutate or retain
+// the receiver's buffer pointer.
+const READONLY_ARRAY_METHODS = new Set<string>([
+  "includes",
+  "indexOf",
+  "lastIndexOf",
+  "some",
+  "every",
+  "find",
+  "findIndex",
+  "findLast",
+  "findLastIndex",
+  "forEach",
+  "join",
+  "map",
+  "filter",
+  "flatMap",
+  "reduce",
+  "reduceRight",
+  "slice",
+  "concat",
+  "at",
+]);
+
+function eligibleStackArray(
+  e: Ref<Expr>,
+  hir: Ref<Hir>,
+  typing: Mut<Typing>,
+  allowRefCoercion: boolean,
+): boolean {
+  if (e.kind !== "array") return false;
+  if (e.elements.length === 0) return false;
+  if (e.elements.some((x) => x === undefined || x.kind === "spread"))
+    return false;
+  const t = hir.typeOf(e.id);
+  if (t === undefined) return false;
+  const r = typing.recOf(t);
+  if (r?.kind !== "array") return false;
+  const coerced = hir.coercionOf(e.id);
+  if (coerced !== undefined && coerced !== t) {
+    if (!allowRefCoercion) return false;
+    const cr = typing.recOf(coerced);
+    if (cr?.kind !== "ref" || cr.mutable || cr.to !== t) return false;
+  }
+  const elemBytes: usize =
+    typing.typedName(t as ArrayType) === "Float16Array"
+      ? 2
+      : byteSize(typing, r.element);
+  if (elemBytes === 0) return false;
+  if (e.elements.length * elemBytes > STACK_ARRAY_MAX_BYTES) return false;
+  return true;
+}
+
+type StackArrayScan = {
+  inlinePromoted: Set<usize>;
+  localCandidates: Map<LocalId, usize>;
+  escapedLocals: Set<LocalId>;
+  safeExprIds: Set<usize>;
+  mutatedTargets: Set<usize>;
+};
+
+function scanStackArrays(
+  n: AnyNode,
+  inNested: boolean,
+  hir: Ref<Hir>,
+  typing: Mut<Typing>,
+  scan: Mut<StackArrayScan>,
+): void {
+  const entersNested =
+    (n.of === "expr" &&
+      (n.node.kind === "arrow" ||
+        n.node.kind === "function" ||
+        n.node.kind === "class")) ||
+    (n.of === "stmt" &&
+      (n.node.kind === "function" || n.node.kind === "class"));
+  if (entersNested) {
+    forEachChild(n, (c) => scanStackArrays(c, true, hir, typing, scan));
+    return;
+  }
+  if (inNested) {
+    if (n.of === "expr" && n.node.kind === "ident") {
+      const local = hir.localOf(n.node.id);
+      if (local !== undefined) scan.escapedLocals.add(local);
+    }
+    forEachChild(n, (c) => scanStackArrays(c, true, hir, typing, scan));
+    return;
+  }
+  if (n.of === "stmt") {
+    const s = n.node;
+    if (s.kind === "let") {
+      if (
+        madeConst(s) === undefined &&
+        s.threadLocal !== true &&
+        s.keyword !== "using" &&
+        s.keyword !== "await using" &&
+        s.declarations.length === 1
+      ) {
+        if (
+          s.declarations[0]!.target.kind === "ident" &&
+          s.declarations[0]!.init !== undefined
+        ) {
+          const local = hir.localOf(s.id);
+          if (
+            local !== undefined &&
+            eligibleStackArray(s.declarations[0]!.init!, hir, typing, false)
+          ) {
+            scan.localCandidates.set(local, s.declarations[0]!.init!.id);
+          }
+        }
+      }
+    } else if (
+      s.kind === "forOf" &&
+      s.mutable !== true &&
+      !s.await &&
+      hir.iteratorOf(s.id) === undefined
+    ) {
+      scan.safeExprIds.add(s.right.id);
+    }
+  } else if (n.of === "expr") {
+    const e = n.node;
+    if (e.kind === "assign") {
+      scan.mutatedTargets.add(e.target.id);
+    } else if (e.kind === "update") {
+      scan.mutatedTargets.add(e.operand.id);
+    } else if (e.kind === "call") {
+      if (
+        !e.optional &&
+        e.callee.kind === "member" &&
+        !e.callee.optional &&
+        READONLY_ARRAY_METHODS.has(e.callee.name)
+      ) {
+        scan.safeExprIds.add(e.callee.object.id);
+      }
+      const ret = hir.typeOf(e.id);
+      const rr = ret !== undefined ? typing.recOf(ret) : undefined;
+      if (rr?.kind !== "future" && rr?.kind !== "generator") {
+        for (const a of e.args) {
+          const coerced = hir.coercionOf(a.id);
+          if (coerced !== undefined) {
+            const cr = typing.recOf(coerced);
+            if (cr?.kind === "ref" && !cr.mutable) scan.safeExprIds.add(a.id);
+          }
+        }
+      }
+    } else if (e.kind === "member") {
+      if (!e.optional && (e.name === "length" || e.name === "capacity")) {
+        scan.safeExprIds.add(e.object.id);
+      }
+    } else if (e.kind === "index") {
+      if (!e.optional && !scan.mutatedTargets.has(e.id)) {
+        const idxCoerced = hir.coercionOf(e.id);
+        const ir =
+          idxCoerced !== undefined ? typing.recOf(idxCoerced) : undefined;
+        if (ir?.kind !== "ref" || !ir.mutable) {
+          scan.safeExprIds.add(e.object.id);
+        }
+      }
+    } else if (e.kind === "array") {
+      if (
+        scan.safeExprIds.has(e.id) &&
+        eligibleStackArray(e, hir, typing, true)
+      ) {
+        scan.inlinePromoted.add(e.id);
+      }
+    } else if (e.kind === "ident") {
+      const local = hir.localOf(e.id);
+      if (
+        local !== undefined &&
+        !scan.escapedLocals.has(local) &&
+        !scan.safeExprIds.has(e.id)
+      ) {
+        scan.escapedLocals.add(local);
+      }
+    }
+  }
+  forEachChild(n, (c) => scanStackArrays(c, false, hir, typing, scan));
+}
+
+// Finds fixed-size, non-empty, non-escaping, non-mutated `T[]` literals in a synchronous function
+// body whose backing buffer can live on the stack (`alloca [N x T]`, `cap = -1`).
+export function collectStackArrays(
+  arenas: Ref<Arenas>,
+  id: InstanceId,
+  hir: Ref<Hir>,
+  typing: Mut<Typing>,
+): Set<usize> {
+  const inst = arenas.instanceOf(id)!;
+  let scan: StackArrayScan = {
+    inlinePromoted: new Set<usize>(),
+    localCandidates: new Map<LocalId, usize>(),
+    escapedLocals: new Set<LocalId>(),
+    safeExprIds: new Set<usize>(),
+    mutatedTargets: new Set<usize>(),
+  };
+  if (inst.inner !== undefined) {
+    for (const cid of inst.inner!) {
+      const child = arenas.instanceOf(cid);
+      if (child.captures !== undefined) {
+        for (const outer of child.captures!.values()) {
+          if (outer !== "this") scan.escapedLocals.add(outer);
+        }
+      }
+    }
+  }
+  if (inst.envs !== undefined) {
+    for (const entry of inst.envs!.values()) {
+      for (const local of entry.env) scan.escapedLocals.add(local);
+    }
+  }
+  if (inst.made !== undefined) {
+    for (const list of inst.made!.values()) {
+      for (const entry of list) {
+        for (const local of entry.env) scan.escapedLocals.add(local);
+      }
+    }
+  }
+  scanStackArrays(
+    { of: "stmts", node: statementsOf(arenas, inst) },
+    false,
+    hir,
+    typing,
+    scan,
+  );
+  for (const [local, initId] of scan.localCandidates) {
+    if (!scan.escapedLocals.has(local)) scan.inlinePromoted.add(initId);
+  }
+  return scan.inlinePromoted;
 }

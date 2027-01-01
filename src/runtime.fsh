@@ -743,6 +743,22 @@ export class Printer<H extends PrintHost> {
 
 const escape = (text: string) => text.replaceAll("%", "%%");
 
+// Adds LLVM allocator attributes to the runtime allocation declarations in non-instrumented
+// release builds so LLVM -O2 can eliminate non-escaping heap allocations and boxes.
+export function withAllocatorAttrs(lines: Ref<string[]>): string[] {
+  return lines.map((line): string => {
+    if (line === "declare ptr @fsh_rt_alloc(i64)")
+      return 'declare noalias ptr @fsh_rt_alloc(i64) allockind("alloc,uninitialized") allocsize(0) "alloc-family"="fsh"';
+    if (line === "declare ptr @fsh_rt_array_alloc(i64)")
+      return 'declare noalias ptr @fsh_rt_array_alloc(i64) allockind("alloc,uninitialized") allocsize(0) "alloc-family"="fsh"';
+    if (line === "declare ptr @fsh_rt_array_zeroed(i64)")
+      return 'declare noalias ptr @fsh_rt_array_zeroed(i64) allockind("alloc,zeroed") allocsize(0) "alloc-family"="fsh"';
+    if (line === "declare void @fsh_rt_free(ptr)")
+      return 'declare void @fsh_rt_free(ptr allocptr) allockind("free") "alloc-family"="fsh"';
+    return line;
+  });
+}
+
 // Whether a value prints as text folded into the format: a primitive, a literal, a pattern, or
 // a union of those.
 export function plain(typing: Ref<Typing>, t: Type): boolean {

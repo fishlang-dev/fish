@@ -1670,6 +1670,7 @@ function compiledIn(
   profile: Profiling = false,
   keep: boolean = false,
   allowRuntimeExports: boolean = false,
+  ownership: boolean = false,
   sampleProfile: boolean = false,
 ): Compiled {
   let program = compilation;
@@ -1697,6 +1698,7 @@ function compiledIn(
     library,
     sources,
     leaks,
+    ownership,
     profile,
     debug,
     sampleProfile,
@@ -17996,6 +17998,7 @@ async function main(): Promise<void> {
         profile,
         false,
         false,
+        sanitize !== undefined && sanitize.includes("ownership"),
         samplePgo !== undefined,
       );
       reportTimings(
