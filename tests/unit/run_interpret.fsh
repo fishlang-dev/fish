@@ -238,6 +238,66 @@ function main() {
   );
 });
 
+test("side-effecting writeFileSync before unsafe refuses native fallback to prevent double execution", () => {
+  const dir = scratch("fish-interp-sidefx-");
+  try {
+    const src = `
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
+
+function main() throws IoError {
+  writeFileSync(join(${JSON.stringify(dir)}, "written.txt"), "once");
+  const x: i64 = 1;
+  const p = unsafe { ptrOf(x) };
+  console.log(p);
+}
+`;
+    const res = interpret(src, { argv: ["sidefx.fsh"], cwd: dir });
+    assert(
+      res.run.kind === "failed",
+      `expected failed after side effects, got ${res.run.kind}`,
+    );
+    if (res.run.kind === "failed") {
+      same(res.run.label, "stopped", "stopped label");
+      assert(
+        res.run.error.message.includes(
+          "cannot fall back to native after external side effects",
+        ),
+        `expected side-effect message, got ${res.run.error.message}`,
+      );
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("@init functions run before main() in interpreter mode", () => {
+  const src = `
+@init
+function setup() {
+  console.log("init-ran");
+}
+
+function main() {
+  console.log("main-ran");
+}
+`;
+  const res = interpret(src);
+  assert(res.run.kind === "exited", "expected exited");
+  same(res.stdout, "init-ran\nmain-ran", "@init ran before main");
+});
+
+test("main() integer return value sets exitCode when process.exitCode is unset", () => {
+  const res = interpret(`
+function main(): i32 {
+  return 5;
+}
+`);
+  assert(res.run.kind === "exited", "expected exited");
+  if (res.run.kind === "exited")
+    same(res.run.exitCode, 5, "exitCode from main return");
+});
+
 test("CLI --interpret flag is registered on run and rejected on non-run/non-test commands", () => {
   const runFlags = flagsOf("run");
   assert(runFlags.includes("--interpret"), "run accepts --interpret");

@@ -763,9 +763,13 @@ export function runProgram<H extends ComptimeHost>(
   let failedError: CompileError | undefined = undefined;
   let fallbackReason: string | undefined = undefined;
   try {
+    const inits = [...run.host.tables.inits];
+    for (const initId of inits) run.call(initId, [], undefined, site);
     const result = run.call(instance, [], undefined, site);
-    const _settled = run.unwrapPromise(result, site);
-    exitCode = run.programExitCode ?? 0;
+    const settled = run.unwrapPromise(result, site);
+    exitCode =
+      run.programExitCode ??
+      (typeof settled === "bigint" ? (Number(settled.toString())! as i64) : 0);
   } catch (e) {
     if (e instanceof Stop && e.exited) exitCode = e.exitCode;
     else if (e instanceof Thrown) {
@@ -787,9 +791,43 @@ export function runProgram<H extends ComptimeHost>(
         run.unwound,
         site,
       );
-    } else if (e instanceof Stop) fallbackReason = e.message;
-    else if (e instanceof CompileError) fallbackReason = e.message;
-    else fallbackReason = "a return or a jump left main";
+    } else if (e instanceof Stop) {
+      if (run.hadSideEffects) {
+        failedLabel = "stopped";
+        failedError = traced(
+          new CompileError(
+            "E1101",
+            `cannot fall back to native after external side effects: ${e.message}`,
+            e.at.start,
+            e.at.end,
+          ),
+          run.unwound,
+          site,
+        );
+      } else fallbackReason = e.message;
+    } else if (e instanceof CompileError) {
+      if (run.hadSideEffects) {
+        failedLabel = "stopped";
+        failedError = traced(
+          new CompileError(
+            "E1101",
+            `cannot fall back to native after external side effects: ${e.message}`,
+            e.start,
+            e.end,
+          ),
+          run.unwound,
+          site,
+        );
+      } else fallbackReason = e.message;
+    } else if (run.hadSideEffects) {
+      failedLabel = "stopped";
+      failedError = new CompileError(
+        "E1101",
+        "cannot fall back to native after external side effects: a return or a jump left main",
+        site.start,
+        site.end,
+      );
+    } else fallbackReason = "a return or a jump left main";
   } finally {
     run.finish();
   }
@@ -845,6 +883,7 @@ class Interpreter<H extends ComptimeHost> {
   // When set, runs a whole program in edit-loop interpret mode (`fishc run --interpret`), allowing
   // pure std, `process.*`, basic sync `std:fs`/`std:path`, and synchronous `async`/`await`.
   programMode = false;
+  hadSideEffects = false;
   programArgv: string[] = [];
   programEnv = new Map<string, string | null>();
   programEnvExplicit = false;
@@ -5548,6 +5587,7 @@ class Interpreter<H extends ComptimeHost> {
       }
       try {
         writeFileSync(path, bytes);
+        this.hadSideEffects = true;
         return undefined;
       } catch (err) {
         throw new Thrown(this.errorRecord(err.message), span(e));

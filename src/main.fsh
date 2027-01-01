@@ -7357,12 +7357,12 @@ function runInterpreted(
   const kept = queries.checked(session, looked, undefined);
   let { checked, loaded } = kept;
   const src = readFileSync(target, "utf8");
-  for (const w of checked.warnings)
-    console.error(painted(w, target, src, "warning"));
   let mainId: InstanceId | undefined = undefined;
   for (const id of checked.instances)
     if (checked.tables.arenas.instanceOf(id).symbol === "main") mainId = id;
+  const warnings = checked.warnings;
   if (mainId === undefined) {
+    for (const w of warnings) console.error(painted(w, target, src, "warning"));
     console.error(`fishc run --interpret: '${target}' has no main() to run`);
     return { ran: true, code: 1 };
   }
@@ -7372,6 +7372,7 @@ function runInterpreted(
     argv: [resolve(target), ...programArgs],
   });
   if (outcome.kind === "fallback") return { ran: false, code: 0 };
+  for (const w of warnings) console.error(painted(w, target, src, "warning"));
   flushInterpretedOutput(host.tables.typing, outcome.output);
   reportTimings(host.tables.session, [...FRONT_END, "comptime"], start);
   if (outcome.kind === "exited") return { ran: true, code: outcome.exitCode };
