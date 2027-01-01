@@ -29,6 +29,7 @@ export type Field = {
   readonly?: boolean;
   optional?: "added" | "held" | "undefined";
   definite?: true;
+  align?: usize;
 };
 
 // How a brand is made: loose, from an idiom's field, a unit with its powers, or a refinement.
@@ -140,6 +141,7 @@ export function copyField(f: Ref<Field>): Field {
   if (f.access !== undefined) out.access = f.access;
   if (f.readonly !== undefined) out.readonly = f.readonly;
   if (f.optional !== undefined) out.optional = f.optional;
+  if (f.align !== undefined) out.align = f.align;
   return out;
 }
 
@@ -194,6 +196,9 @@ export type ClassRecord = {
   disposes?: true;
   changesLate?: true;
   c?: true;
+  cUnion?: true;
+  align?: usize;
+  fieldSlots?: usize[];
   copy?: true;
   hash?: true;
   raw?: true;
@@ -1534,31 +1539,40 @@ export function leastArgs(names: Ref<string[]>, count: usize): usize {
   return least;
 }
 
-// What one question about a type found for each it was asked of, kept in a Cell so a method that
-// only reads the types can add to it.
+// What one question about a type found for each it was asked of, kept in an RwLock so a method
+// that only reads the types can add to it safely across worker threads.
 class Answers {
-  private kept: Cell<TypeMap<Exclude<Type, string>, boolean>> = new Cell(
+  private kept: RwLock<TypeMap<Exclude<Type, string>, boolean>> = new RwLock(
     new TypeMap<Exclude<Type, string>, boolean>(),
   );
 
   of(t: Exclude<Type, string>, find: () => boolean): boolean {
-    let known = this.kept.replace(
-      new TypeMap<Exclude<Type, string>, boolean>(),
-    );
-    const was = known.get(t);
-    this.kept.set(known);
+    const was = this.kept.read((known) => known.get(t));
     if (was !== undefined) return was;
     const found = find();
-    let after = this.kept.replace(
-      new TypeMap<Exclude<Type, string>, boolean>(),
-    );
-    after.set(t, found);
-    this.kept.set(after);
+    this.kept.update((known) => {
+      known.set(t, found);
+    });
     return found;
   }
 
   forget(): void {
-    this.kept.set(new TypeMap<Exclude<Type, string>, boolean>());
+    this.kept.update((known) => {
+      known.clear();
+    });
+  }
+
+  clone(): Answers {
+    const copy = new Answers();
+    const entries = this.kept.read((known) => {
+      let out: [Exclude<Type, string>, boolean][] = [];
+      known.forEach((v, k) => out.push([k, v]));
+      return out;
+    });
+    copy.kept.update((known) => {
+      for (const [k, v] of entries) known.set(k, v);
+    });
+    return copy;
   }
 }
 
@@ -1724,7 +1738,7 @@ export class Typing {
     if (this.pairsKnown.size > 0) this.pairsKnown.clear();
     this.splitKnown.forget();
     this.apartKnown.forget();
-    this.refCache.set(undefined);
+    this.refCache.forget();
     if (this.unionMemberSets.size > 0) this.unionMemberSets.clear();
     if (this.membersForCache.size > 0) this.membersForCache.clear();
     if (this.loweredBrands.size > 0) this.loweredBrands.clear();
@@ -2747,15 +2761,18 @@ export class Typing {
       : undefined;
   }
 
-  // Whether `r`'s own fields are eligible for layout shuffling. `@c` structs and Rust FFI classes
-  // keep their declared order for ABI compatibility.
+  // Whether `r`'s own fields are eligible for layout shuffling. `@c` structs, `@c union`s,
+  // over-aligned classes and Rust FFI classes keep their declared order for ABI compatibility.
   private shouldShuffle(r: Ref<TypeRecord>): boolean {
     return (
       (r.kind === "object" && r.fields.length > 1) ||
       (r.kind === "class" &&
         r.c !== true &&
+        r.cUnion !== true &&
+        r.align === undefined &&
         r.rust === undefined &&
-        r.fields.length > 1)
+        r.fields.length > 1 &&
+        !r.fields.some((f) => f.align !== undefined))
     );
   }
 
@@ -2775,6 +2792,8 @@ export class Typing {
   // The slot index of own field `index` (in `fieldsOf(t)`) inside `t`'s LLVM struct.
   fieldSlot(t: Exclude<Type, string>, index: usize): usize {
     const r = this.recRef(t);
+    if (r.kind === "class" && r.fieldSlots !== undefined)
+      return r.fieldSlots[index]!;
     const baseOffset: usize =
       r.kind === "class" && r.base !== undefined ? 1 : 0;
     const seed = this.layoutSeed;
@@ -4542,7 +4561,7 @@ export class Typing {
       this.lent.set(key, found);
       this.promised.set(found, t);
       this.borrowing.add(found);
-      this.refCache.set(undefined);
+      this.refCache.forget();
     }
     return this.dynType(found);
   }
@@ -5498,15 +5517,12 @@ export class Typing {
   private showSignature(f: Ref<FunctionRecord | ClosureRecord>): string {
     const shown = f.shown;
     if (shown !== undefined) return shown;
-    const was = this.describing.replace(false);
     const own =
       f.kind === "function" && f.generic !== undefined
         ? `<${f.generic.names.join(", ")}>`
         : "";
     const throws = f.throws;
-    const text = `${own}${f.construct === true ? "new " : ""}(${f.params.map((p, i) => `${f.rest === true && (i as usize) + 1 === f.params.length ? "..." : ""}${f.names[i as usize]}: ${this.show(p)}`).join(", ")}) => ${this.show(f.returns)}${throws !== undefined ? ` throws ${this.show(throws)}` : ""}`;
-    this.describing.set(was);
-    return text;
+    return `${own}${f.construct === true ? "new " : ""}(${f.params.map((p, i) => `${f.rest === true && (i as usize) + 1 === f.params.length ? "..." : ""}${f.names[i as usize]}: ${this.show(p)}`).join(", ")}) => ${this.show(f.returns)}${throws !== undefined ? ` throws ${this.show(throws)}` : ""}`;
   }
 
   closureType(
@@ -5743,7 +5759,7 @@ export class Typing {
     union: UnionType,
     keep: Ref<TypeSet<Type>>,
   ): Type {
-    const existing = this.recUnion(union).members;
+    const existing = this.recUnion(union).members.clone();
     let members: Type[] = [];
     let hasSubsumable = false;
     for (const m of existing) {
@@ -5771,7 +5787,7 @@ export class Typing {
   }
 
   private unionHas(this: Mut<this>, union: UnionType, type: Type): boolean {
-    const members = this.recUnion(union).members;
+    const members = this.recUnion(union).members.clone();
     if (members.length <= 8) {
       for (const m of members) if (m === type) return true;
       return false;
@@ -7021,28 +7037,14 @@ export class Typing {
   // Whether a value of `t` holds a reference anywhere, which only lifetimes could keep valid. A
   // class met again inside itself adds nothing; one that contains itself is refused elsewhere.
   // Kept by id, and forgotten whenever a record changes or an interface is found to borrow.
-  private refCache: Cell<TypeMap<Exclude<Type, string>, boolean> | undefined> =
-    new Cell(undefined);
+  private refCache = new Answers();
 
   holdsRef(this: Ref<this>, t: Type): boolean {
     if (typeof t === "string") return false;
-    let known = this.refCache.replace(undefined);
-    if (known !== undefined) {
-      const was = known.get(t);
-      if (was !== undefined) {
-        this.refCache.set(known);
-        return was;
-      }
-      this.refCache.set(known);
-    }
-    let seen = new TypeSet<Type>();
-    const found = this.holdsRefIn(t, seen);
-    let after =
-      this.refCache.replace(undefined) ??
-      new TypeMap<Exclude<Type, string>, boolean>();
-    after.set(t, found);
-    this.refCache.set(after);
-    return found;
+    return this.refCache.of(t, () => {
+      let seen = new TypeSet<Type>();
+      return this.holdsRefIn(t, seen);
+    });
   }
 
   private holdsRefIn(t: Type, seen: Mut<TypeSet<Type>>): boolean {
@@ -7098,7 +7100,7 @@ export class Typing {
     const r = this.recRef(t);
     if (r.kind === "ref") return true;
     if (r.kind === "closure") return r.fields.length === 0;
-    let parts: Type[] = [];
+    let parts: Type[];
     // Codegen boxes a union's large members when the union leads back to itself, and the walk
     // doesn't follow a box, so such a union keeps its references out of reach.
     if (
@@ -10125,27 +10127,26 @@ export class Typing {
   madeFor = new TypeMap<Exclude<Type, string>, string>();
   // How `console.log` prints each closure, as Node does inside its brackets: `Function: f`.
   functionLabels = new TypeMap<ClosureType, string>();
-  private describing: Cell<boolean> = new Cell(false);
 
   // `show`, but with closures, futures and generators anywhere in the type named by the instance
   // each is made for, for naming what is generated for a type the same way in every program.
   described(this: Mut<this>, t: Type): string {
-    const was = this.describing.replace(true);
-    const text = this.show(t);
-    this.describing.set(was);
-    return text;
+    return this.showMode(t, true);
   }
 
   // How a type reads in a diagnostic, as TypeScript would print it.
   show(t: Type): string {
+    return this.showMode(t, false);
+  }
+
+  private showMode(t: Type, describing: boolean): string {
     if (t === "f64") return "number";
     if (typeof t === "string") return t;
-    if (this.describing.get() && this.madeFor.has(t))
-      return this.madeFor.get(t)!;
+    if (describing && this.madeFor.has(t)) return this.madeFor.get(t)!;
     // A type holding itself is shown by its name.
     const tied = this.ties.get(t);
     if (tied !== undefined)
-      return this.describing.get()
+      return describing
         ? `part of ${this.rec(tied).name}`
         : this.rec(tied).name;
     const r = this.recRef(t);
@@ -10161,97 +10162,98 @@ export class Typing {
           .replaceAll("\\", "\\\\")
           .replaceAll("`", "\\`")
           .replaceAll("${", "\\${");
-      return `\`${r.quasis.map((q, i) => (i === 0 ? text(q) : `\${${this.show(r.holes[(i - 1) as usize]!)}}${text(q)}`)).join("")}\``;
+      return `\`${r.quasis.map((q, i) => (i === 0 ? text(q) : `\${${this.showMode(r.holes[(i - 1) as usize]!, describing)}}${text(q)}`)).join("")}\``;
     }
     if (r.kind === "union")
       return (
         r.name ??
         (this.reordered.get(t as UnionType) ?? r.members)
-          .map((t) => this.show(t))
+          .map((m) => this.showMode(m, describing))
           .join(" | ")
       );
     if (r.kind === "brand" && r.refine !== undefined)
-      return `${this.show(r.base)} & ${refinementText(r.refine)}`;
+      return `${this.showMode(r.base, describing)} & ${refinementText(r.refine)}`;
     if (r.kind === "brand")
       return r.field !== undefined
-        ? `${this.show(r.base)} & { ${r.field}${r.loose === true ? "?" : ""}: ${this.show(r.tag)} }`
-        : `${r.unit !== undefined ? "Unit" : "Brand"}<${this.show(r.base)}, ${this.show(r.tag)}>`;
+        ? `${this.showMode(r.base, describing)} & { ${r.field}${r.loose === true ? "?" : ""}: ${this.showMode(r.tag, describing)} }`
+        : `${r.unit !== undefined ? "Unit" : "Brand"}<${this.showMode(r.base, describing)}, ${this.showMode(r.tag, describing)}>`;
     if (r.kind === "ref")
-      return `${r.mutable ? "Mut" : "Ref"}<${this.show(r.to)}>`;
+      return `${r.mutable ? "Mut" : "Ref"}<${this.showMode(r.to, describing)}>`;
     if (r.kind === "pointer")
-      return `${r.mutable ? "MutPtr" : "Ptr"}<${this.show(r.to)}>`;
+      return `${r.mutable ? "MutPtr" : "Ptr"}<${this.showMode(r.to, describing)}>`;
     if (r.kind === "regex") return "RegExp";
     if (r.kind === "array" && r.typed !== undefined)
       return r.readonly === true ? `readonly ${r.typed}` : r.typed;
     if (r.kind === "array")
       return r.readonly === true
-        ? `readonly ${this.showArray(r.element)}`
-        : this.showArray(r.element);
+        ? `readonly ${this.showArray(r.element, describing)}`
+        : this.showArray(r.element, describing);
     if (r.kind === "fixed") {
       const base =
         r.simd === true
           ? simdName(r.element, r.size)
-          : `FixedArray<${this.show(r.element)}, ${r.size}>`;
+          : `FixedArray<${this.showMode(r.element, describing)}, ${r.size}>`;
       return r.readonly === true ? `readonly ${base}` : base;
     }
     if (r.kind === "map")
       return r.set
-        ? `${r.readonly === true ? "ReadonlySet" : "Set"}<${this.show(r.key)}>`
+        ? `${r.readonly === true ? "ReadonlySet" : "Set"}<${this.showMode(r.key, describing)}>`
         : r.dict === true
-          ? `{ ${r.readonly === true ? "readonly " : ""}[key: string]: ${this.show(r.value)} }`
-          : `${r.readonly === true ? "ReadonlyMap" : "Map"}<${this.show(r.key)}, ${this.show(r.value)}>`;
+          ? `{ ${r.readonly === true ? "readonly " : ""}[key: string]: ${this.showMode(r.value, describing)} }`
+          : `${r.readonly === true ? "ReadonlyMap" : "Map"}<${this.showMode(r.key, describing)}, ${this.showMode(r.value, describing)}>`;
     if (r.kind === "generator")
-      return `${r.async === true ? "Async" : ""}Generator<${this.show(r.yields)}${r.returns !== undefined ? `, ${this.show(r.returns)}` : ""}>${r.throws !== undefined ? ` throws ${this.show(r.throws)}` : ""}`;
+      return `${r.async === true ? "Async" : ""}Generator<${this.showMode(r.yields, describing)}${r.returns !== undefined ? `, ${this.showMode(r.returns, describing)}` : ""}>${r.throws !== undefined ? ` throws ${this.showMode(r.throws, describing)}` : ""}`;
     if (r.kind === "future")
-      return `Promise<${this.show(r.gives)}>${r.throws !== undefined ? ` throws ${this.show(r.throws)}` : ""}${this.describing.get() ? ` ${r.name}(${r.frame.map((f) => this.show(f.type)).join(", ")})` : ""}`;
-    if (r.kind === "interior") return `${r.which}<${this.show(r.of)}>`;
-    if (r.kind === "shared") return `${r.which}<${this.show(r.of)}>`;
+      return `Promise<${this.showMode(r.gives, describing)}>${r.throws !== undefined ? ` throws ${this.showMode(r.throws, describing)}` : ""}${describing ? ` ${r.name}(${r.frame.map((f) => this.showMode(f.type, describing)).join(", ")})` : ""}`;
+    if (r.kind === "interior")
+      return `${r.which}<${this.showMode(r.of, describing)}>`;
+    if (r.kind === "shared")
+      return `${r.which}<${this.showMode(r.of, describing)}>`;
     // A JS handle shows the shape its declaration gives it.
     // A package's shape is shown by the name the package gives it, not the one linking gave it.
     if (r.kind === "block")
       return r.which === "Channel" || r.which === "Held"
-        ? `${r.which}<${this.show(r.of)}>`
+        ? `${r.which}<${this.showMode(r.of, describing)}>`
         : r.which === "JsValue" && r.of !== "void"
-          ? this.show(r.of).replace(/-fsh\d+/g, "")
+          ? this.showMode(r.of, describing).replace(/-fsh\d+/g, "")
           : r.which;
     if (r.kind === "dyn")
-      return !this.describing.get() &&
+      return !describing &&
         (this.callableOf.has(r.of) || this.promised.has(r.of))
         ? (r.shown ?? this.rec(r.of).name)
         : `Dyn<${this.rec(r.of).name}>`;
     if (r.kind === "recursive" && r.boxed === true)
-      return `${this.describing.get() ? "boxed " : ""}${this.show(r.of)}`;
-    if (r.kind === "recursive" && this.describing.get())
-      return `recursive ${r.name}`;
+      return `${describing ? "boxed " : ""}${this.showMode(r.of, describing)}`;
+    if (r.kind === "recursive" && describing) return `recursive ${r.name}`;
     if (r.kind === "handle")
-      return `${r.joined !== undefined ? "Promise" : "JoinHandle"}<${this.show(r.gives)}>${r.throws !== undefined ? ` throws ${this.show(r.throws)}` : ""}`;
+      return `${r.joined !== undefined ? "Promise" : "JoinHandle"}<${this.showMode(r.gives, describing)}>${r.throws !== undefined ? ` throws ${this.showMode(r.throws, describing)}` : ""}`;
     if (r.kind === "function" || r.kind === "closure")
       return this.showSignature(r);
     if (r.kind !== "object") return r.name;
-    if (r.match === true && !this.describing.get())
+    if (r.match === true && !describing)
       return r.fields.some((f) => f.name === "index")
         ? "RegExpExecArray"
         : "RegExpIndicesArray";
     if (r.tuple === true && r.match !== true) {
       const req = r.required ?? r.fields.length;
       const elems = this.elementsOf(t as ObjectType).map((e, i) => {
-        if ((i as usize) < req) return this.show(e);
-        return `${this.showWithoutNull(e)}?`;
+        if ((i as usize) < req) return this.showMode(e, describing);
+        return `${this.showWithoutNull(e, describing)}?`;
       });
       let restPart: string[] = [];
       if (r.rest !== undefined)
         restPart = [
-          `...${this.showArray(r.rest)}`,
-          ...this.tailOf(t as ObjectType).map((u) => this.show(u)),
+          `...${this.showArray(r.rest, describing)}`,
+          ...this.tailOf(t as ObjectType).map((u) =>
+            this.showMode(u, describing),
+          ),
         ];
       return `${this.readonlyTuple(t as ObjectType) ? "readonly " : ""}[${[...elems, ...restPart].join(", ")}]`;
     }
     const verPrefix =
-      this.describing.get() && r.version !== undefined
-        ? `@version(${r.version}) `
-        : "";
+      describing && r.version !== undefined ? `@version(${r.version}) ` : "";
     const strictPrefix =
-      this.describing.get() && r.strict === true ? `@json.strict ` : "";
+      describing && r.strict === true ? `@json.strict ` : "";
     const prefix = `${verPrefix}${strictPrefix}`;
     if (r.fields.length === 0)
       return `${prefix}${r.readonly === true ? "Readonly<{}>" : "{}"}`;
@@ -10260,29 +10262,29 @@ export class Typing {
       .map((f) => {
         const shown =
           f.optional === "added"
-            ? this.showWithoutNull(f.type)
-            : this.show(f.type);
+            ? this.showWithoutNull(f.type, describing)
+            : this.showMode(f.type, describing);
         return `${f.readonly === true ? "readonly " : ""}${name(f.name)}${f.optional !== undefined && f.optional !== "undefined" ? "?" : ""}: ${shown}`;
       })
       .join("; ")} }`;
   }
 
   // How a type reads without its `null`, as showing `withoutNull(t)` would, making no type.
-  private showWithoutNull(t: Type): string {
+  private showWithoutNull(t: Type, describing: boolean): string {
     const r = this.recOf(t);
-    if (r?.kind !== "union") return this.show(t);
+    if (r?.kind !== "union") return this.showMode(t, describing);
     let rest: Type[] = [];
     for (const m of r.members) if (m !== "null") rest.push(m);
-    if (rest.length === 1) return this.show(rest[0]!);
+    if (rest.length === 1) return this.showMode(rest[0]!, describing);
     const made = this.unions.get(
       `union ${rest.map((m) => this.part(m)).join("|")}`,
     );
-    if (made !== undefined) return this.show(made);
-    return rest.map((m) => this.show(m)).join(" | ");
+    if (made !== undefined) return this.showMode(made, describing);
+    return rest.map((m) => this.showMode(m, describing)).join(" | ");
   }
 
   // How an array of `e` reads, as showing `arrayType(e)` would, making no type.
-  private showArray(e: Type): string {
+  private showArray(e: Type, describing: boolean): string {
     const er = this.recOf(e);
     const wrap =
       er !== undefined &&
@@ -10290,7 +10292,148 @@ export class Typing {
         er.kind === "function" ||
         er.kind === "closure" ||
         (er.kind === "dyn" && this.callableOf.has(er.of)));
-    return wrap ? `(${this.show(e)})[]` : `${this.show(e)}[]`;
+    return wrap
+      ? `(${this.showMode(e, describing)})[]`
+      : `${this.showMode(e, describing)}[]`;
+  }
+
+  // Independent copy of the type tables for a move-check worker thread, leaving JS-interop error
+  // maps empty since move checking never consults them.
+  cloneForWorker(this: Ref<this>): Typing {
+    let copy = new Typing();
+    copy.layoutSeed = this.layoutSeed;
+    copy.openWithin = this.openWithin;
+    copy.arena = this.arena.clone();
+    copy.copyKnown = this.copyKnown.clone();
+    copy.mutKnown = this.mutKnown.clone();
+    copy.moveKnown = this.moveKnown.clone();
+    copy.lateKnown = this.lateKnown.clone();
+    copy.changeKnown = this.changeKnown.clone();
+    copy.homeKnown = this.homeKnown.clone();
+    copy.interiorKnown = this.interiorKnown.clone();
+    copy.recursiveKnown = this.recursiveKnown.clone();
+    copy.splitKnown = this.splitKnown.clone();
+    copy.apartKnown = this.apartKnown.clone();
+    copy.classMethods = this.classMethods.clone();
+    copy.classAccessors = this.classAccessors.clone();
+    copy.openThrows = this.openThrows.clone();
+    copy.openReturns = this.openReturns.clone();
+    copy.patterns = this.patterns.clone();
+    copy.brands = this.brands.clone();
+    copy.branded = this.branded.clone();
+    copy.holdsOpen = this.holdsOpen.clone();
+    copy.holdsUnsure = this.holdsUnsure.clone();
+    copy.holdsLooped = this.holdsLooped;
+    copy.patterned = this.patterned.clone();
+    copy.takesAsked = this.takesAsked.clone();
+    copy.interiors = this.interiors.clone();
+    copy.shareds = this.shareds.clone();
+    copy.dyns = this.dyns.clone();
+    copy.callables = this.callables.clone();
+    copy.spellings = this.spellings.clone();
+    copy.callableOf = this.callableOf.clone();
+    copy.jsOptional = this.jsOptional.clone();
+    copy.jsError = this.jsError;
+    copy.blocks = this.blocks.clone();
+    copy.leaves = this.leaves.clone();
+    copy.leafOf = this.leafOf.clone();
+    copy.handles = this.handles.clone();
+    copy.combinedOf = this.combinedOf.clone();
+    copy.groups = this.groups.clone();
+    copy.groupOf = this.groupOf.clone();
+    copy.promises = this.promises.clone();
+    copy.promised = this.promised.clone();
+    copy.promiseErrors = this.promiseErrors.clone();
+    copy.lent = this.lent.clone();
+    copy.borrowing = this.borrowing.clone();
+    copy.regexes = this.regexes.clone();
+    copy.heldBlocks = this.heldBlocks.clone();
+    copy.recursiveInstances = this.recursiveInstances.clone();
+    copy.recursiveNames = this.recursiveNames.clone();
+    copy.needed = this.needed.clone();
+    copy.pointers = this.pointers.clone();
+    copy.interned = this.interned.clone();
+    copy.literals = this.literals.clone();
+    copy.unions = this.unions.clone();
+    copy.unionWords = this.unionWords.clone();
+    copy.structNames = this.structNames.clone();
+    copy.structColors = this.structColors.clone();
+    copy.structSignatures = this.structSignatures.clone();
+    copy.keyIds = this.keyIds.clone();
+    copy.keyTexts = this.keyTexts.clone();
+    copy.keyParts = this.keyParts.clone();
+    copy.keyNumbers = this.keyNumbers.clone();
+    copy.memberOrders = this.memberOrders.clone();
+    copy.unionMemberSets = this.unionMemberSets.clone();
+    copy.membersForCache = this.membersForCache.clone();
+    copy.declared = this.declared.clone();
+    copy.digests = this.digests.clone();
+    copy.generators = this.generators.clone();
+    copy.elements = this.elements.clone();
+    copy.sent = this.sent.clone();
+    copy.returned = this.returned.clone();
+    copy.asyncElements = this.asyncElements.clone();
+    copy.yieldsNone = this.yieldsNone.clone();
+    copy.unsent = this.unsent.clone();
+    copy.iterables = this.iterables.clone();
+    copy.genericValues = this.genericValues.clone();
+    copy.unknownId = this.unknownId;
+    copy.poisonId = this.poisonId;
+    copy.holding = this.holding.clone();
+    copy.refs = this.refs.clone();
+    copy.boxes = this.boxes.clone();
+    copy.boxedLowered = this.boxedLowered.clone();
+    copy.boxing = this.boxing;
+    copy.collapsed = this.collapsed.clone();
+    copy.reordered = this.reordered.clone();
+    copy.pairsKnown = this.pairsKnown.clone();
+    copy.fixeds = this.fixeds.clone();
+    copy.arrays = this.arrays.clone();
+    copy.plainArrays = this.plainArrays.clone();
+    copy.awaiting = this.awaiting.clone();
+    copy.members = this.members.clone();
+    copy.ties = this.ties.clone();
+    copy.maps = this.maps.clone();
+    copy.variants = this.variants.clone();
+    copy.variantIds = this.variantIds.clone();
+    copy.hashedEnums = this.hashedEnums.clone();
+    copy.refCache = this.refCache.clone();
+    copy.lockCallbacks = this.lockCallbacks.clone();
+    copy.sharedCallbacks = this.sharedCallbacks.clone();
+    copy.rcCallbacks = this.rcCallbacks.clone();
+    copy.groupCallbacks = this.groupCallbacks.clone();
+    copy.reduceCallbacks = this.reduceCallbacks.clone();
+    copy.wrappers = this.wrappers.clone();
+    copy.unrunning = this.unrunning;
+    copy.asNever = this.asNever;
+    copy.readsOthers = this.readsOthers;
+    copy.foundAs = this.foundAs.clone();
+    copy.lowered = this.lowered.clone();
+    copy.writtenFields = this.writtenFields.clone();
+    copy.writtenMembers = this.writtenMembers.clone();
+    copy.checked = this.checked.clone();
+    copy.answered = this.answered.clone();
+    copy.combinedChecked = this.combinedChecked.clone();
+    copy.leafChecked = this.leafChecked.clone();
+    copy.loweredBrands = this.loweredBrands.clone();
+    copy.loweredBrandsPatterns = this.loweredBrandsPatterns.clone();
+    copy.settled = this.settled.clone();
+    copy.classInstances = this.classInstances.clone();
+    copy.interfaceInstances = this.interfaceInstances.clone();
+    copy.fieldOrders = this.fieldOrders.clone();
+    copy.fieldIndexes = this.fieldIndexes.clone();
+    copy.orderLocked = this.orderLocked.clone();
+    copy.shapeKeys = this.shapeKeys.clone();
+    copy.assumed = this.assumed.clone();
+    copy.fitSettled = this.fitSettled.clone();
+    copy.fitTrue = this.fitTrue.clone();
+    copy.apart = this.apart.clone();
+    copy.shedding = this.shedding.clone();
+    copy.frozenRecursive = this.frozenRecursive.clone();
+    copy.frozenRecursiveOrigin = this.frozenRecursiveOrigin.clone();
+    copy.madeFor = this.madeFor.clone();
+    copy.functionLabels = this.functionLabels.clone();
+    return copy;
   }
 }
 

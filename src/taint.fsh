@@ -710,7 +710,7 @@ function stdSinks(
   exprs: Ref<Expr[]>,
   args: Ref<Taint[]>,
 ): void {
-  const params = bodyOf(tables.arenas, tables.arenas.instanceOf(callee)).params;
+  const params = bodyOf(tables.arenas, tables.arenas.instanceOf(callee)).params.clone();
   for (let k: usize = 0; k < params.length; k++) {
     const p: Ref<Pattern> = params[k]!.pattern;
     const kind =
@@ -921,7 +921,7 @@ function closureAt(
   e: Ref<Expr>,
 ): InstanceId | undefined {
   if (e.kind !== "arrow" && e.kind !== "function") return undefined;
-  const inner = tables.arenas.instanceOf(id).inner;
+  const inner = tables.arenas.instanceOf(id).inner === undefined ? undefined : tables.arenas.instanceOf(id).inner.clone();
   if (inner === undefined) return undefined;
   for (const c of inner) {
     const x = tables.arenas.instanceOf(c);
@@ -948,7 +948,7 @@ function called(
 ): Taint {
   const sum = st.summaries.get(callee);
   if (sum === undefined) return none();
-  const params = bodyOf(tables.arenas, tables.arenas.instanceOf(callee)).params;
+  const params = bodyOf(tables.arenas, tables.arenas.instanceOf(callee)).params.clone();
   for (const [bit, sink] of sum.sinks) {
     const origin = bit >> 1;
     const t =

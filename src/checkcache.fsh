@@ -134,7 +134,7 @@ export function readCheck(
   path: string,
   key: string,
 ): { envelope: Envelope; state: string } | undefined {
-  let text = "";
+  let text: string;
   try {
     if (!existsSync(path)) return undefined;
     text = readFileSync(path, "utf8");
@@ -242,7 +242,7 @@ export function writeOutput(
     field(`${units.length}`),
   ];
   for (const u of units) {
-    let name = "";
+    let name: string;
     if (u.kept !== undefined) name = basename(u.kept!);
     else {
       const text = u.stdin ?? "";
@@ -275,7 +275,7 @@ function nextField(c: Mut<Cursor>): string | undefined {
 // The output kept for `key`, when there is a whole one: a missing, truncated or foreign entry, or
 // one naming a unit no longer in the store, is a miss.
 export function readOutput(key: string): Output | undefined {
-  let text = "";
+  let text: string;
   try {
     const path = outputPath(key);
     if (!existsSync(path)) return undefined;

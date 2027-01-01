@@ -88,13 +88,13 @@ export function plainJson(text: string): string {
 /** @throws {Error} */
 export function readTsConfig(path: string, depth: i64 = 0): TsConfig {
   if (depth > 16) throw new Error(`'${path}' extends itself`);
-  let text = "";
+  let text: string;
   try {
     text = readFileSync(path, "utf8").replace(/^﻿/, "");
   } catch (_e) {
     throw new Error(`can't read '${path}'`);
   }
-  let written: Written = {};
+  let written: Written;
   try {
     written = JSON.parse<Written>(plainJson(text));
   } catch (e) {

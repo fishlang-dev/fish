@@ -594,7 +594,7 @@ class Reader {
     if (this.punct("(")) this.skipParens();
     const written = words.join(" ");
     if (written === "") throw this.fail("sql.untypedColumn", [name]);
-    let type: SqlType = "integer";
+    let type: SqlType;
     if (INTEGER_TYPES.includes(written)) type = "integer";
     else if (REAL_TYPES.includes(written)) type = "real";
     else if (TEXT_TYPES.includes(written)) type = "text";
@@ -664,7 +664,7 @@ class Reader {
   // One SELECT, INSERT, UPDATE or DELETE, and what it gives.
   /** @throws {CompileError} */
   statement(this: Mut<this>): SqlColumn[] {
-    let columns: SqlColumn[] = [];
+    let columns: SqlColumn[];
     if (this.eat("select")) columns = this.select();
     else if (this.eat("insert")) columns = this.insert();
     else if (this.eat("update")) columns = this.update();

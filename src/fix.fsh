@@ -607,7 +607,7 @@ function applyFixCandidate(
         text.slice(0, ed.start as i64) + ed.text + text.slice(ed.end as i64);
     }
     // Every edited file must still parse cleanly before we spend a full type check on it.
-    let parsed: Stmt[] = [];
+    let parsed: Stmt[];
     try {
       parsed = parse(text, { last: 0 });
     } catch (_e) {
@@ -641,7 +641,7 @@ function errorFileAndOffset(
   if (isNonProjectSource(loc.file)) return undefined;
   const raw = loc.file === entry ? entry : resolve(dirname(entry), loc.file);
   if (!existsSync(raw)) return undefined;
-  let path = raw;
+  let path: string;
   try {
     path = realpathSync(raw);
   } catch (_e) {
@@ -1043,8 +1043,8 @@ function throwsCandidate(
   lines: Mut<Lines>,
 ): ThrowsCandidate | undefined {
   if (err.code !== "E0602" || !isFixableThrowsKey(err.key)) return undefined;
-  let who = "";
-  let errType = "";
+  let who: string;
+  let errType: string;
   if (
     err.key === "check.mustDeclareThrow" ||
     err.key === "check.mustDeclareThrows"
@@ -1071,7 +1071,7 @@ function throwsCandidate(
   );
   if (resolved === undefined) return undefined;
   const text = open.get(resolved.path) ?? readFileSync(resolved.path, "utf8");
-  let program: Stmt[] = [];
+  let program: Stmt[];
   try {
     program = parse(text, { last: 0 });
   } catch (_e) {
@@ -1079,9 +1079,9 @@ function throwsCandidate(
   }
   const h = throwHolderOf(text, program, resolved.start, resolved.end);
   if (h === undefined || !h!.writable) return undefined;
-  let editAt: usize = 0;
-  let editText = "";
-  let message = "";
+  let editAt: usize;
+  let editText: string;
+  let message: string;
   if (h!.throwsEnd !== undefined) {
     editAt = h!.throwsEnd!;
     editText = ` | ${errType}`;
@@ -1125,7 +1125,7 @@ function commitMap(
 ): void {
   for (const [p, t] of next) {
     if (!originals.has(p)) {
-      let orig = "";
+      let orig: string;
       try {
         orig = readFileSync(p, "utf8");
       } catch (_e) {
@@ -1842,7 +1842,7 @@ export function fixBuffers(
 
 // Formats a relative file display path for CLI output.
 export function displayFixPath(path: string, cwd: string): string {
-  let base = cwd;
+  let base: string;
   try {
     base = realpathSync(cwd);
   } catch (_e) {

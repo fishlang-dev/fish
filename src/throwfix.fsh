@@ -340,7 +340,7 @@ export function throwFixes(
   end: usize,
 ): ThrowFix[] {
   let fixes: ThrowFix[] = [];
-  let program: Stmt[] = [];
+  let program: Stmt[];
   try {
     program = parse(text, { last: 0 });
   } catch (e) {

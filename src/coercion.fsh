@@ -2249,6 +2249,13 @@ export class Coercion<C extends Context> {
           p.end,
         );
       }
+      if (held.kind === "class" && held.cUnion === true) {
+        this.expecting().needsUnsafe(
+          `spreading @c union '${held.name}'`,
+          p,
+          "the compiler can't know which field of a C union was last written",
+        );
+      }
       if (this.typing().holdsRef(heldType))
         throw unsupported("unsupported.spreadsValuesHoldingReferences", p);
       if (rustClassOf(this.ctx.tables().typing, heldType) !== undefined)
@@ -3976,7 +3983,7 @@ export class Coercion<C extends Context> {
         e.start,
         e.end,
       );
-    const changedIds = this.ctx.view().arenas.instanceOf(body).changed;
+    const changedIds = this.ctx.view().arenas.instanceOf(body).changed === undefined ? undefined : this.ctx.view().arenas.instanceOf(body).changed.clone();
     let firstChanged: LocalId | undefined = undefined;
     if (changedIds !== undefined)
       for (const l of changedIds)

@@ -285,7 +285,7 @@ function unitOf(b: Mut<Bundler>, file: string, owner: usize): usize {
 function read(b: Mut<Bundler>, u: usize, packages: Ref<Package[]>): void {
   const file = b.units[u]!.file;
   const id = b.units[u]!.id;
-  let source = "";
+  let source: string;
   try {
     source = readFileSync(file, "utf8");
   } catch (e) {
@@ -629,7 +629,7 @@ export function browserBundle(
   for (let u: usize = 0; u < b.units.length; u++) {
     const unit: Ref<Unit> = b.units[u]!;
     sources.push(unit.file);
-    let source = "";
+    let source: string;
     if (unit.kind === "esm") source = withUrls(b, u, urls);
     else {
       commonJs = true;

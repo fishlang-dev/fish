@@ -3,4 +3,4 @@ name = "fishc"
 version = "0.1.5"
 
 [comptime]
-reads = ["src/runtime/*.c", "src/runtime/*.py", "src/std/*.fsh", "src/std/*.bin", "src/std/builtins.d.ts", "src/std/modules/*.fsh", "src/toml.fsh", "src/yaml.fsh", "src/templates/*/*", "src/templates/*/*/*"]
+reads = ["src/runtime/*.c", "src/runtime/*.py", "src/std/*.fsh", "src/std/*.bin", "src/std/builtins.d.ts", "src/std/modules/*.fsh", "src/std/modules/*/*.fsh", "src/toml.fsh", "src/yaml.fsh", "src/templates/*/*", "src/templates/*/*/*"]

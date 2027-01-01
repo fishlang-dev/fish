@@ -832,7 +832,7 @@ function toolchainIn(pkg: Ref<Table>): string | undefined {
 // command reading it reports.
 /** @throws {CompileError} */
 export function pinnedToolchain(src: string): string | undefined {
-  let tables: Map<string, Table | Table[]> = new Map();
+  let tables: Map<string, Table | Table[]>;
   try {
     tables = parseToml(src);
   } catch (_e) {
@@ -1034,7 +1034,6 @@ export function aliasTargets(
 // The relative specifier from the file at `from` that `specifier` stands for under `aliases`, those
 // of the package at `dir`: the first of the alias's paths found, as a file or a directory, else its
 // first. None for a relative, `node:`, `std:` or `rust:` specifier, or one no alias matches.
-/** @throws {IoError} */
 export function aliasedSpecifier(
   dir: string,
   aliases: Ref<PathAlias[]>,
@@ -1613,8 +1612,8 @@ function packageFileOf(
   entry: string,
   which: "sql" | "css" | "i18n" | "frontend",
 ): { written: string; path: string; text?: string } | undefined {
-  let written: string | undefined = undefined;
-  let dir = "";
+  let written: string | undefined;
+  let dir: string;
   try {
     const manifest = findManifest(dirname(resolve(entry)));
     if (manifest === undefined) return undefined;

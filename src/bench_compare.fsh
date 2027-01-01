@@ -392,7 +392,7 @@ export function loadBenchBaseline(
       `no saved benchmark baseline '${clean}' found at ${path}; save one first with '${hint}'`,
     );
   }
-  let raw = "";
+  let raw: string;
   try {
     raw = readFileSync(path, "utf8");
   } catch (e) {

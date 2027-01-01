@@ -191,7 +191,7 @@ function helperCall(
     if (a.kind === "spread")
       throw catalogued("E0504", "matchers.spread", [matcher], a.start, a.end);
   const given = args.length;
-  let source = "";
+  let source: string;
   let passed = false;
   let calledWith = false;
   const op = ORDERED.get(matcher);

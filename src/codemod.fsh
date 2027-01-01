@@ -216,7 +216,7 @@ export function transformed(
   const id = t.id;
   const site: Span = { start: t.site.start, end: t.site.end };
   const whole: Value = { kind: "array", items };
-  let given: Value = null;
+  let given: Value;
   try {
     let comptime = new ComptimeHost(t.host.tables);
     given = comptimeCall(comptime, id, [whole], site);
@@ -308,9 +308,9 @@ export function codemodPaths(
   let changed: usize = 0;
   let total: usize = 0;
   for (const file of files) {
-    let real = "";
-    let bytes: Buffer = Buffer.alloc(0);
-    let src = "";
+    let real: string;
+    let bytes: Buffer;
+    let src: string;
     try {
       real = realpathSync(file);
       if (seen.has(real)) continue;
@@ -327,7 +327,7 @@ export function codemodPaths(
     }
     seen.add(real);
     total++;
-    let out: string | undefined = undefined;
+    let out: string | undefined;
     try {
       out = transformed(t, src, shown(file));
     } catch (e) {

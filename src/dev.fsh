@@ -885,6 +885,253 @@ void fishdev_host_free(char *text) {
 }
 `;
 
+// Fish --lib glue for the handlers side of `fishc dev`: tracks per-key state indices and
+// forwards calls through the attached host table.
+export const HANDLERS_FISH = String.raw`@c
+class FishDevHost {
+  next: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  request: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  reply: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  listen: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  state: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  keep: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+}
+
+@c
+class FishDevCounted {
+  key: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  count: i64 = 0;
+  next: MutPtr<u8> = unsafe { nullPtr<u8>() };
+}
+
+declare function calloc(n: usize, size: usize): MutPtr<u8>;
+declare function strcmp(a: Ptr<u8>, b: Ptr<u8>): i32;
+declare function fishdev_call_next(host: Ptr<FishDevHost>, self: Ptr<u8>): i64;
+declare function fishdev_call_request(host: Ptr<FishDevHost>, job: i64): Ptr<u8>;
+declare function fishdev_call_reply(host: Ptr<FishDevHost>, job: i64, bytes: Ptr<u8>, length: i64): void;
+declare function fishdev_call_listen(host: Ptr<FishDevHost>, self: Ptr<u8>, hostname: Ptr<u8>, port: i64): void;
+declare function fishdev_call_state(host: Ptr<FishDevHost>, key: Ptr<u8>, index: i64): MutPtr<u8>;
+declare function fishdev_call_keep(host: Ptr<FishDevHost>, key: Ptr<u8>, index: i64, block: MutPtr<u8>): void;
+
+const _fishdev_host = new Atomic<usize>(0);
+const _fishdev_self = new Atomic<usize>(0);
+const _fishdev_counts = new Atomic<usize>(0);
+const _fishdev_spin = new Atomic<i32>(0);
+
+export function fishdev_h_attach(given: Ptr<FishDevHost>, load: Ptr<u8>): void {
+  _fishdev_host.store(unsafe { given as usize });
+  _fishdev_self.store(unsafe { load as usize });
+}
+
+// FishDevCounted layout on 64-bit: key(0), count(8), next(16).
+function _fishdev_index_of(key: Ptr<u8>, asking: i32): i64 {
+  while (_fishdev_spin.exchange(1) !== 0) {}
+  let curAddr = _fishdev_counts.load();
+  let foundAddr: usize = 0;
+  while (curAddr !== 0) {
+    const c: MutPtr<u8> = unsafe { curAddr as MutPtr<u8> };
+    const k = unsafe { (c.offset(0) as Ptr<Ptr<u8>>).read() };
+    if (unsafe { strcmp(k, key) } === 0) {
+      foundAddr = curAddr;
+      break;
+    }
+    curAddr = unsafe { (c.offset(16) as Ptr<usize>).read() };
+  }
+  let n: i64 = 0;
+  if (foundAddr === 0) {
+    const raw = unsafe { calloc(1, 24) };
+    const initial: i64 = asking !== 0 ? 1 : 0;
+    unsafe {
+      (raw.offset(0) as MutPtr<Ptr<u8>>).write(key);
+      (raw.offset(8) as MutPtr<i64>).write(initial);
+      (raw.offset(16) as MutPtr<usize>).write(_fishdev_counts.load());
+    }
+    _fishdev_counts.store(unsafe { raw as usize });
+    n = initial;
+  } else {
+    const c: MutPtr<u8> = unsafe { foundAddr as MutPtr<u8> };
+    let count = unsafe { (c.offset(8) as Ptr<i64>).read() };
+    if (asking !== 0) count = count + 1;
+    unsafe { (c.offset(8) as MutPtr<i64>).write(count) };
+    n = count;
+  }
+  _fishdev_spin.store(0);
+  return n;
+}
+
+export function fishdev_h_state(key: Ptr<u8>): MutPtr<u8> {
+  const host: Ptr<FishDevHost> = unsafe { _fishdev_host.load() as Ptr<FishDevHost> };
+  return unsafe { fishdev_call_state(host, key, _fishdev_index_of(key, 1)) };
+}
+
+export function fishdev_h_keep(key: Ptr<u8>, block: MutPtr<u8>): void {
+  const host: Ptr<FishDevHost> = unsafe { _fishdev_host.load() as Ptr<FishDevHost> };
+  unsafe { fishdev_call_keep(host, key, _fishdev_index_of(key, 0), block) };
+}
+
+export function fishdev_h_next(): i64 {
+  const host: Ptr<FishDevHost> = unsafe { _fishdev_host.load() as Ptr<FishDevHost> };
+  const self: Ptr<u8> = unsafe { _fishdev_self.load() as Ptr<u8> };
+  return unsafe { fishdev_call_next(host, self) };
+}
+
+export function fishdev_h_request(job: i64): Ptr<u8> {
+  const host: Ptr<FishDevHost> = unsafe { _fishdev_host.load() as Ptr<FishDevHost> };
+  return unsafe { fishdev_call_request(host, job) };
+}
+
+export function fishdev_h_reply(job: i64, bytes: Ptr<u8>, length: i64): void {
+  const host: Ptr<FishDevHost> = unsafe { _fishdev_host.load() as Ptr<FishDevHost> };
+  unsafe { fishdev_call_reply(host, job, bytes, length) };
+}
+
+export function fishdev_h_listen(hostname: Ptr<u8>, port: i64): void {
+  const host: Ptr<FishDevHost> = unsafe { _fishdev_host.load() as Ptr<FishDevHost> };
+  const self: Ptr<u8> = unsafe { _fishdev_self.load() as Ptr<u8> };
+  unsafe { fishdev_call_listen(host, self, hostname, port) };
+}
+`;
+
+// Fish --lib glue for the host side of `fishc dev`: C-ABI entry points, ANSI stripping, and
+// @c structs for jobs, loads, kept state, and dashboard log entries. OS-level POSIX PTY/termios
+// and pthread primitives live in the paired platform shim.
+export const HOST_FISH = String.raw`@c
+class FishDevHostTable {
+  next: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  request: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  reply: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  listen: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  state: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  keep: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+}
+
+@c
+class FishDevJob {
+  request: MutPtr<u8> = unsafe { nullPtr<u8>() };
+  reply: MutPtr<u8> = unsafe { nullPtr<u8>() };
+  done: i32 = 0;
+  next: MutPtr<u8> = unsafe { nullPtr<u8>() };
+}
+
+@c
+class FishDevKept {
+  key: MutPtr<u8> = unsafe { nullPtr<u8>() };
+  index: i64 = 0;
+  block: MutPtr<u8> = unsafe { nullPtr<u8>() };
+  next: MutPtr<u8> = unsafe { nullPtr<u8>() };
+}
+
+declare function free(p: MutPtr<u8>): void;
+declare function fishdev_os_start(file: Ptr<u8>): i64;
+declare function fishdev_os_port(): i64;
+declare function fishdev_os_hostname(): Ptr<u8>;
+declare function fishdev_os_call(request: Ptr<u8>): MutPtr<u8>;
+declare function fishdev_os_page(): MutPtr<u8>;
+declare function fishdev_os_state(): MutPtr<u8>;
+
+export function fishdev_strip_ansi(input: Ptr<u8>, n: usize, out: MutPtr<u8>): usize {
+  let r: usize = 0;
+  let w: usize = 0;
+  while (r < n) {
+    const c = unsafe { input.offset(r as i64).read() };
+    if (c === 0x1b) {
+      r += 1;
+      if (r >= n) break;
+      const next = unsafe { input.offset(r as i64).read() };
+      if (next === 0x5b) {
+        r += 1;
+        while (r < n) {
+          const b = unsafe { input.offset(r as i64).read() };
+          if (b >= 0x30 && b <= 0x3f) r += 1;
+          else break;
+        }
+        while (r < n) {
+          const b = unsafe { input.offset(r as i64).read() };
+          if (b >= 0x20 && b <= 0x2f) r += 1;
+          else break;
+        }
+        if (r < n) {
+          const b = unsafe { input.offset(r as i64).read() };
+          if (b >= 0x40 && b <= 0x7e) r += 1;
+        }
+      } else if (next === 0x5d) {
+        r += 1;
+        while (r < n) {
+          const oc = unsafe { input.offset(r as i64).read() };
+          r += 1;
+          if (oc === 0x07) break;
+          if (oc === 0x1b && r < n && unsafe { input.offset(r as i64).read() } === 0x5c) {
+            r += 1;
+            break;
+          }
+        }
+      } else {
+        while (r < n) {
+          const b = unsafe { input.offset(r as i64).read() };
+          if (b >= 0x20 && b <= 0x2f) r += 1;
+          else break;
+        }
+        if (r < n) {
+          const b = unsafe { input.offset(r as i64).read() };
+          if (b >= 0x30 && b <= 0x7e) r += 1;
+        }
+      }
+      continue;
+    }
+    if (c === 0xc2 && r + 1 < n && unsafe { input.offset((r + 1) as i64).read() } === 0x9b) {
+      r += 2;
+      while (r < n) {
+        const b = unsafe { input.offset(r as i64).read() };
+        if (b >= 0x30 && b <= 0x3f) r += 1;
+        else break;
+      }
+      while (r < n) {
+        const b = unsafe { input.offset(r as i64).read() };
+        if (b >= 0x20 && b <= 0x2f) r += 1;
+        else break;
+      }
+      if (r < n) {
+        const b = unsafe { input.offset(r as i64).read() };
+        if (b >= 0x40 && b <= 0x7e) r += 1;
+      }
+      continue;
+    }
+    unsafe { out.offset(w as i64).write(c) };
+    w += 1;
+    r += 1;
+  }
+  return w;
+}
+
+export function fishdev_glue_start(file: Ptr<u8>): i64 {
+  return unsafe { fishdev_os_start(file) };
+}
+
+export function fishdev_glue_port(): i64 {
+  return unsafe { fishdev_os_port() };
+}
+
+export function fishdev_glue_hostname(): Ptr<u8> {
+  return unsafe { fishdev_os_hostname() };
+}
+
+export function fishdev_glue_call(request: Ptr<u8>): MutPtr<u8> {
+  return unsafe { fishdev_os_call(request) };
+}
+
+export function fishdev_glue_free(text: MutPtr<u8>): void {
+  if (unsafe { (text as usize) !== 0 }) unsafe { free(text) };
+}
+
+export function fishdev_glue_page(): MutPtr<u8> {
+  return unsafe { fishdev_os_page() };
+}
+
+export function fishdev_glue_state(): MutPtr<u8> {
+  return unsafe { fishdev_os_state() };
+}
+`;
+
 // The handlers' C half: what std's dev section and codegen call, passed on to the host this load
 // was attached to. The n-th state kept under a key in one load is the n-th kept under it in the
 // first, so two StateRouters of one type each get their own back.
@@ -1004,6 +1251,8 @@ async function quit(
 // each time a file they were built from changes and loading them into the running host: its
 // listener, connections and kept state stay. A build that fails leaves the last handlers serving;
 // one whose state has another shape restarts the host, saying so. Runs until SIGINT or SIGTERM.
+// Single-command dev coordinator; file snapshots and rebuilds run sequentially between events.
+@allow("blocking")
 /** @throws {IoError} */
 export async function develop(d: Developing): Promise<never> {
   const s = listening();

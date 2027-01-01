@@ -715,7 +715,7 @@ function embeddedFiles(
   const inside = relative(reads!.dir, full);
   if (inside.startsWith("..") || inside.startsWith(sep))
     throw catalogued("E1112", "reads.outside", [written], at.start, at.end);
-  let directory = false;
+  let directory: boolean;
   try {
     directory = statSync(full).isDirectory();
   } catch (_e) {
@@ -738,7 +738,7 @@ function embeddedFiles(
     const below = own.slice(dir.length as i64);
     // A request never names a hidden file, so none is embedded.
     if (below.split("/").some((part) => part.startsWith("."))) continue;
-    let bytes: u8[] = [];
+    let bytes: u8[];
     try {
       bytes = readFileSync(file);
     } catch (_e) {

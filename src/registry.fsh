@@ -15,6 +15,7 @@ import { constAssertion } from "./context.fsh";
 import { nextId } from "./nodes.fsh";
 import type { BodyId, ClassId, Body, ClassInfo, FieldDecl } from "./arenas.fsh";
 import { rustClassOf } from "./rust.fsh";
+import { computeClassSlots } from "./sizes.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import { message } from "./messages.fsh";
 import { didYouMean } from "./suggest.fsh";
@@ -340,14 +341,14 @@ export class Registry<H extends RegistryHost> {
         let params: (Type | undefined)[] = [];
         const count = this.host.tables.arenas.bodyOf(found).params.length;
         for (let i: usize = 0; i < count; i++) {
-          const written = this.host.tables.arenas.bodyOf(found).params[i]!.type;
+          const written = this.host.tables.arenas.bodyOf(found).params[i]!.type === undefined ? undefined : this.host.tables.arenas.bodyOf(found).params[i]!.type.clone();
           params.push(
             written !== undefined
               ? this.resolveIn(found, cloneTypeNode(written))
               : undefined,
           );
         }
-        const returns = this.host.tables.arenas.bodyOf(found).returnType;
+        const returns = this.host.tables.arenas.bodyOf(found).returnType === undefined ? undefined : this.host.tables.arenas.bodyOf(found).returnType.clone();
         return {
           name,
           params,
@@ -427,7 +428,7 @@ export class Registry<H extends RegistryHost> {
   // A type a member writes, in its scope, or nothing when it doesn't resolve.
   private resolveIn(this: Mut<this>, f: BodyId, t: TypeNode): Type | undefined {
     let scope = new Map<string, Type>();
-    const written = this.host.tables.arenas.bodyOf(f).scope;
+    const written = this.host.tables.arenas.bodyOf(f).scope === undefined ? undefined : this.host.tables.arenas.bodyOf(f).scope.clone();
     if (written !== undefined) for (const [n, x] of written) scope.set(n, x);
     try {
       return this.host.resolveIn(scope, t);
@@ -501,7 +502,7 @@ export class Registry<H extends RegistryHost> {
           at.end,
         );
     }
-    const returnType = this.host.tables.arenas.bodyOf(own).returnType;
+    const returnType = this.host.tables.arenas.bodyOf(own).returnType === undefined ? undefined : this.host.tables.arenas.bodyOf(own).returnType.clone();
     if (returnType === undefined) return;
     const at = { start: returnType.start, end: returnType.end };
     const got = this.resolveIn(own, cloneTypeNode(returnType));
@@ -539,7 +540,7 @@ export class Registry<H extends RegistryHost> {
         at.start,
         at.end,
       );
-    const written = this.host.tables.arenas.classNodeOf(c).extends;
+    const written = this.host.tables.arenas.classNodeOf(c).extends === undefined ? undefined : this.host.tables.arenas.classNodeOf(c).extends.clone();
     let args: TypeNode[] = [];
     const instantiated =
       written !== undefined && written.kind === "instantiation";
@@ -611,6 +612,12 @@ export class Registry<H extends RegistryHost> {
             spans[i]!.end,
           );
       }
+    }
+    const padded = computeClassSlots(this.host.tables.typing, type);
+    if (padded !== undefined) {
+      let updated = this.host.tables.typing.rec(type);
+      updated.fieldSlots = padded.slots;
+      this.host.tables.typing.setRec(type, updated);
     }
     this.jsonFields(type, spans);
     if (
@@ -703,7 +710,7 @@ export class Registry<H extends RegistryHost> {
   ) {
     const base = this.host.tables.typing.rec(type).base;
     if (base !== undefined && !this.host.tables.typing.isCopy(base)) {
-      const at = this.host.tables.arenas.classNodeOf(c).extends!;
+      const at = this.host.tables.arenas.classNodeOf(c).extends!.clone();
       throw catalogued(
         "E1104",
         "registry.copyBase",
@@ -761,6 +768,7 @@ export class Registry<H extends RegistryHost> {
       const resolved = storable(this.host.tables.typing, written, at);
       let field: Field = { name: f.name, type: resolved, access: f.access };
       if (f.readonly) field.readonly = true;
+      if (f.align !== undefined) field.align = f.align;
       if (f.written !== undefined) {
         const written = this.host.resolveIn(scope, f.written);
         const optional = this.host.tables.typing.optionalField(
@@ -827,6 +835,7 @@ export class Registry<H extends RegistryHost> {
       : widened;
     let field: Field = { name: f.name, type: held, access: f.access };
     if (f.readonly) field.readonly = true;
+    if (f.align !== undefined) field.align = f.align;
     return field;
   }
 

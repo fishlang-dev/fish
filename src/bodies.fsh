@@ -1213,7 +1213,7 @@ export function arrowFunction(
   arrow: Extract<Expr, { kind: "arrow" }>,
   at: Ref<Span>,
 ): Func {
-  let body: Stmt[] = [];
+  let body: Stmt[];
   if (Array.isArray(arrow.body)) body = arrow.body;
   else {
     const start = arrow.body.start;

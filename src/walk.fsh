@@ -1,13 +1,13 @@
 // Generated from the parser's AST types by `fishc run scripts/walkgen.fsh`; a test fails when it is stale.
 // Visits each node a node holds, tagged, in the order its type lists the fields.
 import assert from "std:assert";
-import type { TypeNode, Expr, Stmt, TupleElement, PropertyName, TypeMember, ObjectProp, ClassNode, ClassMember, Param, Pattern, MatchArm, PatternProp, Specifier, EnumMember, SwitchCase, Declarator, TypeParam, TypeAlias, Interface, JsName, Func } from "./parser.fsh";
+import type { Expr, TypeNode, Stmt, TupleElement, PropertyName, TypeMember, ObjectProp, ClassNode, ClassMember, Param, Pattern, MatchArm, PatternProp, Specifier, EnumMember, SwitchCase, Declarator, TypeParam, TypeAlias, Interface, JsName, Func } from "./parser.fsh";
 
 // A node of any of the parser's types, tagged with which it is, since kinds repeat across them,
 // or a list of statements, `stmts`, which is a scope of its own.
 export type AnyNode =
-  | { of: "typeNode"; node: Ref<TypeNode> }
   | { of: "expr"; node: Ref<Expr> }
+  | { of: "typeNode"; node: Ref<TypeNode> }
   | { of: "stmt"; node: Ref<Stmt> }
   | { of: "tupleElement"; node: Ref<TupleElement> }
   | { of: "typeMember"; node: Ref<TypeMember> }
@@ -31,8 +31,8 @@ export type AnyNode =
 
 // The type of node each tag names.
 export type NodeTypes = {
-  typeNode: TypeNode;
   expr: Expr;
+  typeNode: TypeNode;
   stmt: Stmt;
   tupleElement: TupleElement;
   typeMember: TypeMember;
@@ -59,98 +59,6 @@ export type NodeTypes = {
 // statements given whole.
 export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
   switch (n.of) {
-    case "typeNode":
-      switch (n.node.kind) {
-        case "ref":
-          for (const x1 of n.node.args) {
-            v({ of: "typeNode", node: x1 });
-          }
-          break;
-        case "literal":
-          v({ of: "expr", node: n.node.value });
-          break;
-        case "array":
-          v({ of: "typeNode", node: n.node.element });
-          break;
-        case "tuple":
-          for (const x1 of n.node.elements) {
-            v({ of: "tupleElement", node: x1 });
-          }
-          break;
-        case "object":
-          for (const x1 of n.node.members) {
-            v({ of: "typeMember", node: x1 });
-          }
-          break;
-        case "function":
-          for (const x1 of n.node.typeParams) {
-            v({ of: "typeParam", node: x1 });
-          }
-          for (const x1 of n.node.params) {
-            v({ of: "param", node: x1 });
-          }
-          v({ of: "typeNode", node: n.node.returns });
-          if (n.node.throws !== undefined) {
-            v({ of: "typeNode", node: n.node.throws! });
-          }
-          break;
-        case "union":
-          for (const x1 of n.node.types) {
-            v({ of: "typeNode", node: x1 });
-          }
-          break;
-        case "intersection":
-          for (const x1 of n.node.types) {
-            v({ of: "typeNode", node: x1 });
-          }
-          break;
-        case "operator":
-          v({ of: "typeNode", node: n.node.type });
-          break;
-        case "indexed":
-          v({ of: "typeNode", node: n.node.object });
-          v({ of: "typeNode", node: n.node.index });
-          break;
-        case "query":
-          v({ of: "typeNode", node: n.node.target });
-          break;
-        case "import":
-          for (const x1 of n.node.args) {
-            v({ of: "typeNode", node: x1 });
-          }
-          break;
-        case "conditional":
-          v({ of: "typeNode", node: n.node.check });
-          v({ of: "typeNode", node: n.node.extends });
-          v({ of: "typeNode", node: n.node.then });
-          v({ of: "typeNode", node: n.node.else });
-          break;
-        case "infer":
-          if (n.node.constraint !== undefined) {
-            v({ of: "typeNode", node: n.node.constraint! });
-          }
-          break;
-        case "template":
-          for (const x1 of n.node.types) {
-            v({ of: "typeNode", node: x1 });
-          }
-          break;
-        case "mapped":
-          v({ of: "typeNode", node: n.node.constraint });
-          if (n.node.as !== undefined) {
-            v({ of: "typeNode", node: n.node.as! });
-          }
-          if (n.node.type !== undefined) {
-            v({ of: "typeNode", node: n.node.type! });
-          }
-          break;
-        case "predicate":
-          if (n.node.type !== undefined) {
-            v({ of: "typeNode", node: n.node.type! });
-          }
-          break;
-      }
-      break;
     case "expr":
       switch (n.node.kind) {
         case "template":
@@ -348,6 +256,98 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
         case "assertion":
           v({ of: "typeNode", node: n.node.type });
           v({ of: "expr", node: n.node.expr });
+          break;
+      }
+      break;
+    case "typeNode":
+      switch (n.node.kind) {
+        case "ref":
+          for (const x1 of n.node.args) {
+            v({ of: "typeNode", node: x1 });
+          }
+          break;
+        case "literal":
+          v({ of: "expr", node: n.node.value });
+          break;
+        case "array":
+          v({ of: "typeNode", node: n.node.element });
+          break;
+        case "tuple":
+          for (const x1 of n.node.elements) {
+            v({ of: "tupleElement", node: x1 });
+          }
+          break;
+        case "object":
+          for (const x1 of n.node.members) {
+            v({ of: "typeMember", node: x1 });
+          }
+          break;
+        case "function":
+          for (const x1 of n.node.typeParams) {
+            v({ of: "typeParam", node: x1 });
+          }
+          for (const x1 of n.node.params) {
+            v({ of: "param", node: x1 });
+          }
+          v({ of: "typeNode", node: n.node.returns });
+          if (n.node.throws !== undefined) {
+            v({ of: "typeNode", node: n.node.throws! });
+          }
+          break;
+        case "union":
+          for (const x1 of n.node.types) {
+            v({ of: "typeNode", node: x1 });
+          }
+          break;
+        case "intersection":
+          for (const x1 of n.node.types) {
+            v({ of: "typeNode", node: x1 });
+          }
+          break;
+        case "operator":
+          v({ of: "typeNode", node: n.node.type });
+          break;
+        case "indexed":
+          v({ of: "typeNode", node: n.node.object });
+          v({ of: "typeNode", node: n.node.index });
+          break;
+        case "query":
+          v({ of: "typeNode", node: n.node.target });
+          break;
+        case "import":
+          for (const x1 of n.node.args) {
+            v({ of: "typeNode", node: x1 });
+          }
+          break;
+        case "conditional":
+          v({ of: "typeNode", node: n.node.check });
+          v({ of: "typeNode", node: n.node.extends });
+          v({ of: "typeNode", node: n.node.then });
+          v({ of: "typeNode", node: n.node.else });
+          break;
+        case "infer":
+          if (n.node.constraint !== undefined) {
+            v({ of: "typeNode", node: n.node.constraint! });
+          }
+          break;
+        case "template":
+          for (const x1 of n.node.types) {
+            v({ of: "typeNode", node: x1 });
+          }
+          break;
+        case "mapped":
+          v({ of: "typeNode", node: n.node.constraint });
+          if (n.node.as !== undefined) {
+            v({ of: "typeNode", node: n.node.as! });
+          }
+          if (n.node.type !== undefined) {
+            v({ of: "typeNode", node: n.node.type! });
+          }
+          break;
+        case "predicate":
+          if (n.node.type !== undefined) {
+            v({ of: "typeNode", node: n.node.type! });
+          }
           break;
       }
       break;
@@ -1561,98 +1561,6 @@ export function forEachChild(n: AnyNode, v: (c: AnyNode) => void): void {
 // in; a statement in a list given as `n` has none.
 export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => void): void {
   switch (n.of) {
-    case "typeNode":
-      switch (n.node.kind) {
-        case "ref":
-          for (const x1 of n.node.args) {
-            v("args", { of: "typeNode", node: x1 });
-          }
-          break;
-        case "literal":
-          v("value", { of: "expr", node: n.node.value });
-          break;
-        case "array":
-          v("element", { of: "typeNode", node: n.node.element });
-          break;
-        case "tuple":
-          for (const x1 of n.node.elements) {
-            v("elements", { of: "tupleElement", node: x1 });
-          }
-          break;
-        case "object":
-          for (const x1 of n.node.members) {
-            v("members", { of: "typeMember", node: x1 });
-          }
-          break;
-        case "function":
-          for (const x1 of n.node.typeParams) {
-            v("typeParams", { of: "typeParam", node: x1 });
-          }
-          for (const x1 of n.node.params) {
-            v("params", { of: "param", node: x1 });
-          }
-          v("returns", { of: "typeNode", node: n.node.returns });
-          if (n.node.throws !== undefined) {
-            v("throws", { of: "typeNode", node: n.node.throws! });
-          }
-          break;
-        case "union":
-          for (const x1 of n.node.types) {
-            v("types", { of: "typeNode", node: x1 });
-          }
-          break;
-        case "intersection":
-          for (const x1 of n.node.types) {
-            v("types", { of: "typeNode", node: x1 });
-          }
-          break;
-        case "operator":
-          v("type", { of: "typeNode", node: n.node.type });
-          break;
-        case "indexed":
-          v("object", { of: "typeNode", node: n.node.object });
-          v("index", { of: "typeNode", node: n.node.index });
-          break;
-        case "query":
-          v("target", { of: "typeNode", node: n.node.target });
-          break;
-        case "import":
-          for (const x1 of n.node.args) {
-            v("args", { of: "typeNode", node: x1 });
-          }
-          break;
-        case "conditional":
-          v("check", { of: "typeNode", node: n.node.check });
-          v("extends", { of: "typeNode", node: n.node.extends });
-          v("then", { of: "typeNode", node: n.node.then });
-          v("else", { of: "typeNode", node: n.node.else });
-          break;
-        case "infer":
-          if (n.node.constraint !== undefined) {
-            v("constraint", { of: "typeNode", node: n.node.constraint! });
-          }
-          break;
-        case "template":
-          for (const x1 of n.node.types) {
-            v("types", { of: "typeNode", node: x1 });
-          }
-          break;
-        case "mapped":
-          v("constraint", { of: "typeNode", node: n.node.constraint });
-          if (n.node.as !== undefined) {
-            v("as", { of: "typeNode", node: n.node.as! });
-          }
-          if (n.node.type !== undefined) {
-            v("type", { of: "typeNode", node: n.node.type! });
-          }
-          break;
-        case "predicate":
-          if (n.node.type !== undefined) {
-            v("type", { of: "typeNode", node: n.node.type! });
-          }
-          break;
-      }
-      break;
     case "expr":
       switch (n.node.kind) {
         case "template":
@@ -1850,6 +1758,98 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
         case "assertion":
           v("type", { of: "typeNode", node: n.node.type });
           v("expr", { of: "expr", node: n.node.expr });
+          break;
+      }
+      break;
+    case "typeNode":
+      switch (n.node.kind) {
+        case "ref":
+          for (const x1 of n.node.args) {
+            v("args", { of: "typeNode", node: x1 });
+          }
+          break;
+        case "literal":
+          v("value", { of: "expr", node: n.node.value });
+          break;
+        case "array":
+          v("element", { of: "typeNode", node: n.node.element });
+          break;
+        case "tuple":
+          for (const x1 of n.node.elements) {
+            v("elements", { of: "tupleElement", node: x1 });
+          }
+          break;
+        case "object":
+          for (const x1 of n.node.members) {
+            v("members", { of: "typeMember", node: x1 });
+          }
+          break;
+        case "function":
+          for (const x1 of n.node.typeParams) {
+            v("typeParams", { of: "typeParam", node: x1 });
+          }
+          for (const x1 of n.node.params) {
+            v("params", { of: "param", node: x1 });
+          }
+          v("returns", { of: "typeNode", node: n.node.returns });
+          if (n.node.throws !== undefined) {
+            v("throws", { of: "typeNode", node: n.node.throws! });
+          }
+          break;
+        case "union":
+          for (const x1 of n.node.types) {
+            v("types", { of: "typeNode", node: x1 });
+          }
+          break;
+        case "intersection":
+          for (const x1 of n.node.types) {
+            v("types", { of: "typeNode", node: x1 });
+          }
+          break;
+        case "operator":
+          v("type", { of: "typeNode", node: n.node.type });
+          break;
+        case "indexed":
+          v("object", { of: "typeNode", node: n.node.object });
+          v("index", { of: "typeNode", node: n.node.index });
+          break;
+        case "query":
+          v("target", { of: "typeNode", node: n.node.target });
+          break;
+        case "import":
+          for (const x1 of n.node.args) {
+            v("args", { of: "typeNode", node: x1 });
+          }
+          break;
+        case "conditional":
+          v("check", { of: "typeNode", node: n.node.check });
+          v("extends", { of: "typeNode", node: n.node.extends });
+          v("then", { of: "typeNode", node: n.node.then });
+          v("else", { of: "typeNode", node: n.node.else });
+          break;
+        case "infer":
+          if (n.node.constraint !== undefined) {
+            v("constraint", { of: "typeNode", node: n.node.constraint! });
+          }
+          break;
+        case "template":
+          for (const x1 of n.node.types) {
+            v("types", { of: "typeNode", node: x1 });
+          }
+          break;
+        case "mapped":
+          v("constraint", { of: "typeNode", node: n.node.constraint });
+          if (n.node.as !== undefined) {
+            v("as", { of: "typeNode", node: n.node.as! });
+          }
+          if (n.node.type !== undefined) {
+            v("type", { of: "typeNode", node: n.node.type! });
+          }
+          break;
+        case "predicate":
+          if (n.node.type !== undefined) {
+            v("type", { of: "typeNode", node: n.node.type! });
+          }
           break;
       }
       break;
@@ -3061,8 +3061,8 @@ export function forEachNamedChild(n: AnyNode, v: (field: string, c: AnyNode) => 
 
 // Reborrows `n` so a walk can pass a copy of the tagged reference to a callback.
 export function reborrowAnyNode(n: Ref<AnyNode>): AnyNode {
-  if (n.of === "typeNode") return { of: "typeNode", node: n.node };
   if (n.of === "expr") return { of: "expr", node: n.node };
+  if (n.of === "typeNode") return { of: "typeNode", node: n.node };
   if (n.of === "stmt") return { of: "stmt", node: n.node };
   if (n.of === "tupleElement") return { of: "tupleElement", node: n.node };
   if (n.of === "typeMember") return { of: "typeMember", node: n.node };
@@ -3151,10 +3151,10 @@ function stepAt(n: AnyNode, k: usize, up: Up, steps: Mut<usize[]>, d: usize, lef
   const here = new Above(reborrowAnyNode(n), k, up);
   if (n.of === "stmts") return stepStmts(n.node, here, steps, d, k, left, each);
   switch (n.of) {
-    case "typeNode":
-      return stepTypeNode(n.node, here, steps, d, k, left, each);
     case "expr":
       return stepExpr(n.node, here, steps, d, k, left, each);
+    case "typeNode":
+      return stepTypeNode(n.node, here, steps, d, k, left, each);
     case "stmt":
       return stepStmt(n.node, here, steps, d, k, left, each);
     case "tupleElement":
@@ -3194,110 +3194,6 @@ function stepAt(n: AnyNode, k: usize, up: Up, steps: Mut<usize[]>, d: usize, lef
     case "func":
       return stepFunc(n.node, here, steps, d, k, left, each);
   }
-  return false;
-}
-
-function stepTypeNode(node: Ref<TypeNode>, here: Ref<Above>, steps: Mut<usize[]>, d: usize, k: usize, left: usize, each: (n: AnyNode) => boolean): boolean {
-  let i: usize = 0;
-  switch (node.kind) {
-    case "ref":
-      if (k >= i && k < i + node.args.length) return visitAt({ of: "typeNode", node: node.args[k - i]! }, { of: "under", at: here }, steps, d + 1, left, each);
-      i += node.args.length;
-      break;
-    case "literal":
-      if (i === k) return visitAt({ of: "expr", node: node.value }, { of: "under", at: here }, steps, d + 1, left, each);
-      i += 1;
-      break;
-    case "array":
-      if (i === k) return visitAt({ of: "typeNode", node: node.element }, { of: "under", at: here }, steps, d + 1, left, each);
-      i += 1;
-      break;
-    case "tuple":
-      if (k >= i && k < i + node.elements.length) return visitAt({ of: "tupleElement", node: node.elements[k - i]! }, { of: "under", at: here }, steps, d + 1, left, each);
-      i += node.elements.length;
-      break;
-    case "object":
-      if (k >= i && k < i + node.members.length) return visitAt({ of: "typeMember", node: node.members[k - i]! }, { of: "under", at: here }, steps, d + 1, left, each);
-      i += node.members.length;
-      break;
-    case "function":
-      if (k >= i && k < i + node.typeParams.length) return visitAt({ of: "typeParam", node: node.typeParams[k - i]! }, { of: "under", at: here }, steps, d + 1, left, each);
-      i += node.typeParams.length;
-      if (k >= i && k < i + node.params.length) return visitAt({ of: "param", node: node.params[k - i]! }, { of: "under", at: here }, steps, d + 1, left, each);
-      i += node.params.length;
-      if (i === k) return visitAt({ of: "typeNode", node: node.returns }, { of: "under", at: here }, steps, d + 1, left, each);
-      i += 1;
-      if (node.throws !== undefined) {
-        if (i === k) return visitAt({ of: "typeNode", node: node.throws! }, { of: "under", at: here }, steps, d + 1, left, each);
-        i += 1;
-      }
-      break;
-    case "union":
-      if (k >= i && k < i + node.types.length) return visitAt({ of: "typeNode", node: node.types[k - i]! }, { of: "under", at: here }, steps, d + 1, left, each);
-      i += node.types.length;
-      break;
-    case "intersection":
-      if (k >= i && k < i + node.types.length) return visitAt({ of: "typeNode", node: node.types[k - i]! }, { of: "under", at: here }, steps, d + 1, left, each);
-      i += node.types.length;
-      break;
-    case "operator":
-      if (i === k) return visitAt({ of: "typeNode", node: node.type }, { of: "under", at: here }, steps, d + 1, left, each);
-      i += 1;
-      break;
-    case "indexed":
-      if (i === k) return visitAt({ of: "typeNode", node: node.object }, { of: "under", at: here }, steps, d + 1, left, each);
-      i += 1;
-      if (i === k) return visitAt({ of: "typeNode", node: node.index }, { of: "under", at: here }, steps, d + 1, left, each);
-      i += 1;
-      break;
-    case "query":
-      if (i === k) return visitAt({ of: "typeNode", node: node.target }, { of: "under", at: here }, steps, d + 1, left, each);
-      i += 1;
-      break;
-    case "import":
-      if (k >= i && k < i + node.args.length) return visitAt({ of: "typeNode", node: node.args[k - i]! }, { of: "under", at: here }, steps, d + 1, left, each);
-      i += node.args.length;
-      break;
-    case "conditional":
-      if (i === k) return visitAt({ of: "typeNode", node: node.check }, { of: "under", at: here }, steps, d + 1, left, each);
-      i += 1;
-      if (i === k) return visitAt({ of: "typeNode", node: node.extends }, { of: "under", at: here }, steps, d + 1, left, each);
-      i += 1;
-      if (i === k) return visitAt({ of: "typeNode", node: node.then }, { of: "under", at: here }, steps, d + 1, left, each);
-      i += 1;
-      if (i === k) return visitAt({ of: "typeNode", node: node.else }, { of: "under", at: here }, steps, d + 1, left, each);
-      i += 1;
-      break;
-    case "infer":
-      if (node.constraint !== undefined) {
-        if (i === k) return visitAt({ of: "typeNode", node: node.constraint! }, { of: "under", at: here }, steps, d + 1, left, each);
-        i += 1;
-      }
-      break;
-    case "template":
-      if (k >= i && k < i + node.types.length) return visitAt({ of: "typeNode", node: node.types[k - i]! }, { of: "under", at: here }, steps, d + 1, left, each);
-      i += node.types.length;
-      break;
-    case "mapped":
-      if (i === k) return visitAt({ of: "typeNode", node: node.constraint }, { of: "under", at: here }, steps, d + 1, left, each);
-      i += 1;
-      if (node.as !== undefined) {
-        if (i === k) return visitAt({ of: "typeNode", node: node.as! }, { of: "under", at: here }, steps, d + 1, left, each);
-        i += 1;
-      }
-      if (node.type !== undefined) {
-        if (i === k) return visitAt({ of: "typeNode", node: node.type! }, { of: "under", at: here }, steps, d + 1, left, each);
-        i += 1;
-      }
-      break;
-    case "predicate":
-      if (node.type !== undefined) {
-        if (i === k) return visitAt({ of: "typeNode", node: node.type! }, { of: "under", at: here }, steps, d + 1, left, each);
-        i += 1;
-      }
-      break;
-  }
-  return after(reborrowUp(here.up), steps, left, each);
 }
 
 function stepExpr(node: Ref<Expr>, here: Ref<Above>, steps: Mut<usize[]>, d: usize, k: usize, left: usize, each: (n: AnyNode) => boolean): boolean {
@@ -3524,6 +3420,109 @@ function stepExpr(node: Ref<Expr>, here: Ref<Above>, steps: Mut<usize[]>, d: usi
       i += 1;
       if (i === k) return visitAt({ of: "expr", node: node.expr }, { of: "under", at: here }, steps, d + 1, left, each);
       i += 1;
+      break;
+  }
+  return after(reborrowUp(here.up), steps, left, each);
+}
+
+function stepTypeNode(node: Ref<TypeNode>, here: Ref<Above>, steps: Mut<usize[]>, d: usize, k: usize, left: usize, each: (n: AnyNode) => boolean): boolean {
+  let i: usize = 0;
+  switch (node.kind) {
+    case "ref":
+      if (k >= i && k < i + node.args.length) return visitAt({ of: "typeNode", node: node.args[k - i]! }, { of: "under", at: here }, steps, d + 1, left, each);
+      i += node.args.length;
+      break;
+    case "literal":
+      if (i === k) return visitAt({ of: "expr", node: node.value }, { of: "under", at: here }, steps, d + 1, left, each);
+      i += 1;
+      break;
+    case "array":
+      if (i === k) return visitAt({ of: "typeNode", node: node.element }, { of: "under", at: here }, steps, d + 1, left, each);
+      i += 1;
+      break;
+    case "tuple":
+      if (k >= i && k < i + node.elements.length) return visitAt({ of: "tupleElement", node: node.elements[k - i]! }, { of: "under", at: here }, steps, d + 1, left, each);
+      i += node.elements.length;
+      break;
+    case "object":
+      if (k >= i && k < i + node.members.length) return visitAt({ of: "typeMember", node: node.members[k - i]! }, { of: "under", at: here }, steps, d + 1, left, each);
+      i += node.members.length;
+      break;
+    case "function":
+      if (k >= i && k < i + node.typeParams.length) return visitAt({ of: "typeParam", node: node.typeParams[k - i]! }, { of: "under", at: here }, steps, d + 1, left, each);
+      i += node.typeParams.length;
+      if (k >= i && k < i + node.params.length) return visitAt({ of: "param", node: node.params[k - i]! }, { of: "under", at: here }, steps, d + 1, left, each);
+      i += node.params.length;
+      if (i === k) return visitAt({ of: "typeNode", node: node.returns }, { of: "under", at: here }, steps, d + 1, left, each);
+      i += 1;
+      if (node.throws !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.throws! }, { of: "under", at: here }, steps, d + 1, left, each);
+        i += 1;
+      }
+      break;
+    case "union":
+      if (k >= i && k < i + node.types.length) return visitAt({ of: "typeNode", node: node.types[k - i]! }, { of: "under", at: here }, steps, d + 1, left, each);
+      i += node.types.length;
+      break;
+    case "intersection":
+      if (k >= i && k < i + node.types.length) return visitAt({ of: "typeNode", node: node.types[k - i]! }, { of: "under", at: here }, steps, d + 1, left, each);
+      i += node.types.length;
+      break;
+    case "operator":
+      if (i === k) return visitAt({ of: "typeNode", node: node.type }, { of: "under", at: here }, steps, d + 1, left, each);
+      i += 1;
+      break;
+    case "indexed":
+      if (i === k) return visitAt({ of: "typeNode", node: node.object }, { of: "under", at: here }, steps, d + 1, left, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "typeNode", node: node.index }, { of: "under", at: here }, steps, d + 1, left, each);
+      i += 1;
+      break;
+    case "query":
+      if (i === k) return visitAt({ of: "typeNode", node: node.target }, { of: "under", at: here }, steps, d + 1, left, each);
+      i += 1;
+      break;
+    case "import":
+      if (k >= i && k < i + node.args.length) return visitAt({ of: "typeNode", node: node.args[k - i]! }, { of: "under", at: here }, steps, d + 1, left, each);
+      i += node.args.length;
+      break;
+    case "conditional":
+      if (i === k) return visitAt({ of: "typeNode", node: node.check }, { of: "under", at: here }, steps, d + 1, left, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "typeNode", node: node.extends }, { of: "under", at: here }, steps, d + 1, left, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "typeNode", node: node.then }, { of: "under", at: here }, steps, d + 1, left, each);
+      i += 1;
+      if (i === k) return visitAt({ of: "typeNode", node: node.else }, { of: "under", at: here }, steps, d + 1, left, each);
+      i += 1;
+      break;
+    case "infer":
+      if (node.constraint !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.constraint! }, { of: "under", at: here }, steps, d + 1, left, each);
+        i += 1;
+      }
+      break;
+    case "template":
+      if (k >= i && k < i + node.types.length) return visitAt({ of: "typeNode", node: node.types[k - i]! }, { of: "under", at: here }, steps, d + 1, left, each);
+      i += node.types.length;
+      break;
+    case "mapped":
+      if (i === k) return visitAt({ of: "typeNode", node: node.constraint }, { of: "under", at: here }, steps, d + 1, left, each);
+      i += 1;
+      if (node.as !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.as! }, { of: "under", at: here }, steps, d + 1, left, each);
+        i += 1;
+      }
+      if (node.type !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.type! }, { of: "under", at: here }, steps, d + 1, left, each);
+        i += 1;
+      }
+      break;
+    case "predicate":
+      if (node.type !== undefined) {
+        if (i === k) return visitAt({ of: "typeNode", node: node.type! }, { of: "under", at: here }, steps, d + 1, left, each);
+        i += 1;
+      }
       break;
   }
   return after(reborrowUp(here.up), steps, left, each);
@@ -4974,43 +4973,6 @@ function stepStmts(node: Ref<Stmt[]>, here: Ref<Above>, steps: Mut<usize[]>, d: 
 // The id of `n`, or -1 when `n` has no id.
 export function nodeIdOf(n: Ref<AnyNode>): i64 {
   switch (n.of) {
-    case "typeNode":
-      switch (n.node.kind) {
-        case "ref":
-          return n.node.id as i64;
-        case "literal":
-          return n.node.id as i64;
-        case "array":
-          return n.node.id as i64;
-        case "tuple":
-          return n.node.id as i64;
-        case "object":
-          return n.node.id as i64;
-        case "function":
-          return n.node.id as i64;
-        case "union":
-          return n.node.id as i64;
-        case "intersection":
-          return n.node.id as i64;
-        case "operator":
-          return n.node.id as i64;
-        case "indexed":
-          return n.node.id as i64;
-        case "query":
-          return n.node.id as i64;
-        case "import":
-          return n.node.id as i64;
-        case "conditional":
-          return n.node.id as i64;
-        case "infer":
-          return n.node.id as i64;
-        case "template":
-          return n.node.id as i64;
-        case "mapped":
-          return n.node.id as i64;
-        default:
-          return n.node.id as i64;
-      }
     case "expr":
       switch (n.node.kind) {
         case "int":
@@ -5102,6 +5064,43 @@ export function nodeIdOf(n: Ref<AnyNode>): i64 {
         case "matches":
           return n.node.id as i64;
         case "matchesPattern":
+          return n.node.id as i64;
+        default:
+          return n.node.id as i64;
+      }
+    case "typeNode":
+      switch (n.node.kind) {
+        case "ref":
+          return n.node.id as i64;
+        case "literal":
+          return n.node.id as i64;
+        case "array":
+          return n.node.id as i64;
+        case "tuple":
+          return n.node.id as i64;
+        case "object":
+          return n.node.id as i64;
+        case "function":
+          return n.node.id as i64;
+        case "union":
+          return n.node.id as i64;
+        case "intersection":
+          return n.node.id as i64;
+        case "operator":
+          return n.node.id as i64;
+        case "indexed":
+          return n.node.id as i64;
+        case "query":
+          return n.node.id as i64;
+        case "import":
+          return n.node.id as i64;
+        case "conditional":
+          return n.node.id as i64;
+        case "infer":
+          return n.node.id as i64;
+        case "template":
+          return n.node.id as i64;
+        case "mapped":
           return n.node.id as i64;
         default:
           return n.node.id as i64;
@@ -5295,43 +5294,6 @@ export function nodeIdOf(n: Ref<AnyNode>): i64 {
 // A span fingerprint of `n` for detecting two distinct nodes sharing an id.
 export function nodeSpanKey(n: Ref<AnyNode>): usize {
   switch (n.of) {
-    case "typeNode":
-      switch (n.node.kind) {
-        case "ref":
-          return n.node.start * 1048576 + n.node.end;
-        case "literal":
-          return n.node.start * 1048576 + n.node.end;
-        case "array":
-          return n.node.start * 1048576 + n.node.end;
-        case "tuple":
-          return n.node.start * 1048576 + n.node.end;
-        case "object":
-          return n.node.start * 1048576 + n.node.end;
-        case "function":
-          return n.node.start * 1048576 + n.node.end;
-        case "union":
-          return n.node.start * 1048576 + n.node.end;
-        case "intersection":
-          return n.node.start * 1048576 + n.node.end;
-        case "operator":
-          return n.node.start * 1048576 + n.node.end;
-        case "indexed":
-          return n.node.start * 1048576 + n.node.end;
-        case "query":
-          return n.node.start * 1048576 + n.node.end;
-        case "import":
-          return n.node.start * 1048576 + n.node.end;
-        case "conditional":
-          return n.node.start * 1048576 + n.node.end;
-        case "infer":
-          return n.node.start * 1048576 + n.node.end;
-        case "template":
-          return n.node.start * 1048576 + n.node.end;
-        case "mapped":
-          return n.node.start * 1048576 + n.node.end;
-        default:
-          return n.node.start * 1048576 + n.node.end;
-      }
     case "expr":
       switch (n.node.kind) {
         case "int":
@@ -5423,6 +5385,43 @@ export function nodeSpanKey(n: Ref<AnyNode>): usize {
         case "matches":
           return n.node.start * 1048576 + n.node.end;
         case "matchesPattern":
+          return n.node.start * 1048576 + n.node.end;
+        default:
+          return n.node.start * 1048576 + n.node.end;
+      }
+    case "typeNode":
+      switch (n.node.kind) {
+        case "ref":
+          return n.node.start * 1048576 + n.node.end;
+        case "literal":
+          return n.node.start * 1048576 + n.node.end;
+        case "array":
+          return n.node.start * 1048576 + n.node.end;
+        case "tuple":
+          return n.node.start * 1048576 + n.node.end;
+        case "object":
+          return n.node.start * 1048576 + n.node.end;
+        case "function":
+          return n.node.start * 1048576 + n.node.end;
+        case "union":
+          return n.node.start * 1048576 + n.node.end;
+        case "intersection":
+          return n.node.start * 1048576 + n.node.end;
+        case "operator":
+          return n.node.start * 1048576 + n.node.end;
+        case "indexed":
+          return n.node.start * 1048576 + n.node.end;
+        case "query":
+          return n.node.start * 1048576 + n.node.end;
+        case "import":
+          return n.node.start * 1048576 + n.node.end;
+        case "conditional":
+          return n.node.start * 1048576 + n.node.end;
+        case "infer":
+          return n.node.start * 1048576 + n.node.end;
+        case "template":
+          return n.node.start * 1048576 + n.node.end;
+        case "mapped":
           return n.node.start * 1048576 + n.node.end;
         default:
           return n.node.start * 1048576 + n.node.end;
@@ -5630,98 +5629,6 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
     order.push(id);
   }
   switch (n.of) {
-    case "typeNode":
-      switch (n.node.kind) {
-        case "ref":
-          for (const x1 of n.node.args) {
-            collectIdsNode({ of: "typeNode", node: x1 }, seen, order, shared);
-          }
-          break;
-        case "literal":
-          collectIdsNode({ of: "expr", node: n.node.value }, seen, order, shared);
-          break;
-        case "array":
-          collectIdsNode({ of: "typeNode", node: n.node.element }, seen, order, shared);
-          break;
-        case "tuple":
-          for (const x1 of n.node.elements) {
-            collectIdsNode({ of: "tupleElement", node: x1 }, seen, order, shared);
-          }
-          break;
-        case "object":
-          for (const x1 of n.node.members) {
-            collectIdsNode({ of: "typeMember", node: x1 }, seen, order, shared);
-          }
-          break;
-        case "function":
-          for (const x1 of n.node.typeParams) {
-            collectIdsNode({ of: "typeParam", node: x1 }, seen, order, shared);
-          }
-          for (const x1 of n.node.params) {
-            collectIdsNode({ of: "param", node: x1 }, seen, order, shared);
-          }
-          collectIdsNode({ of: "typeNode", node: n.node.returns }, seen, order, shared);
-          if (n.node.throws !== undefined) {
-            collectIdsNode({ of: "typeNode", node: n.node.throws! }, seen, order, shared);
-          }
-          break;
-        case "union":
-          for (const x1 of n.node.types) {
-            collectIdsNode({ of: "typeNode", node: x1 }, seen, order, shared);
-          }
-          break;
-        case "intersection":
-          for (const x1 of n.node.types) {
-            collectIdsNode({ of: "typeNode", node: x1 }, seen, order, shared);
-          }
-          break;
-        case "operator":
-          collectIdsNode({ of: "typeNode", node: n.node.type }, seen, order, shared);
-          break;
-        case "indexed":
-          collectIdsNode({ of: "typeNode", node: n.node.object }, seen, order, shared);
-          collectIdsNode({ of: "typeNode", node: n.node.index }, seen, order, shared);
-          break;
-        case "query":
-          collectIdsNode({ of: "typeNode", node: n.node.target }, seen, order, shared);
-          break;
-        case "import":
-          for (const x1 of n.node.args) {
-            collectIdsNode({ of: "typeNode", node: x1 }, seen, order, shared);
-          }
-          break;
-        case "conditional":
-          collectIdsNode({ of: "typeNode", node: n.node.check }, seen, order, shared);
-          collectIdsNode({ of: "typeNode", node: n.node.extends }, seen, order, shared);
-          collectIdsNode({ of: "typeNode", node: n.node.then }, seen, order, shared);
-          collectIdsNode({ of: "typeNode", node: n.node.else }, seen, order, shared);
-          break;
-        case "infer":
-          if (n.node.constraint !== undefined) {
-            collectIdsNode({ of: "typeNode", node: n.node.constraint! }, seen, order, shared);
-          }
-          break;
-        case "template":
-          for (const x1 of n.node.types) {
-            collectIdsNode({ of: "typeNode", node: x1 }, seen, order, shared);
-          }
-          break;
-        case "mapped":
-          collectIdsNode({ of: "typeNode", node: n.node.constraint }, seen, order, shared);
-          if (n.node.as !== undefined) {
-            collectIdsNode({ of: "typeNode", node: n.node.as! }, seen, order, shared);
-          }
-          if (n.node.type !== undefined) {
-            collectIdsNode({ of: "typeNode", node: n.node.type! }, seen, order, shared);
-          }
-          break;
-        case "predicate":
-          if (n.node.type !== undefined) {
-            collectIdsNode({ of: "typeNode", node: n.node.type! }, seen, order, shared);
-          }
-          break;
-      }
-      break;
     case "expr":
       switch (n.node.kind) {
         case "template":
@@ -5919,6 +5826,98 @@ export function collectIdsNode(n: AnyNode, seen: Mut<Map<usize, usize>>, order: 
         case "assertion":
           collectIdsNode({ of: "typeNode", node: n.node.type }, seen, order, shared);
           collectIdsNode({ of: "expr", node: n.node.expr }, seen, order, shared);
+          break;
+      }
+      break;
+    case "typeNode":
+      switch (n.node.kind) {
+        case "ref":
+          for (const x1 of n.node.args) {
+            collectIdsNode({ of: "typeNode", node: x1 }, seen, order, shared);
+          }
+          break;
+        case "literal":
+          collectIdsNode({ of: "expr", node: n.node.value }, seen, order, shared);
+          break;
+        case "array":
+          collectIdsNode({ of: "typeNode", node: n.node.element }, seen, order, shared);
+          break;
+        case "tuple":
+          for (const x1 of n.node.elements) {
+            collectIdsNode({ of: "tupleElement", node: x1 }, seen, order, shared);
+          }
+          break;
+        case "object":
+          for (const x1 of n.node.members) {
+            collectIdsNode({ of: "typeMember", node: x1 }, seen, order, shared);
+          }
+          break;
+        case "function":
+          for (const x1 of n.node.typeParams) {
+            collectIdsNode({ of: "typeParam", node: x1 }, seen, order, shared);
+          }
+          for (const x1 of n.node.params) {
+            collectIdsNode({ of: "param", node: x1 }, seen, order, shared);
+          }
+          collectIdsNode({ of: "typeNode", node: n.node.returns }, seen, order, shared);
+          if (n.node.throws !== undefined) {
+            collectIdsNode({ of: "typeNode", node: n.node.throws! }, seen, order, shared);
+          }
+          break;
+        case "union":
+          for (const x1 of n.node.types) {
+            collectIdsNode({ of: "typeNode", node: x1 }, seen, order, shared);
+          }
+          break;
+        case "intersection":
+          for (const x1 of n.node.types) {
+            collectIdsNode({ of: "typeNode", node: x1 }, seen, order, shared);
+          }
+          break;
+        case "operator":
+          collectIdsNode({ of: "typeNode", node: n.node.type }, seen, order, shared);
+          break;
+        case "indexed":
+          collectIdsNode({ of: "typeNode", node: n.node.object }, seen, order, shared);
+          collectIdsNode({ of: "typeNode", node: n.node.index }, seen, order, shared);
+          break;
+        case "query":
+          collectIdsNode({ of: "typeNode", node: n.node.target }, seen, order, shared);
+          break;
+        case "import":
+          for (const x1 of n.node.args) {
+            collectIdsNode({ of: "typeNode", node: x1 }, seen, order, shared);
+          }
+          break;
+        case "conditional":
+          collectIdsNode({ of: "typeNode", node: n.node.check }, seen, order, shared);
+          collectIdsNode({ of: "typeNode", node: n.node.extends }, seen, order, shared);
+          collectIdsNode({ of: "typeNode", node: n.node.then }, seen, order, shared);
+          collectIdsNode({ of: "typeNode", node: n.node.else }, seen, order, shared);
+          break;
+        case "infer":
+          if (n.node.constraint !== undefined) {
+            collectIdsNode({ of: "typeNode", node: n.node.constraint! }, seen, order, shared);
+          }
+          break;
+        case "template":
+          for (const x1 of n.node.types) {
+            collectIdsNode({ of: "typeNode", node: x1 }, seen, order, shared);
+          }
+          break;
+        case "mapped":
+          collectIdsNode({ of: "typeNode", node: n.node.constraint }, seen, order, shared);
+          if (n.node.as !== undefined) {
+            collectIdsNode({ of: "typeNode", node: n.node.as! }, seen, order, shared);
+          }
+          if (n.node.type !== undefined) {
+            collectIdsNode({ of: "typeNode", node: n.node.type! }, seen, order, shared);
+          }
+          break;
+        case "predicate":
+          if (n.node.type !== undefined) {
+            collectIdsNode({ of: "typeNode", node: n.node.type! }, seen, order, shared);
+          }
           break;
       }
       break;
@@ -7144,10 +7143,10 @@ export type QuoteField = { name: string; value: QuoteValue };
 
 export function quoteTree(n: AnyNode): QuoteValue {
   switch (n.of) {
-    case "typeNode":
-      return { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.node) };
     case "expr":
       return { kind: "node", of: "expr", fields: fieldsOfExpr(n.node) };
+    case "typeNode":
+      return { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.node) };
     case "stmt":
       return { kind: "node", of: "stmt", fields: fieldsOfStmt(n.node) };
     case "tupleElement":
@@ -7194,47 +7193,6 @@ export function quoteTree(n: AnyNode): QuoteValue {
       return { kind: "list", items: items149 };
     }
   }
-  return { kind: "none" };
-}
-
-function fieldsOfTypeNode(n: Ref<TypeNode>): QuoteField[] {
-  switch (n.kind) {
-    case "ref":
-      return fieldsOfTypeNode_ref(n);
-    case "literal":
-      return fieldsOfTypeNode_literal(n);
-    case "array":
-      return fieldsOfTypeNode_array(n);
-    case "tuple":
-      return fieldsOfTypeNode_tuple(n);
-    case "object":
-      return fieldsOfTypeNode_object(n);
-    case "function":
-      return fieldsOfTypeNode_function(n);
-    case "union":
-      return fieldsOfTypeNode_union(n);
-    case "intersection":
-      return fieldsOfTypeNode_intersection(n);
-    case "operator":
-      return fieldsOfTypeNode_operator(n);
-    case "indexed":
-      return fieldsOfTypeNode_indexed(n);
-    case "query":
-      return fieldsOfTypeNode_query(n);
-    case "import":
-      return fieldsOfTypeNode_import(n);
-    case "conditional":
-      return fieldsOfTypeNode_conditional(n);
-    case "infer":
-      return fieldsOfTypeNode_infer(n);
-    case "template":
-      return fieldsOfTypeNode_template(n);
-    case "mapped":
-      return fieldsOfTypeNode_mapped(n);
-    case "predicate":
-      return fieldsOfTypeNode_predicate(n);
-  }
-  return [];
 }
 
 function fieldsOfExpr(n: Ref<Expr>): QuoteField[] {
@@ -7332,7 +7290,45 @@ function fieldsOfExpr(n: Ref<Expr>): QuoteField[] {
     case "assertion":
       return fieldsOfExpr_assertion(n);
   }
-  return [];
+}
+
+function fieldsOfTypeNode(n: Ref<TypeNode>): QuoteField[] {
+  switch (n.kind) {
+    case "ref":
+      return fieldsOfTypeNode_ref(n);
+    case "literal":
+      return fieldsOfTypeNode_literal(n);
+    case "array":
+      return fieldsOfTypeNode_array(n);
+    case "tuple":
+      return fieldsOfTypeNode_tuple(n);
+    case "object":
+      return fieldsOfTypeNode_object(n);
+    case "function":
+      return fieldsOfTypeNode_function(n);
+    case "union":
+      return fieldsOfTypeNode_union(n);
+    case "intersection":
+      return fieldsOfTypeNode_intersection(n);
+    case "operator":
+      return fieldsOfTypeNode_operator(n);
+    case "indexed":
+      return fieldsOfTypeNode_indexed(n);
+    case "query":
+      return fieldsOfTypeNode_query(n);
+    case "import":
+      return fieldsOfTypeNode_import(n);
+    case "conditional":
+      return fieldsOfTypeNode_conditional(n);
+    case "infer":
+      return fieldsOfTypeNode_infer(n);
+    case "template":
+      return fieldsOfTypeNode_template(n);
+    case "mapped":
+      return fieldsOfTypeNode_mapped(n);
+    case "predicate":
+      return fieldsOfTypeNode_predicate(n);
+  }
 }
 
 function fieldsOfStmt(n: Ref<Stmt>): QuoteField[] {
@@ -7408,7 +7404,6 @@ function fieldsOfStmt(n: Ref<Stmt>): QuoteField[] {
     case "class":
       return fieldsOfStmt_class(n);
   }
-  return [];
 }
 
 function fieldsOfTupleElement(n: Ref<TupleElement>): QuoteField[] {
@@ -7443,7 +7438,6 @@ function fieldsOfTypeMember(n: Ref<TypeMember>): QuoteField[] {
     case "set":
       return fieldsOfTypeMember_set(n);
   }
-  return [];
 }
 
 function fieldsOfObjectProp(n: Ref<ObjectProp>): QuoteField[] {
@@ -7461,7 +7455,6 @@ function fieldsOfObjectProp(n: Ref<ObjectProp>): QuoteField[] {
     case "set":
       return fieldsOfObjectProp_set(n);
   }
-  return [];
 }
 
 function fieldsOfClassNode(n: Ref<ClassNode>): QuoteField[] {
@@ -7535,7 +7528,6 @@ function fieldsOfClassMember(n: Ref<ClassMember>): QuoteField[] {
     case "staticBlock":
       return fieldsOfClassMember_staticBlock(n);
   }
-  return [];
 }
 
 function fieldsOfParam(n: Ref<Param>): QuoteField[] {
@@ -7599,7 +7591,6 @@ function fieldsOfPattern(n: Ref<Pattern>): QuoteField[] {
     case "or":
       return fieldsOfPattern_or(n);
   }
-  return [];
 }
 
 function fieldsOfMatchArm(n: Ref<MatchArm>): QuoteField[] {
@@ -7725,7 +7716,6 @@ function fieldsOfTypeAlias(n: Ref<TypeAlias>): QuoteField[] {
     case "typeAlias":
       return fieldsOfTypeAlias_typeAlias(n);
   }
-  return [];
 }
 
 function fieldsOfInterface(n: Ref<Interface>): QuoteField[] {
@@ -7733,7 +7723,6 @@ function fieldsOfInterface(n: Ref<Interface>): QuoteField[] {
     case "interface":
       return fieldsOfInterface_interface(n);
   }
-  return [];
 }
 
 function fieldsOfJsName(n: Ref<JsName>): QuoteField[] {
@@ -7762,262 +7751,6 @@ function fieldsOfFunc(n: Ref<Func>): QuoteField[] {
     case "function":
       return fieldsOfFunc_function(n);
   }
-  return [];
-}
-
-function fieldsOfTypeNode_ref(n: Ref<Extract<TypeNode, { kind: "ref" }>>): QuoteField[] {
-  let out: QuoteField[] = [];
-  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
-  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
-  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
-  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  out.push({ name: "name", value: { kind: "text", value: n.name } });
-  let items1: QuoteValue[] = [];
-  for (const x1 of n.args) {
-    items1.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x1) });
-  }
-  out.push({ name: "args", value: { kind: "list", items: items1 } });
-  return out;
-}
-
-function fieldsOfTypeNode_literal(n: Ref<Extract<TypeNode, { kind: "literal" }>>): QuoteField[] {
-  let out: QuoteField[] = [];
-  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
-  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
-  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
-  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  out.push({ name: "value", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.value) } });
-  return out;
-}
-
-function fieldsOfTypeNode_array(n: Ref<Extract<TypeNode, { kind: "array" }>>): QuoteField[] {
-  let out: QuoteField[] = [];
-  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
-  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
-  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
-  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  out.push({ name: "element", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.element) } });
-  return out;
-}
-
-function fieldsOfTypeNode_tuple(n: Ref<Extract<TypeNode, { kind: "tuple" }>>): QuoteField[] {
-  let out: QuoteField[] = [];
-  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
-  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
-  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
-  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items2: QuoteValue[] = [];
-  for (const x2 of n.elements) {
-    items2.push({ kind: "node", of: "tupleElement", fields: fieldsOfTupleElement(x2) });
-  }
-  out.push({ name: "elements", value: { kind: "list", items: items2 } });
-  return out;
-}
-
-function fieldsOfTypeNode_object(n: Ref<Extract<TypeNode, { kind: "object" }>>): QuoteField[] {
-  let out: QuoteField[] = [];
-  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
-  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
-  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
-  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items3: QuoteValue[] = [];
-  for (const x3 of n.members) {
-    items3.push({ kind: "node", of: "typeMember", fields: fieldsOfTypeMember(x3) });
-  }
-  out.push({ name: "members", value: { kind: "list", items: items3 } });
-  return out;
-}
-
-function fieldsOfTypeNode_function(n: Ref<Extract<TypeNode, { kind: "function" }>>): QuoteField[] {
-  let out: QuoteField[] = [];
-  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
-  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
-  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
-  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items4: QuoteValue[] = [];
-  for (const x4 of n.typeParams) {
-    items4.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x4) });
-  }
-  out.push({ name: "typeParams", value: { kind: "list", items: items4 } });
-  let items5: QuoteValue[] = [];
-  for (const x5 of n.params) {
-    items5.push({ kind: "node", of: "param", fields: fieldsOfParam(x5) });
-  }
-  out.push({ name: "params", value: { kind: "list", items: items5 } });
-  out.push({ name: "returns", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returns) } });
-  if (n.throws !== undefined) {
-    out.push({ name: "throws", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.throws) } });
-  }
-  out.push({ name: "construct", value: { kind: "boolean", value: n.construct } });
-  out.push({ name: "abstract", value: { kind: "boolean", value: n.abstract } });
-  return out;
-}
-
-function fieldsOfTypeNode_union(n: Ref<Extract<TypeNode, { kind: "union" | "intersection" }>>): QuoteField[] {
-  let out: QuoteField[] = [];
-  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
-  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
-  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
-  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items6: QuoteValue[] = [];
-  for (const x6 of n.types) {
-    items6.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x6) });
-  }
-  out.push({ name: "types", value: { kind: "list", items: items6 } });
-  return out;
-}
-
-function fieldsOfTypeNode_intersection(n: Ref<Extract<TypeNode, { kind: "union" | "intersection" }>>): QuoteField[] {
-  let out: QuoteField[] = [];
-  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
-  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
-  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
-  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items7: QuoteValue[] = [];
-  for (const x7 of n.types) {
-    items7.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x7) });
-  }
-  out.push({ name: "types", value: { kind: "list", items: items7 } });
-  return out;
-}
-
-function fieldsOfTypeNode_operator(n: Ref<Extract<TypeNode, { kind: "operator" }>>): QuoteField[] {
-  let out: QuoteField[] = [];
-  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
-  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
-  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
-  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  out.push({ name: "op", value: { kind: "text", value: n.op } });
-  out.push({ name: "type", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.type) } });
-  return out;
-}
-
-function fieldsOfTypeNode_indexed(n: Ref<Extract<TypeNode, { kind: "indexed" }>>): QuoteField[] {
-  let out: QuoteField[] = [];
-  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
-  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
-  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
-  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  out.push({ name: "object", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.object) } });
-  out.push({ name: "index", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.index) } });
-  return out;
-}
-
-function fieldsOfTypeNode_query(n: Ref<Extract<TypeNode, { kind: "query" }>>): QuoteField[] {
-  let out: QuoteField[] = [];
-  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
-  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
-  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
-  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  out.push({ name: "target", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.target) } });
-  return out;
-}
-
-function fieldsOfTypeNode_import(n: Ref<Extract<TypeNode, { kind: "import" }>>): QuoteField[] {
-  let out: QuoteField[] = [];
-  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
-  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
-  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
-  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  out.push({ name: "module", value: { kind: "text", value: n.module } });
-  if (n.name === undefined) out.push({ name: "name", value: { kind: "none" } });
-  else {
-    out.push({ name: "name", value: { kind: "text", value: n.name } });
-  }
-  let items8: QuoteValue[] = [];
-  for (const x8 of n.args) {
-    items8.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x8) });
-  }
-  out.push({ name: "args", value: { kind: "list", items: items8 } });
-  return out;
-}
-
-function fieldsOfTypeNode_conditional(n: Ref<Extract<TypeNode, { kind: "conditional" }>>): QuoteField[] {
-  let out: QuoteField[] = [];
-  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
-  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
-  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
-  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  out.push({ name: "check", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.check) } });
-  out.push({ name: "extends", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.extends) } });
-  out.push({ name: "then", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.then) } });
-  out.push({ name: "else", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.else) } });
-  return out;
-}
-
-function fieldsOfTypeNode_infer(n: Ref<Extract<TypeNode, { kind: "infer" }>>): QuoteField[] {
-  let out: QuoteField[] = [];
-  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
-  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
-  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
-  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  out.push({ name: "name", value: { kind: "text", value: n.name } });
-  if (n.constraint === undefined) out.push({ name: "constraint", value: { kind: "none" } });
-  else {
-    out.push({ name: "constraint", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.constraint) } });
-  }
-  return out;
-}
-
-function fieldsOfTypeNode_template(n: Ref<Extract<TypeNode, { kind: "template" }>>): QuoteField[] {
-  let out: QuoteField[] = [];
-  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
-  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
-  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
-  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items9: QuoteValue[] = [];
-  for (const x9 of n.quasis) {
-    items9.push({ kind: "text", value: x9 });
-  }
-  out.push({ name: "quasis", value: { kind: "list", items: items9 } });
-  let items10: QuoteValue[] = [];
-  for (const x10 of n.types) {
-    items10.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x10) });
-  }
-  out.push({ name: "types", value: { kind: "list", items: items10 } });
-  return out;
-}
-
-function fieldsOfTypeNode_mapped(n: Ref<Extract<TypeNode, { kind: "mapped" }>>): QuoteField[] {
-  let out: QuoteField[] = [];
-  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
-  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
-  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
-  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  out.push({ name: "name", value: { kind: "text", value: n.name } });
-  out.push({ name: "constraint", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.constraint) } });
-  if (n.as === undefined) out.push({ name: "as", value: { kind: "none" } });
-  else {
-    out.push({ name: "as", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.as) } });
-  }
-  if (n.type === undefined) out.push({ name: "type", value: { kind: "none" } });
-  else {
-    out.push({ name: "type", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.type) } });
-  }
-  if (n.readonly === undefined) out.push({ name: "readonly", value: { kind: "none" } });
-  else {
-    out.push({ name: "readonly", value: { kind: "text", value: n.readonly } });
-  }
-  if (n.optional === undefined) out.push({ name: "optional", value: { kind: "none" } });
-  else {
-    out.push({ name: "optional", value: { kind: "text", value: n.optional } });
-  }
-  return out;
-}
-
-function fieldsOfTypeNode_predicate(n: Ref<Extract<TypeNode, { kind: "predicate" }>>): QuoteField[] {
-  let out: QuoteField[] = [];
-  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
-  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
-  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
-  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  out.push({ name: "asserts", value: { kind: "boolean", value: n.asserts } });
-  out.push({ name: "name", value: { kind: "text", value: n.name } });
-  if (n.type === undefined) out.push({ name: "type", value: { kind: "none" } });
-  else {
-    out.push({ name: "type", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.type) } });
-  }
-  return out;
 }
 
 function fieldsOfExpr_int(n: Ref<Extract<Expr, { kind: "int" }>>): QuoteField[] {
@@ -8094,21 +7827,21 @@ function fieldsOfExpr_template(n: Ref<Extract<Expr, { kind: "template" }>>): Quo
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items11: QuoteValue[] = [];
-  for (const x11 of n.quasis) {
-    items11.push({ kind: "text", value: x11 });
+  let items1: QuoteValue[] = [];
+  for (const x1 of n.quasis) {
+    items1.push({ kind: "text", value: x1 });
   }
-  out.push({ name: "quasis", value: { kind: "list", items: items11 } });
-  let items12: QuoteValue[] = [];
-  for (const x12 of n.raw) {
-    items12.push({ kind: "text", value: x12 });
+  out.push({ name: "quasis", value: { kind: "list", items: items1 } });
+  let items2: QuoteValue[] = [];
+  for (const x2 of n.raw) {
+    items2.push({ kind: "text", value: x2 });
   }
-  out.push({ name: "raw", value: { kind: "list", items: items12 } });
-  let items13: QuoteValue[] = [];
-  for (const x13 of n.exprs) {
-    items13.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x13) });
+  out.push({ name: "raw", value: { kind: "list", items: items2 } });
+  let items3: QuoteValue[] = [];
+  for (const x3 of n.exprs) {
+    items3.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x3) });
   }
-  out.push({ name: "exprs", value: { kind: "list", items: items13 } });
+  out.push({ name: "exprs", value: { kind: "list", items: items3 } });
   return out;
 }
 
@@ -8119,11 +7852,11 @@ function fieldsOfExpr_tagged(n: Ref<Extract<Expr, { kind: "tagged" }>>): QuoteFi
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "tag", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.tag) } });
-  let items14: QuoteValue[] = [];
-  for (const x14 of n.typeArgs) {
-    items14.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x14) });
+  let items4: QuoteValue[] = [];
+  for (const x4 of n.typeArgs) {
+    items4.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x4) });
   }
-  out.push({ name: "typeArgs", value: { kind: "list", items: items14 } });
+  out.push({ name: "typeArgs", value: { kind: "list", items: items4 } });
   out.push({ name: "template", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.template) } });
   return out;
 }
@@ -8174,14 +7907,14 @@ function fieldsOfExpr_array(n: Ref<Extract<Expr, { kind: "array" }>>): QuoteFiel
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items15: QuoteValue[] = [];
-  for (const x15 of n.elements) {
-    if (x15 === undefined) items15.push({ kind: "none" });
+  let items5: QuoteValue[] = [];
+  for (const x5 of n.elements) {
+    if (x5 === undefined) items5.push({ kind: "none" });
     else {
-      items15.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x15) });
+      items5.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x5) });
     }
   }
-  out.push({ name: "elements", value: { kind: "list", items: items15 } });
+  out.push({ name: "elements", value: { kind: "list", items: items5 } });
   return out;
 }
 
@@ -8191,11 +7924,11 @@ function fieldsOfExpr_object(n: Ref<Extract<Expr, { kind: "object" }>>): QuoteFi
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items16: QuoteValue[] = [];
-  for (const x16 of n.props) {
-    items16.push({ kind: "node", of: "objectProp", fields: fieldsOfObjectProp(x16) });
+  let items6: QuoteValue[] = [];
+  for (const x6 of n.props) {
+    items6.push({ kind: "node", of: "objectProp", fields: fieldsOfObjectProp(x6) });
   }
-  out.push({ name: "props", value: { kind: "list", items: items16 } });
+  out.push({ name: "props", value: { kind: "list", items: items6 } });
   return out;
 }
 
@@ -8211,25 +7944,25 @@ function fieldsOfExpr_function(n: Ref<Extract<Expr, { kind: "function" }>>): Quo
   }
   out.push({ name: "async", value: { kind: "boolean", value: n.async } });
   out.push({ name: "generator", value: { kind: "boolean", value: n.generator } });
-  let items17: QuoteValue[] = [];
-  for (const x17 of n.typeParams) {
-    items17.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x17) });
+  let items7: QuoteValue[] = [];
+  for (const x7 of n.typeParams) {
+    items7.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x7) });
   }
-  out.push({ name: "typeParams", value: { kind: "list", items: items17 } });
-  let items18: QuoteValue[] = [];
-  for (const x18 of n.params) {
-    items18.push({ kind: "node", of: "param", fields: fieldsOfParam(x18) });
+  out.push({ name: "typeParams", value: { kind: "list", items: items7 } });
+  let items8: QuoteValue[] = [];
+  for (const x8 of n.params) {
+    items8.push({ kind: "node", of: "param", fields: fieldsOfParam(x8) });
   }
-  out.push({ name: "params", value: { kind: "list", items: items18 } });
+  out.push({ name: "params", value: { kind: "list", items: items8 } });
   if (n.returnType === undefined) out.push({ name: "returnType", value: { kind: "none" } });
   else {
     out.push({ name: "returnType", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returnType) } });
   }
-  let items19: QuoteValue[] = [];
-  for (const x19 of n.body) {
-    items19.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x19) });
+  let items9: QuoteValue[] = [];
+  for (const x9 of n.body) {
+    items9.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x9) });
   }
-  out.push({ name: "body", value: { kind: "list", items: items19 } });
+  out.push({ name: "body", value: { kind: "list", items: items9 } });
   return out;
 }
 
@@ -8241,16 +7974,16 @@ function fieldsOfExpr_arrow(n: Ref<Extract<Expr, { kind: "arrow" }>>): QuoteFiel
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "move", value: { kind: "boolean", value: n.move } });
   out.push({ name: "async", value: { kind: "boolean", value: n.async } });
-  let items20: QuoteValue[] = [];
-  for (const x20 of n.typeParams) {
-    items20.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x20) });
+  let items10: QuoteValue[] = [];
+  for (const x10 of n.typeParams) {
+    items10.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x10) });
   }
-  out.push({ name: "typeParams", value: { kind: "list", items: items20 } });
-  let items21: QuoteValue[] = [];
-  for (const x21 of n.params) {
-    items21.push({ kind: "node", of: "param", fields: fieldsOfParam(x21) });
+  out.push({ name: "typeParams", value: { kind: "list", items: items10 } });
+  let items11: QuoteValue[] = [];
+  for (const x11 of n.params) {
+    items11.push({ kind: "node", of: "param", fields: fieldsOfParam(x11) });
   }
-  out.push({ name: "params", value: { kind: "list", items: items21 } });
+  out.push({ name: "params", value: { kind: "list", items: items11 } });
   if (n.returnType === undefined) out.push({ name: "returnType", value: { kind: "none" } });
   else {
     out.push({ name: "returnType", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returnType) } });
@@ -8293,16 +8026,16 @@ function fieldsOfExpr_call(n: Ref<Extract<Expr, { kind: "call" }>>): QuoteField[
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "callee", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.callee) } });
-  let items23: QuoteValue[] = [];
-  for (const x23 of n.typeArgs) {
-    items23.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x23) });
+  let items13: QuoteValue[] = [];
+  for (const x13 of n.typeArgs) {
+    items13.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x13) });
   }
-  out.push({ name: "typeArgs", value: { kind: "list", items: items23 } });
-  let items24: QuoteValue[] = [];
-  for (const x24 of n.args) {
-    items24.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x24) });
+  out.push({ name: "typeArgs", value: { kind: "list", items: items13 } });
+  let items14: QuoteValue[] = [];
+  for (const x14 of n.args) {
+    items14.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x14) });
   }
-  out.push({ name: "args", value: { kind: "list", items: items24 } });
+  out.push({ name: "args", value: { kind: "list", items: items14 } });
   out.push({ name: "optional", value: { kind: "boolean", value: n.optional } });
   if (n.implementation !== undefined) {
     out.push({ name: "implementation", value: { kind: "boolean", value: n.implementation } });
@@ -8320,18 +8053,18 @@ function fieldsOfExpr_new(n: Ref<Extract<Expr, { kind: "new" }>>): QuoteField[] 
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "callee", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.callee) } });
-  let items25: QuoteValue[] = [];
-  for (const x25 of n.typeArgs) {
-    items25.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x25) });
+  let items15: QuoteValue[] = [];
+  for (const x15 of n.typeArgs) {
+    items15.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x15) });
   }
-  out.push({ name: "typeArgs", value: { kind: "list", items: items25 } });
+  out.push({ name: "typeArgs", value: { kind: "list", items: items15 } });
   if (n.args === undefined) out.push({ name: "args", value: { kind: "none" } });
   else {
-    let items26: QuoteValue[] = [];
-    for (const x26 of n.args) {
-      items26.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x26) });
+    let items16: QuoteValue[] = [];
+    for (const x16 of n.args) {
+      items16.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x16) });
     }
-    out.push({ name: "args", value: { kind: "list", items: items26 } });
+    out.push({ name: "args", value: { kind: "list", items: items16 } });
   }
   return out;
 }
@@ -8343,11 +8076,11 @@ function fieldsOfExpr_instantiation(n: Ref<Extract<Expr, { kind: "instantiation"
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "expr", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.expr) } });
-  let items27: QuoteValue[] = [];
-  for (const x27 of n.typeArgs) {
-    items27.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x27) });
+  let items17: QuoteValue[] = [];
+  for (const x17 of n.typeArgs) {
+    items17.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x17) });
   }
-  out.push({ name: "typeArgs", value: { kind: "list", items: items27 } });
+  out.push({ name: "typeArgs", value: { kind: "list", items: items17 } });
   return out;
 }
 
@@ -8367,11 +8100,11 @@ function fieldsOfExpr_import(n: Ref<Extract<Expr, { kind: "import" }>>): QuoteFi
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items28: QuoteValue[] = [];
-  for (const x28 of n.args) {
-    items28.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x28) });
+  let items18: QuoteValue[] = [];
+  for (const x18 of n.args) {
+    items18.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x18) });
   }
-  out.push({ name: "args", value: { kind: "list", items: items28 } });
+  out.push({ name: "args", value: { kind: "list", items: items18 } });
   return out;
 }
 
@@ -8415,46 +8148,46 @@ function fieldsOfExpr_class(n: Ref<Extract<Expr, { kind: "class" }>>): QuoteFiel
     out.push({ name: "name", value: { kind: "text", value: n.name } });
   }
   out.push({ name: "abstract", value: { kind: "boolean", value: n.abstract } });
-  let items29: QuoteValue[] = [];
-  for (const x29 of n.decorators) {
-    items29.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x29) });
+  let items19: QuoteValue[] = [];
+  for (const x19 of n.decorators) {
+    items19.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x19) });
   }
-  out.push({ name: "decorators", value: { kind: "list", items: items29 } });
-  let items30: QuoteValue[] = [];
-  for (const x30 of n.typeParams) {
-    items30.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x30) });
+  out.push({ name: "decorators", value: { kind: "list", items: items19 } });
+  let items20: QuoteValue[] = [];
+  for (const x20 of n.typeParams) {
+    items20.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x20) });
   }
-  out.push({ name: "typeParams", value: { kind: "list", items: items30 } });
+  out.push({ name: "typeParams", value: { kind: "list", items: items20 } });
   if (n.extends === undefined) out.push({ name: "extends", value: { kind: "none" } });
   else {
     out.push({ name: "extends", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.extends) } });
   }
-  let items31: QuoteValue[] = [];
-  for (const x31 of n.implements) {
-    items31.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x31) });
+  let items21: QuoteValue[] = [];
+  for (const x21 of n.implements) {
+    items21.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x21) });
   }
-  out.push({ name: "implements", value: { kind: "list", items: items31 } });
-  let items32: QuoteValue[] = [];
-  for (const x32 of n.members) {
-    items32.push({ kind: "node", of: "classMember", fields: fieldsOfClassMember(x32) });
+  out.push({ name: "implements", value: { kind: "list", items: items21 } });
+  let items22: QuoteValue[] = [];
+  for (const x22 of n.members) {
+    items22.push({ kind: "node", of: "classMember", fields: fieldsOfClassMember(x22) });
   }
-  out.push({ name: "members", value: { kind: "list", items: items32 } });
+  out.push({ name: "members", value: { kind: "list", items: items22 } });
   if (n.derives !== undefined) {
-    let items33: QuoteValue[] = [];
-    for (const x33 of n.derives) {
-      items33.push({ kind: "text", value: x33 });
+    let items23: QuoteValue[] = [];
+    for (const x23 of n.derives) {
+      items23.push({ kind: "text", value: x23 });
     }
-    out.push({ name: "derives", value: { kind: "list", items: items33 } });
+    out.push({ name: "derives", value: { kind: "list", items: items23 } });
   }
   if (n.doc !== undefined) {
     out.push({ name: "doc", value: { kind: "text", value: n.doc } });
   }
   if (n.marks !== undefined) {
-    let items34: QuoteValue[] = [];
-    for (const x34 of n.marks) {
-      items34.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x34) });
+    let items24: QuoteValue[] = [];
+    for (const x24 of n.marks) {
+      items24.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x24) });
     }
-    out.push({ name: "marks", value: { kind: "list", items: items34 } });
+    out.push({ name: "marks", value: { kind: "list", items: items24 } });
   }
   return out;
 }
@@ -8555,11 +8288,11 @@ function fieldsOfExpr_match(n: Ref<Extract<Expr, { kind: "match" }>>): QuoteFiel
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
   out.push({ name: "subject", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.subject) } });
-  let items35: QuoteValue[] = [];
-  for (const x35 of n.arms) {
-    items35.push({ kind: "node", of: "matchArm", fields: fieldsOfMatchArm(x35) });
+  let items25: QuoteValue[] = [];
+  for (const x25 of n.arms) {
+    items25.push({ kind: "node", of: "matchArm", fields: fieldsOfMatchArm(x25) });
   }
-  out.push({ name: "arms", value: { kind: "list", items: items35 } });
+  out.push({ name: "arms", value: { kind: "list", items: items25 } });
   return out;
 }
 
@@ -8600,11 +8333,11 @@ function fieldsOfExpr_sequence(n: Ref<Extract<Expr, { kind: "sequence" }>>): Quo
   out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
   out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
   out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
-  let items36: QuoteValue[] = [];
-  for (const x36 of n.exprs) {
-    items36.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x36) });
+  let items26: QuoteValue[] = [];
+  for (const x26 of n.exprs) {
+    items26.push({ kind: "node", of: "expr", fields: fieldsOfExpr(x26) });
   }
-  out.push({ name: "exprs", value: { kind: "list", items: items36 } });
+  out.push({ name: "exprs", value: { kind: "list", items: items26 } });
   return out;
 }
 
@@ -8677,6 +8410,261 @@ function fieldsOfExpr_assertion(n: Ref<Extract<Expr, { kind: "assertion" }>>): Q
   return out;
 }
 
+function fieldsOfTypeNode_ref(n: Ref<Extract<TypeNode, { kind: "ref" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  out.push({ name: "name", value: { kind: "text", value: n.name } });
+  let items27: QuoteValue[] = [];
+  for (const x27 of n.args) {
+    items27.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x27) });
+  }
+  out.push({ name: "args", value: { kind: "list", items: items27 } });
+  return out;
+}
+
+function fieldsOfTypeNode_literal(n: Ref<Extract<TypeNode, { kind: "literal" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  out.push({ name: "value", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.value) } });
+  return out;
+}
+
+function fieldsOfTypeNode_array(n: Ref<Extract<TypeNode, { kind: "array" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  out.push({ name: "element", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.element) } });
+  return out;
+}
+
+function fieldsOfTypeNode_tuple(n: Ref<Extract<TypeNode, { kind: "tuple" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  let items28: QuoteValue[] = [];
+  for (const x28 of n.elements) {
+    items28.push({ kind: "node", of: "tupleElement", fields: fieldsOfTupleElement(x28) });
+  }
+  out.push({ name: "elements", value: { kind: "list", items: items28 } });
+  return out;
+}
+
+function fieldsOfTypeNode_object(n: Ref<Extract<TypeNode, { kind: "object" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  let items29: QuoteValue[] = [];
+  for (const x29 of n.members) {
+    items29.push({ kind: "node", of: "typeMember", fields: fieldsOfTypeMember(x29) });
+  }
+  out.push({ name: "members", value: { kind: "list", items: items29 } });
+  return out;
+}
+
+function fieldsOfTypeNode_function(n: Ref<Extract<TypeNode, { kind: "function" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  let items30: QuoteValue[] = [];
+  for (const x30 of n.typeParams) {
+    items30.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x30) });
+  }
+  out.push({ name: "typeParams", value: { kind: "list", items: items30 } });
+  let items31: QuoteValue[] = [];
+  for (const x31 of n.params) {
+    items31.push({ kind: "node", of: "param", fields: fieldsOfParam(x31) });
+  }
+  out.push({ name: "params", value: { kind: "list", items: items31 } });
+  out.push({ name: "returns", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.returns) } });
+  if (n.throws !== undefined) {
+    out.push({ name: "throws", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.throws) } });
+  }
+  out.push({ name: "construct", value: { kind: "boolean", value: n.construct } });
+  out.push({ name: "abstract", value: { kind: "boolean", value: n.abstract } });
+  return out;
+}
+
+function fieldsOfTypeNode_union(n: Ref<Extract<TypeNode, { kind: "union" | "intersection" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  let items32: QuoteValue[] = [];
+  for (const x32 of n.types) {
+    items32.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x32) });
+  }
+  out.push({ name: "types", value: { kind: "list", items: items32 } });
+  return out;
+}
+
+function fieldsOfTypeNode_intersection(n: Ref<Extract<TypeNode, { kind: "union" | "intersection" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  let items33: QuoteValue[] = [];
+  for (const x33 of n.types) {
+    items33.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x33) });
+  }
+  out.push({ name: "types", value: { kind: "list", items: items33 } });
+  return out;
+}
+
+function fieldsOfTypeNode_operator(n: Ref<Extract<TypeNode, { kind: "operator" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  out.push({ name: "op", value: { kind: "text", value: n.op } });
+  out.push({ name: "type", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.type) } });
+  return out;
+}
+
+function fieldsOfTypeNode_indexed(n: Ref<Extract<TypeNode, { kind: "indexed" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  out.push({ name: "object", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.object) } });
+  out.push({ name: "index", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.index) } });
+  return out;
+}
+
+function fieldsOfTypeNode_query(n: Ref<Extract<TypeNode, { kind: "query" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  out.push({ name: "target", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.target) } });
+  return out;
+}
+
+function fieldsOfTypeNode_import(n: Ref<Extract<TypeNode, { kind: "import" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  out.push({ name: "module", value: { kind: "text", value: n.module } });
+  if (n.name === undefined) out.push({ name: "name", value: { kind: "none" } });
+  else {
+    out.push({ name: "name", value: { kind: "text", value: n.name } });
+  }
+  let items34: QuoteValue[] = [];
+  for (const x34 of n.args) {
+    items34.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x34) });
+  }
+  out.push({ name: "args", value: { kind: "list", items: items34 } });
+  return out;
+}
+
+function fieldsOfTypeNode_conditional(n: Ref<Extract<TypeNode, { kind: "conditional" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  out.push({ name: "check", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.check) } });
+  out.push({ name: "extends", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.extends) } });
+  out.push({ name: "then", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.then) } });
+  out.push({ name: "else", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.else) } });
+  return out;
+}
+
+function fieldsOfTypeNode_infer(n: Ref<Extract<TypeNode, { kind: "infer" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  out.push({ name: "name", value: { kind: "text", value: n.name } });
+  if (n.constraint === undefined) out.push({ name: "constraint", value: { kind: "none" } });
+  else {
+    out.push({ name: "constraint", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.constraint) } });
+  }
+  return out;
+}
+
+function fieldsOfTypeNode_template(n: Ref<Extract<TypeNode, { kind: "template" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  let items35: QuoteValue[] = [];
+  for (const x35 of n.quasis) {
+    items35.push({ kind: "text", value: x35 });
+  }
+  out.push({ name: "quasis", value: { kind: "list", items: items35 } });
+  let items36: QuoteValue[] = [];
+  for (const x36 of n.types) {
+    items36.push({ kind: "node", of: "typeNode", fields: fieldsOfTypeNode(x36) });
+  }
+  out.push({ name: "types", value: { kind: "list", items: items36 } });
+  return out;
+}
+
+function fieldsOfTypeNode_mapped(n: Ref<Extract<TypeNode, { kind: "mapped" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  out.push({ name: "name", value: { kind: "text", value: n.name } });
+  out.push({ name: "constraint", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.constraint) } });
+  if (n.as === undefined) out.push({ name: "as", value: { kind: "none" } });
+  else {
+    out.push({ name: "as", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.as) } });
+  }
+  if (n.type === undefined) out.push({ name: "type", value: { kind: "none" } });
+  else {
+    out.push({ name: "type", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.type) } });
+  }
+  if (n.readonly === undefined) out.push({ name: "readonly", value: { kind: "none" } });
+  else {
+    out.push({ name: "readonly", value: { kind: "text", value: n.readonly } });
+  }
+  if (n.optional === undefined) out.push({ name: "optional", value: { kind: "none" } });
+  else {
+    out.push({ name: "optional", value: { kind: "text", value: n.optional } });
+  }
+  return out;
+}
+
+function fieldsOfTypeNode_predicate(n: Ref<Extract<TypeNode, { kind: "predicate" }>>): QuoteField[] {
+  let out: QuoteField[] = [];
+  out.push({ name: "kind", value: { kind: "text", value: n.kind } });
+  out.push({ name: "start", value: { kind: "int", value: n.start as i64 } });
+  out.push({ name: "end", value: { kind: "int", value: n.end as i64 } });
+  out.push({ name: "id", value: { kind: "int", value: n.id as i64 } });
+  out.push({ name: "asserts", value: { kind: "boolean", value: n.asserts } });
+  out.push({ name: "name", value: { kind: "text", value: n.name } });
+  if (n.type === undefined) out.push({ name: "type", value: { kind: "none" } });
+  else {
+    out.push({ name: "type", value: { kind: "node", of: "typeNode", fields: fieldsOfTypeNode(n.type) } });
+  }
+  return out;
+}
+
 function fieldsOfStmt_expr(n: Ref<Extract<Stmt, { kind: "expr" }>>): QuoteField[] {
   let out: QuoteField[] = [];
   out.push({ name: "kind", value: { kind: "text", value: n.kind } });
@@ -8717,6 +8705,9 @@ function fieldsOfStmt_return(n: Ref<Extract<Stmt, { kind: "return" }>>): QuoteFi
   if (n.value === undefined) out.push({ name: "value", value: { kind: "none" } });
   else {
     out.push({ name: "value", value: { kind: "node", of: "expr", fields: fieldsOfExpr(n.value) } });
+  }
+  if (n.musttail !== undefined) {
+    out.push({ name: "musttail", value: { kind: "boolean", value: n.musttail } });
   }
   return out;
 }
@@ -8786,6 +8777,9 @@ function fieldsOfStmt_switch(n: Ref<Extract<Stmt, { kind: "switch" }>>): QuoteFi
     items42.push({ kind: "node", of: "switchCase", fields: fieldsOfSwitchCase(x42) });
   }
   out.push({ name: "cases", value: { kind: "list", items: items42 } });
+  if (n.jumpTable !== undefined) {
+    out.push({ name: "jumpTable", value: { kind: "boolean", value: n.jumpTable } });
+  }
   return out;
 }
 
@@ -9355,6 +9349,9 @@ function fieldsOfFunc_function(n: Ref<Extract<Func, { kind: "function" }>>): Quo
   }
   if (n.init !== undefined) {
     out.push({ name: "init", value: { kind: "boolean", value: n.init } });
+  }
+  if (n.tailcall !== undefined) {
+    out.push({ name: "tailcall", value: { kind: "boolean", value: n.tailcall } });
   }
   if (n.doc !== undefined) {
     out.push({ name: "doc", value: { kind: "text", value: n.doc } });
@@ -10202,11 +10199,11 @@ function fieldsOfPattern_or(n: Ref<Extract<Pattern, { kind: "or" }>>): QuoteFiel
 
 function oneOf0(n: Ref<Expr | Stmt[]>): QuoteValue {
   if (Array.isArray(n)) {
-    let items22: QuoteValue[] = [];
-    for (const x22 of n) {
-      items22.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x22) });
+    let items12: QuoteValue[] = [];
+    for (const x12 of n) {
+      items12.push({ kind: "node", of: "stmt", fields: fieldsOfStmt(x12) });
     }
-    return { kind: "list", items: items22 };
+    return { kind: "list", items: items12 };
   }
   return { kind: "node", of: "expr", fields: fieldsOfExpr(n) };
 }
@@ -10310,7 +10307,6 @@ function oneOf1(n: Ref<Stmt | Pattern>): QuoteValue {
     case "or":
       return { kind: "node", of: "pattern", fields: fieldsOfPattern(n) };
   }
-  return { kind: "none" };
 }
 
 function recordOf2(n: Ref<{ constructors: Param[][]; statics: TypeMember[] }>): QuoteValue {
@@ -10434,5 +10430,4 @@ function oneOf4(n: Ref<Expr | Extract<Stmt, { kind: "block" }>>): QuoteValue {
     case "block":
       return { kind: "node", of: "stmt", fields: fieldsOfStmt(n) };
   }
-  return { kind: "none" };
 }

@@ -94,7 +94,7 @@ function collectFiles(
   skip: Excluded,
   markdown: boolean,
 ): string[] {
-  let entries: Dirent[] = [];
+  let entries: Dirent[];
   try {
     if (
       !top &&
@@ -167,8 +167,8 @@ export function formatPaths(
   }
   let seen = new Set<string>();
   for (const file of files) {
-    let real = "";
-    let bytes: Buffer = Buffer.alloc(0);
+    let real: string;
+    let bytes: Buffer;
     try {
       real = realpathSync(file);
       bytes = readFileSync(real);
@@ -861,7 +861,7 @@ function inPlace(
   seen: { dev: u64; ino: u64 },
 ): string | undefined {
   const changed = "it changed while it was being formatted";
-  let fd: i64 = -1;
+  let fd: i64;
   try {
     fd = openSync(file, constants.O_WRONLY | constants.O_NOFOLLOW);
   } catch (e) {

@@ -63,10 +63,11 @@ export function browserFiles(out: string): { module: string; loader: string } {
 // The loader for the module named `module`, found beside it; an edge build's also answers a
 // Workers fetch through the module.
 export function loader(module: string, edge = false): string {
-  const text = LOADER.replace(
-    "__FISH_MODULE__",
-    JSON.stringify(module),
-  ).replace("__WASI_CALLS__", JSON.stringify(WASI_CALLS));
+  const text =
+    LOADER.replace("__FISH_MODULE__", JSON.stringify(module)).replace(
+      "__WASI_CALLS__",
+      JSON.stringify(WASI_CALLS),
+    ) + CRDT_CLIENT;
   return edge
     ? text + EDGE.replace("__FISH_MODULE__", JSON.stringify(`./${module}`))
     : text;
@@ -268,6 +269,603 @@ export async function run(options = {}) {
     out.flush();
     err.flush();
   }
+}
+`;
+
+// Browser CRDT document sync client layered on the same page loader: JavaScript holds the
+// WebSocket and IndexedDB persistence while the Fish wasm component performs all CRDT operations.
+const CRDT_CLIENT = String.raw`
+function randomReplicaId() {
+  const buf = new Uint8Array(16);
+  crypto.getRandomValues(buf);
+  let hex = "r_";
+  for (let i = 0; i < buf.length; i++) hex += buf[i].toString(16).padStart(2, "0");
+  return hex;
+}
+
+export class MemoryCrdtStorage {
+  constructor() {
+    this._replicas = new Map();
+    this._snapshots = new Map();
+    this._pending = new Map();
+  }
+  async getReplica(docId) {
+    return this._replicas.get(docId) ?? null;
+  }
+  async setReplica(docId, replica) {
+    this._replicas.set(docId, replica);
+  }
+  async loadSnapshot(docId) {
+    return this._snapshots.get(docId) ?? null;
+  }
+  async saveSnapshot(docId, snapshotJson) {
+    this._snapshots.set(docId, snapshotJson);
+  }
+  async listPendingDeltas(docId) {
+    return [...(this._pending.get(docId) ?? [])];
+  }
+  async appendPendingDelta(docId, deltaJson) {
+    const list = this._pending.get(docId) ?? [];
+    list.push(deltaJson);
+    this._pending.set(docId, list);
+  }
+  async clearPendingDeltas(docId) {
+    this._pending.delete(docId);
+  }
+  async close() {}
+}
+
+function idbRequest(req) {
+  return new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error ?? new Error("IndexedDB request failed"));
+  });
+}
+
+function idbTransaction(tx) {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error ?? new Error("IndexedDB transaction failed"));
+    tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted"));
+  });
+}
+
+export function createIndexedDbStorage(options = {}) {
+  const dbName = options.dbName ?? "fish-crdt";
+  const version = options.version ?? 1;
+  const factory = options.indexedDB ?? globalThis.indexedDB;
+  let dbPromise = null;
+
+  function openDb() {
+    if (dbPromise !== null) return dbPromise;
+    if (!factory) {
+      return Promise.reject(new Error("IndexedDB is not available in this environment"));
+    }
+    dbPromise = new Promise((resolve, reject) => {
+      const req = factory.open(dbName, version);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains("meta")) {
+          db.createObjectStore("meta", { keyPath: "key" });
+        }
+        if (!db.objectStoreNames.contains("snapshots")) {
+          db.createObjectStore("snapshots", { keyPath: "docId" });
+        }
+        if (!db.objectStoreNames.contains("pending")) {
+          const store = db.createObjectStore("pending", { keyPath: "id", autoIncrement: true });
+          store.createIndex("byDoc", "docId", { unique: false });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error ?? new Error("Failed to open IndexedDB"));
+    }).catch((err) => {
+      dbPromise = null;
+      throw err;
+    });
+    return dbPromise;
+  }
+
+  async function withStore(storeName, mode, fn) {
+    const db = await openDb();
+    const tx = db.transaction(storeName, mode);
+    const store = tx.objectStore(storeName);
+    const done = idbTransaction(tx);
+    const result = await fn(store);
+    await done;
+    return result;
+  }
+
+  return {
+    async getReplica(docId) {
+      const rec = await withStore("meta", "readonly", (s) => idbRequest(s.get("replica:" + docId)));
+      return rec ? rec.value : null;
+    },
+    async setReplica(docId, replica) {
+      await withStore("meta", "readwrite", (s) => idbRequest(s.put({ key: "replica:" + docId, value: replica })));
+    },
+    async loadSnapshot(docId) {
+      const rec = await withStore("snapshots", "readonly", (s) => idbRequest(s.get(docId)));
+      return rec ? rec.snapshotJson : null;
+    },
+    async saveSnapshot(docId, snapshotJson) {
+      await withStore("snapshots", "readwrite", (s) => idbRequest(s.put({ docId, snapshotJson, updatedAt: Date.now() })));
+    },
+    async listPendingDeltas(docId) {
+      const rows = await withStore("pending", "readonly", (s) => idbRequest(s.index("byDoc").getAll(docId)));
+      rows.sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
+      return rows.map((r) => r.deltaJson);
+    },
+    async appendPendingDelta(docId, deltaJson) {
+      await withStore("pending", "readwrite", (s) => idbRequest(s.add({ docId, deltaJson, createdAt: Date.now() })));
+    },
+    async clearPendingDeltas(docId) {
+      await withStore("pending", "readwrite", async (s) => {
+        const keys = await idbRequest(s.index("byDoc").getAllKeys(docId));
+        for (const key of keys) await idbRequest(s.delete(key));
+      });
+    },
+    async close() {
+      if (dbPromise === null) return;
+      const db = await dbPromise;
+      dbPromise = null;
+      db.close();
+    },
+  };
+}
+
+export function createWasmComponentDriver(options = {}) {
+  const runner = options.run ?? run;
+  let compiledPromise = null;
+
+  async function resolveModule() {
+    if (options.module instanceof WebAssembly.Module) return options.module;
+    if (compiledPromise !== null) return compiledPromise;
+    compiledPromise = (async () => {
+      if (options.module instanceof Uint8Array || options.module instanceof ArrayBuffer) {
+        return await WebAssembly.compile(options.module);
+      }
+      if (options.module !== undefined) {
+        const resolved = await options.module;
+        if (resolved instanceof WebAssembly.Module) return resolved;
+        if (resolved instanceof Response) {
+          return typeof WebAssembly.compileStreaming === "function"
+            ? await WebAssembly.compileStreaming(resolved)
+            : await WebAssembly.compile(await resolved.arrayBuffer());
+        }
+        return await WebAssembly.compile(resolved);
+      }
+      const res = await fetch(new URL(MODULE, import.meta.url));
+      return typeof WebAssembly.compileStreaming === "function"
+        ? await WebAssembly.compileStreaming(res)
+        : await WebAssembly.compile(await res.arrayBuffer());
+    })().catch((err) => {
+      compiledPromise = null;
+      throw err;
+    });
+    return compiledPromise;
+  }
+
+  return {
+    async invoke(command) {
+      const mod = options.run && options.module === undefined ? undefined : await resolveModule();
+      const out = [];
+      const err = [];
+      const stdin = new TextEncoder().encode(JSON.stringify(command));
+      const code = await runner({
+        module: mod,
+        stdin,
+        stdout: (line) => out.push(line),
+        stderr: (line) => err.push(line),
+      });
+      if (code !== 0) {
+        throw new Error("wasm component exited with " + code + (err.length > 0 ? ": " + err.join("\n") : ""));
+      }
+      const text = out.join("\n").trim();
+      if (text === "") throw new Error("wasm component returned empty output");
+      return JSON.parse(text);
+    },
+  };
+}
+
+export async function connectCrdt(options) {
+  if (!options || !options.url) throw new Error("connectCrdt requires a WebSocket url");
+  const url = options.url;
+  const docId = options.docId ?? new URL(url, "http://localhost").pathname;
+  const storage =
+    options.storage ??
+    (typeof globalThis.indexedDB !== "undefined"
+      ? createIndexedDbStorage(options.indexedDb)
+      : new MemoryCrdtStorage());
+  const driver =
+    options.driver ??
+    createWasmComponentDriver({ module: options.module, run: options.run });
+  const WsCtor = options.WebSocket ?? globalThis.WebSocket;
+  const reconnectDelayMs = options.reconnectDelayMs ?? 100;
+  const maxReconnectDelayMs = options.maxReconnectDelayMs ?? 5000;
+  const autoConnect = options.autoConnect !== false;
+
+  let replica = await storage.getReplica(docId);
+  if (!replica) {
+    replica = options.replica && options.replica.length > 0 ? options.replica : randomReplicaId();
+    await storage.setReplica(docId, replica);
+  }
+
+  let status = autoConnect ? "connecting" : "offline";
+  let snapshotJson = (await storage.loadSnapshot(docId)) ?? "";
+  let serverSeenJson = "";
+  let value = null;
+  let activeWs = null;
+  let inFlight = false;
+  let everConnected = false;
+  let closed = false;
+  let paused = !autoConnect;
+  let reconnectTimer = null;
+  let delay = reconnectDelayMs;
+  let queue = Promise.resolve();
+  let statusWaiters = [];
+  let syncWaiters = [];
+  let synced = false;
+
+  function parseValue(raw) {
+    if (!raw || raw.length === 0) return null;
+    try {
+      return JSON.parse(raw);
+    } catch (_e) {
+      return raw;
+    }
+  }
+
+  function setStatus(next) {
+    if (status === next) return;
+    if (closed && next !== "closed") return;
+    status = next;
+    const remaining = [];
+    for (const w of statusWaiters) {
+      if (w.target === next) w.resolve(true);
+      else remaining.push(w);
+    }
+    statusWaiters = remaining;
+    if (typeof options.onStatus === "function") options.onStatus(next);
+  }
+
+  function notifySynced() {
+    synced = true;
+    const waiters = syncWaiters;
+    syncWaiters = [];
+    for (const w of waiters) w.resolve(true);
+  }
+
+  function emitChange(source) {
+    if (typeof options.onChange === "function") {
+      options.onChange({ snapshotJson, value, replica, source });
+    }
+  }
+
+  function emitError(code, message) {
+    if (typeof options.onError === "function") options.onError(code, message);
+  }
+
+  function enqueue(fn) {
+    const runTask = queue.then(fn, fn);
+    queue = runTask.catch(() => {});
+    return runTask;
+  }
+
+  async function initDoc() {
+    const pending = await storage.listPendingDeltas(docId);
+    const initReply = await driver.invoke({
+      op: "init",
+      replica,
+      snapshotJson,
+    });
+    if (!initReply.ok) {
+      throw new Error(initReply.errorMessage || initReply.errorCode || "CRDT init failed");
+    }
+    snapshotJson = initReply.snapshotJson ?? snapshotJson;
+    value = parseValue(initReply.valueJson);
+    let replayed = false;
+    for (const deltaJson of pending) {
+      const mergeReply = await driver.invoke({
+        op: "merge",
+        replica,
+        snapshotJson,
+        deltaJson,
+      });
+      if (!mergeReply.ok) {
+        emitError(mergeReply.errorCode || "apply_failed", mergeReply.errorMessage || "Failed to replay offline delta");
+        continue;
+      }
+      snapshotJson = mergeReply.snapshotJson ?? snapshotJson;
+      value = parseValue(mergeReply.valueJson);
+      if (mergeReply.changed) replayed = true;
+    }
+    if (replayed && snapshotJson.length > 0) {
+      await storage.saveSnapshot(docId, snapshotJson);
+    }
+  }
+
+  function clearReconnectTimer() {
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  }
+
+  function scheduleReconnect() {
+    if (closed || paused) return;
+    clearReconnectTimer();
+    setStatus("reconnecting");
+    const wait = delay;
+    delay = Math.min(delay * 2, maxReconnectDelayMs);
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      if (!closed && !paused) openSocket();
+    }, wait);
+  }
+
+  function openSocket() {
+    if (closed || paused) return;
+    if (typeof WsCtor !== "function") {
+      emitError("no_websocket", "WebSocket constructor is not available");
+      setStatus("offline");
+      return;
+    }
+    clearReconnectTimer();
+    setStatus(everConnected ? "reconnecting" : "connecting");
+    const ws = options.protocols !== undefined ? new WsCtor(url, options.protocols) : new WsCtor(url);
+    activeWs = ws;
+
+    ws.onopen = () => {
+      if (ws !== activeWs || closed) return;
+      everConnected = true;
+      delay = reconnectDelayMs;
+      serverSeenJson = "";
+      inFlight = false;
+      synced = false;
+      setStatus("connected");
+      enqueue(async () => {
+        if (ws !== activeWs || closed) return;
+        const reply = await driver.invoke({
+          op: "hello",
+          replica,
+          snapshotJson,
+        });
+        if (!reply.ok) {
+          emitError(reply.errorCode || "hello_failed", reply.errorMessage || "hello failed");
+          return;
+        }
+        if (ws === activeWs && ws.readyState === 1 && reply.outgoing) {
+          ws.send(reply.outgoing);
+        }
+      });
+    };
+
+    ws.onmessage = (event) => {
+      if (ws !== activeWs || closed) return;
+      const rawMessage = typeof event.data === "string" ? event.data : "";
+      if (rawMessage.length === 0) return;
+      enqueue(async () => {
+        if (ws !== activeWs || closed) return;
+        const reply = await driver.invoke({
+          op: "receive",
+          replica,
+          snapshotJson,
+          serverSeenJson,
+          rawMessage,
+        });
+        if (!reply.ok) {
+          emitError(reply.errorCode || "receive_failed", reply.errorMessage || "receive failed");
+          return;
+        }
+        if (reply.snapshotJson) {
+          snapshotJson = reply.snapshotJson;
+          await storage.saveSnapshot(docId, snapshotJson);
+        }
+        if (reply.serverSeenJson) serverSeenJson = reply.serverSeenJson;
+        value = parseValue(reply.valueJson);
+        if (reply.eventKind === "delta") {
+          if (reply.changed) emitChange("remote");
+        } else if (reply.eventKind === "ack") {
+          inFlight = false;
+          if (reply.outgoing) {
+            if (ws === activeWs && ws.readyState === 1) {
+              inFlight = true;
+              synced = false;
+              ws.send(reply.outgoing);
+            }
+          } else if (ws === activeWs && ws.readyState === 1) {
+            await storage.clearPendingDeltas(docId);
+            notifySynced();
+          }
+        } else if (reply.eventKind === "error") {
+          inFlight = false;
+          emitError(reply.errorCode || "server_error", reply.errorMessage || "server error");
+        }
+      });
+    };
+
+    ws.onerror = () => {};
+
+    ws.onclose = (event) => {
+      if (ws !== activeWs) return;
+      activeWs = null;
+      serverSeenJson = "";
+      inFlight = false;
+      synced = false;
+      const code = event && typeof event.code === "number" ? event.code : 1006;
+      const reason = event && typeof event.reason === "string" ? event.reason : "";
+      if (closed) {
+        setStatus("closed");
+        return;
+      }
+      if (code === 4401 || code === 4403) {
+        closed = true;
+        emitError("forbidden", reason || "Forbidden");
+        setStatus("closed");
+        for (const w of statusWaiters) w.resolve(false);
+        statusWaiters = [];
+        for (const w of syncWaiters) w.resolve(false);
+        syncWaiters = [];
+        return;
+      }
+      if (paused) {
+        setStatus("offline");
+        return;
+      }
+      scheduleReconnect();
+    };
+  }
+
+  await initDoc();
+  if (autoConnect) openSocket();
+
+  return {
+    get replica() {
+      return replica;
+    },
+    get docId() {
+      return docId;
+    },
+    get status() {
+      return status;
+    },
+    get snapshotJson() {
+      return snapshotJson;
+    },
+    get value() {
+      return value;
+    },
+    get synced() {
+      return synced;
+    },
+    async edit(editPayload) {
+      return await enqueue(async () => {
+        if (closed) throw new Error("CRDT client is closed");
+        const editJson = typeof editPayload === "string" ? editPayload : JSON.stringify(editPayload);
+        const reply = await driver.invoke({
+          op: "edit",
+          replica,
+          snapshotJson,
+          serverSeenJson,
+          editJson,
+        });
+        if (!reply.ok) {
+          throw new Error(reply.errorMessage || reply.errorCode || "edit failed");
+        }
+        snapshotJson = reply.snapshotJson ?? snapshotJson;
+        value = parseValue(reply.valueJson);
+        synced = false;
+        await storage.saveSnapshot(docId, snapshotJson);
+        if (reply.pendingDeltaJson) {
+          await storage.appendPendingDelta(docId, reply.pendingDeltaJson);
+        }
+        if (activeWs && activeWs.readyState === 1 && !inFlight && reply.outgoing) {
+          inFlight = true;
+          activeWs.send(reply.outgoing);
+        }
+        emitChange("local");
+        return {
+          snapshotJson,
+          value,
+          pendingDeltaJson: reply.pendingDeltaJson ?? "",
+        };
+      });
+    },
+    async read() {
+      return await enqueue(async () => {
+        const reply = await driver.invoke({
+          op: "read",
+          replica,
+          snapshotJson,
+          serverSeenJson,
+        });
+        if (!reply.ok) {
+          throw new Error(reply.errorMessage || reply.errorCode || "read failed");
+        }
+        snapshotJson = reply.snapshotJson ?? snapshotJson;
+        value = parseValue(reply.valueJson);
+        return { snapshotJson, value };
+      });
+    },
+    connect() {
+      if (closed) return;
+      paused = false;
+      if (activeWs && activeWs.readyState <= 1) return;
+      openSocket();
+    },
+    disconnect() {
+      if (closed) return;
+      paused = true;
+      clearReconnectTimer();
+      const ws = activeWs;
+      activeWs = null;
+      serverSeenJson = "";
+      inFlight = false;
+      synced = false;
+      if (ws) {
+        try {
+          ws.close(1000, "Client offline");
+        } catch (_e) {}
+      }
+      setStatus("offline");
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      paused = true;
+      clearReconnectTimer();
+      const ws = activeWs;
+      activeWs = null;
+      serverSeenJson = "";
+      inFlight = false;
+      synced = false;
+      if (ws) {
+        try {
+          ws.close(1000, "Client closed");
+        } catch (_e) {}
+      }
+      setStatus("closed");
+      for (const w of statusWaiters) w.resolve(false);
+      statusWaiters = [];
+      for (const w of syncWaiters) w.resolve(false);
+      syncWaiters = [];
+    },
+    waitForStatus(target, timeoutMs = 5000) {
+      if (status === target) return Promise.resolve(true);
+      if (closed && target !== "closed") return Promise.resolve(false);
+      return new Promise((resolve) => {
+        const entry = {
+          target,
+          resolve: (ok) => {
+            clearTimeout(timer);
+            resolve(ok);
+          },
+        };
+        const timer = setTimeout(() => {
+          statusWaiters = statusWaiters.filter((w) => w !== entry);
+          resolve(false);
+        }, timeoutMs);
+        statusWaiters.push(entry);
+      });
+    },
+    waitForSync(timeoutMs = 5000) {
+      if (synced && status === "connected" && !inFlight) return Promise.resolve(true);
+      if (closed) return Promise.resolve(false);
+      return new Promise((resolve) => {
+        const entry = {
+          resolve: (ok) => {
+            clearTimeout(timer);
+            resolve(ok);
+          },
+        };
+        const timer = setTimeout(() => {
+          syncWaiters = syncWaiters.filter((w) => w !== entry);
+          resolve(false);
+        }, timeoutMs);
+        syncWaiters.push(entry);
+      });
+    },
+  };
 }
 `;
 

@@ -59,7 +59,6 @@ export type Plan = Map<string, PlanItem>;
 
 // With `tried`, each function and class Fish's checker was tried on is a unit waiting on the
 // refusal that stopped it, and an untried one is left out.
-/** @throws {Error | IoError} */
 export function rank(
   dirs: Ref<string[]>,
   self?: string,

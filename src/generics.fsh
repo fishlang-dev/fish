@@ -264,7 +264,10 @@ function instanceChain<H extends InstancingHost>(
     const closure = bodyOf(
       host.tables.arenas,
       host.tables.arenas.instanceOf(cur!),
-    ).closure;
+    ).closure === undefined ? undefined : bodyOf(
+      host.tables.arenas,
+      host.tables.arenas.instanceOf(cur!),
+    ).closure.clone();
     cur = closure !== undefined ? closure.parent : undefined;
   }
   const deep = steps.length > 2 * KEPT;
@@ -1795,7 +1798,7 @@ export class Instancing<H extends InstancingHost> {
           scope.set(p.name, widened);
           continue;
         }
-        let bound: Type | undefined = undefined;
+        let bound: Type | undefined;
         try {
           bound = this.host.resolveIn(scope, p.constraint);
         } catch (e) {
@@ -3118,7 +3121,7 @@ export class Instancing<H extends InstancingHost> {
       index++;
       // A parameter whose type only each instance can compute, as `Partial<DB[T]>` in a generic
       // class's member, is typed in each instance rather than made a type parameter.
-      let written: Type | undefined = undefined;
+      let written: Type | undefined;
       try {
         written =
           p.type !== undefined

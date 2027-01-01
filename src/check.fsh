@@ -1,3 +1,4 @@
+import { replace } from "std:mem";
 import { memberKey, type Replaced } from "./edits.fsh";
 import { didYouMean } from "./suggest.fsh";
 import {
@@ -24,7 +25,9 @@ import {
   fnEnd,
   fnStart,
   leftOutOf,
+  newCompilation,
   newDeclarations,
+  newSession,
   newTables,
   stopAfter,
   timingEnd,
@@ -64,6 +67,7 @@ import {
 import { taint } from "./taint.fsh";
 import { declaringName, refuseUnstable, warnings } from "./warnings.fsh";
 import { checkNoPanic } from "./nopanic.fsh";
+import { checkConstantTime } from "./constant_time.fsh";
 import { refuseHandedOn } from "./handedon.fsh";
 import { message } from "./messages.fsh";
 import { refuseHeldCopies } from "./heldcopies.fsh";
@@ -102,7 +106,7 @@ import type {
   TypeNode,
   TypeParam,
 } from "./parser.fsh";
-import { budgetMark, markNote } from "./parser.fsh";
+import { budgetMark, hasConstantTimeMark, markNote } from "./parser.fsh";
 import {
   allowsOf,
   commentOptIns,
@@ -276,7 +280,7 @@ import {
   type Numeric,
   type RefType,
   type Type,
-  type Typing,
+  Typing,
   type VariantType,
   type Bound,
   type LiteralType,
@@ -295,7 +299,139 @@ import {
 import { localKeys, lowerKeysWith } from "./keys.fsh";
 import { lowerOverloads } from "./overloads.fsh";
 import { lowerThisParams } from "./thisparams.fsh";
-import { checkMoves, type Origin } from "./moves.fsh";
+import { checkMoves, type MoveResult, type Origin } from "./moves.fsh";
+
+declare function fsh_rt_worker_count(): i64;
+
+const DEFAULT_PARALLEL_MOVE_THRESHOLD: usize = 4;
+
+type DeferredMoveMeta = {
+  instanceId: InstanceId;
+  origins: Origin[];
+  fromPending: boolean;
+  topFuncBody?: BodyId;
+};
+
+type DeferredMoveWork = {
+  index: usize;
+  instanceId: InstanceId;
+  origins: Origin[];
+};
+
+class MoveWorkerOutcome {
+  index: usize;
+  instanceId: InstanceId;
+  moved: MoveResult | undefined;
+  error: CompileError | undefined;
+
+  constructor(
+    index: usize,
+    instanceId: InstanceId,
+    moved: MoveResult | undefined,
+    error: CompileError | undefined,
+  ) {
+    this.index = index;
+    this.instanceId = instanceId;
+    this.moved = moved;
+    this.error = error;
+  }
+}
+
+type SharedMoveEnv = shared<{ lock: RwLock<{ tables: Tables | undefined }> }>;
+
+function runMoveBatch(
+  env: SharedMoveEnv,
+  typing: Typing,
+  batch: DeferredMoveWork[],
+): MoveWorkerOutcome[] {
+  let workerTyping = typing;
+  let out: MoveWorkerOutcome[] = [];
+  env.lock.read((slot) => {
+    if (slot.tables === undefined) return;
+    const tables: Ref<Tables> = slot.tables!;
+    for (const job of batch) {
+      const instance = tables.arenas.instanceOf(job.instanceId);
+      const body = bodyOf(tables.arenas, instance);
+      const statements = tables.arenas.treeOf(body.tree);
+      try {
+        const moved = checkMoves(
+          tables,
+          workerTyping,
+          body,
+          statements,
+          instance,
+          job.origins.slice(),
+        );
+        out.push(new MoveWorkerOutcome(job.index, job.instanceId, moved, undefined));
+      } catch (e) {
+        out.push(new MoveWorkerOutcome(job.index, job.instanceId, undefined, e));
+      }
+    }
+  });
+  return out;
+}
+
+function mergeMoveSessionLogs(
+  tables: Mut<Tables>,
+  moved: Ref<MoveResult>,
+): void {
+  if (tables.session.borrows !== undefined && moved.borrowEvents.length > 0)
+    for (const ev of moved.borrowEvents) tables.session.borrows.push({ ...ev });
+  if (tables.session.ownership !== undefined) {
+    for (const [k, v] of moved.ownershipClones)
+      tables.session.ownership.clones.set(k, { ...v });
+    for (const [k, v] of moved.ownershipLoops)
+      tables.session.ownership.loops.set(k, { ...v });
+    for (const [k, v] of moved.ownershipParams)
+      tables.session.ownership.params.set(k, v);
+    for (const at of moved.ownershipNeeded)
+      tables.session.ownership.needed.add(at);
+  }
+}
+
+function applyMoveFields(
+  tables: Mut<Tables>,
+  instanceId: InstanceId,
+  moved: Ref<MoveResult>,
+): void {
+  let checked = tables.arenas.instanceMut(instanceId);
+  for (const id of moved.captures)
+    if (checked.moved !== undefined) checked.moved.add(id);
+  for (const id of moved.consumes) checked.consumes.add(id);
+  checked.keeps = moved.keeps;
+  const stops = moved.preempts.size > 0;
+  checked.behind =
+    stops && moved.behind.size > 0
+      ? {
+          firsts: new Set([...moved.behind.values()]),
+          of: new Map([...moved.behind]),
+        }
+      : undefined;
+  checked.preempts = stops ? new Set([...moved.preempts]) : undefined;
+  checked.lentAcross =
+    moved.lentAcross.size > 0 ? new Set([...moved.lentAcross]) : undefined;
+  checked.pinned =
+    moved.pinned.size > 0 ? new Set([...moved.pinned]) : undefined;
+  checked.lasting =
+    moved.lasting.size > 0 ? new Set([...moved.lasting]) : undefined;
+  // Only the language server reads where values move, borrow, or drop, so a build keeps none.
+  if (tables.session.plain !== true) {
+    checked.moves =
+      moved.moves.size > 0 ? new Set([...moved.moves]) : undefined;
+    checked.drops =
+      moved.drops.length > 0
+        ? moved.drops.map((d) => ({
+            at: d.at,
+            kind: d.kind,
+            names: [...d.names],
+          }))
+        : undefined;
+    checked.borrows =
+      moved.borrows.length > 0
+        ? moved.borrows.map((b) => ({ at: b.at, kind: b.kind }))
+        : undefined;
+  }
+}
 import { Expressions } from "./values.fsh";
 import {
   bodyOf,
@@ -385,36 +521,19 @@ export type Checked = {
 // The instances a checked program compiles, read from its arena.
 // What stands in an instance's place in the arena while it is lent out: what it is, and what reads
 // of it by id need meanwhile, whether it keeps what it is lent and what it captures.
-function instanceStandIn(held: Ref<Instance>): Instance {
-  let out: Instance = {
-    id: held.id,
-    body: held.body,
-    symbol: held.symbol,
-    bindings: new Map([...held.bindings]),
-    concrete: held.concrete,
-    depth: held.depth,
-    returns: held.returns,
-    ...emptyTables(true),
-  };
-  if (held.keeps !== undefined) out.keeps = held.keeps;
-  if (held.captures !== undefined)
-    out.captures = new Map<LocalId, LocalId | "this">([...held.captures]);
-  return out;
-}
-
 // What a closure's local captures, when it captures something.
 function capturedFrom(
   arenas: Ref<Arenas>,
   at: InstanceId,
   local: LocalId,
 ): LocalId | "this" | undefined {
-  const captures = arenas.instanceOf(at).captures;
+  const captures = arenas.instanceOf(at).captures === undefined ? undefined : arenas.instanceOf(at).captures.clone();
   return captures !== undefined ? captures.get(local) : undefined;
 }
 
 // The instance a closure is written in.
 function parentOf(arenas: Ref<Arenas>, at: InstanceId): InstanceId | undefined {
-  const closure = bodyOf(arenas, arenas.instanceOf(at)).closure;
+  const closure = bodyOf(arenas, arenas.instanceOf(at)).closure === undefined ? undefined : bodyOf(arenas, arenas.instanceOf(at)).closure.clone();
   return closure !== undefined ? closure.parent : undefined;
 }
 
@@ -762,7 +881,7 @@ function frameOf(
   // An async arrow's frame holds what it captured, first, and an async method's its object.
   if (bodyOf(tables.arenas, tables.arenas.instanceOf(id)).closure !== undefined)
     fields.push({ name: "env", type: "void" });
-  const declared = bodyOf(tables.arenas, tables.arenas.instanceOf(id)).self;
+  const declared = bodyOf(tables.arenas, tables.arenas.instanceOf(id)).self === undefined ? undefined : bodyOf(tables.arenas, tables.arenas.instanceOf(id)).self.clone();
   const self = declared === undefined ? undefined : { ...declared };
   const concrete = tables.arenas.instanceOf(id).concrete;
   if (self !== undefined && !self.constructor)
@@ -800,7 +919,7 @@ function frameOf(
   // A copy lent to a future or a generator that runs across a pause is kept in such a buffer too.
   let lent = new Map<usize, usize>();
   let across: usize[] = [];
-  const marked = tables.arenas.instanceOf(id).lentAcross;
+  const marked = tables.arenas.instanceOf(id).lentAcross === undefined ? undefined : tables.arenas.instanceOf(id).lentAcross.clone();
   if (marked !== undefined) for (const at of marked) across.push(at);
   across.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   for (const at of across) {
@@ -863,7 +982,7 @@ function frameOf(
       const s = k.s;
       const at = fields.length;
       if (s.kind === "forOf") {
-        const iterators = tables.arenas.instanceOf(id).iterators;
+        const iterators = tables.arenas.instanceOf(id).iterators === undefined ? undefined : tables.arenas.instanceOf(id).iterators.clone();
         const viaIterator =
           iterators === undefined ? undefined : iterators.get(s);
         const kept =
@@ -1557,6 +1676,21 @@ export function check(
   return checkKeeping(compilation, written, exportsToC, macros, module).checked;
 }
 
+// Asynchronous `check` that runs independent move checks across worker threads and merges
+// their recorded codegen tables and diagnostics in deterministic order.
+/** @throws {CompileError} */
+export async function checkAsync(
+  compilation: Compilation,
+  written: Stmt[],
+  exportsToC: Set<string> | false = false,
+  macros = false,
+  module = false,
+): Promise<Checked> {
+  return (
+    await checkKeepingAsync(compilation, written, exportsToC, macros, module)
+  ).checked;
+}
+
 // `check`, giving back what the checker kept besides its tables as well, which `fishc watch`
 // holds for its next build of the same program.
 /** @throws {CompileError} */
@@ -1574,24 +1708,51 @@ export function checkKeeping(
     macros,
     module,
   );
+  return finalizeChecked(checked, parts, macros);
+}
+
+/** @throws {CompileError} */
+export async function checkKeepingAsync(
+  compilation: Compilation,
+  written: Stmt[],
+  exportsToC: Set<string> | false,
+  macros: boolean,
+  module: boolean,
+): Promise<{ checked: Checked; parts: CheckerParts | undefined }> {
+  let { checked, parts } = await checkAllAsync(
+    compilation,
+    written,
+    exportsToC,
+    macros,
+    module,
+  );
+  return finalizeChecked(checked, parts, macros);
+}
+
+function finalizeChecked(
+  checked: Checked,
+  parts: CheckerParts,
+  macros: boolean,
+): { checked: Checked; parts: CheckerParts | undefined } {
+  let keptChecked = checked;
   if (
-    checked.tables.session.timings !== undefined &&
-    checked.tables.session.timings.memory !== undefined
+    keptChecked.tables.session.timings !== undefined &&
+    keptChecked.tables.session.timings.memory !== undefined
   ) {
-    const counts = tableCounts(checked);
-    checked.tables.session.timings.tables = counts;
+    const counts = tableCounts(keptChecked);
+    keptChecked.tables.session.timings.tables = counts;
   }
   let renamed: CompileError[] = [];
-  while (checked.warnings.length > 0)
+  while (keptChecked.warnings.length > 0)
     renamed.push(
-      named(checked.warnings.shift()!, copyNames(checked.tables.names)),
+      named(keptChecked.warnings.shift()!, copyNames(keptChecked.tables.names)),
     );
-  while (renamed.length > 0) checked.warnings.push(renamed.shift()!);
-  if (!macros && checked.tables.session.plain === true) {
-    dropTrees(checked.tables);
-    return { checked, parts: undefined };
+  while (renamed.length > 0) keptChecked.warnings.push(renamed.shift()!);
+  if (!macros && keptChecked.tables.session.plain === true) {
+    dropTrees(keptChecked.tables);
+    return { checked: keptChecked, parts: undefined };
   }
-  return { checked, parts };
+  return { checked: keptChecked, parts };
 }
 
 // Drops the syntax only checking reads, for a build that checks the program once: each rewritten
@@ -2752,11 +2913,13 @@ function addBodyTo(tables: Mut<Tables>, f: Func): BodyId {
   const deprecated = deprecation(f.name, f.doc);
   const mustUse = markNote(f.marks, "mustUse");
   const budget = budgetMark(f.marks);
+  const constantTime = hasConstantTimeMark(f.marks);
   const unstable = unstability(f.name, f.doc);
   let body = tables.arenas.addBody(f);
   if (deprecated !== undefined) body.deprecated = deprecated;
   if (mustUse !== undefined) body.mustUse = mustUse;
   if (budget !== undefined) body.budget = budget;
+  if (constantTime) body.constantTime = true;
   if (unstable !== undefined) body.unstable = unstable;
   return body.bodyId;
 }
@@ -2775,7 +2938,6 @@ function namedIn(
   );
 }
 
-/** @throws {CompileError} */
 function recoverInto(top: Mut<TopLevel>, e: CompileError): void {
   if (e.code === "E0113") top.unending = true;
   for (const x of top.errors)
@@ -2906,8 +3068,8 @@ function checkAll(
   let tables = newTables(compilation);
   tables.checkFloor = defaultCheckFloor();
   let decls = newDeclarations();
-  let program: Stmt[] = [];
-  let top: TopLevel | undefined = undefined;
+  let program: Stmt[];
+  let top: TopLevel | undefined;
   try {
     program = lowered(tables, written, exportsToC !== false);
     top = declareTop(tables, program, decls);
@@ -2929,11 +3091,78 @@ function checkAll(
     module,
   );
   let outcome:
-    { instances: InstanceId[]; warnings: CompileError[] } | undefined =
-    undefined;
+    { instances: InstanceId[]; warnings: CompileError[] } | undefined;
   try {
     checker.prepare();
     outcome = checker.run();
+    writtenLogs(checker.tables);
+  } catch (e) {
+    if (!(e instanceof CompileError)) throw e;
+    let failure = named(
+      macros ? e : traced(checker.tables.files, e, checker.tables.generated),
+      copyNames(checker.tables.names),
+    );
+    if (checker.tables.session.borrows !== undefined)
+      failure.borrows = checker.tables.session.borrows.map((b) => ({ ...b }));
+    throw failure;
+  }
+  const { instances, warnings } = outcome!;
+  let taken = checkerApart(checker);
+  return {
+    checked: { instances, tables: taken.tables, warnings },
+    parts: taken.parts,
+  };
+}
+
+/** @throws {CompileError} */
+async function checkAllAsync(
+  compilation: Compilation,
+  written: Stmt[],
+  exportsToC: Set<string> | false,
+  macros: boolean,
+  module: boolean,
+): Promise<{ checked: Checked; parts: CheckerParts }> {
+  let tables = newTables(compilation);
+  tables.checkFloor = defaultCheckFloor();
+  let decls = newDeclarations();
+  let program: Stmt[];
+  let top: TopLevel | undefined;
+  try {
+    program = lowered(tables, written, exportsToC !== false);
+    top = declareTop(tables, program, decls);
+  } catch (e) {
+    throw e instanceof CompileError
+      ? named(
+          macros ? e : traced(tables.files, e, tables.generated),
+          copyNames(tables.names),
+        )
+      : e;
+  }
+  let checker = new Checker(
+    tables,
+    program,
+    top!,
+    decls,
+    exportsToC,
+    macros,
+    module,
+  );
+  const configured = checker.tables.session.moveWorkers;
+  const hw = unsafe { fsh_rt_worker_count() };
+  const workers: usize =
+    configured !== undefined
+      ? configured
+      : hw > 1
+        ? (hw as usize)
+        : 1;
+  checker.moveWorkers = workers;
+  checker.parallelMoves = workers > 1 && !macros;
+  checker.moveWorkersExplicit = configured !== undefined;
+  let outcome:
+    { instances: InstanceId[]; warnings: CompileError[] } | undefined;
+  try {
+    checker.prepare();
+    outcome = await checker.runAsync();
     writtenLogs(checker.tables);
   } catch (e) {
     if (!(e instanceof CompileError)) throw e;
@@ -3018,8 +3247,7 @@ export function recheckKept(
     };
   }
   let outcome:
-    { instances: InstanceId[]; warnings: CompileError[] } | undefined =
-    undefined;
+    { instances: InstanceId[]; warnings: CompileError[] } | undefined;
   try {
     outcome = checker.finish();
   } catch (e) {
@@ -3204,6 +3432,15 @@ class Checker
   library: boolean;
   private asyncMainCached: boolean = false;
   private asyncMainCount: usize = 0;
+  // Parallel move-check worker configuration and deterministic deferred queue.
+  parallelMoves: boolean = false;
+  moveWorkers: usize = 1;
+  moveWorkersExplicit: boolean = false;
+  deferredMoves: DeferredMoveMeta[] = [];
+  deferredMoveIds = new Set<InstanceId>();
+  lentMoveDependents = new Map<InstanceId, InstanceId[]>();
+  checkingPending: boolean = false;
+  checkingTopFunc: boolean = false;
   // The C names a library's exports can't take.
   takenInC: Set<string>;
   macros: boolean;
@@ -4010,7 +4247,10 @@ class Checker
       const closure = bodyOf(
         this.tables.arenas,
         this.tables.arenas.instanceOf(at),
-      ).closure;
+      ).closure === undefined ? undefined : bodyOf(
+        this.tables.arenas,
+        this.tables.arenas.instanceOf(at),
+      ).closure.clone();
       if (closure === undefined) return at;
       at = closure.parent;
     }
@@ -4246,7 +4486,7 @@ class Checker
     // Overloads are lowered on the tree, where an implementation lists its signatures' names;
     // as a body it names them by id.
     for (const id of [...this.funcs]) {
-      const names = this.tables.arenas.bodyOf(id).overloadNames;
+      const names = this.tables.arenas.bodyOf(id).overloadNames === undefined ? undefined : this.tables.arenas.bodyOf(id).overloadNames.clone();
       if (names === undefined) continue;
       let ids: BodyId[] = [];
       for (const w of names) ids.push(this.byName.get(w)!);
@@ -4317,7 +4557,6 @@ class Checker
     );
   }
 
-  /** @throws {CompileError} */
   // A generic function whose definition needs a type only each instance can compute: what its
   // definition's check reported is dropped, its recorded failure with it, and each call's instance
   // is checked instead.
@@ -4883,16 +5122,81 @@ class Checker
     return out;
   }
 
+  // Synchronously completes a deferred move check and `lowerTables` for an instance needed
+  // immediately (such as during comptime evaluation), removing it from the deferred queue.
+  /** @throws {CompileError} */
+  private flushDeferredMove(this: Mut<this>, id: InstanceId): void {
+    const lentFrom = this.tables.arenas.instanceOf(id).lentFrom;
+    if (lentFrom !== undefined && this.deferredMoveIds.has(lentFrom)) {
+      this.flushDeferredMove(lentFrom);
+      return;
+    }
+    if (!this.deferredMoveIds.has(id)) return;
+    this.deferredMoveIds.delete(id);
+    const idx = this.deferredMoves.findIndex((j) => j.instanceId === id);
+    if (idx < 0) return;
+    let removed = this.deferredMoves.splice(idx as i64, 1);
+    const job = removed.pop()!;
+    let typing = replace(this.tables.typing, new Typing());
+    let moved: MoveResult | undefined = undefined;
+    try {
+      const instance = this.tables.arenas.instanceOf(job.instanceId);
+      const body = bodyOf(this.tables.arenas, instance);
+      const statements = this.tables.arenas.treeOf(body.tree);
+      moved = checkMoves(
+        this.tables,
+        typing,
+        body,
+        statements,
+        instance,
+        job.origins.slice(),
+      );
+    } catch (e) {
+      if (e instanceof CompileError) {
+        if (this.tables.session.borrows !== undefined && e.borrows.length > 0) {
+          for (const b of e.borrows)
+            this.tables.session.borrows.push({ ...b });
+        }
+        if (e.code === "E0204") {
+          let named = e.clone();
+          named.notes = named.notes.concat(
+            this.instancing().askedFor(job.instanceId),
+          );
+          throw named;
+        }
+      }
+      throw e;
+    } finally {
+      this.tables.typing = typing;
+    }
+    const result: Ref<MoveResult> = moved!;
+    mergeMoveSessionLogs(this.tables, result);
+    applyMoveFields(this.tables, job.instanceId, result);
+    if (this.tables.arenas.instanceOf(job.instanceId).concrete)
+      this.lowerTables(job.instanceId);
+    const deps = this.lentMoveDependents.get(job.instanceId);
+    if (deps !== undefined) {
+      const copyDeps = [...deps];
+      this.lentMoveDependents.delete(job.instanceId);
+      for (const dep of copyDeps) {
+        this.deferredMoveIds.delete(dep);
+        applyMoveFields(this.tables, dep, result);
+        if (this.tables.arenas.instanceOf(dep).concrete) this.lowerTables(dep);
+      }
+    }
+  }
+
   // Runs a top-level const body in comptime, checking any function it calls before retrying.
   /** @throws {CompileError} */
   private evalComptimeBody(this: Mut<this>, instance: InstanceId): Value {
     while (true) {
-      let need: InstanceId | undefined = undefined;
+      let need: InstanceId | undefined;
       const notes = this.tables.comptimeNotes.length;
       {
         let host = new ComptimeHost(this.tables, {
           done: this.done,
           inProgress: this.inProgress,
+          deferred: this.deferredMoveIds,
         });
         try {
           return comptimeBody(host, instance);
@@ -4903,7 +5207,17 @@ class Checker
       }
       while (this.tables.comptimeNotes.length > notes)
         this.tables.comptimeNotes.pop();
-      this.checkBody(need!);
+      if (this.deferredMoveIds.has(need!)) {
+        this.flushDeferredMove(need!);
+      } else {
+        const wasParallel = this.parallelMoves;
+        this.parallelMoves = false;
+        try {
+          this.checkBody(need!);
+        } finally {
+          this.parallelMoves = wasParallel;
+        }
+      }
       if (!this.done.has(need!)) {
         const name = this.tables.arenas.bodyOf(
           this.tables.arenas.instanceOf(need!).body,
@@ -4921,12 +5235,13 @@ class Checker
     arg: Ref<Expr>,
   ): Value {
     while (true) {
-      let need: InstanceId | undefined = undefined;
+      let need: InstanceId | undefined;
       const notes = this.tables.comptimeNotes.length;
       {
         let host = new ComptimeHost(this.tables, {
           done: this.done,
           inProgress: this.inProgress,
+          deferred: this.deferredMoveIds,
         });
         try {
           return comptimeArgument(host, site, arg);
@@ -4937,7 +5252,17 @@ class Checker
       }
       while (this.tables.comptimeNotes.length > notes)
         this.tables.comptimeNotes.pop();
-      this.checkBody(need!);
+      if (this.deferredMoveIds.has(need!)) {
+        this.flushDeferredMove(need!);
+      } else {
+        const wasParallel = this.parallelMoves;
+        this.parallelMoves = false;
+        try {
+          this.checkBody(need!);
+        } finally {
+          this.parallelMoves = wasParallel;
+        }
+      }
       if (!this.done.has(need!)) {
         const name = this.tables.arenas.bodyOf(
           this.tables.arenas.instanceOf(need!).body,
@@ -5292,6 +5617,26 @@ class Checker
 
   /** @throws {CompileError} */
   run(this: Mut<this>): { instances: InstanceId[]; warnings: CompileError[] } {
+    this.runBodies();
+    stopAfter(this.tables.session, "moves");
+    // What follows reads every body's results.
+    return this.finish();
+  }
+
+  // Compiler check pipeline; async only to await parallel move-check workers.
+  @allow("blocking")
+  async runAsync(
+    this: Mut<this>,
+  ): Promise<{ instances: InstanceId[]; warnings: CompileError[] }> throws CompileError {
+    this.runBodies();
+    await this.drainDeferredMoves();
+    stopAfter(this.tables.session, "moves");
+    // What follows reads every body's results.
+    return this.finish();
+  }
+
+  /** @throws {CompileError} */
+  private runBodies(this: Mut<this>): void {
     for (const c of [...this.classes.values()])
       this.registry().link(c, new TypeSet<ClassType>());
     this.tables.typing.setJsError(
@@ -5353,7 +5698,12 @@ class Checker
         this.tables.typing.openWithin = this.definingGeneric;
         this.perInstanceSeen = false;
         const definition = this.definition(id);
-        this.checkBody(definition);
+        this.checkingTopFunc = true;
+        try {
+          this.checkBody(definition);
+        } finally {
+          this.checkingTopFunc = false;
+        }
         this.definingGeneric = false;
         this.tables.typing.openWithin = this.definingGeneric;
         if (this.perInstanceSeen) this.perInstanceOnly(id, reported);
@@ -5447,9 +5797,175 @@ class Checker
     this.drain();
     this.verifyVersionedMigrations();
     if (this.tables.moduleValues.length > 0) this.handedMembers();
-    stopAfter(this.tables.session, "moves");
-    // What follows reads every body's results.
-    return this.finish();
+  }
+
+  // Runs all deferred independent move checks across worker threads (when enough work is queued)
+  // and merges their results, logs, lowering, and diagnostics in exact encounter order.
+  // Compiler check pipeline; timingEnd reads memory stats once workers complete.
+  @allow("blocking")
+  private async drainDeferredMoves(this: Mut<this>): Promise<void> throws CompileError {
+    if (this.deferredMoves.length === 0) return;
+    const mark = timingStart(this.tables);
+    const jobs = this.deferredMoves.splice(0);
+    this.deferredMoveIds.clear();
+    const minParallel: usize = this.moveWorkersExplicit
+      ? 2
+      : DEFAULT_PARALLEL_MOVE_THRESHOLD;
+    const useWorkers: usize =
+      this.moveWorkers > 1 && jobs.length >= minParallel
+        ? this.moveWorkers < jobs.length
+          ? this.moveWorkers
+          : jobs.length
+        : 1;
+    let outcomes: MoveWorkerOutcome[] = [];
+    if (useWorkers <= 1) {
+      let typing = replace(this.tables.typing, new Typing());
+      try {
+        for (let i: usize = 0; i < jobs.length; i++) {
+          const job: Ref<DeferredMoveMeta> = jobs[i]!;
+          const instance = this.tables.arenas.instanceOf(job.instanceId);
+          const body = bodyOf(this.tables.arenas, instance);
+          const statements = this.tables.arenas.treeOf(body.tree);
+          try {
+            const moved = checkMoves(
+              this.tables,
+              typing,
+              body,
+              statements,
+              instance,
+              job.origins.slice(),
+            );
+            outcomes.push(
+              new MoveWorkerOutcome(i, job.instanceId, moved, undefined),
+            );
+          } catch (e) {
+            if (!(e instanceof CompileError)) throw e;
+            outcomes.push(
+              new MoveWorkerOutcome(i, job.instanceId, undefined, e),
+            );
+          }
+        }
+      } finally {
+        this.tables.typing = typing;
+      }
+    } else {
+      let batches: DeferredMoveWork[][] = [];
+      let typings: Typing[] = [];
+      for (let w: usize = 0; w < useWorkers; w++) {
+        batches.push([]);
+        typings.push(this.tables.typing.cloneForWorker());
+      }
+      for (let i: usize = 0; i < jobs.length; i++) {
+        const job: Ref<DeferredMoveMeta> = jobs[i]!;
+        batches[i % useWorkers]!.push({
+          index: i,
+          instanceId: job.instanceId,
+          origins: job.origins.slice(),
+        });
+      }
+      const placeholder = newTables(newCompilation(newSession()));
+      const taken = replace(this.tables, placeholder);
+      const env: SharedMoveEnv = shared({
+        lock: new RwLock<{ tables: Tables | undefined }>({ tables: taken }),
+      });
+      try {
+        let handles: JoinHandle<MoveWorkerOutcome[]>[] = [];
+        batches.reverse();
+        typings.reverse();
+        while (batches.length > 0) {
+          const batch = batches.pop()!;
+          const workerTyping = typings.pop()!;
+          const mineEnv = env.clone();
+          handles.push(
+            spawn(async (): Promise<MoveWorkerOutcome[]> =>
+              runMoveBatch(mineEnv, workerTyping, batch),
+            ),
+          );
+        }
+        handles.reverse();
+        while (true) {
+          const h = handles.pop();
+          if (h === null) break;
+          // The enclosing finally block restores `this.tables` even on cancellation.
+          // fish-ignore-next-line cancel-hazard
+          let part = await h;
+          part.reverse();
+          while (part.length > 0) outcomes.push(part.pop()!);
+        }
+      } finally {
+        let restored: Tables | undefined = undefined;
+        env.lock.update((slot) => {
+          restored = replace<Tables | undefined>(slot.tables, undefined);
+        });
+        if (restored !== undefined) this.tables = restored!;
+      }
+      outcomes.sort((a, b) => (a.index < b.index ? -1 : a.index > b.index ? 1 : 0));
+    }
+    timingEnd(this.tables, "moves", mark);
+    for (const outcome of outcomes) {
+      const meta: Ref<DeferredMoveMeta> = jobs[outcome.index]!;
+      this.applyDeferredOutcome(outcome, meta);
+    }
+    this.lentMoveDependents.clear();
+  }
+
+  /** @throws {CompileError} */
+  private applyDeferredOutcome(
+    this: Mut<this>,
+    outcome: Ref<MoveWorkerOutcome>,
+    meta: Ref<DeferredMoveMeta>,
+  ): void {
+    if (meta.fromPending && this.errors.length > 0) return;
+    if (outcome.error !== undefined) {
+      let err = outcome.error!.clone();
+      if (this.tables.session.borrows !== undefined && err.borrows.length > 0) {
+        for (const b of err.borrows)
+          this.tables.session.borrows.push({ ...b });
+        err.borrows = [];
+      }
+      if (err.code === "E0204")
+        err.notes = err.notes.concat(
+          this.instancing().askedFor(meta.instanceId),
+        );
+      if (meta.fromPending) err = this.atCall(meta.instanceId, err);
+      else if (
+        meta.topFuncBody !== undefined &&
+        !this.failed.has(meta.topFuncBody)
+      )
+        this.failed.set(meta.topFuncBody, err.clone());
+      this.recover(err);
+      return;
+    }
+    const moved: Ref<MoveResult> = outcome.moved!;
+    mergeMoveSessionLogs(this.tables, moved);
+    applyMoveFields(this.tables, meta.instanceId, moved);
+    if (this.tables.arenas.instanceOf(meta.instanceId).concrete) {
+      try {
+        this.lowerTables(meta.instanceId);
+      } catch (e) {
+        if (!(e instanceof CompileError)) throw e;
+        const err = meta.fromPending ? this.atCall(meta.instanceId, e) : e;
+        this.recover(err);
+        return;
+      }
+    }
+    const deps = this.lentMoveDependents.get(meta.instanceId);
+    if (deps !== undefined) {
+      const copyDeps = [...deps];
+      for (const dep of copyDeps) {
+        this.deferredMoveIds.delete(dep);
+        applyMoveFields(this.tables, dep, moved);
+        if (this.tables.arenas.instanceOf(dep).concrete) {
+          try {
+            this.lowerTables(dep);
+          } catch (e) {
+            if (!(e instanceof CompileError)) throw e;
+            const err = meta.fromPending ? this.atCall(dep, e) : e;
+            this.recover(err);
+          }
+        }
+      }
+    }
   }
 
   // What each name a js module exports gives JavaScript, whose calls the checker never sees: the
@@ -5872,12 +6388,15 @@ class Checker
             this.instancingState.pendingHead = 0;
           }
           if (!this.onlyAsked(pending)) {
+            this.checkingPending = true;
             try {
               this.checkBody(pending);
             } catch (e) {
               if (!(e instanceof CompileError)) throw e;
               const moved = this.atCall(pending, e);
               this.recover(moved);
+            } finally {
+              this.checkingPending = false;
             }
           }
         }
@@ -5967,7 +6486,7 @@ class Checker
     if (c === undefined || !this.calledOnly(c, body)) return e;
     let at: Span | undefined = undefined;
     for (let i: usize = 1; i <= this.tables.arenas.instanceCount(); i++) {
-      const calls = this.tables.arenas.instanceOf(i as InstanceId).calls;
+      const calls = this.tables.arenas.instanceOf(i as InstanceId).calls.clone();
       for (const site of calls.ids()) {
         if (calls.getById(site) !== id) continue;
         const span = calls.spanById(site);
@@ -6468,6 +6987,7 @@ class Checker
     this.dynTested();
     this.tables.typing.layOutForCodegen();
     checkNoPanic(this.tables, compiledIds);
+    checkConstantTime(this.tables, compiledIds);
     refuseHandedOn(this.tables, compiledIds);
     refuseHeldCopies(this.tables, compiledIds);
     refuseCrossings(this.tables, this.closureBodies, compiledIds);
@@ -6538,7 +7058,7 @@ class Checker
         let swap = new TypeMap<Type, Type>();
         const concrete = this.tables.arenas.instanceOf(id).concrete;
         let calls: [usize, InstanceId][] = [];
-        const called = this.tables.arenas.instanceOf(id).calls;
+        const called = this.tables.arenas.instanceOf(id).calls.clone();
         for (const site of called.ids())
           calls.push([site, called.getById(site)!]);
         for (const [site, target] of calls) {
@@ -6843,7 +7363,7 @@ class Checker
     let known = new TypeMap<ClassType | VariantType, boolean>();
     let toJsons = new TypeMap<ClassType, Type>();
     let checked = new TypeSet<ClassType | VariantType>();
-    let part: Type | undefined = undefined;
+    let part: Type | undefined;
     for (;;) {
       part = this.tables.typing.unjson(
         unknown,
@@ -7131,7 +7651,7 @@ class Checker
       return false;
     }
     const declared = this.registry().classOf(t as ClassType).classId;
-    const derives = this.tables.arenas.classNodeOf(declared).derives;
+    const derives = this.tables.arenas.classNodeOf(declared).derives === undefined ? undefined : this.tables.arenas.classNodeOf(declared).derives.clone();
     return derives !== undefined && derives.includes("Json");
   }
 
@@ -7967,7 +8487,7 @@ class Checker
     }
     let localIds: LocalId[] = [];
     let seenLocals = new Set<LocalId>();
-    const localsOf = this.tables.arenas.instanceOf(id).locals;
+    const localsOf = this.tables.arenas.instanceOf(id).locals.clone();
     for (const l of localsOf.values()) {
       if (seenLocals.has(l)) continue;
       seenLocals.add(l);
@@ -8007,7 +8527,7 @@ class Checker
       if (run !== target) instance.calls.setValueById(at, run);
     }
     let setters: [Expr, InstanceId][] = [];
-    const settersOf = this.tables.arenas.instanceOf(id).setters;
+    const settersOf = this.tables.arenas.instanceOf(id).setters.clone();
     for (const [e, target] of settersOf) setters.push([cloneExpr(e), target]);
     for (let i: usize = 0; i < setters.length; i++)
       setters[i]![1] = this.counterpart(setters[i]![1]);
@@ -8064,7 +8584,7 @@ class Checker
       implicit.push(`#${i}`);
     // Its comptime parameters' values carry over too, as do a generic method's own type
     // arguments.
-    const bindings = this.tables.arenas.instanceOf(target).bindings;
+    const bindings = this.tables.arenas.instanceOf(target).bindings.clone();
     let ordered = copyScope(body.scope!);
     for (const p of typeParamsOf(body))
       ordered.set(p.name, bindings.get(p.name)!);
@@ -8205,7 +8725,6 @@ class Checker
       );
     if (f.returnType === undefined)
       throw catalogued("E1002", "check.cReturnType", [], f.start, f.end);
-    const instance = this.tables.arenas.instanceOf(id);
     foreignDefaults(f.params, false);
     const scope = this.instancing().scopeOf(id);
     const params = this.instancing().paramTypes(id, scope);
@@ -8922,7 +9441,10 @@ class Checker
     const throws = bodyOf(
       this.tables.arenas,
       this.tables.arenas.instanceOf(id),
-    ).throws;
+    ).throws === undefined ? undefined : bodyOf(
+      this.tables.arenas,
+      this.tables.arenas.instanceOf(id),
+    ).throws.clone();
     if (throws === undefined) return undefined;
     const written = cloneTypeNode(throws);
     const scope = copyScope(this.tables.arenas.instanceOf(id).bindings);
@@ -9232,6 +9754,18 @@ class Checker
             bodyOf(this.tables.arenas, this.tables.arenas.instanceOf(id)).tree,
           );
           try {
+            const bodyMeta = bodyOf(
+              this.tables.arenas,
+              this.tables.arenas.instanceOf(id),
+            );
+            const isTailcall = bodyMeta.tailcall === true;
+            const needsEnv =
+              bodyMeta.closure === undefined && bodyMeta.self === undefined;
+            if (isTailcall) {
+              let instMut = this.tables.arenas.instanceMut(id);
+              instMut.hasMusttail = true;
+              if (needsEnv) instMut.tailEnv = true;
+            }
             this.checkInstance(id, undefined, undefined, undefined);
           } finally {
             this.tables.rewrites.endCheck();
@@ -9383,7 +9917,7 @@ class Checker
   // Whether an instance is a generic body's with its type arguments known.
   private standsForTypes(id: InstanceId): boolean {
     const instance = this.tables.arenas.instanceOf(id);
-    const scope = bodyOf(this.tables.arenas, instance).scope;
+    const scope = bodyOf(this.tables.arenas, instance).scope === undefined ? undefined : bodyOf(this.tables.arenas, instance).scope.clone();
     return (
       instance.concrete &&
       (instance.bindings.size > 0 || (scope?.size ?? 0) > 0)
@@ -9702,6 +10236,14 @@ class Checker
     copy.inner = undefined;
     copy.keepsAssumedBy = undefined;
     copy.lentFrom = from;
+    if (this.deferredMoveIds.has(from)) {
+      this.deferredMoveIds.add(id);
+      let deps = this.lentMoveDependents.get(from);
+      if (deps !== undefined) {
+        deps.push(id);
+        this.lentMoveDependents.set(from, deps);
+      } else this.lentMoveDependents.set(from, [id]);
+    }
     let closures = new Map<InstanceId, InstanceId>();
     let theirs: Type[] = [];
     let ours: Type[] = [];
@@ -9934,7 +10476,10 @@ class Checker
     const closure = bodyOf(
       this.tables.arenas,
       this.tables.arenas.instanceOf(c),
-    ).closure;
+    ).closure === undefined ? undefined : bodyOf(
+      this.tables.arenas,
+      this.tables.arenas.instanceOf(c),
+    ).closure.clone();
     return closure !== undefined && this.within(closure.parent, root);
   }
 
@@ -10107,7 +10652,7 @@ class ClassMembers implements Members {
 
   /** @throws {CompileError} */
   throwsOf(this: Mut<this>, id: BodyId): Type | undefined {
-    const throws = this.cx.tables.arenas.bodyOf(id).throws;
+    const throws = this.cx.tables.arenas.bodyOf(id).throws === undefined ? undefined : this.cx.tables.arenas.bodyOf(id).throws.clone();
     if (throws === undefined) return undefined;
     const written = cloneTypeNode(throws);
     const def = this.cx.definition(id);
@@ -10120,7 +10665,7 @@ class ClassMembers implements Members {
 
   /** @throws {CompileError} */
   thisPredicateOf(this: Mut<this>, id: BodyId): Type | undefined {
-    const r = this.cx.tables.arenas.bodyOf(id).returnType;
+    const r = this.cx.tables.arenas.bodyOf(id).returnType === undefined ? undefined : this.cx.tables.arenas.bodyOf(id).returnType.clone();
     if (
       r === undefined ||
       r.kind !== "predicate" ||
@@ -10160,7 +10705,7 @@ class ClassMembers implements Members {
     const def = this.cx.definition(id);
     const scope = this.cx.instancing().scopeOf(def);
     let out: Type[] = [];
-    const params = this.cx.tables.arenas.bodyOf(id).typeParams;
+    const params = this.cx.tables.arenas.bodyOf(id).typeParams === undefined ? undefined : this.cx.tables.arenas.bodyOf(id).typeParams.clone();
     if (params !== undefined)
       for (const p of params) if (!isLifetime(p)) out.push(scope.get(p.name)!);
     return out;
@@ -12064,8 +12609,71 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const caller = this.instance().id;
     const targets = [...this.instance().calls.values()];
     for (const target of targets) this.cx.keepsKnown(target, caller);
+    const selfRefMethod =
+      this.f().self !== undefined &&
+      (this.f().self!.mutable || this.f().self!.constructor === true) &&
+      this.cx.tables.typing.holdsRef(this.f().self!.type);
+    const canDefer =
+      this.cx.parallelMoves &&
+      this.instance().concrete &&
+      this.f().closure === undefined &&
+      this.instance().captures === undefined &&
+      this.state.knownAtSelf === undefined &&
+      this.state.future === undefined &&
+      this.state.generatorType === undefined &&
+      this.f().comptime === undefined &&
+      !this.cx.macroBodies.has(this.f().bodyId) &&
+      !this.cx.macros &&
+      this.f().signature !== true &&
+      !selfRefMethod &&
+      this.instance().keepsAssumedBy === undefined &&
+      !this.cx.verifyLent &&
+      this.cx.demanded === 0 &&
+      !this.cx.misled &&
+      this.cx.suspects.length === 0 &&
+      this.cx.doubted.length === 0 &&
+      this.cx.bodyErrors.length === 0 &&
+      !this.cx.definingGeneric &&
+      this.f().js === undefined;
+    if (canDefer) {
+      this.replacesTrusted();
+      // A class's own `clone()` replaces the compiler's copy, so it has to make one.
+      const selfType = this.st.self?.type;
+      if (
+        selfType !== undefined &&
+        this.cx.registry().classOf(selfType).methods.get("clone") ===
+          this.f().bodyId &&
+        (this.f().params.length > 0 || type !== selfType)
+      ) {
+        throw catalogued(
+          "E0213",
+          "check.cloneMethod",
+          [this.cx.tables.typing.show(selfType)],
+          this.f().start,
+          this.f().end,
+        );
+      }
+      this.instance().returns =
+        this.f().comptime === "const" && future !== undefined ? gives : type;
+      const deferredId = this.instance().id;
+      const deferredReturns = this.instance().returns;
+      const topFuncBody = this.cx.checkingTopFunc
+        ? this.f().bodyId
+        : undefined;
+      this.cx.views.set(deferredId, deferredReturns);
+      this.cx.deferredMoveIds.add(deferredId);
+      this.cx.deferredMoves.push({
+        instanceId: deferredId,
+        origins: origins.slice(),
+        fromPending: this.cx.checkingPending,
+        topFuncBody,
+      });
+      this.cx.done.add(this.state.instanceId);
+      this.cx.inProgress.delete(this.state.instanceId);
+      return;
+    }
     let moved = this.movesChecked(origins.slice());
-    const assumed = this.instance().keepsAssumedBy;
+    const assumed = this.instance().keepsAssumedBy === undefined ? undefined : this.instance().keepsAssumedBy.clone();
     if (moved.keeps && assumed !== undefined) {
       // A body calling itself took itself to keep nothing; since it keeps, its calls are checked
       // again as calls that keep.
@@ -12088,29 +12696,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       moved = this.movesChecked(origins);
     this.changesKnown(moved.lentOn);
     this.replacesTrusted();
-    let checked = this.instance();
-    for (const id of moved.captures)
-      if (checked.moved !== undefined) checked.moved.add(id);
-    for (const id of moved.consumes) this.instance().consumes.add(id);
-    this.instance().keeps = moved.keeps;
-    const stops = moved.preempts.size > 0;
-    this.instance().behind =
-      stops && moved.behind.size > 0
-        ? { firsts: new Set([...moved.behind.values()]), of: moved.behind }
-        : undefined;
-    this.instance().preempts = stops ? moved.preempts : undefined;
-    this.instance().lentAcross =
-      moved.lentAcross.size > 0 ? moved.lentAcross : undefined;
-    this.instance().pinned = moved.pinned.size > 0 ? moved.pinned : undefined;
-    this.instance().lasting =
-      moved.lasting.size > 0 ? moved.lasting : undefined;
-    // Only the language server reads where values move, borrow, or drop, so a build keeps none.
-    if (this.cx.tables.session.plain !== true) {
-      this.instance().moves = moved.moves.size > 0 ? moved.moves : undefined;
-      this.instance().drops = moved.drops.length > 0 ? moved.drops : undefined;
-      this.instance().borrows =
-        moved.borrows.length > 0 ? moved.borrows : undefined;
-    }
+    mergeMoveSessionLogs(this.cx.tables, moved);
+    const doneId = this.instance().id;
+    applyMoveFields(this.cx.tables, doneId, moved);
     // A class's own `clone()` replaces the compiler's copy, so it has to make one.
     const selfType = this.st.self?.type;
     if (
@@ -14050,6 +14638,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       async: e.async ? true : undefined,
       blocking: marks?.blocking,
       noPanic: marks?.noPanic,
+      constantTime: marks?.constantTime,
       hints: marks?.hints?.slice(),
       mustUse: marks?.mustUse,
       budget: marks?.budget,
@@ -14170,7 +14759,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         const nestedCaptures = [
           ...this.cx.tables.arenas.instanceOf(of).captures!,
         ];
-        const nestedChanged = this.cx.tables.arenas.instanceOf(of).changed;
+        const nestedChanged = this.cx.tables.arenas.instanceOf(of).changed === undefined ? undefined : this.cx.tables.arenas.instanceOf(of).changed.clone();
         const changedAliases: LocalId[] =
           nestedChanged !== undefined ? [...nestedChanged] : [];
         let env: LocalId[] = [];
@@ -14350,7 +14939,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
           : undefined;
     let names: string[] = [];
     let paramTypes: Type[] = [];
-    const bodyParams = this.cx.tables.arenas.bodyOf(bodyId).params;
+    const bodyParams = this.cx.tables.arenas.bodyOf(bodyId).params.clone();
     for (const p of bodyParams) {
       const left = p.optional || this.cx.tables.defaulted.has(p);
       names.push(`${writtenName(this.cx.tables, p)}${left ? "?" : ""}`);
@@ -14972,7 +15561,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       target,
     );
     const id = this.cx.byName.get(symbol)!;
-    const had = this.cx.tables.arenas.bodyOf(implementation).overloads;
+    const had = this.cx.tables.arenas.bodyOf(implementation).overloads === undefined ? undefined : this.cx.tables.arenas.bodyOf(implementation).overloads.clone();
     let ids: BodyId[] = had !== undefined ? had!.slice() : [];
     if (!ids.includes(id)) ids.push(id);
     // In the order the signatures are written, which messages list and calls try them in, whatever
@@ -15036,7 +15625,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
 
   // The names the scope of a generic class's instance gives its type parameters.
   scopeNames(): string[] {
-    const scope = this.f().scope;
+    const scope = this.f().scope === undefined ? undefined : this.f().scope.clone();
     return scope === undefined ? [] : [...scope.keys()];
   }
 
@@ -15116,7 +15705,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       for (const symbol of called) {
         const body = this.cx.byName.get(symbol);
         if (body === undefined) continue;
-        const theirs = this.cx.tables.arenas.bodyOf(body).replaces;
+        const theirs = this.cx.tables.arenas.bodyOf(body).replaces === undefined ? undefined : this.cx.tables.arenas.bodyOf(body).replaces.clone();
         if (theirs !== undefined && theirs.includes(n)) replaced = true;
       }
       if (replaced) out.push(n);
@@ -15347,7 +15936,6 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   // Adds a lifted function as `symbol`, taking the locals `env` names after its own parameters.
   // Its calls of itself and of `siblings` call what they were lifted to, passing on what each
   // takes; an overload signature's function calls its implementation, `implFrom`, as `implTo`.
-  /** @throws {CompileError} */
   liftedAs(
     this: Mut<this>,
     key: Stmt | Expr,
@@ -15873,9 +16461,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
 
   // Notes the captures among the places a closure's body lent mutably, whether there are any.
   private lendsOn(this: Mut<this>, places: Ref<Set<string>>): boolean {
-    const captures = this.held().captures;
+    const captures = this.held().captures === undefined ? undefined : this.held().captures.clone();
     if (captures === undefined || places.size === 0) return false;
-    const changed = this.held().changed;
+    const changed = this.held().changed === undefined ? undefined : this.held().changed.clone();
     let found = new Map<LocalId, string[]>();
     for (const [alias, from] of captures) {
       if (changed !== undefined && changed.has(alias)) continue;
@@ -15931,28 +16519,19 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   // Runs the move check. A generic body passed it with nothing known of its type parameters, so an
   // error about a copy only an instance makes says which calls asked for that instance.
   /** @throws {CompileError} */
-  movesChecked(
-    this: Mut<this>,
-    origins: Origin[],
-  ): {
-    captures: Set<LocalId>;
-    consumes: Set<usize>;
-    keeps: boolean;
-    preempts: Set<usize>;
-    behind: Map<usize, usize>;
-    moves: Set<usize>;
-    drops: DropPoint[];
-    borrows: BorrowMarker[];
-    lentAcross: Set<usize>;
-    pinned: Set<usize>;
-    lasting: Set<usize>;
-    lentOn: Set<string>;
-    readsLate: LateReads | undefined;
-  } {
+  movesChecked(this: Mut<this>, origins: Origin[]): MoveResult {
     try {
       return this.movesRun(origins);
     } catch (e) {
-      if (!(e instanceof CompileError) || e.code !== "E0204") throw e;
+      if (!(e instanceof CompileError)) throw e;
+      if (
+        this.cx.tables.session.borrows !== undefined &&
+        e.borrows.length > 0
+      ) {
+        for (const b of e.borrows)
+          this.cx.tables.session.borrows.push({ ...b });
+      }
+      if (e.code !== "E0204") throw e;
       let named = e.clone();
       const id = this.instance().id;
       named.notes = named.notes.concat(this.cx.instancing().askedFor(id));
@@ -15960,48 +16539,27 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     }
   }
 
-  // The move check of this body. It changes the tables the body and its instance are kept in, so
-  // both are taken out while it runs, leaving stand-ins with what a call of the body by itself
-  // reads: its signature, whether it keeps what it is lent, and what it captures.
+  // The move check of this body. `tables` is read-only; only `typing` is passed mutably so
+  // `checkMoves` can lower and intern types without aliasing `tables`.
   /** @throws {CompileError} */
-  movesRun(
-    this: Mut<this>,
-    origins: Origin[],
-  ): {
-    captures: Set<LocalId>;
-    consumes: Set<usize>;
-    keeps: boolean;
-    preempts: Set<usize>;
-    behind: Map<usize, usize>;
-    moves: Set<usize>;
-    drops: DropPoint[];
-    borrows: BorrowMarker[];
-    lentAcross: Set<usize>;
-    pinned: Set<usize>;
-    lasting: Set<usize>;
-    lentOn: Set<string>;
-    readsLate: LateReads | undefined;
-  } {
+  movesRun(this: Mut<this>, origins: Origin[]): MoveResult {
     const mark = timingStart(this.cx.tables);
     const instanceId = this.instance().id;
-    const bodyId = this.f().bodyId;
-    const standIn = instanceStandIn(this.instance());
-    const signature = cloneSignature(this.f());
-    const apart = this.instance().lowered;
-    const instance = this.cx.tables.arenas.swapInstance(instanceId, standIn);
-    const body =
-      apart !== undefined
-        ? this.cx.tables.arenas.swapLowered(apart, signature)
-        : this.cx.tables.arenas.swapBody(bodyId, signature);
-    const tree = body.tree;
-    const statements = this.cx.tables.arenas.takeTree(tree);
+    let typing = replace(this.cx.tables.typing, new Typing());
     try {
-      return checkMoves(this.cx.tables, body, statements, instance, origins);
+      const instance = this.cx.tables.arenas.instanceOf(instanceId);
+      const body = bodyOf(this.cx.tables.arenas, instance);
+      const statements = this.cx.tables.arenas.treeOf(body.tree);
+      return checkMoves(
+        this.cx.tables,
+        typing,
+        body,
+        statements,
+        instance,
+        origins,
+      );
     } finally {
-      this.cx.tables.arenas.setTree(tree, statements);
-      if (apart !== undefined) this.cx.tables.arenas.swapLowered(apart, body);
-      else this.cx.tables.arenas.swapBody(bodyId, body);
-      this.cx.tables.arenas.swapInstance(instanceId, instance);
+      this.cx.tables.typing = typing;
       timingEnd(this.cx.tables, "moves", mark);
     }
   }
@@ -16027,7 +16585,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
 
   // Where a closure's use of a capture is, for messages, or the closure when none is recorded.
   captureSpan(inner: InstanceId, alias: LocalId, closure: Ref<Span>): Span {
-    const uses = this.cx.tables.arenas.instanceOf(inner).captureUses;
+    const uses = this.cx.tables.arenas.instanceOf(inner).captureUses === undefined ? undefined : this.cx.tables.arenas.instanceOf(inner).captureUses.clone();
     const use = uses !== undefined ? uses.get(alias) : undefined;
     return use !== undefined
       ? { start: use.start, end: use.end }
@@ -16804,7 +17362,7 @@ function comparedInto(
 }
 
 function closureRoot(arenas: Ref<Arenas>, i: InstanceId): InstanceId {
-  const closure = bodyOf(arenas, arenas.instanceOf(i)).closure;
+  const closure = bodyOf(arenas, arenas.instanceOf(i)).closure === undefined ? undefined : bodyOf(arenas, arenas.instanceOf(i)).closure.clone();
   return closure !== undefined ? closureRoot(arenas, closure.parent) : i;
 }
 

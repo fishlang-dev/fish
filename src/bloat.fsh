@@ -276,7 +276,7 @@ export function formatChanges(
 
 // A saved `fishc bloat --json` report, its functions checked against its total.
 export function readBloat(text: string): Bloat throws Error {
-  let parsed: Bloat | undefined = undefined;
+  let parsed: Bloat | undefined;
   try {
     parsed = JSON.parse<Bloat>(text);
   } catch (e) {

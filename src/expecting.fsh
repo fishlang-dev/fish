@@ -271,11 +271,6 @@ export class Expecting<C extends Context> {
     );
   }
 
-  private localAt(this: Mut<this>, n: Expr | Stmt | Param | ObjectProp) {
-    const arg551_1 = this.ctx.held().locals.get(n);
-    return this.ctx.view().arenas.localOf(arg551_1);
-  }
-
   // An expression as checking has it so far, its redundant `!`s taken off.
   bare(this: Mut<this>, e: Ref<Expr>): Expr {
     const now = this.ctx.tables().rewrites.rewritten(e);

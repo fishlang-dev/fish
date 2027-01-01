@@ -296,7 +296,13 @@ export type Counts = {
 export type Session = {
   locking: Locking;
   engineHook: boolean;
-  std: { kept: Stmt[][]; times: usize[]; parses: usize; last: usize };
+  std: {
+    kept: Stmt[][];
+    times: usize[];
+    parses: usize;
+    last: usize;
+    eager?: boolean;
+  };
   regex?: RegexTables;
   timings?: Timings;
   failed?: string[];
@@ -310,6 +316,8 @@ export type Session = {
   comptimeDepth?: i64;
   // Seed for shuffled-layout test mode (`--layout-seed`); undefined keeps canonical field order.
   layoutSeed?: u64;
+  // Worker thread count for parallel move checking (`--move-workers <n>`); 1 forces sequential.
+  moveWorkers?: usize;
   // Per-unit runtime backend overrides (`--runtime-unit <unit>=<c|fish>`).
   runtimeUnits?: RuntimeUnitOverride[];
   // What `std:build` tells a program: the target, whether the build is a release one, and each
@@ -336,6 +344,8 @@ export type ScriptSettings = {
   comptimeDepth?: i64;
   // Seed for shuffled-layout test mode (`--layout-seed`); undefined keeps canonical field order.
   layoutSeed?: u64;
+  // Worker thread count for parallel move checking (`--move-workers <n>`); 1 forces sequential.
+  moveWorkers?: usize;
   // Per-unit runtime backend overrides (`--runtime-unit <unit>=<c|fish>`).
   runtimeUnits?: RuntimeUnitOverride[];
 };

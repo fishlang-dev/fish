@@ -434,7 +434,7 @@ function namesIn(
   if (n.of === "expr" && n.node.kind === "arrow") {
     const c = i.calls.get(n.node);
     if (c === undefined) return;
-    const captures = tables.arenas.instanceOf(c).captures;
+    const captures = tables.arenas.instanceOf(c).captures === undefined ? undefined : tables.arenas.instanceOf(c).captures.clone();
     if (captures !== undefined)
       for (const from of captures.values())
         if (from !== "this") names.add(standsFor(w.aliases, from));
@@ -629,7 +629,7 @@ function waiting(
   if (n.of === "expr" && n.node.kind === "arrow") {
     const c = i.calls.get(n.node);
     if (c === undefined || !seen.waited) return;
-    const captures = tables.arenas.instanceOf(c).captures;
+    const captures = tables.arenas.instanceOf(c).captures === undefined ? undefined : tables.arenas.instanceOf(c).captures.clone();
     if (captures !== undefined)
       for (const from of captures.values())
         if (from !== "this") seen.read.push(from);
@@ -1344,7 +1344,7 @@ function call(
   )
     release(w, onto, []);
   if (target !== undefined && onto !== undefined) {
-    const self = bodyOf(tables.arenas, tables.arenas.instanceOf(target)).self;
+    const self = bodyOf(tables.arenas, tables.arenas.instanceOf(target)).self === undefined ? undefined : bodyOf(tables.arenas, tables.arenas.instanceOf(target)).self.clone();
     if (self !== undefined && self.mutable) change(w, onto, e);
   }
   let given: string[] = [];

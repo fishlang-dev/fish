@@ -62,6 +62,7 @@ const FISH_GLOBALS = new Set<string>([
   "atomicFetchOr",
   "atomicFetchXor",
   "atomicFence",
+  "asm",
   "cString",
   "fromCString",
   "quote",

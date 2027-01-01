@@ -412,7 +412,7 @@ class Translator {
       const base = child(n, 0);
       const name = n.name ?? "";
       let owner = typeText(base);
-      let address = "";
+      let address: string;
       if (n.isArrow === true) {
         owner = this.expand(owner).replace(/ \*$/, "");
         address = this.value(base);
@@ -961,7 +961,7 @@ class Translator {
           if (s.kind === "CompoundStmt") usesOf(s, p, uses);
       const pointee = t.slice("MutPtr<".length as i64, -1);
       let why: string[] = [];
-      let made = "";
+      let made: string;
       const owned = uses.freed || uses.kept;
       if (owned) {
         made = pointee;

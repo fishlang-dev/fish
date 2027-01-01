@@ -125,7 +125,7 @@ function readFile(path: string): Read {
     exports: [],
     packages: [],
   };
-  let statements: Stmt[] = [];
+  let statements: Stmt[];
   try {
     f.src = readFileSync(path, "utf8");
     let ids: { last: usize } = { last: 0 };

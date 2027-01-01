@@ -96,6 +96,10 @@ export class Arenas {
     return this.classes.length;
   }
 
+  localCount(): usize {
+    return this.locals.length;
+  }
+
   instanceOf(id: InstanceId): Ref<Instance>;
   instanceOf(id: InstanceId | undefined): Ref<Instance> | undefined;
   instanceOf(id: InstanceId | undefined): Ref<Instance> | undefined {
@@ -457,6 +461,10 @@ export type Instance = {
   // Its parameters' and return types with their brands kept, which lowering forgets, for the
   // type of a closure made from it.
   branded?: { params: Map<LocalId, Type>; returns: Type };
+  // Whether this instance takes a leading `ptr %env` for uniform tail-dispatch calls.
+  tailEnv?: true;
+  // Whether this instance contains `@musttail` returns or is marked `@tailcall`.
+  hasMusttail?: true;
   // Every value expression's type.
   types: SiteTable<Type>;
   // Each `JSON.stringify` argument's type before lowering, which keeps how fields were spelled.
@@ -645,7 +653,7 @@ export function lentOnOf(
   closure: InstanceId,
   alias: LocalId,
 ): string[] {
-  const lent = arenas.instanceOf(closure).lentOn;
+  const lent = arenas.instanceOf(closure).lentOn === undefined ? undefined : arenas.instanceOf(closure).lentOn.clone();
   return lent !== undefined ? (lent.get(alias) ?? []) : [];
 }
 
@@ -680,6 +688,8 @@ export type Body = Span &
     blocking?: true;
     // Whether `@noPanic` marks it, so its body is proven not to panic and other such bodies may call it.
     noPanic?: true;
+    // Whether `@constantTime` marks it, so the checker refuses secret-dependent branches and indexing.
+    constantTime?: true;
     // The LLVM attributes its `@inline` and `@cold` marks ask for.
     hints?: string[];
     // Whether `@probe` marks it: a C-less declaration whose calls fire a USDT tracepoint.
@@ -688,6 +698,8 @@ export type Body = Span &
     weak?: true;
     // Whether `@init` marks it: runs before `main` in import-graph then source order.
     init?: true;
+    // Whether `@tailcall` marks it: uses the uniform tail-dispatch calling convention.
+    tailcall?: true;
     // The JSDoc `@deprecated` tag on its declaration, or its class's for a constructor, so a call of
     // it warns.
     deprecated?: Deprecation;
@@ -776,6 +788,7 @@ export type Body = Span &
 export type Marks = {
   blocking?: true;
   noPanic?: true;
+  constantTime?: true;
   hints?: string[];
   mustUse?: string;
   budget?: bigint;
@@ -794,6 +807,7 @@ export type FieldDecl = Span & {
   written?: TypeNode;
   undefinedSpelled?: true;
   definite?: true;
+  align?: usize;
 };
 
 // A member written `override`, by its name and whether it is static.

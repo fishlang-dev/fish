@@ -70,6 +70,8 @@ import { type Value } from "./compilation.fsh";
 export interface CodegenHost extends PrintHost {
   src: string;
   file: string;
+  targetArch: string;
+  targetFeatures: Set<string>;
   panic: "unwind" | "abort";
   library: boolean;
   sources: Source[];
@@ -249,6 +251,8 @@ export interface CodegenHost extends PrintHost {
   // A function's symbol as code that reaches it other than by a direct call names it: the entry
   // taking every value as one, made for it when its body takes some through pointers.
   valueSymbol(this: Mut<this>, i: InstanceId): string;
+  // The mutable global function-pointer slot for `i` when hot-patching is active, or undefined.
+  hotPatchSlot(this: Mut<this>, i: InstanceId): string | undefined;
   // What of a function goes through pointers: nothing for C and Rust functions, generators and
   // futures, comptime parameters or closures a shared body is given as pairs.
   pointers(this: Mut<this>, i: InstanceId): Pointers;
@@ -267,12 +271,14 @@ export interface CodegenHost extends PrintHost {
   moveOnly(t: Type): boolean;
   // The typed tree of the function being emitted, and what the check recorded on its nodes.
   tree(): Ref<Hir>;
+  hirFor(id: InstanceId): Hir;
   typeAt(e: Ref<Expr>): Type | undefined;
   typeById(id: usize): Type | undefined;
   typed(e: Ref<Expr>): boolean;
   coercionAt(e: Ref<Expr>): Type | undefined;
   coerced(e: Ref<Expr>): boolean;
   localAt(n: Ref<Expr | Stmt | Param | ObjectProp>): LocalId | undefined;
+  localById(id: usize): LocalId | undefined;
   callOf(e: Ref<Expr>): InstanceId | undefined;
   callById(id: usize): InstanceId | undefined;
   called(e: Ref<Expr>): boolean;
@@ -450,6 +456,10 @@ export interface CodegenHost extends PrintHost {
   taskSite(this: Mut<this>, at: Ref<Span>): string;
   // The size of an LLVM type in bytes, as a constant.
   sizeOf(type: string): string;
+  // The explicit alignment an alloca or global of `t` needs beyond LLVM's natural alignment, or undefined.
+  alignOf(t: Type): usize | undefined;
+  // Allocates a stack slot for `t`, adding `, align N` when `t` is over-aligned.
+  allocaOf(this: Mut<this>, t: Type): string;
   // What the runtime needs to run a future as a task, made once per future type: a poll that
   // writes the result into the task's output and says pending (0), ready (1), failed (2) or
   // panicked (3); a drop of the frame where it stopped; and a drop of the output it gave.
@@ -702,6 +712,8 @@ export interface CodegenHost extends PrintHost {
     passed: Ref<string[]>,
     given: usize,
   ): { call: string; sret: string | undefined } | undefined;
+  // Whether `target` takes a leading `ptr %env` for uniform tail-dispatch calls.
+  hasTailEnv(target: InstanceId): boolean;
   // A value loaded from a slot.
   loaded(this: Mut<this>, from: string, type: string): string;
   // An argument as it crosses to a Rust shim, noting in `given` what is given up once Rust has
@@ -1614,6 +1626,8 @@ export type Options = {
   keep?: boolean;
   records?: boolean;
   holds?: usize;
+  target?: string;
+  hotPatch?: boolean;
 };
 
 // The owner a generated symbol is made for, when that is a type.
@@ -1641,6 +1655,7 @@ export type Emission = {
   keepingSlot: string;
   lending: boolean;
   framing: boolean;
+  targetFeatures: Set<string>;
 };
 
 // What a block owns and drops at its end. A scope a match or a pipe opens for itself, which

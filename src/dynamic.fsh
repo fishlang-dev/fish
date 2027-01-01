@@ -1,7 +1,9 @@
 import { cloneExpr } from "./rebuild.fsh";
+import { thunkTailCalls } from "./tails.fsh";
 import { assignedNames } from "./flow.fsh";
 import { walk } from "./nodes.fsh";
 import { type InstanceId, type DynTable } from "./arenas.fsh";
+import type { Hir } from "./hir.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { Lowering } from "./arithmetic.fsh";
 import type { Expr, Param, Span } from "./parser.fsh";
@@ -118,7 +120,7 @@ export class Dynamic<H extends CodegenHost> {
       this.host.emit(`${failed} = icmp ne i32 ${status}, 1`);
       this.host.emit(`br i1 ${failed}, label %${bad}, label %${good}`);
       this.host.startBlock(bad);
-      const io = this.host.cur().raises.get(e)!.from as ClassType;
+      const io = this.host.tree().raiseOf(e.id)!.from as ClassType;
       const thrown = this.host.ioError(parts, io);
       this.host.raised(e, thrown);
       this.host.startBlock(good);
@@ -170,7 +172,7 @@ export class Dynamic<H extends CodegenHost> {
       const frame = this.host.alloca(this.host.llvm(future));
       const line6 = `store ${this.host.llvm(future)} ${this.transfers().owned(e.args[0]!)}, ptr ${frame}`;
       this.host.emit(line6);
-      const raised = this.host.cur().raises.get(e);
+      const raised = this.host.tree().raiseOf(e.id);
       const fail =
         raised !== undefined
           ? this.futures().groupFail(future, raised.from, raised.to, {
@@ -218,7 +220,7 @@ export class Dynamic<H extends CodegenHost> {
       this.host.emit(`${yes} = icmp ne i32 ${aborted}, 0`);
       this.host.emit(`br i1 ${yes}, label %${stop}, label %${fine}`);
       this.host.startBlock(stop);
-      const part = this.host.cur().raises.get(e)!.from;
+      const part = this.host.tree().raiseOf(e.id)!.from;
       // Its message is the signal's reason.
       const why = this.host.temp();
       this.host.emit(`${why} = call ptr @fsh_rt_signal_reason(ptr ${handle})`);
@@ -465,7 +467,7 @@ export class Dynamic<H extends CodegenHost> {
     this.host.emit(`${failed} = icmp ne i32 ${status}, 1`);
     this.host.emit(`br i1 ${failed}, label %${bad}, label %${good}`);
     this.host.startBlock(bad);
-    const part = this.host.cur().raises.get(e)!.from as ClassType;
+    const part = this.host.tree().raiseOf(e.id)!.from as ClassType;
     const ioError2 = this.host.ioError(parts, part);
     this.host.raised(e, ioError2);
     this.host.startBlock(good);
@@ -506,7 +508,7 @@ export class Dynamic<H extends CodegenHost> {
     this.host.emit(`${failed} = icmp ne i32 ${status}, 1`);
     this.host.emit(`br i1 ${failed}, label %${bad}, label %${good}`);
     this.host.startBlock(bad);
-    const part = this.host.cur().raises.get(e)!.from as ClassType;
+    const part = this.host.tree().raiseOf(e.id)!.from as ClassType;
     const thrown = this.host.ioError(parts, part);
     this.host.raised(e, thrown);
     this.host.startBlock(good);
@@ -719,13 +721,17 @@ export class Dynamic<H extends CodegenHost> {
   ) {
     const saved = this.host.setAside();
     fill(this.host);
-    const takes = ["ptr %p", ...params].join(", ");
+    const takes = ["ptr %p", ...params];
     this.host.out.push(
-      `define internal ${returns} ${name}(${takes}) ${this.host.unwinds} {`,
+      `define internal ${returns} ${name}(${takes.join(", ")}) unnamed_addr ${this.host.unwinds} {`,
     );
     this.host.out.push("entry:");
     for (const pushed of this.host.allocas) this.host.out.push(pushed);
-    for (const pushed of this.host.body) this.host.out.push(pushed);
+    const bodyLines =
+      this.host.allocas.length === 0
+        ? thunkTailCalls(this.host.body.slice(), takes, returns)
+        : this.host.body.slice();
+    for (const pushed of bodyLines) this.host.out.push(pushed);
     this.host.out.push("}");
     this.host.out.push("");
     this.host.takeUp(saved);
@@ -1934,7 +1940,7 @@ export class Dynamic<H extends CodegenHost> {
     object: Ref<Expr>,
   ): string | undefined {
     const info = this.host.tables.dynCalls.get(e)!;
-    const optional = this.host.cur().optionalCallables?.get(e);
+    const optional = this.host.tree().optionalCallableOf(e.id);
     if (optional !== undefined)
       return this.optionalCallableCall(e, object, optional, info.index);
     const t = this.host.referent(this.host.valueType(object)) as DynType;
@@ -2072,7 +2078,7 @@ export class Dynamic<H extends CodegenHost> {
     const t = this.host.referent(this.host.valueType(object));
     if (this.host.kindOf(t) !== "dyn") {
       this.ranFor(object);
-      return String(this.host.cur().absent?.has(e) === true ? !when : when);
+      return String(this.host.tree().isAbsent(e.id) ? !when : when);
     }
     const [, table] = this.opened(object, false);
     const fn = this.vslot(
@@ -2188,7 +2194,7 @@ export class Dynamic<H extends CodegenHost> {
     this.host.droppedAt("%p", old, type);
     this.host.emit("ret void");
     this.host.out.push(
-      `define internal void ${name}(ptr %p) ${this.host.unwinds} {`,
+      `define internal void ${name}(ptr %p) unnamed_addr ${this.host.unwinds} {`,
     );
     this.host.out.push("entry:");
     for (const pushed of this.host.allocas) this.host.out.push(pushed);
@@ -2306,15 +2312,16 @@ export class Dynamic<H extends CodegenHost> {
   // than by assigning fields of plain values. A string or bigint is counted, so one being read lives
   // on.
   private replaces(this: Mut<this>, target: InstanceId): boolean {
-    const params = this.host.bodyAt(target).params;
+    const params = this.host.bodyAt(target).params.clone();
     if (params.length === 0) return false;
     const p: Ref<Param> = params[0]!;
-    const local = this.host.inst(target).locals.get(p);
+    const hir = this.host.hirFor(target);
+    const local = hir.localOf(p.id);
     if (p.pattern.kind !== "ident" || local === undefined) return true;
     const name = p.pattern.name;
     if (assignedNames(this.host.statementsAt(target)).has(name)) return true;
     if (!this.host.tables.changed.has(local)) return false;
-    if (this.host.inst(target).setters.size > 0) return true;
+    if (hir.hasSetters) return true;
     let others = 0;
     const body = this.host.statementsAt(target).slice();
     walk({ of: "stmts", node: body }, (n) => {
@@ -2323,8 +2330,8 @@ export class Dynamic<H extends CodegenHost> {
       if (n.of !== "expr") return;
       const x: Ref<Expr> = n.node;
       if (x.kind === "ident" && x.name === name) others++;
-      if (this.plainField(target, x, name)) others--;
-      if (x.kind === "call" && this.plainField(target, x.callee, name))
+      if (this.plainField(hir, x, name)) others--;
+      if (x.kind === "call" && this.plainField(hir, x.callee, name))
         others++;
     });
     return others !== 0;
@@ -2334,13 +2341,13 @@ export class Dynamic<H extends CodegenHost> {
   // the way that is a plain value.
   private plainField(
     this: Mut<this>,
-    target: InstanceId,
+    hir: Ref<Hir>,
     x: Ref<Expr>,
     name: string,
   ): boolean {
-    if (x.kind !== "member" || !this.fieldOf(target, x, name)) return false;
+    if (x.kind !== "member" || !this.fieldOf(hir, x, name)) return false;
     const plain = (e: Ref<Expr>): boolean => {
-      const t = this.host.inst(target).types.get(e);
+      const t = hir.typeOf(e.id);
       return (
         t === "string" ||
         t === "bigint" ||
@@ -2352,15 +2359,15 @@ export class Dynamic<H extends CodegenHost> {
 
   private fieldOf(
     this: Mut<this>,
-    target: InstanceId,
+    hir: Ref<Hir>,
     x: Ref<Expr>,
     name: string,
   ): boolean {
     if (x.kind === "ident") return x.name === name;
     return (
       x.kind === "member" &&
-      !this.host.inst(target).calls.has(x) &&
-      this.fieldOf(target, x.object, name)
+      hir.callOf(x.id) === undefined &&
+      this.fieldOf(hir, x.object, name)
     );
   }
 

@@ -1,5 +1,11 @@
 import { readableFiles, readsFor } from "./manifest.fsh";
-import { existsSync, readFileSync, realpathSync } from "std:fs";
+import {
+  existsSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  writeFileSync,
+} from "std:fs";
 import { watch } from "std:fs/promises";
 import { basename, dirname, relative, resolve } from "std:path";
 import { spawn as spawnChild, type ChildProcess } from "std:child_process";
@@ -103,6 +109,19 @@ export type Rebuilt = {
   loaded: string[];
   kept: Kept | undefined;
 };
+
+// One hot-patch attempt on an already-running watched process.
+export type PatchResult =
+  | { kind: "noop"; loaded: string[]; kept: Kept | undefined }
+  | {
+      kind: "patched";
+      names: string[];
+      library: string;
+      loaded: string[];
+      kept: Kept | undefined;
+    }
+  | { kind: "restart"; reason: string; kept: Kept | undefined };
+
 // `extra` are files the program doesn't import that restart it too, `settle` the settle delay, and
 // `clear` clears the terminal before each rebuild.
 export type Watching = {
@@ -113,7 +132,9 @@ export type Watching = {
   extra: string[];
   settle: i64;
   clear: boolean;
+  hotPatchFile?: string;
   build: (kept: Kept | undefined) => Rebuilt;
+  patch?: (kept: Kept | undefined) => PatchResult;
   done: () => void;
 };
 
@@ -229,6 +250,8 @@ async function joined(task: JoinHandle<Event>): Promise<Event> {
 // A change to any of `files`. A directory that doesn't exist can't be watched; a later build
 // watches it once it does. Each wait is a task, so one that loses a race still ends, and closes
 // what it opened, once `round` is aborted.
+// Single-command watcher; sync fs check runs before starting watch tasks.
+@allow("blocking")
 export async function changes(
   files: Ref<string[]>,
   s: Ref<Signals>,
@@ -238,7 +261,7 @@ export async function changes(
   for (const [dir, names] of directories(files))
     if (existsSync(dir))
       waits.push(joined(spawn(changeIn(dir, [...names], round.signal))));
-  const ending = round.signal;
+  const ending = round.signal.clone();
   if (waits.length === 0) return await signalled(s, 1, ending);
   return await Promise.race(waits);
 }
@@ -251,6 +274,8 @@ type Started = {
 };
 
 // Builds and starts the program, giving the files to watch from now on and their contents.
+// Runs sequentially per watch cycle, blocking no other task.
+@allow("blocking")
 /** @throws {IoError} */
 async function start(
   w: Ref<Watching>,
@@ -290,9 +315,20 @@ async function start(
     note("waiting for changes");
     return { files: watched, contents, child: undefined, kept: result.kept };
   }
-  const child = spawnChild(w.binary, w.args.clone(), {
-    stdio: ["inherit", "inherit", "inherit"],
-  });
+  let child: ChildProcess;
+  if (w.hotPatchFile !== undefined) {
+    let env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(process.env)) env[k] = v;
+    env["FISH_HOTPATCH_FILE"] = w.hotPatchFile!;
+    child = spawnChild(w.binary, w.args.clone(), {
+      stdio: ["inherit", "inherit", "inherit"],
+      env,
+    });
+  } else {
+    child = spawnChild(w.binary, w.args.clone(), {
+      stdio: ["inherit", "inherit", "inherit"],
+    });
+  }
   return { files: watched, contents, child, kept: result.kept };
 }
 
@@ -356,6 +392,8 @@ export function allChanged(
 // The files of `before` that change next, once a burst of saves has settled, or undefined when a
 // signal arrives first.
 // ponytail: one settle per burst, so saves spread over more than SETTLE_MS can make two runs
+// Single-command watcher; sync snapshot runs sequentially between watch cycles.
+@allow("blocking")
 /** @throws {IoError} */
 export async function nextChanges(
   before: Ref<Map<string, string | undefined>>,
@@ -382,7 +420,8 @@ export async function nextChanges(
 }
 
 // Builds and runs the program, then rebuilds and restarts it each time a file it was built from
-// changes, until SIGINT or SIGTERM.
+// changes, until SIGINT or SIGTERM. Runs sequentially per cycle, blocking no other task.
+@allow("blocking")
 /** @throws {IoError} */
 export async function watchProgram(w: Watching): Promise<never> {
   const s = listening();
@@ -425,9 +464,57 @@ export async function watchProgram(w: Watching): Promise<never> {
     due = undefined;
     const file = changed(contents);
     if (file === undefined) continue;
+    let restartReason = `${shown(file)} changed`;
+    if (
+      child !== undefined &&
+      w.patch !== undefined &&
+      w.hotPatchFile !== undefined &&
+      kept !== undefined
+    ) {
+      const before = snapshot(files);
+      let patched = w.patch!(kept);
+      if (patched.kind === "noop" || patched.kind === "patched") {
+        let wanted: string[] = [];
+        for (const f of patched.loaded) wanted.push(f);
+        for (const f of w.extra) wanted.push(f);
+        wanted.push(w.entry);
+        const watched = watchedFiles(wanted, w.manifest);
+        let read = new Map<string, string | undefined>();
+        if (patched.kept !== undefined) {
+          for (const [p, text] of patched.kept!.contents) {
+            read.set(p, text);
+            if (existsSync(p)) read.set(realpathSync(p), text);
+          }
+        }
+        let nextContents = new Map<string, string | undefined>();
+        for (const f of watched)
+          nextContents.set(
+            f,
+            before.has(f)
+              ? before.get(f)
+              : read.has(f)
+                ? read.get(f)
+                : contentsOf(f),
+          );
+        files = watched;
+        contents = nextContents;
+        kept = patched.kept;
+        if (patched.kind === "patched") {
+          const ctl = w.hotPatchFile!;
+          const tmp = `${ctl}.tmp`;
+          writeFileSync(tmp, `${patched.library}\n`);
+          renameSync(tmp, ctl);
+          child.kill("SIGUSR1");
+          note(`patched ${patched.names.join(", ")}`);
+        }
+        continue;
+      }
+      restartReason = patched.reason;
+      kept = patched.kept;
+    }
     // Erases the screen and its scrollback, then homes the cursor, as `cargo watch -c` does.
     if (w.clear) process.stdout.write("\x1b[2J\x1b[3J\x1b[H");
-    note(`restarting: ${shown(file)} changed`);
+    note(`restarting: ${restartReason}`);
     let interrupted = false;
     if (child !== undefined) {
       const stopping = new AbortController();

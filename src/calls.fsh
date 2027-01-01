@@ -2180,7 +2180,7 @@ export class Calls<C extends Context> {
     if (!target.js) {
       let mutArgs: usize[] = [];
       {
-        const bodyParams = this.ctx.view().arenas.bodyOf(activeTargetId).params;
+        const bodyParams = this.ctx.view().arenas.bodyOf(activeTargetId).params.clone();
         let offset: usize = 0;
         if (bodyParams.length > 0) {
           const firstPat = bodyParams[0]!.pattern.clone();
@@ -2833,7 +2833,7 @@ export class Calls<C extends Context> {
       this.ctx.expect(e.args[i]!, want);
     }
     let restNode: TypeNode | undefined = undefined;
-    let last: usize = 0;
+    let last: usize;
     {
       const body = this.ctx.view().arenas.bodyOf(target);
       last = body.params.length;
@@ -3022,7 +3022,7 @@ export class Calls<C extends Context> {
     // In a generic function, an arrow for a parameter written as an optional function is stored,
     // so it owns what it captures.
     if (!isKnown && a.kind === "arrow") {
-      const params = this.ctx.view().arenas.bodyOf(target).params;
+      const params = this.ctx.view().arenas.bodyOf(target).params.clone();
       if (i < params.length && optionalFunction(params[i]!))
         this.ctx.exprsState.owning.add(a.id);
       // std's async functions keep a callback in their future and may run it on other threads,
@@ -3289,14 +3289,14 @@ export class Calls<C extends Context> {
         start: at.start,
         end: at.end,
       });
-      const changed = this.ctx.view().arenas.instanceOf(called).changed;
+      const changed = this.ctx.view().arenas.instanceOf(called).changed === undefined ? undefined : this.ctx.view().arenas.instanceOf(called).changed.clone();
       if (changed !== undefined && changed.has(alias))
         this.ctx.exprsChangesLocal(mine, "", "change", at, false);
       for (const assigns of changesIn(this.ctx.view().arenas, called, alias))
         this.ctx.notesChange(mine, assigns, at);
       for (const path of lentOnOf(this.ctx.view().arenas, called, alias))
         this.ctx.changesPath(mine, path, "mutably borrow", at);
-      const replaced = this.ctx.view().arenas.instanceOf(called).replaced;
+      const replaced = this.ctx.view().arenas.instanceOf(called).replaced === undefined ? undefined : this.ctx.view().arenas.instanceOf(called).replaced.clone();
       if (replaced !== undefined && replaced.has(alias))
         this.ctx.replaces(mine, at);
       env.push(mine);
@@ -3425,7 +3425,7 @@ export class Calls<C extends Context> {
       let shown: Type = params[i]!;
       if (closure !== undefined) {
         const closureBody = this.ctx.view().arenas.instanceOf(closure).body;
-        const written = this.ctx.view().arenas.bodyOf(closureBody).params;
+        const written = this.ctx.view().arenas.bodyOf(closureBody).params.clone();
         const param = i < written.length ? cloneParam(written[i]!) : undefined;
         const defaulted =
           param !== undefined ? this.defaultedArg(a, t, param) : undefined;

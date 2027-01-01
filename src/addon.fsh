@@ -300,7 +300,7 @@ export function exportsOf(program: Ref<Stmt[]>, host: Ref<Host>): Export[] {
       params.push({ name: p.pattern.name, shape });
     }
     const written: Ref<TypeNode> = f.returnType!;
-    let returns: Shape = { kind: "void" };
+    let returns: Shape;
     if (f.async) {
       if (
         written.kind !== "ref" ||
@@ -658,352 +658,565 @@ function wrapper(e: Ref<Export>, conv: Mut<Converters>): string {
   return `export function fishaddon_${e.name}(env: Ptr<u8>, info: Ptr<u8>): Ptr<u8> {\n${body.join("\n")}\n}\n${extra}`;
 }
 
-// The C glue: N-API's handles as opaque pointers and the functions used, declared here, since an
-// addon is built against no header and N-API's functions are found in the process that loads it.
-const GLUE = String.raw`#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
-typedef struct napi_env__ *napi_env;
-typedef struct napi_value__ *napi_value;
-typedef struct napi_callback_info__ *napi_callback_info;
-typedef struct napi_deferred__ *napi_deferred;
-typedef struct napi_threadsafe_function__ *napi_threadsafe_function;
-typedef int napi_status;
-typedef napi_value (*napi_callback)(napi_env, napi_callback_info);
-typedef void (*napi_finalize)(napi_env, void *, void *);
-typedef void (*napi_threadsafe_function_call_js)(napi_env, napi_value, void *, void *);
-napi_status napi_get_cb_info(napi_env, napi_callback_info, size_t *, napi_value *, napi_value *, void **);
-napi_status napi_typeof(napi_env, napi_value, int *);
-napi_status napi_is_array(napi_env, napi_value, _Bool *);
-napi_status napi_is_typedarray(napi_env, napi_value, _Bool *);
-napi_status napi_get_typedarray_info(napi_env, napi_value, int *, size_t *, void **, napi_value *, size_t *);
-napi_status napi_get_value_double(napi_env, napi_value, double *);
-napi_status napi_get_value_bool(napi_env, napi_value, _Bool *);
-napi_status napi_get_value_string_utf8(napi_env, napi_value, char *, size_t, size_t *);
-napi_status napi_coerce_to_string(napi_env, napi_value, napi_value *);
-napi_status napi_get_array_length(napi_env, napi_value, uint32_t *);
-napi_status napi_get_element(napi_env, napi_value, uint32_t, napi_value *);
-napi_status napi_get_named_property(napi_env, napi_value, const char *, napi_value *);
-napi_status napi_create_double(napi_env, double, napi_value *);
-napi_status napi_get_boolean(napi_env, _Bool, napi_value *);
-napi_status napi_create_string_utf8(napi_env, const char *, size_t, napi_value *);
-napi_status napi_create_buffer_copy(napi_env, size_t, const void *, void **, napi_value *);
-napi_status napi_get_null(napi_env, napi_value *);
-napi_status napi_get_undefined(napi_env, napi_value *);
-napi_status napi_get_global(napi_env, napi_value *);
-napi_status napi_create_object(napi_env, napi_value *);
-napi_status napi_set_named_property(napi_env, napi_value, const char *, napi_value);
-napi_status napi_create_array(napi_env, napi_value *);
-napi_status napi_set_element(napi_env, napi_value, uint32_t, napi_value);
-napi_status napi_call_function(napi_env, napi_value, napi_value, size_t, const napi_value *, napi_value *);
-napi_status napi_throw(napi_env, napi_value);
-napi_status napi_create_error(napi_env, napi_value, napi_value, napi_value *);
-napi_status napi_create_type_error(napi_env, napi_value, napi_value, napi_value *);
-napi_status napi_create_promise(napi_env, napi_deferred *, napi_value *);
-napi_status napi_resolve_deferred(napi_env, napi_deferred, napi_value);
-napi_status napi_reject_deferred(napi_env, napi_deferred, napi_value);
-napi_status napi_create_function(napi_env, const char *, size_t, napi_callback, void *, napi_value *);
-napi_status napi_create_threadsafe_function(napi_env, napi_value, napi_value, napi_value, size_t, size_t, void *, napi_finalize, void *, napi_threadsafe_function_call_js, napi_threadsafe_function *);
-napi_status napi_call_threadsafe_function(napi_threadsafe_function, void *, int);
-napi_status napi_release_threadsafe_function(napi_threadsafe_function, int);
-napi_status napi_add_env_cleanup_hook(napi_env, void (*)(void *), void *);
-napi_status napi_remove_env_cleanup_hook(napi_env, void (*)(void *), void *);
+// The Fish glue: N-API's handles as opaque pointers and the functions used, declared here, since
+// an addon is built against no header and N-API's functions are found in the process that loads
+// it. Exported through Fish's --lib C-ABI pipeline with no C source needed.
+const GLUE = String.raw`@c
+class NapiPropertyDescriptor {
+  utf8name: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  name: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  method: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  getter: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  setter: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  value: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  attributes: u32 = 0;
+  data: MutPtr<u8> = unsafe { nullPtr<u8>() };
+}
 
-napi_value fishaddon_arg(napi_env env, napi_callback_info info, int64_t i) {
-  napi_value argv[16];
-  size_t argc = 16;
-  napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
-  if (i < (int64_t)argc && i < 16) return argv[i];
-  napi_value u;
-  napi_get_undefined(env, &u);
+@c
+class FishAddonPending {
+  deferred: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  promise: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  tsfn: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  ok: i32 = 0;
+  text: MutPtr<u8> = unsafe { nullPtr<u8>() };
+  size: usize = 0;
+  closed: i32 = 0;
+  cleanup_done: i32 = 0;
+  refs: i32 = 0;
+}
+
+declare function malloc(size: usize): MutPtr<u8>;
+declare function calloc(n: usize, size: usize): MutPtr<u8>;
+declare function free(p: MutPtr<u8>): void;
+declare function memcpy(dst: MutPtr<u8>, src: Ptr<u8>, n: usize): MutPtr<u8>;
+
+declare function napi_get_cb_info(
+  env: Ptr<u8>,
+  info: Ptr<u8>,
+  argc: MutPtr<usize>,
+  argv: MutPtr<Ptr<u8>>,
+  thisArg: MutPtr<Ptr<u8>>,
+  data: MutPtr<Ptr<u8>>,
+): i32;
+declare function napi_typeof(env: Ptr<u8>, v: Ptr<u8>, result: MutPtr<i32>): i32;
+declare function napi_is_array(env: Ptr<u8>, v: Ptr<u8>, result: MutPtr<u8>): i32;
+declare function napi_is_typedarray(env: Ptr<u8>, v: Ptr<u8>, result: MutPtr<u8>): i32;
+declare function napi_get_typedarray_info(
+  env: Ptr<u8>,
+  v: Ptr<u8>,
+  kind: MutPtr<i32>,
+  length: MutPtr<usize>,
+  data: MutPtr<Ptr<u8>>,
+  arraybuffer: MutPtr<Ptr<u8>>,
+  byteOffset: MutPtr<usize>,
+): i32;
+declare function napi_get_value_double(env: Ptr<u8>, v: Ptr<u8>, result: MutPtr<f64>): i32;
+declare function napi_get_value_bool(env: Ptr<u8>, v: Ptr<u8>, result: MutPtr<u8>): i32;
+declare function napi_get_value_string_utf8(
+  env: Ptr<u8>,
+  v: Ptr<u8>,
+  buf: MutPtr<u8>,
+  bufsize: usize,
+  result: MutPtr<usize>,
+): i32;
+declare function napi_coerce_to_string(env: Ptr<u8>, v: Ptr<u8>, result: MutPtr<Ptr<u8>>): i32;
+declare function napi_get_array_length(env: Ptr<u8>, v: Ptr<u8>, result: MutPtr<u32>): i32;
+declare function napi_get_element(env: Ptr<u8>, v: Ptr<u8>, index: u32, result: MutPtr<Ptr<u8>>): i32;
+declare function napi_get_named_property(env: Ptr<u8>, v: Ptr<u8>, name: Ptr<u8>, result: MutPtr<Ptr<u8>>): i32;
+declare function napi_create_double(env: Ptr<u8>, d: f64, result: MutPtr<Ptr<u8>>): i32;
+declare function napi_get_boolean(env: Ptr<u8>, b: u8, result: MutPtr<Ptr<u8>>): i32;
+declare function napi_create_string_utf8(env: Ptr<u8>, text: Ptr<u8>, size: usize, result: MutPtr<Ptr<u8>>): i32;
+declare function napi_create_buffer_copy(
+  env: Ptr<u8>,
+  size: usize,
+  data: Ptr<u8>,
+  resultData: MutPtr<MutPtr<u8>>,
+  result: MutPtr<Ptr<u8>>,
+): i32;
+declare function napi_get_null(env: Ptr<u8>, result: MutPtr<Ptr<u8>>): i32;
+declare function napi_get_undefined(env: Ptr<u8>, result: MutPtr<Ptr<u8>>): i32;
+declare function napi_get_global(env: Ptr<u8>, result: MutPtr<Ptr<u8>>): i32;
+declare function napi_create_object(env: Ptr<u8>, result: MutPtr<Ptr<u8>>): i32;
+declare function napi_set_named_property(env: Ptr<u8>, o: Ptr<u8>, name: Ptr<u8>, v: Ptr<u8>): i32;
+declare function napi_create_array(env: Ptr<u8>, result: MutPtr<Ptr<u8>>): i32;
+declare function napi_set_element(env: Ptr<u8>, a: Ptr<u8>, index: u32, v: Ptr<u8>): i32;
+declare function napi_call_function(
+  env: Ptr<u8>,
+  recv: Ptr<u8>,
+  fn: Ptr<u8>,
+  argc: usize,
+  argv: Ptr<Ptr<u8>>,
+  result: MutPtr<Ptr<u8>>,
+): i32;
+declare function napi_throw(env: Ptr<u8>, err: Ptr<u8>): i32;
+declare function napi_create_error(env: Ptr<u8>, code: Ptr<u8>, msg: Ptr<u8>, result: MutPtr<Ptr<u8>>): i32;
+declare function napi_create_type_error(env: Ptr<u8>, code: Ptr<u8>, msg: Ptr<u8>, result: MutPtr<Ptr<u8>>): i32;
+declare function napi_create_promise(env: Ptr<u8>, deferred: MutPtr<Ptr<u8>>, promise: MutPtr<Ptr<u8>>): i32;
+declare function napi_resolve_deferred(env: Ptr<u8>, deferred: Ptr<u8>, resolution: Ptr<u8>): i32;
+declare function napi_reject_deferred(env: Ptr<u8>, deferred: Ptr<u8>, rejection: Ptr<u8>): i32;
+declare function napi_create_function(
+  env: Ptr<u8>,
+  name: Ptr<u8>,
+  length: usize,
+  cb: (env: Ptr<u8>, info: Ptr<u8>) => Ptr<u8>,
+  data: Ptr<u8>,
+  result: MutPtr<Ptr<u8>>,
+): i32;
+declare function napi_create_threadsafe_function(
+  env: Ptr<u8>,
+  func: Ptr<u8>,
+  asyncResource: Ptr<u8>,
+  asyncResourceName: Ptr<u8>,
+  maxQueueSize: usize,
+  initialThreadCount: usize,
+  threadFinalizeData: Ptr<u8>,
+  threadFinalizeCb: Ptr<u8>,
+  context: Ptr<u8>,
+  callJsCb: (env: Ptr<u8>, js: Ptr<u8>, context: Ptr<u8>, data: Ptr<u8>) => void,
+  result: MutPtr<Ptr<u8>>,
+): i32;
+declare function napi_call_threadsafe_function(tsfn: Ptr<u8>, data: Ptr<u8>, mode: i32): i32;
+declare function napi_release_threadsafe_function(tsfn: Ptr<u8>, mode: i32): i32;
+declare function napi_add_env_cleanup_hook(env: Ptr<u8>, fun: (arg: Ptr<u8>) => void, arg: Ptr<u8>): i32;
+declare function napi_remove_env_cleanup_hook(env: Ptr<u8>, fun: (arg: Ptr<u8>) => void, arg: Ptr<u8>): i32;
+
+const _fishaddon_spin = new Atomic<i32>(0);
+
+function _fishaddon_lock(): void {
+  while (_fishaddon_spin.exchange(1) !== 0) {}
+}
+
+function _fishaddon_unlock(): void {
+  _fishaddon_spin.store(0);
+}
+
+export function fishaddon_arg(env: Ptr<u8>, info: Ptr<u8>, i: i64): Ptr<u8> {
+  const zero: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  let argv: FixedArray<Ptr<u8>, 16> = [
+    zero, zero, zero, zero, zero, zero, zero, zero,
+    zero, zero, zero, zero, zero, zero, zero, zero,
+  ];
+  let argc: usize = 16;
+  unsafe {
+    napi_get_cb_info(
+      env,
+      info,
+      mutPtrOf(argc),
+      mutPtrOf(argv[0]),
+      nullPtr<u8>() as MutPtr<Ptr<u8>>,
+      nullPtr<u8>() as MutPtr<Ptr<u8>>,
+    );
+  }
+  if (i >= 0 && i < (argc as i64) && i < 16) return argv[i as usize]!;
+  let u: Ptr<u8> = zero;
+  unsafe { napi_get_undefined(env, mutPtrOf(u)) };
   return u;
 }
 
 // N-API's value types, with arrays as 100 and Uint8Arrays, Buffers among them, as 101.
-int32_t fishaddon_kind(napi_env env, napi_value v) {
-  _Bool is = 0;
-  if (napi_is_array(env, v, &is) == 0 && is) return 100;
-  if (napi_is_typedarray(env, v, &is) == 0 && is) {
-    int type = -1;
-    size_t length = 0;
-    napi_get_typedarray_info(env, v, &type, &length, NULL, NULL, NULL);
-    return type == 1 ? 101 : 6;
+export function fishaddon_kind(env: Ptr<u8>, v: Ptr<u8>): i32 {
+  let isVal: u8 = 0;
+  if (unsafe { napi_is_array(env, v, mutPtrOf(isVal)) } === 0 && isVal !== 0) return 100;
+  isVal = 0;
+  if (unsafe { napi_is_typedarray(env, v, mutPtrOf(isVal)) } === 0 && isVal !== 0) {
+    let kind: i32 = -1;
+    let length: usize = 0;
+    unsafe {
+      napi_get_typedarray_info(
+        env,
+        v,
+        mutPtrOf(kind),
+        mutPtrOf(length),
+        nullPtr<u8>() as MutPtr<Ptr<u8>>,
+        nullPtr<u8>() as MutPtr<Ptr<u8>>,
+        nullPtr<u8>() as MutPtr<usize>,
+      );
+    }
+    return kind === 1 ? 101 : 6;
   }
-  int t = 0;
-  napi_typeof(env, v, &t);
+  let t: i32 = 0;
+  unsafe { napi_typeof(env, v, mutPtrOf(t)) };
   return t;
 }
 
-double fishaddon_number(napi_env env, napi_value v) {
-  double d = 0;
-  napi_get_value_double(env, v, &d);
+export function fishaddon_number(env: Ptr<u8>, v: Ptr<u8>): f64 {
+  let d: f64 = 0.0;
+  unsafe { napi_get_value_double(env, v, mutPtrOf(d)) };
   return d;
 }
 
-int32_t fishaddon_bool(napi_env env, napi_value v) {
-  _Bool b = 0;
-  napi_get_value_bool(env, v, &b);
-  return b;
+export function fishaddon_bool(env: Ptr<u8>, v: Ptr<u8>): i32 {
+  let b: u8 = 0;
+  unsafe { napi_get_value_bool(env, v, mutPtrOf(b)) };
+  return b !== 0 ? 1 : 0;
 }
 
-int64_t fishaddon_string_size(napi_env env, napi_value v) {
-  size_t n = 0;
-  napi_get_value_string_utf8(env, v, NULL, 0, &n);
-  return (int64_t)n;
+export function fishaddon_string_size(env: Ptr<u8>, v: Ptr<u8>): i64 {
+  let n: usize = 0;
+  unsafe { napi_get_value_string_utf8(env, v, nullPtr<u8>(), 0, mutPtrOf(n)) };
+  return n as i64;
 }
 
-void fishaddon_string_copy(napi_env env, napi_value v, char *out, int64_t size) {
-  size_t n = 0;
-  napi_get_value_string_utf8(env, v, out, (size_t)size, &n);
+export function fishaddon_string_copy(env: Ptr<u8>, v: Ptr<u8>, out: MutPtr<u8>, size: i64): void {
+  let n: usize = 0;
+  unsafe { napi_get_value_string_utf8(env, v, out, size as usize, mutPtrOf(n)) };
 }
 
-napi_value fishaddon_bigint_text(napi_env env, napi_value v) {
-  napi_value s;
-  napi_coerce_to_string(env, v, &s);
+export function fishaddon_bigint_text(env: Ptr<u8>, v: Ptr<u8>): Ptr<u8> {
+  let s: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  unsafe { napi_coerce_to_string(env, v, mutPtrOf(s)) };
   return s;
 }
 
-int64_t fishaddon_bytes_size(napi_env env, napi_value v) {
-  size_t length = 0;
-  napi_get_typedarray_info(env, v, NULL, &length, NULL, NULL, NULL);
-  return (int64_t)length;
+export function fishaddon_bytes_size(env: Ptr<u8>, v: Ptr<u8>): i64 {
+  let length: usize = 0;
+  unsafe {
+    napi_get_typedarray_info(
+      env,
+      v,
+      nullPtr<u8>() as MutPtr<i32>,
+      mutPtrOf(length),
+      nullPtr<u8>() as MutPtr<Ptr<u8>>,
+      nullPtr<u8>() as MutPtr<Ptr<u8>>,
+      nullPtr<u8>() as MutPtr<usize>,
+    );
+  }
+  return length as i64;
 }
 
-void fishaddon_bytes_copy(napi_env env, napi_value v, void *out, int64_t size) {
-  size_t length = 0;
-  void *data = NULL;
-  napi_get_typedarray_info(env, v, NULL, &length, &data, NULL, NULL);
-  memcpy(out, data, length < (size_t)size ? length : (size_t)size);
-}
-
-int64_t fishaddon_length(napi_env env, napi_value v) {
-  uint32_t n = 0;
-  napi_get_array_length(env, v, &n);
-  return n;
-}
-
-napi_value fishaddon_element(napi_env env, napi_value v, int64_t i) {
-  napi_value e;
-  if (napi_get_element(env, v, (uint32_t)i, &e) != 0) napi_get_undefined(env, &e);
-  return e;
-}
-
-napi_value fishaddon_property(napi_env env, napi_value v, const char *name) {
-  napi_value p;
-  if (napi_get_named_property(env, v, name, &p) != 0) napi_get_undefined(env, &p);
-  return p;
-}
-
-napi_value fishaddon_make_number(napi_env env, double d) {
-  napi_value v;
-  napi_create_double(env, d, &v);
-  return v;
-}
-
-napi_value fishaddon_make_bool(napi_env env, int32_t b) {
-  napi_value v;
-  napi_get_boolean(env, b != 0, &v);
-  return v;
-}
-
-napi_value fishaddon_make_string(napi_env env, const char *text, int64_t size) {
-  napi_value v;
-  napi_create_string_utf8(env, size == 0 ? "" : text, (size_t)size, &v);
-  return v;
-}
-
-static napi_value fishaddon_global_call(napi_env env, const char *holder, const char *name, napi_value arg) {
-  napi_value global, object, fn, result;
-  napi_get_global(env, &global);
-  object = global;
-  if (holder) napi_get_named_property(env, global, holder, &object);
-  napi_get_named_property(env, object, name, &fn);
-  if (napi_call_function(env, object, fn, 1, &arg, &result) != 0) napi_get_undefined(env, &result);
-  return result;
-}
-
-napi_value fishaddon_make_bigint(napi_env env, const char *text, int64_t size) {
-  return fishaddon_global_call(env, NULL, "BigInt", fishaddon_make_string(env, text, size));
-}
-
-napi_value fishaddon_make_bytes(napi_env env, const void *data, int64_t size) {
-  napi_value v;
-  napi_create_buffer_copy(env, (size_t)size, size == 0 ? "" : data, NULL, &v);
-  return v;
-}
-
-napi_value fishaddon_make_null(napi_env env) {
-  napi_value v;
-  napi_get_null(env, &v);
-  return v;
-}
-
-napi_value fishaddon_make_undefined(napi_env env) {
-  napi_value v;
-  napi_get_undefined(env, &v);
-  return v;
-}
-
-napi_value fishaddon_make_object(napi_env env) {
-  napi_value v;
-  napi_create_object(env, &v);
-  return v;
-}
-
-void fishaddon_set_property(napi_env env, napi_value o, const char *name, napi_value v) {
-  napi_set_named_property(env, o, name, v);
-}
-
-napi_value fishaddon_make_array(napi_env env) {
-  napi_value v;
-  napi_create_array(env, &v);
-  return v;
-}
-
-void fishaddon_set_element(napi_env env, napi_value a, int64_t i, napi_value v) {
-  napi_set_element(env, a, (uint32_t)i, v);
-}
-
-// Throws an Error, or a TypeError for type 1, and gives NULL, which N-API takes as no result.
-napi_value fishaddon_throw(napi_env env, int32_t type, const char *text, int64_t size) {
-  napi_value message, error;
-  napi_create_string_utf8(env, size == 0 ? "" : text, (size_t)size, &message);
-  if (type == 1) napi_create_type_error(env, NULL, message, &error);
-  else napi_create_error(env, NULL, message, &error);
-  napi_throw(env, error);
-  return NULL;
-}
-
-// A pending Promise: settled on the JavaScript thread through its own thread-safe function, with
-// the text its task gave, JSON for a result (ok=1), undefined for void (ok=2), and a message for
-// an error (ok=0). An env cleanup hook aborts pending thread-safe functions on worker teardown.
-typedef struct {
-  napi_deferred deferred;
-  napi_value promise;
-  napi_threadsafe_function tsfn;
-  int32_t ok;
-  char *text;
-  size_t size;
-  int32_t lock;
-  int32_t closed;
-  int32_t cleanup_done;
-  int32_t refs;
-} fishaddon_pending;
-
-static void fishaddon_pending_drop(fishaddon_pending *p, int32_t n) {
-  if (__atomic_sub_fetch(&p->refs, n, __ATOMIC_ACQ_REL) == 0) {
-    free(p->text);
-    free(p);
+export function fishaddon_bytes_copy(env: Ptr<u8>, v: Ptr<u8>, out: MutPtr<u8>, size: i64): void {
+  let length: usize = 0;
+  let data: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  unsafe {
+    napi_get_typedarray_info(
+      env,
+      v,
+      nullPtr<u8>() as MutPtr<i32>,
+      mutPtrOf(length),
+      mutPtrOf(data),
+      nullPtr<u8>() as MutPtr<Ptr<u8>>,
+      nullPtr<u8>() as MutPtr<usize>,
+    );
+    const n: usize = length < (size as usize) ? length : (size as usize);
+    if (n > 0) memcpy(out, data, n);
   }
 }
 
-static void fishaddon_lock(fishaddon_pending *p) {
-  while (__atomic_exchange_n(&p->lock, 1, __ATOMIC_ACQUIRE)) {}
+export function fishaddon_length(env: Ptr<u8>, v: Ptr<u8>): i64 {
+  let n: u32 = 0;
+  unsafe { napi_get_array_length(env, v, mutPtrOf(n)) };
+  return n as i64;
 }
 
-static void fishaddon_unlock(fishaddon_pending *p) {
-  __atomic_store_n(&p->lock, 0, __ATOMIC_RELEASE);
+export function fishaddon_element(env: Ptr<u8>, v: Ptr<u8>, i: i64): Ptr<u8> {
+  let e: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  if (unsafe { napi_get_element(env, v, i as u32, mutPtrOf(e)) } !== 0)
+    unsafe { napi_get_undefined(env, mutPtrOf(e)) };
+  return e;
 }
 
-static void fishaddon_cleanup(void *arg) {
-  fishaddon_pending *p = arg;
-  fishaddon_lock(p);
-  p->cleanup_done = 1;
-  napi_threadsafe_function tsfn = p->closed ? NULL : p->tsfn;
-  p->closed = 1;
-  p->tsfn = NULL;
-  fishaddon_unlock(p);
-  if (tsfn) napi_release_threadsafe_function(tsfn, 1);
-  fishaddon_pending_drop(p, 1);
+export function fishaddon_property(env: Ptr<u8>, v: Ptr<u8>, name: Ptr<u8>): Ptr<u8> {
+  let p: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  if (unsafe { napi_get_named_property(env, v, name, mutPtrOf(p)) } !== 0)
+    unsafe { napi_get_undefined(env, mutPtrOf(p)) };
+  return p;
 }
 
-static void fishaddon_settle_js(napi_env env, napi_value js, void *context, void *data) {
-  (void)js;
-  (void)context;
-  fishaddon_pending *p = data;
-  int drop = 1;
-  if (env) {
-    int drop_hook = 0;
-    fishaddon_lock(p);
-    if (!p->cleanup_done) {
-      p->cleanup_done = 1;
-      drop_hook = 1;
+export function fishaddon_make_number(env: Ptr<u8>, d: f64): Ptr<u8> {
+  let v: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  unsafe { napi_create_double(env, d, mutPtrOf(v)) };
+  return v;
+}
+
+export function fishaddon_make_bool(env: Ptr<u8>, b: i32): Ptr<u8> {
+  let v: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  unsafe { napi_get_boolean(env, b !== 0 ? (1 as u8) : (0 as u8), mutPtrOf(v)) };
+  return v;
+}
+
+export function fishaddon_make_string(env: Ptr<u8>, text: Ptr<u8>, size: i64): Ptr<u8> {
+  let v: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  unsafe {
+    napi_create_string_utf8(env, size === 0 ? cString("") : text, size as usize, mutPtrOf(v));
+  }
+  return v;
+}
+
+function _fishaddon_global_call(env: Ptr<u8>, holder: Ptr<u8>, name: Ptr<u8>, arg: Ptr<u8>): Ptr<u8> {
+  const zero: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  let global: Ptr<u8> = zero;
+  let obj: Ptr<u8> = zero;
+  let fnVal: Ptr<u8> = zero;
+  let result: Ptr<u8> = zero;
+  let argCopy: Ptr<u8> = arg;
+  unsafe {
+    napi_get_global(env, mutPtrOf(global));
+    obj = global;
+    if ((holder as usize) !== 0) napi_get_named_property(env, global, holder, mutPtrOf(obj));
+    napi_get_named_property(env, obj, name, mutPtrOf(fnVal));
+    if (napi_call_function(env, obj, fnVal, 1, ptrOf(argCopy), mutPtrOf(result)) !== 0)
+      napi_get_undefined(env, mutPtrOf(result));
+  }
+  return result;
+}
+
+export function fishaddon_make_bigint(env: Ptr<u8>, text: Ptr<u8>, size: i64): Ptr<u8> {
+  return _fishaddon_global_call(
+    env,
+    unsafe { nullPtr<u8>() as Ptr<u8> },
+    cString("BigInt"),
+    fishaddon_make_string(env, text, size),
+  );
+}
+
+export function fishaddon_make_bytes(env: Ptr<u8>, data: Ptr<u8>, size: i64): Ptr<u8> {
+  let v: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  unsafe {
+    napi_create_buffer_copy(
+      env,
+      size as usize,
+      size === 0 ? cString("") : data,
+      nullPtr<u8>() as MutPtr<MutPtr<u8>>,
+      mutPtrOf(v),
+    );
+  }
+  return v;
+}
+
+export function fishaddon_make_null(env: Ptr<u8>): Ptr<u8> {
+  let v: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  unsafe { napi_get_null(env, mutPtrOf(v)) };
+  return v;
+}
+
+export function fishaddon_make_undefined(env: Ptr<u8>): Ptr<u8> {
+  let v: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  unsafe { napi_get_undefined(env, mutPtrOf(v)) };
+  return v;
+}
+
+export function fishaddon_make_object(env: Ptr<u8>): Ptr<u8> {
+  let v: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  unsafe { napi_create_object(env, mutPtrOf(v)) };
+  return v;
+}
+
+export function fishaddon_set_property(env: Ptr<u8>, o: Ptr<u8>, name: Ptr<u8>, v: Ptr<u8>): void {
+  unsafe { napi_set_named_property(env, o, name, v) };
+}
+
+export function fishaddon_make_array(env: Ptr<u8>): Ptr<u8> {
+  let v: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  unsafe { napi_create_array(env, mutPtrOf(v)) };
+  return v;
+}
+
+export function fishaddon_set_element(env: Ptr<u8>, a: Ptr<u8>, i: i64, v: Ptr<u8>): void {
+  unsafe { napi_set_element(env, a, i as u32, v) };
+}
+
+// Throws an Error, or a TypeError for type 1, and gives null, which N-API takes as no result.
+export function fishaddon_throw(env: Ptr<u8>, kind: i32, text: Ptr<u8>, size: i64): Ptr<u8> {
+  const zero: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  let message: Ptr<u8> = zero;
+  let error: Ptr<u8> = zero;
+  unsafe {
+    napi_create_string_utf8(env, size === 0 ? cString("") : text, size as usize, mutPtrOf(message));
+    if (kind === 1) napi_create_type_error(env, zero, message, mutPtrOf(error));
+    else napi_create_error(env, zero, message, mutPtrOf(error));
+    napi_throw(env, error);
+  }
+  return zero;
+}
+
+// Field byte offsets of FishAddonPending on 64-bit targets:
+// 0: deferred, 8: promise, 16: tsfn, 24: ok (i32), 32: text, 40: size, 48: closed (i32), 52: cleanup_done (i32), 56: refs (i32).
+function _fishaddon_read_ptr(p: MutPtr<u8>, off: i64): Ptr<u8> {
+  return unsafe { (p.offset(off) as Ptr<Ptr<u8>>).read() };
+}
+function _fishaddon_write_ptr(p: MutPtr<u8>, off: i64, v: Ptr<u8>): void {
+  unsafe { (p.offset(off) as MutPtr<Ptr<u8>>).write(v) };
+}
+function _fishaddon_read_i32(p: MutPtr<u8>, off: i64): i32 {
+  return unsafe { (p.offset(off) as Ptr<i32>).read() };
+}
+function _fishaddon_write_i32(p: MutPtr<u8>, off: i64, v: i32): void {
+  unsafe { (p.offset(off) as MutPtr<i32>).write(v) };
+}
+function _fishaddon_read_usize(p: MutPtr<u8>, off: i64): usize {
+  return unsafe { (p.offset(off) as Ptr<usize>).read() };
+}
+function _fishaddon_write_usize(p: MutPtr<u8>, off: i64, v: usize): void {
+  unsafe { (p.offset(off) as MutPtr<usize>).write(v) };
+}
+
+function _fishaddon_pending_drop(p: MutPtr<u8>, n: i32): void {
+  let doFree = false;
+  let textPtr: MutPtr<u8> = unsafe { nullPtr<u8>() };
+  _fishaddon_lock();
+  const refs = _fishaddon_read_i32(p, 56) - n;
+  _fishaddon_write_i32(p, 56, refs);
+  if (refs <= 0) {
+    doFree = true;
+    textPtr = unsafe { _fishaddon_read_ptr(p, 32) as MutPtr<u8> };
+  }
+  _fishaddon_unlock();
+  if (doFree) {
+    unsafe {
+      if ((textPtr as usize) !== 0) free(textPtr);
+      free(p);
     }
-    fishaddon_unlock(p);
-    if (drop_hook) {
-      napi_remove_env_cleanup_hook(env, fishaddon_cleanup, p);
-      if (p->ok == 2) {
-        napi_value undef;
-        napi_get_undefined(env, &undef);
-        napi_resolve_deferred(env, p->deferred, undef);
+  }
+}
+
+function _fishaddon_cleanup(arg: Ptr<u8>): void {
+  const p: MutPtr<u8> = unsafe { arg as MutPtr<u8> };
+  let tsfn: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  _fishaddon_lock();
+  _fishaddon_write_i32(p, 52, 1);
+  if (_fishaddon_read_i32(p, 48) === 0) tsfn = _fishaddon_read_ptr(p, 16);
+  _fishaddon_write_i32(p, 48, 1);
+  _fishaddon_write_ptr(p, 16, unsafe { nullPtr<u8>() as Ptr<u8> });
+  _fishaddon_unlock();
+  if (unsafe { (tsfn as usize) !== 0 }) unsafe { napi_release_threadsafe_function(tsfn, 1) };
+  _fishaddon_pending_drop(p, 1);
+}
+
+function _fishaddon_settle_js(env: Ptr<u8>, _js: Ptr<u8>, _context: Ptr<u8>, data: Ptr<u8>): void {
+  const p: MutPtr<u8> = unsafe { data as MutPtr<u8> };
+  let drop: i32 = 1;
+  if (unsafe { (env as usize) !== 0 }) {
+    let dropHook = false;
+    _fishaddon_lock();
+    if (_fishaddon_read_i32(p, 52) === 0) {
+      _fishaddon_write_i32(p, 52, 1);
+      dropHook = true;
+    }
+    const ok = _fishaddon_read_i32(p, 24);
+    const deferred = _fishaddon_read_ptr(p, 0);
+    const textPtr = _fishaddon_read_ptr(p, 32);
+    const textSize = _fishaddon_read_usize(p, 40);
+    _fishaddon_unlock();
+    if (dropHook) {
+      unsafe { napi_remove_env_cleanup_hook(env, _fishaddon_cleanup, data) };
+      if (ok === 2) {
+        let undef: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+        unsafe {
+          napi_get_undefined(env, mutPtrOf(undef));
+          napi_resolve_deferred(env, deferred, undef);
+        }
       } else {
-        napi_value text;
-        napi_create_string_utf8(env, p->text ? p->text : "", p->text ? p->size : 0, &text);
-        if (p->ok) napi_resolve_deferred(env, p->deferred, fishaddon_global_call(env, "JSON", "parse", text));
-        else {
-          napi_value error;
-          napi_create_error(env, NULL, text, &error);
-          napi_reject_deferred(env, p->deferred, error);
+        let textVal: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+        unsafe {
+          napi_create_string_utf8(
+            env,
+            (textPtr as usize) !== 0 ? textPtr : cString(""),
+            (textPtr as usize) !== 0 ? textSize : (0 as usize),
+            mutPtrOf(textVal),
+          );
+        }
+        if (ok !== 0) {
+          const parsed = _fishaddon_global_call(env, cString("JSON"), cString("parse"), textVal);
+          unsafe { napi_resolve_deferred(env, deferred, parsed) };
+        } else {
+          let errVal: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+          unsafe {
+            napi_create_error(env, nullPtr<u8>() as Ptr<u8>, textVal, mutPtrOf(errVal));
+            napi_reject_deferred(env, deferred, errVal);
+          }
         }
       }
       drop = 2;
     }
   }
-  fishaddon_pending_drop(p, drop);
+  _fishaddon_pending_drop(p, drop);
 }
 
-int64_t fishaddon_deferred(napi_env env) {
-  fishaddon_pending *p = calloc(1, sizeof *p);
-  p->refs = 2;
-  napi_create_promise(env, &p->deferred, &p->promise);
-  napi_value name;
-  napi_create_string_utf8(env, "fish", 4, &name);
-  napi_create_threadsafe_function(env, NULL, NULL, name, 0, 1, NULL, NULL, NULL, fishaddon_settle_js, &p->tsfn);
-  napi_add_env_cleanup_hook(env, fishaddon_cleanup, p);
-  return (int64_t)(intptr_t)p;
+export function fishaddon_deferred(env: Ptr<u8>): i64 {
+  const zero: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  const raw = unsafe { calloc(1, 72) };
+  let deferred: Ptr<u8> = zero;
+  let promise: Ptr<u8> = zero;
+  let tsfn: Ptr<u8> = zero;
+  let name: Ptr<u8> = zero;
+  unsafe {
+    napi_create_promise(env, mutPtrOf(deferred), mutPtrOf(promise));
+    napi_create_string_utf8(env, cString("fish"), 4, mutPtrOf(name));
+    napi_create_threadsafe_function(
+      env,
+      zero,
+      zero,
+      name,
+      0,
+      1,
+      zero,
+      zero,
+      zero,
+      _fishaddon_settle_js,
+      mutPtrOf(tsfn),
+    );
+  }
+  _fishaddon_write_ptr(raw, 0, deferred);
+  _fishaddon_write_ptr(raw, 8, promise);
+  _fishaddon_write_ptr(raw, 16, tsfn);
+  _fishaddon_write_i32(raw, 56, 2);
+  unsafe {
+    napi_add_env_cleanup_hook(env, _fishaddon_cleanup, raw as Ptr<u8>);
+    return (raw as usize) as i64;
+  }
 }
 
-napi_value fishaddon_promise(int64_t id) {
-  return ((fishaddon_pending *)(intptr_t)id)->promise;
+export function fishaddon_promise(id: i64): Ptr<u8> {
+  const p: MutPtr<u8> = unsafe { (id as usize) as MutPtr<u8> };
+  return _fishaddon_read_ptr(p, 8);
 }
 
-void fishaddon_settle(int64_t id, int32_t ok, const char *text, int64_t size) {
-  fishaddon_pending *p = (fishaddon_pending *)(intptr_t)id;
-  int drop = 1;
-  fishaddon_lock(p);
-  if (!p->closed && p->tsfn) {
-    p->ok = ok;
-    p->size = (size_t)size;
+export function fishaddon_settle(id: i64, ok: i32, text: Ptr<u8>, size: i64): void {
+  const p: MutPtr<u8> = unsafe { (id as usize) as MutPtr<u8> };
+  let drop: i32 = 1;
+  _fishaddon_lock();
+  const closed = _fishaddon_read_i32(p, 48);
+  const tsfn = _fishaddon_read_ptr(p, 16);
+  if (closed === 0 && unsafe { (tsfn as usize) !== 0 }) {
+    _fishaddon_write_i32(p, 24, ok);
+    _fishaddon_write_usize(p, 40, size as usize);
     if (size > 0) {
-      p->text = malloc(p->size + 1);
-      if (p->text) {
-        memcpy(p->text, text, p->size);
-        p->text[p->size] = 0;
+      const buf = unsafe { malloc((size as usize) + 1) };
+      if (unsafe { (buf as usize) !== 0 }) {
+        unsafe {
+          memcpy(buf, text, size as usize);
+          buf.offset(size).write(0 as u8);
+        }
+        _fishaddon_write_ptr(p, 32, unsafe { buf as Ptr<u8> });
       }
     }
-    __atomic_fetch_add(&p->refs, 1, __ATOMIC_RELAXED);
-    napi_status st = napi_call_threadsafe_function(p->tsfn, p, 1);
-    napi_release_threadsafe_function(p->tsfn, 0);
-    p->tsfn = NULL;
-    p->closed = 1;
-    if (st != 0) drop = 2;
+    _fishaddon_write_i32(p, 56, _fishaddon_read_i32(p, 56) + 1);
+    _fishaddon_write_ptr(p, 16, unsafe { nullPtr<u8>() as Ptr<u8> });
+    _fishaddon_write_i32(p, 48, 1);
+    const st = unsafe { napi_call_threadsafe_function(tsfn, p as Ptr<u8>, 1) };
+    unsafe { napi_release_threadsafe_function(tsfn, 0) };
+    if (st !== 0) drop = 2;
   }
-  fishaddon_unlock(p);
-  fishaddon_pending_drop(p, drop);
+  _fishaddon_unlock();
+  _fishaddon_pending_drop(p, drop);
 }
 `;
 
 function glue(exports: Ref<Export[]>): string {
   const externs = exports
-    .map((e) => `napi_value fishaddon_${e.name}(napi_env, napi_callback_info);`)
-    .join("\n");
+    .map(
+      (e) =>
+        `declare function fishaddon_${e.name}(env: Ptr<u8>, info: Ptr<u8>): Ptr<u8>;\nfunction fishaddon_cb_${e.name}(env: Ptr<u8>, info: Ptr<u8>): Ptr<u8> {\n  return unsafe { fishaddon_${e.name}(env, info) };\n}`,
+    )
+    .join("\n\n");
   const registered = exports
     .map(
       (e) =>
-        `  napi_create_function(env, "${e.name}", ${e.name.length}, fishaddon_${e.name}, NULL, &fn);\n  napi_set_named_property(env, exports, "${e.name}", fn);`,
+        `  unsafe {\n    napi_create_function(env, cString(${JSON.stringify(e.name)}), ${e.name.length}, fishaddon_cb_${e.name}, nullPtr<u8>() as Ptr<u8>, mutPtrOf(fnVal));\n    napi_set_named_property(env, exports, cString(${JSON.stringify(e.name)}), fnVal);\n  }`,
     )
     .join("\n");
-  return `${GLUE}\n${externs}\n\nnapi_value napi_register_module_v1(napi_env env, napi_value exports) {\n  napi_value fn;\n${registered}\n  return exports;\n}\n`;
+  return `${GLUE}\n${externs}\n\nexport function napi_register_module_v1(env: Ptr<u8>, exports: Ptr<u8>): Ptr<u8> {\n  let fnVal: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };\n${registered}\n  return exports;\n}\n`;
 }
 
 function declarations(exports: Ref<Export[]>): string {

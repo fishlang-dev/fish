@@ -57,7 +57,7 @@ export function parseRegistryOrigin(rawUrl: string): ParsedOrigin | undefined {
   if (at >= 0) authority = authority.slice(at + 1);
   if (authority === "" || /[\s\r\n\0]/.test(authority)) return undefined;
 
-  let host = "";
+  let host: string;
   let port = "";
   if (authority.startsWith("[")) {
     const close = authority.indexOf("]");
@@ -257,7 +257,7 @@ function readCredentialsFile(path: string): Map<string, string> {
   checkCredentialsPermissions(path);
   const raw = readFileSync(path, "utf8").trim();
   if (raw === "") return out;
-  let doc: CredentialsDoc = {};
+  let doc: CredentialsDoc;
   try {
     doc = JSON.parse<CredentialsDoc>(raw);
   } catch (_e) {

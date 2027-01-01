@@ -19,8 +19,12 @@ import { basename, dirname, join, resolve } from "std:path";
 import { runBuildScript } from "./buildscript.fsh";
 import { newSession, stopAfter, type Session } from "./compilation.fsh";
 import { structCost } from "./layout.fsh";
+import { type MirUnit, tryObjectOfMirUnit } from "./mir.fsh";
 import { joinBuilds } from "./objectcache.fsh";
-import { runtimeUnitCacheKey } from "./runtime_units.fsh";
+import {
+  resolveRuntimeUnitBackend,
+  runtimeUnitCacheKey,
+} from "./runtime_units.fsh";
 import { seedFromBundled } from "./runtimeseed.fsh";
 import { cacheDir, vendoredFlags } from "./target.fsh";
 
@@ -152,6 +156,8 @@ export type BuildSession = Session & {
   mathUnits?: Unit[];
   backend?: string;
   joined?: boolean;
+  mirNames?: string[];
+  mirUnits?: MirUnit[];
 };
 
 // `session` given the caches building needs, keeping any it already has.
@@ -333,7 +339,7 @@ export function fromShared(out: string): Shared {
   const name = basename(out);
   const temp = partial(out);
   try {
-    let digest = "";
+    let digest: string;
     if (isHttp(store!)) {
       warnRemoteSharedCache(store!);
       const code = curl(["-o", temp, "--", `${store!}/${name}`]);
@@ -624,38 +630,73 @@ export function cachedObjects(
   if (session.timings !== undefined)
     for (const i of missing)
       session.timings!.objects.built.push(units[i]!.name);
-  // Each unit's estimate and the key it is started by: the largest first, and a C source, whose
-  // cost can't be read from its text, before any of the IR.
-  let costed: [i64, i64, usize][] = [];
-  for (const i of missing) {
-    const cost = clangBytes(units[i]!);
-    costed.push([
-      units[i]!.stdin === undefined && units[i]!.kept === undefined
-        ? I64_MAX
-        : cost,
-      cost,
-      i,
-    ]);
-  }
-  costed.sort((a, b) => (b[0] > a[0] ? 1 : b[0] < a[0] ? -1 : 0));
-  let wanted: usize[] = [];
-  let costs: i64[] = [];
-  for (const [_key, cost, i] of costed) {
-    wanted.push(i);
-    costs.push(cost);
-  }
-  const half = machineMemory() / 2;
   stopAfter(session, "split");
-  compiledTogether(
-    session.cc ?? "clang",
-    units,
-    outs,
-    wanted,
-    costs,
-    half < CLANG_MEMORY ? half : CLANG_MEMORY,
-    availableParallelism() as usize,
-  );
-  if (shared !== "down") for (const i of wanted) toShared(outs[i]!);
+  // Native units with in-memory MIR lower directly via arm64/macho without spawning a subprocess
+  // or re-parsing LLVM IR text.
+  let inMemory: usize[] = [];
+  let external: usize[] = [];
+  for (const i of missing) {
+    const u: Ref<Unit> = units[i]!;
+    if (
+      isNative(u) &&
+      session.mirNames !== undefined &&
+      session.mirNames!.includes(u.name)
+    )
+      inMemory.push(i);
+    else external.push(i);
+  }
+  let inMemoryFailed: string | undefined = undefined;
+  for (const i of inMemory) {
+    if (session.mirNames === undefined || session.mirUnits === undefined) break;
+    const idx = session.mirNames.indexOf(units[i]!.name);
+    if (idx < 0) continue;
+    session.mirNames.splice(idx, 1);
+    let taken = session.mirUnits.splice(idx, 1);
+    const mir = taken.pop()!;
+    const built = tryObjectOfMirUnit(mir);
+    if (built.ok) {
+      const temp = partial(outs[i]!);
+      writeFileSync(temp, built.bytes);
+      renameSync(temp, outs[i]!);
+      if (shared !== "down") toShared(outs[i]!);
+    } else if (inMemoryFailed === undefined) {
+      inMemoryFailed = `the native backend failed building ${units[i]!.name}:\n${built.refusal}`;
+    }
+  }
+  if (external.length > 0) {
+    // Each unit's estimate and the key it is started by: the largest first, and a C source, whose
+    // cost can't be read from its text, before any of the IR.
+    let costed: [i64, i64, usize][] = [];
+    for (const i of external) {
+      const cost = clangBytes(units[i]!);
+      costed.push([
+        units[i]!.stdin === undefined && units[i]!.kept === undefined
+          ? I64_MAX
+          : cost,
+        cost,
+        i,
+      ]);
+    }
+    costed.sort((a, b) => (b[0] > a[0] ? 1 : b[0] < a[0] ? -1 : 0));
+    let wanted: usize[] = [];
+    let costs: i64[] = [];
+    for (const [_key, cost, i] of costed) {
+      wanted.push(i);
+      costs.push(cost);
+    }
+    const half = machineMemory() / 2;
+    compiledTogether(
+      session.cc ?? "clang",
+      units,
+      outs,
+      wanted,
+      costs,
+      half < CLANG_MEMORY ? half : CLANG_MEMORY,
+      availableParallelism() as usize,
+    );
+    if (shared !== "down") for (const i of wanted) toShared(outs[i]!);
+  }
+  if (inMemoryFailed !== undefined) throw new Error(inMemoryFailed!);
   return outs;
 }
 
@@ -678,6 +719,8 @@ export async function cachedObjectAsync(
 
 // The object at `out`, `objectPath`'s for `u`, compiled first if the cache has none. It reads no
 // session, so builds running at once can each wait on their own.
+// Short cache lock/probe metadata ops around the async clang subprocess during a single build.
+@allow("blocking")
 /** @throws {Error | IoError} */
 export async function objectAsync(
   u: Ref<Unit>,
@@ -765,6 +808,8 @@ async function feedStdin(
   }
 }
 
+// Short temp-dir and cache-file ops around the async clang subprocess during a single build.
+@allow("blocking")
 /** @throws {Error | IoError} */
 async function compiledAsync(
   cc: string,
@@ -820,6 +865,8 @@ export function mathUnits(
   session: Mut<BuildSession>,
   target: string[] = [],
 ): Unit[] {
+  if (resolveRuntimeUnitBackend("math", session.runtimeUnits ?? []) === "fish")
+    return [];
   let all: Unit[] = [];
   const flags = vendoredFlags(target);
   for (const u of units(session))
@@ -839,10 +886,14 @@ export function mathObjects(
 
 // `mathObjects`, without blocking: every path is found first, then each object compiled in turn.
 // ponytail: one at a time, as Fish can't map to promises yet; Promise.all over them once it can.
+// Short path/cache-dir setup before compiling units during a single build.
+@allow("blocking")
 /** @throws {Error | IoError} */
 export async function mathObjectsAsync(
   session: Mut<BuildSession>,
 ): Promise<string[]> {
+  if (resolveRuntimeUnitBackend("math", session.runtimeUnits ?? []) === "fish")
+    return [];
   const cc = session.cc ?? "clang";
   const all = units(session);
   let outs: string[] = [];

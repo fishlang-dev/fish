@@ -100,7 +100,7 @@ function walkWorkspace(
   fshOut: Mut<string[]>,
   tomlOut: Mut<string[]>,
 ): void {
-  let names: string[] = [];
+  let names: string[];
   try {
     names = readdirSync(dir);
   } catch (_e) {
@@ -108,7 +108,7 @@ function walkWorkspace(
   }
   for (const name of names) {
     const p = join(dir, name);
-    let directory = false;
+    let directory: boolean;
     try {
       const st = lstatSync(p);
       if (st.isSymbolicLink()) continue;
@@ -312,7 +312,7 @@ function rewriteToml(
   text: string,
   renames: Ref<RenameEntry[]>,
 ): FileEdit[] {
-  let tables = new Map<string, Table | Table[]>();
+  let tables: Map<string, Table | Table[]>;
   try {
     tables = parseToml(text);
   } catch (_e) {
@@ -434,7 +434,7 @@ export function willRenameEdits(
     if (oldPath === undefined || newPath === undefined || oldPath! === newPath!)
       continue;
     if (isSymlink(oldPath!)) continue;
-    let isDir = false;
+    let isDir: boolean;
     if (isExistingDir(oldPath!)) isDir = true;
     else if (isExistingFile(oldPath!)) isDir = false;
     else {
@@ -500,7 +500,7 @@ export function willRenameEdits(
     const fileMoved = newFilePath !== filePath;
     const fromDirBefore = dirname(filePath);
     const fromDirAfter = dirname(newFilePath);
-    let statements: Stmt[] = [];
+    let statements: Stmt[];
     try {
       statements = parseRecovering(text, { last: 0 }).program;
     } catch (_e) {

@@ -86,6 +86,23 @@ export const ENGLISH: Record<string, string> = {
   "parser.initArg": "'@init' takes no arguments",
   "parser.threadLocal": "'@threadLocal' marks a top-level 'let' declaration",
   "parser.threadLocalArg": "'@threadLocal' takes no arguments",
+  "parser.musttail": "'@musttail' marks a 'return' call in tail position",
+  "parser.musttailArg": "'@musttail' takes no arguments",
+  "parser.tailcall": "'@tailcall' marks a function with a body",
+  "parser.tailcallArg": "'@tailcall' takes no arguments",
+  "parser.jumpTable": "'@jumpTable' marks a 'switch' statement",
+  "parser.jumpTableArg": "'@jumpTable' takes no arguments",
+  "control.musttailNotCall": "'@musttail' requires a direct or handler-table call in tail position",
+  "control.musttailContext": "'@musttail' cannot be used inside an async function, generator, match arm, or try-finally block",
+  "control.musttailThrows": "'@musttail' cannot be used in or call a function that throws",
+  "control.musttailAbi": "'@musttail' caller and callee have incompatible calling conventions ({0})",
+  "control.musttailSignature": "'@musttail' call signature '{0}' does not match caller signature '{1}'",
+  "control.musttailScalar": "'@musttail' parameters and return type must be scalar or reference types, not '{0}'",
+  "control.musttailDrop": "'@musttail' call cannot run while local '{0}' still needs to be dropped before returning",
+  "control.musttailBorrow": "'@musttail' call cannot pass a reference to local '{0}' in the current frame",
+  "control.jumpTableDiscriminant": "'@jumpTable' switch requires an integer discriminant, not '{0}'",
+  "control.jumpTableCase": "'@jumpTable' switch requires compile-time integer literal cases",
+  "control.jumpTableSparse": "'@jumpTable' switch cases are too sparse or few for a jump table (need at least 2 cases in a dense range up to 4096)",
   "parser.markFunction": "'@{0}' marks a function, a method or a class",
   "parser.hintsBody": "'@inline' and '@cold' mark a function with a body",
   "parser.mustUseNote":
@@ -93,10 +110,20 @@ export const ENGLISH: Record<string, string> = {
   "parser.budgetArg":
     "'@budget' takes '{ bytes: <non-negative integer> }', as in '@budget({ bytes: 4096 })'",
   "parser.budgetFunction": "'@budget' marks a function or method with a body",
+  "parser.constantTime": "'@constantTime' marks a function or method with a body",
+  "parser.constantTimeArg": "'@constantTime' takes no arguments",
   "parser.markNames":
     "'@{0}' takes the names of warnings as strings, as in '@{0}(\"unused\")'",
   "parser.inlineArg":
     '\'@inline\' takes "always" or "never", or nothing for a hint the optimizer may pass over',
+  "parser.noinlineArg": "'@noinline' takes no arguments",
+  "parser.alignArg":
+    "'@align' takes a positive power-of-two integer literal up to 536870912, as in '@align(16)'",
+  "parser.alignDuplicate": "a declaration takes at most one '@align'",
+  "parser.alignTarget":
+    "'@align' marks a class, a '@c union', or an instance field",
+  "parser.cUnionRequiresC": "a 'union' declaration requires '@c'",
+  "parser.cUnionImplements": "a '@c union' can't implement interfaces",
   "expr.abortAnySignals":
     "'AbortSignal.any' takes a list of 'AbortSignal's, not '{0}'",
   "expr.abortControllerNoMethod":
@@ -219,6 +246,40 @@ export const ENGLISH: Record<string, string> = {
   "expr.asyncStoreCopies":
     "an AsyncLocalStorage's store must be a type that copies or a 'shared<T>', since 'getStore' gives a copy, and a '{0}' doesn't copy; hold it as 'AsyncLocalStorage<shared<{0}>>'",
   "expr.atArgs": "'at' takes a position, like 'at(-1)' for the last element",
+  "expr.asmClobberInvalid":
+    "'asm' clobber '{0}' is invalid; use a register or barrier name like 'memory', 'cc' or 'x0'",
+  "expr.asmClobbersArray":
+    "'asm' option 'clobbers' must be an array of string literals",
+  "expr.asmConstraintInvalid": "'asm' {0} constraint '{1}' is invalid: {2}",
+  "expr.asmConstraintLiteral": "'asm' {0} constraint must be a string literal",
+  "expr.asmDirectNeedsOut":
+    "'asm<T>' with a return type requires an 'out' constraint string like 'out: \"=r\"'",
+  "expr.asmDirectOutString":
+    "'asm<T>' with a return type takes a single 'out' constraint string, not an array",
+  "expr.asmInArray":
+    "'asm' option 'in' must be an array of '[constraint, value]' pairs",
+  "expr.asmOptionDuplicate": "'asm' option '{0}' was specified more than once",
+  "expr.asmOptionInvalid":
+    "'asm' option must be a literal property, not a spread, shorthand or computed key",
+  "expr.asmOptionUnknown":
+    "'asm' has no option '{0}'; valid options are 'in', 'out', 'clobbers' and 'volatile'",
+  "expr.asmOptionsObject":
+    "'asm' options must be an object literal like '{ in: [...], out: [...], clobbers: [...], volatile: true }'",
+  "expr.asmOutArray":
+    "'asm' option 'out' must be an array of '[constraint, target]' pairs (or pass a type argument 'asm<T>' for a direct output string)",
+  "expr.asmPair":
+    "'asm' {0} entry must be a 2-element '[constraint, {1}]' array literal",
+  "expr.asmScalarType":
+    "'asm' {0} must be a numeric, boolean or raw pointer type, not '{1}'",
+  "expr.asmTemplateEmpty":
+    "'asm' template cannot be empty without operands or clobbers",
+  "expr.asmTemplateLiteral": "'asm' template must be a string literal",
+  "expr.asmTemplateOperand":
+    "'asm' template references operand '${0}', but only {1} operand(s) were provided",
+  "expr.asmTypeArgs":
+    "'asm' takes at most one type argument (the return type for a direct output)",
+  "expr.asmVolatileBoolean":
+    "'asm' option 'volatile' must be a boolean literal ('true' or 'false')",
   "expr.atBindingNotCopy":
     "'{0}' isn't Copy, so it can't be bound by '@' and by names inside the pattern both; match a reference to it, or bind only one",
   "expr.atLeastArgs": "expected at least {0} arguments, but got {1}",
@@ -2809,6 +2870,10 @@ export const ENGLISH: Record<string, string> = {
     "this arrow uses 'this', so storing it in a field would leave the object holding a borrow of itself; make it a method, or keep the shared state in an 'Rc' the arrow captures",
   "classes.cStructDispose":
     "a '@c' struct can't have a '[Symbol.dispose]' method: C copies its values, so one would be disposed of twice",
+  "classes.cUnionMember": "a '@c union' can only declare instance fields",
+  "classes.cUnionInit": "a '@c union' field can't have an initializer",
+  "classes.cUnionOptional":
+    "a '@c union' field can't be optional or definite-assigned",
   "classes.copyDispose":
     "a class deriving 'Copy' can't have a '[Symbol.dispose]' method: each copy would be disposed of",
   "classes.disposeOverTemplate":
@@ -4866,7 +4931,7 @@ export const ENGLISH: Record<string, string> = {
     "a parameterized test's name can show only literal values, such as numbers, strings, and arrays and objects of them; '%#' shows the case's index",
   "tests.nameLine": "a test's name is one line, so it can't hold a line break",
   "tests.options":
-    "a test's options are '{ timeout: <ms>, leaks: false }', either or both: its limit in milliseconds as a whole number above 0, and whether its end is checked for leaks",
+    "a test's options are '{ timeout: <ms>, leaks: false, release: true }', any combination: its limit in milliseconds as a whole number above 0, whether its end is checked for leaks, and whether it must build in release mode",
   "tests.propertyNested":
     "a property's parameter can't be a type nested this deeply yet; properties take numbers, booleans, strings, arrays, tuples, object types, unions of those and of literals, and aliases naming them",
   "tests.propertyObject":
@@ -5059,6 +5124,28 @@ export const ENGLISH: Record<string, string> = {
   "taint.source": "the request data comes from here",
   "taint.sql":
     "request data reaches the text of an SQL query, where it can change what the query does; pass it as a bound parameter instead, '?' or '$1' with the value in the parameters, or wrap a value the program has checked in 'trusted(value, reason)'",
+  "ct.branch":
+    "'@constantTime' function '{0}' cannot branch on a secret value; use 'ctSelect' or bitwise masking instead",
+  "ct.ternary":
+    "'@constantTime' function '{0}' cannot choose with '?:' on a secret condition; use 'ctSelect' instead",
+  "ct.loop":
+    "'@constantTime' function '{0}' cannot loop on a secret condition; bound the loop by a public length or 'declassify' a public bound",
+  "ct.switch":
+    "'@constantTime' function '{0}' cannot switch on a secret value; use 'ctSelect' or bitwise masking instead",
+  "ct.match":
+    "'@constantTime' function '{0}' cannot match on a secret value; use 'ctSelect' or bitwise masking instead",
+  "ct.shortCircuit":
+    "'@constantTime' function '{0}' cannot short-circuit with '{1}' on a secret value; use bitwise '&' or '|' instead",
+  "ct.index":
+    "'@constantTime' function '{0}' cannot index memory with a secret offset; scan with a public index and 'ctSelect' instead",
+  "ct.division":
+    "'@constantTime' function '{0}' cannot perform variable-time '{1}' on a secret value",
+  "ct.call":
+    "'@constantTime' function '{0}' cannot pass a secret value to '{1}', which is not marked '@constantTime'",
+  "ct.closure":
+    "'@constantTime' function '{0}' cannot capture a secret value in a closure that is not marked '@constantTime'",
+  "ct.selectType":
+    "'@constantTime' function '{0}' cannot use 'ctSelect' with a secret condition on '{1}', which has no branchless lowering; use scalar integers, booleans, or integer SIMD vectors",
   "nopanic.assertion":
     "'@noPanic' function '{0}' may panic here: this assertion can't be proven to hold",
   "nopanic.await":

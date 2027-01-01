@@ -116,7 +116,7 @@ export function quoted(
       tree = { of: "expr", node: expression };
       category = "AstExpr";
     } else {
-      let stmts: Stmt[] = [];
+      let stmts: Stmt[];
       try {
         stmts = parse(text, tables.ids);
       } catch (error) {
@@ -868,7 +868,6 @@ function renamedValue(
     case "node":
       return renamedNode(ids, m, h, bound, free, v.of, v.fields);
   }
-  return { kind: "none" };
 }
 
 function renamedNode(
@@ -1000,7 +999,6 @@ function copyValue(v: Ref<QuoteValue>): QuoteValue {
     case "node":
       return { kind: "node", of: v.of, fields: copyFields(v.fields) };
   }
-  return { kind: "none" };
 }
 
 // What building a quote's value reads: its tree's Ast types and the splices written as

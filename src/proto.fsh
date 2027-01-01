@@ -1493,7 +1493,7 @@ export function protoSchemaFromSource(
   options?: ProtoOptions,
 ): ProtoResult {
   let ids: Ids = { last: 0 };
-  let stmts: Stmt[] = [];
+  let stmts: Stmt[];
   try {
     stmts = parse(src, ids);
   } catch (e) {
@@ -1539,7 +1539,7 @@ export function protoSchemaFromFile(
   while (at < pending.length) {
     const item = pending[at]!.clone();
     at += 1;
-    let stmts: Stmt[] = [];
+    let stmts: Stmt[];
     try {
       stmts = parse(item.source, ids);
     } catch (e) {

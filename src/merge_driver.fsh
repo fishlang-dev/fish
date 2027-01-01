@@ -589,8 +589,8 @@ function addImportStmt(
 
 function parseFileItems(src: string): ParsedFile | undefined {
   let ids: Ids = { last: 0 };
-  let stmts: Stmt[] = [];
-  let comments: Comment[] = [];
+  let stmts: Stmt[];
+  let comments: Comment[];
   try {
     const parsed = parseWithComments(src, ids);
     stmts = parsed.program;
@@ -850,7 +850,7 @@ function mergeSingleImport(
   const bAttr = base?.attributesText;
   const oAttr = ours!.attributesText;
   const tAttr = theirs!.attributesText;
-  let mergedAttr: string | undefined = undefined;
+  let mergedAttr: string | undefined;
   if (oAttr === tAttr) mergedAttr = oAttr;
   else if (oAttr === bAttr) mergedAttr = tAttr;
   else if (tAttr === bAttr) mergedAttr = oAttr;
@@ -894,7 +894,7 @@ function mergeSingleImport(
   const bDef = base?.defaultName;
   const oDef = ours!.defaultName;
   const tDef = theirs!.defaultName;
-  let mergedDef: string | undefined = undefined;
+  let mergedDef: string | undefined;
   let mergedDefType = false;
   if (oDef === tDef) {
     mergedDef = oDef;
@@ -930,7 +930,7 @@ function mergeSingleImport(
   const bNs = base?.namespaceName;
   const oNs = ours!.namespaceName;
   const tNs = theirs!.namespaceName;
-  let mergedNs: string | undefined = undefined;
+  let mergedNs: string | undefined;
   let mergedNsType = false;
   if (oNs === tNs) {
     mergedNs = oNs;
@@ -1426,13 +1426,13 @@ function mergeObjectLiteralDecl(
     return undefined;
 
   // Merge prefix and suffix.
-  let prefix = "";
+  let prefix: string;
   if (oObj!.prefix.trim() === tObj!.prefix.trim()) prefix = oObj!.prefix;
   else if (oObj!.prefix.trim() === bObj!.prefix.trim()) prefix = tObj!.prefix;
   else if (tObj!.prefix.trim() === bObj!.prefix.trim()) prefix = oObj!.prefix;
   else return undefined;
 
-  let suffix = "";
+  let suffix: string;
   if (oObj!.suffix.trim() === tObj!.suffix.trim()) suffix = oObj!.suffix;
   else if (oObj!.suffix.trim() === bObj!.suffix.trim()) suffix = tObj!.suffix;
   else if (tObj!.suffix.trim() === bObj!.suffix.trim()) suffix = oObj!.suffix;
@@ -2157,9 +2157,9 @@ export function runMergeDriver(
   theirsFile: string,
   options: MergeOptions = {},
 ): i64 {
-  let baseSrc = "";
-  let oursSrc = "";
-  let theirsSrc = "";
+  let baseSrc: string;
+  let oursSrc: string;
+  let theirsSrc: string;
   try {
     baseSrc = readFileSync(baseFile, "utf8");
     oursSrc = readFileSync(oursFile, "utf8");

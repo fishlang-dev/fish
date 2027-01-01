@@ -189,7 +189,7 @@ export class Invocation<H extends CodegenHost> {
         this.host.tables.typing,
         this.host.referent(this.host.valueType(target.object)),
       );
-    if (this.host.cur().setters.has(target) || isDynMember) {
+    if (this.host.setterOf(target) !== undefined || isDynMember) {
       const cur = this.host.value(target, false);
       if (!this.host.tables.typing.isOption(lowered) && lowered !== "null") {
         if (skipValue) return "zeroinitializer";
@@ -520,7 +520,7 @@ export class Invocation<H extends CodegenHost> {
         { start: e.start, end: e.end },
       );
     }
-    if (this.host.cur().copiesOut.has(e)) return this.copyOut(e);
+    if (this.host.tree().copiesOut(e.id)) return this.copyOut(e);
     if (this.host.tables.computed.has(e)) {
       const get12 = this.host.typeAt(e.object)!;
       const referent2 = this.host.referent(get12);
@@ -659,7 +659,7 @@ export class Invocation<H extends CodegenHost> {
     if (this.host.tables.typing.field(object, e.name) === undefined) {
       this.host.effect(e.object);
       const seen = this.host.typeAt(e)!;
-      const written = this.host.cur().narrowedFields?.get(e) ?? seen;
+      const written = this.host.tree().narrowedFieldOf(e.id) ?? seen;
       const empty = new Conversions(this.host).noField(written);
       return this.host.convert(empty, written, seen);
     }
@@ -668,14 +668,20 @@ export class Invocation<H extends CodegenHost> {
     const box = new Conversions(this.host).linkedAs(own, this.host.typeAt(e)!);
     if (box !== undefined) {
       const base = this.host.receiver(e.object, false);
-      const at = this.host.temp();
-      const path = this.host.tables.typing
-        .fieldPath(object, e.name)
-        .map((i) => `i32 ${i}`)
-        .join(", ");
-      this.host.emit(
-        `${at} = getelementptr ${this.host.llvm(object)}, ptr ${base}, i32 0, ${path}`,
-      );
+      const isCUnion =
+        this.host.tables.typing.kindOf(object) === "class" &&
+        this.host.tables.typing.rec(object as ClassType).cUnion === true;
+      let at = base;
+      if (!isCUnion) {
+        at = this.host.temp();
+        const path = this.host.tables.typing
+          .fieldPath(object, e.name)
+          .map((i) => `i32 ${i}`)
+          .join(", ");
+        this.host.emit(
+          `${at} = getelementptr ${this.host.llvm(object)}, ptr ${base}, i32 0, ${path}`,
+        );
+      }
       return this.host.convert(at, box, this.host.typeAt(e)!);
     }
     let result = this.host.temp();
@@ -703,6 +709,14 @@ export class Invocation<H extends CodegenHost> {
       }
     } else if (this.host.partOfRemade(e)) {
       return this.partInPlace(e);
+    } else if (
+      this.host.tables.typing.kindOf(object) === "class" &&
+      this.host.tables.typing.rec(object as ClassType).cUnion === true
+    ) {
+      const heldVal = this.holderOf(e);
+      const slot = this.host.allocaOf(object);
+      this.host.emit(`store ${this.host.llvm(object)} ${heldVal}, ptr ${slot}`);
+      this.host.emit(`${result} = load ${this.host.llvm(own)}, ptr ${slot}`);
     } else {
       const line3 = `${result} = extractvalue ${this.host.llvm(object)} ${this.holderOf(e)}, ${this.host.tables.typing.fieldPath(object, e.name).join(", ")}`;
       this.host.emit(line3);
@@ -713,7 +727,7 @@ export class Invocation<H extends CodegenHost> {
     const field = this.host.tables.typing.lower(
       this.host.tables.typing.field(object, e.name)!.type,
     );
-    const declared = this.host.cur().narrowedFields?.get(e);
+    const declared = this.host.tree().narrowedFieldOf(e.id);
     const get10 = this.host.typeAt(e)!;
     const copy =
       this.transfers().readRebuilt(e, result, field, declared ?? get10) ??
@@ -735,7 +749,7 @@ export class Invocation<H extends CodegenHost> {
     const type = this.host.typeAt(e)!;
     const read = this.host.inPayload(e)
       ? type
-      : (this.host.cur().narrowedFields?.get(e) ?? type);
+      : (this.host.tree().narrowedFieldOf(e.id) ?? type);
     const part =
       this.transfers().readRebuilt(e, result, held, read) ??
       this.host.lookedAt(e, result, held, read) ??
@@ -765,7 +779,7 @@ export class Invocation<H extends CodegenHost> {
     if (this.host.known.has(e)) return false;
     if (e.kind === "member") {
       if (
-        this.host.cur().narrowedFields?.has(e) === true ||
+        this.host.tree().narrowedFieldOf(e.id) !== undefined ||
         !this.host.typed(e.object)
       )
         return false;
@@ -947,7 +961,7 @@ export class Invocation<H extends CodegenHost> {
       const get2 = this.host.typeAt(e.object)!;
       const holder = this.host.referent(get2);
       const kind = this.host.kindOf(holder);
-      if (kind === "shared") return !this.host.cur().copiesOut.has(e);
+      if (kind === "shared") return !this.host.tree().copiesOut(e.id);
       if (kind !== "object" && kind !== "class") return false;
     }
     return false;
@@ -1013,7 +1027,7 @@ export class Invocation<H extends CodegenHost> {
       const get2 = this.host.typeAt(object)!;
       held = this.host.tables.typing.unfold(this.host.referent(get2));
     }
-    const self = this.host.bodyAt(target).self;
+    const self = this.host.bodyAt(target).self === undefined ? undefined : this.host.bodyAt(target).self.clone();
     const receiver2 = this.host.receiverOf(
       object,
       self?.owned === true,
@@ -1033,7 +1047,7 @@ export class Invocation<H extends CodegenHost> {
     const pointers = this.host.pointers(target);
     let out: [string, Type, usize][] = [];
     if (!pointers.lent.some((l) => l)) return out;
-    const params = this.host.bodyAt(target).params;
+    const params = this.host.bodyAt(target).params.clone();
     const first = passed.length - given;
     let k: usize = 0;
     for (let p: usize = 0; p < params.length; p++) {
@@ -1063,7 +1077,7 @@ export class Invocation<H extends CodegenHost> {
   ): { call: string; sret: string | undefined } | undefined {
     const pointers = this.host.pointers(target);
     if (!pointers.any) return undefined;
-    const params = this.host.bodyAt(target).params;
+    const params = this.host.bodyAt(target).params.clone();
     const first = passed.length - given;
     // Each argument's place among those passed, with what its parameter takes through a pointer.
     let at: [usize, string][] = [];
@@ -1094,8 +1108,16 @@ export class Invocation<H extends CodegenHost> {
         ? this.host.alloca(pointers.result)
         : undefined;
     if (sret !== undefined) sent.unshift(`ptr ${sret}`);
+    const hpSlot = this.host.hotPatchSlot(target);
+    let callee = pointerSymbol(this.host.symbol(target));
+    if (hpSlot !== undefined) {
+      callee = this.host.temp();
+      this.host.emit(
+        `${callee} = load atomic ptr, ptr ${hpSlot} acquire, align 8`,
+      );
+    }
     return {
-      call: `call ${sret !== undefined ? "void" : this.host.resultType(target)} ${pointerSymbol(this.host.symbol(target))}(${sent.join(", ")})`,
+      call: `call ${sret !== undefined ? "void" : this.host.resultType(target)} ${callee}(${sent.join(", ")})`,
       sret,
     };
   }

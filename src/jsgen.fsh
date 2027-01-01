@@ -1558,7 +1558,7 @@ class JsEmitter {
     let at = id;
     let holder = this.current;
     for (let depth = 0; depth < 64 && this.inUser() !== undefined; depth++) {
-      const captures = this.inst(holder).captures;
+      const captures = this.inst(holder).captures === undefined ? undefined : this.inst(holder).captures.clone();
       if (captures === undefined) break;
       const outer = captures!.get(at);
       if (outer === undefined || outer === "this") break;
@@ -2283,7 +2283,6 @@ class JsEmitter {
     }
   }
 
-  /** @throws {CompileError} */
   classText(c: ClassType): string {
     const r = this.checked.tables.typing.rec(c);
     const name = this.classNames.get(idOf(c))!;
@@ -2577,7 +2576,7 @@ class JsEmitter {
       case "forOf":
       case "forIn": {
         const left: Ref<Stmt | Pattern> = s.left;
-        let head = "";
+        let head: string;
         // The loop a `yield*` became, which JavaScript's own sends into and ends as Fish's does.
         const only: Ref<Stmt> | undefined =
           s.body.length === 1 ? s.body[0]! : undefined;
@@ -3876,7 +3875,6 @@ class JsEmitter {
   }
 
   // The same, for a type predicate's type. With `numbers`, so does a number one of its integers has.
-  /** @throws {CompileError} */
   gives(
     this: Mut<this>,
     whole: Type,
@@ -4116,7 +4114,6 @@ class JsEmitter {
 
   // The callback of a `filter` or `find` that keeps some of a union's members, its answers checked
   // against the elements it keeps.
-  /** @throws {CompileError} */
   keeping(
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "call" }>>,
@@ -4319,7 +4316,7 @@ class JsEmitter {
   method(
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "call" }>>,
-    args: string,
+    _args: string,
   ): string | undefined {
     const callee: Ref<Expr> = e.callee;
     if (callee.kind !== "member") return undefined;
@@ -4731,7 +4728,7 @@ class JsEmitter {
   // each is made of.
   keptBy(this: Mut<this>, id: InstanceId): [string, string][] {
     let out: [string, string][] = [];
-    const captures = this.inst(id).captures;
+    const captures = this.inst(id).captures === undefined ? undefined : this.inst(id).captures.clone();
     const type = this.inst(id).closure;
     if (captures === undefined || type === undefined) return out;
     const fields = this.checked.tables.typing
@@ -4943,7 +4940,7 @@ class JsEmitter {
     if (target === undefined && callee.kind === "member" && json === undefined)
       this.marks(e, callee);
     else if (target !== undefined && callee.kind === "member") {
-      const self = this.bodyAt(target!).self;
+      const self = this.bodyAt(target!).self === undefined ? undefined : this.bodyAt(target!).self.clone();
       if (
         self !== undefined &&
         !self!.mutable &&
@@ -5088,7 +5085,7 @@ class JsEmitter {
     run: InstanceId,
     text: string,
   ): string {
-    const self = this.bodyAt(run).self!;
+    const self = this.bodyAt(run).self!.clone();
     if (self.owned !== true || !this.checked.tables.typing.isCopy(self.type))
       return text;
     const at = under(e);
@@ -5988,7 +5985,7 @@ class JsEmitter {
         false,
       );
     }
-    let left = "";
+    let left: string;
     if (
       op === "??=" &&
       (target.kind === "index" || target.kind === "member") &&
@@ -6205,7 +6202,6 @@ class JsEmitter {
   }
 
   // A class by its public fields, and, where an export gives it, the members JavaScript may call.
-  /** @throws {CompileError} */
   declaredClass(
     name: string,
     start: string,

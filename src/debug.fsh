@@ -300,8 +300,8 @@ function machoSliceHasDwarf(
 ): boolean {
   if (end - start < 28) return false;
   const magic = u32le(b, start);
-  let headerSize: usize = 0;
-  let le = true;
+  let headerSize: usize;
+  let le: boolean;
   if (magic === 0xfeedfacf) {
     headerSize = 32;
     le = true;
@@ -510,7 +510,7 @@ function searchDirForSplitDebug(
     return stemDebug;
 
   if (buildId !== undefined) {
-    let entries: string[] = [];
+    let entries: string[];
     try {
       entries = readdirSync(dir);
     } catch (e) {

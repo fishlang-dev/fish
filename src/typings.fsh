@@ -609,7 +609,7 @@ export class DeclarationReader {
   /** @throws {CompileError} */
   private parsedFile(this: Mut<this>, ids: Mut<Ids>, file: string): void {
     if (this.parsed.has(file)) return;
-    let made: Parsed = "";
+    let made: Parsed;
     let src: string | undefined = undefined;
     let failure = "";
     try {
@@ -938,7 +938,7 @@ export class DeclarationReader {
         }
       }
     }
-    let assigned: Declared | undefined = undefined;
+    let assigned: Declared | undefined;
     if (b === undefined) assigned = this.declaredAt(scope, at);
     else if (b.kind === "import") {
       const module = b.module;

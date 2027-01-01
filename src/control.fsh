@@ -11,7 +11,7 @@ import type {
   Span,
   Stmt,
 } from "./parser.fsh";
-import { budgetMark, markNote } from "./parser.fsh";
+import { budgetMark, hasConstantTimeMark, markNote } from "./parser.fsh";
 import { bindings } from "./match.fsh";
 import { holdsNode, holdsPause, nextId, nodeIdOf } from "./nodes.fsh";
 import {
@@ -58,6 +58,7 @@ import {
   type Type,
 } from "./typing.fsh";
 import { unsupported, unsupportedDeclaration } from "./unsupported.fsh";
+import { needsDrop } from "./places.fsh";
 import { numberKey } from "./keys.fsh";
 import { Expressions } from "./values.fsh";
 import { type Arenas, type BodyId, type LocalId } from "./arenas.fsh";
@@ -175,7 +176,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     // Nothing after a statement that never runs does either, whatever that statement assigns.
     let unrun = false;
     for (let i = 0; i < list.length; i++) {
-      let early: usize | undefined = undefined;
+      let early: usize | undefined;
       let retryFailed = false;
       while (true) {
         early = this.host.cx.tables.earlyReads.get(list[i]!.id)?.e.id;
@@ -278,7 +279,6 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
   // disposer has been started. An error thrown through the scope is caught, the disposer awaited,
   // and the error thrown again; after the `try` the disposer is awaited unless a way out of the
   // scope did that, as `disposedBefore` makes each do.
-  /** @throws {CompileError} */
   private awaitedFrom(this: Mut<this>, list: Mut<Stmt[]>, i: usize): void {
     const s: Ref<Stmt> = list[i]!;
     if (s.kind !== "let" || !isUsing(s.keyword)) return;
@@ -1476,6 +1476,9 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         this.host.cx.tables.nestedMarks.set(arrowId, {
           blocking: s.blocking,
           noPanic: s.noPanic,
+          constantTime: hasConstantTimeMark(s.marks)
+            ? (true as const)
+            : undefined,
           hints: s.hints === undefined ? undefined : s.hints!.slice(),
           mustUse: markNote(s.marks, "mustUse"),
           budget: budgetMark(s.marks),
@@ -2224,6 +2227,9 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             defaults[1]!.start,
             defaults[1]!.end,
           );
+        if (!poisonDisc && s.jumpTable === true) {
+          this.checkJumpTable(s, type);
+        }
         // The case bodies share one scope, as in JavaScript, but any case may be entered
         // directly, skipping the bodies before it, so a binding one case declares is usable
         // only in that case.
@@ -2609,7 +2615,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             ]);
           } else {
             let callees: BodyId[] = [];
-            const calls = this.host.instance().calls;
+            const calls = this.host.instance().calls.clone();
             for (const at of calls.ids()) {
               const x = calls.spanById(at);
               if (x !== undefined && x.start >= s.start && x.end <= s.end)
@@ -2718,6 +2724,29 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         const armAt = this.host.state.targets.findLastIndex(
           (t) => t.kind === "arm",
         );
+        if (s.musttail === true) {
+          if (
+            armAt >= 0 ||
+            this.host.state.generatorType !== undefined ||
+            this.host.f().async === true ||
+            this.host.state.finalizing > 0
+          )
+            throw catalogued(
+              "E0605",
+              "control.musttailContext",
+              [],
+              s.start,
+              s.end,
+            );
+          if (s.value === undefined || s.value.kind !== "call")
+            throw catalogued(
+              "E0605",
+              "control.musttailNotCall",
+              [],
+              s.start,
+              s.end,
+            );
+        }
         if (
           this.host.state.floors.length > 0 &&
           (armAt < 0 || armAt < (this.host.state.floors.at(-1)! as i64))
@@ -3015,10 +3044,20 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         const type =
           s.value === undefined
             ? "void"
-            : s.value.id === this.host.f().closure?.value?.id &&
-                (s.value.kind === "call" || s.value.kind === "tagged")
+            : (s.musttail === true &&
+                  s.value.kind === "call" &&
+                  declared === "void") ||
+                (s.value.id === this.host.f().closure?.value?.id &&
+                  (s.value.kind === "call" || s.value.kind === "tagged"))
               ? this.exprs().result(s.value)
               : this.exprs().value(s.value);
+        if (
+          s.musttail === true &&
+          s.value !== undefined &&
+          s.value.kind === "call"
+        ) {
+          this.checkMusttail(s, s.value, type);
+        }
         if (
           s.value !== undefined &&
           this.host.state.outerExprs !== undefined &&
@@ -3906,6 +3945,354 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     };
   }
 
+  // Verifies `@jumpTable switch (...)` has an integer discriminant and dense constant integer cases.
+  /** @throws {CompileError} */
+  private checkJumpTable(
+    this: Mut<this>,
+    s: Ref<Extract<Stmt, { kind: "switch" }>>,
+    discType: Type,
+  ): void {
+    const loweredDisc = this.host.cx.tables.typing.lower(discType);
+    if (!isInteger(loweredDisc))
+      throw catalogued(
+        "E0608",
+        "control.jumpTableDiscriminant",
+        [this.host.cx.tables.typing.show(discType)],
+        s.discriminant.start,
+        s.discriminant.end,
+      );
+    let seen = new Set<string>();
+    let minVal: bigint = 0n;
+    let maxVal: bigint = 0n;
+    let count: usize = 0;
+    for (const c of s.cases) {
+      if (c.test === undefined) continue;
+      const v = constIntCase(c.test);
+      if (v === undefined)
+        throw catalogued(
+          "E0608",
+          "control.jumpTableCase",
+          [],
+          c.test.start,
+          c.test.end,
+        );
+      const key = `${v}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (count === 0) {
+        minVal = v;
+        maxVal = v;
+      } else {
+        if (v < minVal) minVal = v;
+        if (v > maxVal) maxVal = v;
+      }
+      count++;
+    }
+    if (count < 2)
+      throw catalogued("E0608", "control.jumpTableSparse", [], s.start, s.end);
+    const span = maxVal - minVal + 1n;
+    if (span <= 0n || span > 4096n || (span > BigInt(count) * 2n && span > 16n))
+      throw catalogued("E0608", "control.jumpTableSparse", [], s.start, s.end);
+  }
+
+  private isTailScalar(this: Mut<this>, t: Type, allowVoid: boolean): boolean {
+    if (isRefType(this.host.cx.tables.typing, t)) return true;
+    const l = this.host.cx.tables.typing.lower(t);
+    if (l === "void") return allowVoid;
+    if (l === "boolean" || l === "f32" || l === "f64" || isInteger(l))
+      return true;
+    const rec = recOf(this.host.cx.tables.typing, l);
+    return rec?.kind === "pointer";
+  }
+
+  private sameTailType(this: Mut<this>, a: Type, b: Type): boolean {
+    const la = this.host.cx.tables.typing.lower(a);
+    const lb = this.host.cx.tables.typing.lower(b);
+    const aPtr =
+      isRefType(this.host.cx.tables.typing, a) ||
+      recOf(this.host.cx.tables.typing, la)?.kind === "pointer";
+    const bPtr =
+      isRefType(this.host.cx.tables.typing, b) ||
+      recOf(this.host.cx.tables.typing, lb)?.kind === "pointer";
+    if (aPtr && bPtr) return true;
+    return la === lb;
+  }
+
+  private showTailSig(this: Mut<this>, ps: Ref<Type[]>, ret: Type): string {
+    let parts: string[] = [];
+    for (const p of ps) parts.push(this.host.cx.tables.typing.show(p));
+    return `(${parts.join(", ")}) => ${this.host.cx.tables.typing.show(ret)}`;
+  }
+
+  // Verifies `@musttail return call(...)`: matching signature, scalar/ref ABI, no pending drops,
+  // and no references to locals in the current frame.
+  /** @throws {CompileError} */
+  private checkMusttail(
+    this: Mut<this>,
+    s: Ref<Extract<Stmt, { kind: "return" }>>,
+    call: Ref<Extract<Expr, { kind: "call" }>>,
+    callReturnType: Type,
+  ): void {
+    const callerThrows =
+      this.host.f().throws !== undefined ||
+      this.host.instance().throws !== undefined;
+    if (callerThrows)
+      throw catalogued(
+        "E0605",
+        "control.musttailThrows",
+        [],
+        s.start,
+        s.end,
+      );
+    const callerIsMethod = this.host.f().self !== undefined;
+    const callerIsClosure = this.host.f().closure !== undefined;
+    const callerOwnedSelf = this.host.f().self?.owned === true;
+    const callerSelfType = this.host.f().self?.type;
+    if (
+      callerOwnedSelf &&
+      callerSelfType !== undefined &&
+      needsDrop(this.host.cx.tables.typing, callerSelfType)
+    )
+      throw catalogued(
+        "E0605",
+        "control.musttailDrop",
+        ["this"],
+        s.start,
+        s.end,
+      );
+    const isPlainFn = !callerIsClosure && !callerIsMethod;
+    const callerHasEnv =
+      callerIsClosure ||
+      this.host.f().tailcall === true ||
+      this.host.instance().tailEnv === true;
+    this.host.instance().hasMusttail = true;
+
+    let callerParams: Type[] = [];
+    {
+      const fInst = this.host.cx.tables.arenas.instanceOf(
+        this.host.state.instanceId,
+      );
+      const fBody = this.host.cx.tables.arenas.bodyOf(fInst.body);
+      for (const p of fBody.params) {
+        if (p.comptime) continue;
+        const lid = fInst.locals.get(p);
+        if (lid !== undefined)
+          callerParams.push(this.host.cx.tables.arenas.localOf(lid).type);
+      }
+    }
+    const callerReturn = this.host.state.declared ?? callReturnType;
+
+    for (const p of callerParams) {
+      if (!this.isTailScalar(p, false))
+        throw catalogued(
+          "E0605",
+          "control.musttailScalar",
+          [this.host.cx.tables.typing.show(p)],
+          s.start,
+          s.end,
+        );
+    }
+    if (!this.isTailScalar(callerReturn, true))
+      throw catalogued(
+        "E0605",
+        "control.musttailScalar",
+        [this.host.cx.tables.typing.show(callerReturn)],
+        s.start,
+        s.end,
+      );
+
+    let calleeParams: Type[] = [];
+    let calleeReturn: Type;
+    const target = this.host.instance().calls.get(call);
+    if (target !== undefined) {
+      const targetBody = this.host.cx.tables.arenas.bodyOf(
+        this.host.cx.tables.arenas.instanceOf(target).body,
+      );
+      const targetInst = this.host.cx.tables.arenas.instanceOf(target);
+      if (targetInst.throws !== undefined || targetBody.throws !== undefined)
+        throw catalogued(
+          "E0605",
+          "control.musttailThrows",
+          [],
+          call.start,
+          call.end,
+        );
+      if (
+        targetBody.async === true ||
+        targetBody.generator === true ||
+        targetBody.foreign === true ||
+        targetBody.variadic === true
+      )
+        throw catalogued(
+          "E0605",
+          "control.musttailNotCall",
+          [],
+          call.start,
+          call.end,
+        );
+      const calleeIsMethod = targetBody.self !== undefined;
+      const calleeIsClosure = targetBody.closure !== undefined;
+      if (callerIsMethod !== calleeIsMethod)
+        throw catalogued(
+          "E0605",
+          "control.musttailAbi",
+          ["method vs non-method"],
+          call.start,
+          call.end,
+        );
+      const calleeHasEnv =
+        calleeIsClosure ||
+        targetBody.tailcall === true ||
+        targetInst.tailEnv === true;
+      if (callerHasEnv !== calleeHasEnv)
+        throw catalogued(
+          "E0605",
+          "control.musttailAbi",
+          ["mark both caller and callee with '@tailcall' or use matching handler functions"],
+          call.start,
+          call.end,
+        );
+      if (targetInst.signature !== undefined) {
+        calleeParams = [...targetInst.signature!];
+      } else {
+        for (const p of targetBody.params) {
+          if (p.comptime) continue;
+          const lid = targetInst.locals.get(p);
+          if (lid !== undefined)
+            calleeParams.push(this.host.cx.tables.arenas.localOf(lid).type);
+        }
+      }
+      calleeReturn =
+        target === this.host.state.instanceId
+          ? callReturnType
+          : targetInst.returns;
+    } else {
+      if (callerIsMethod)
+        throw catalogued(
+          "E0605",
+          "control.musttailAbi",
+          ["indirect handler-table '@musttail' cannot be used inside a method"],
+          call.start,
+          call.end,
+        );
+      if (isPlainFn) this.host.instance().tailEnv = true;
+      const calleeType = this.host.instance().types.get(call.callee);
+      const r0 =
+        calleeType !== undefined
+          ? recOf(this.host.cx.tables.typing, calleeType)
+          : undefined;
+      const targetType =
+        r0?.kind === "ref" ? r0.to : calleeType;
+      const cr =
+        targetType !== undefined
+          ? recOf(this.host.cx.tables.typing, targetType)
+          : undefined;
+      if (cr?.kind === "dyn") {
+        const iface = this.host.cx.tables.typing.rec(cr.of);
+        if (iface.methods.length === 1 && iface.methods[0]!.name === "call") {
+          if (iface.methods[0]!.throws !== undefined)
+            throw catalogued(
+              "E0605",
+              "control.musttailThrows",
+              [],
+              call.start,
+              call.end,
+            );
+          calleeParams = [...iface.methods[0]!.params];
+          calleeReturn = iface.methods[0]!.returns;
+        } else {
+          throw catalogued(
+            "E0605",
+            "control.musttailNotCall",
+            [],
+            call.start,
+            call.end,
+          );
+        }
+      } else {
+        throw catalogued(
+          "E0605",
+          "control.musttailNotCall",
+          [],
+          call.start,
+          call.end,
+        );
+      }
+    }
+
+    let sigMatches =
+      calleeParams.length === callerParams.length &&
+      this.sameTailType(calleeReturn, callerReturn);
+    if (sigMatches) {
+      for (let i: usize = 0; i < callerParams.length; i++) {
+        if (!this.sameTailType(calleeParams[i]!, callerParams[i]!)) {
+          sigMatches = false;
+          break;
+        }
+      }
+    }
+    if (!sigMatches)
+      throw catalogued(
+        "E0605",
+        "control.musttailSignature",
+        [
+          this.showTailSig(calleeParams, calleeReturn),
+          this.showTailSig(callerParams, callerReturn),
+        ],
+        call.start,
+        call.end,
+      );
+
+    // Reject any local in active scopes owned by this function that still needs to be dropped.
+    let activeLocals: LocalId[] = [];
+    for (const sc of this.host.cx.resolverState.sights[this.host.state.sight]!
+      .scopes) {
+      for (const lid of sc.values()) activeLocals.push(lid);
+    }
+    for (const lid of activeLocals) {
+      const fInst = this.host.cx.tables.arenas.instanceOf(
+        this.host.state.instanceId,
+      );
+      if (fInst.captures !== undefined && fInst.captures!.has(lid)) continue;
+      const loc = this.host.cx.tables.arenas.localOf(lid);
+      if (isRefType(this.host.cx.tables.typing, loc.type)) continue;
+      if (needsDrop(this.host.cx.tables.typing, loc.type))
+        throw catalogued(
+          "E0605",
+          "control.musttailDrop",
+          [loc.name],
+          s.start,
+          s.end,
+        );
+    }
+
+    // Reject any reference argument pointing to a local variable in the current stack frame.
+    for (
+      let k: usize = 0;
+      k < call.args.length && k < callerParams.length;
+      k++
+    ) {
+      if (!isRefType(this.host.cx.tables.typing, callerParams[k]!)) continue;
+      const root = rootIdent(call.args[k]!);
+      if (root === undefined) continue;
+      const fInst = this.host.cx.tables.arenas.instanceOf(
+        this.host.state.instanceId,
+      );
+      const lid = fInst.locals.get(root);
+      if (lid === undefined) continue;
+      if (fInst.captures !== undefined && fInst.captures!.has(lid)) continue;
+      const loc = this.host.cx.tables.arenas.localOf(lid);
+      if (!isRefType(this.host.cx.tables.typing, loc.type))
+        throw catalogued(
+          "E0605",
+          "control.musttailBorrow",
+          [loc.name],
+          call.args[k]!.start,
+          call.args[k]!.end,
+        );
+    }
+  }
+
   // Marks the generator or future being checked as one that can stop inside a `try` with a
   // `finally`, which then runs when it is dropped or cancelled there.
   finalizes(this: Mut<this>, t: GeneratorType | FutureType) {
@@ -4107,4 +4494,24 @@ function withEntry(
     default:
       return cloneExpr(e);
   }
+}
+
+function constIntCase(e: Ref<Expr>): bigint | undefined {
+  if (e.kind === "int") return e.value;
+  if (e.kind === "unary" && e.op === "-") {
+    const v = constIntCase(e.operand);
+    return v !== undefined ? -v : undefined;
+  }
+  if (e.kind === "unary" && e.op === "+") return constIntCase(e.operand);
+  return undefined;
+}
+
+function rootIdent(
+  e: Ref<Expr>,
+): Ref<Extract<Expr, { kind: "ident" }>> | undefined {
+  if (e.kind === "ident") return e;
+  if (e.kind === "member") return rootIdent(e.object);
+  if (e.kind === "index") return rootIdent(e.object);
+  if (e.kind === "nonNull") return rootIdent(e.expr);
+  return undefined;
 }

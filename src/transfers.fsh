@@ -340,7 +340,7 @@ export class Transfers<H extends CodegenHost> {
     // else a copy of it. One boxed into a union's Dyn then goes into the union.
     // So is a stored callable held in one that throws more.
     const dyn =
-      this.host.cur().boxedMembers?.get(e) ??
+      this.host.tree().boxedMemberOf(e.id) ??
       (to !== undefined &&
       isDyn(this.host.tables.typing, to) &&
       !this.host.unwraps(e)
@@ -521,7 +521,7 @@ export class Transfers<H extends CodegenHost> {
         const holder = this.host.referent(this.host.typeAt(at.object)!);
         const whole = this.host.tables.typing.unfold(holder);
         if (
-          this.host.cur().consumes.has(at.id) ||
+          this.host.tree().consumes(at.id) ||
           this.host.kindOf(whole) === "union"
         ) {
           this.host.deferred(
@@ -568,8 +568,8 @@ export class Transfers<H extends CodegenHost> {
 
   // The refinement an `as` checks as the program runs, or undefined for any other expression.
   refinedAt(this: Mut<this>, e: Ref<Expr>): Type | undefined {
-    return this.host.cur().refinedAs?.has(e) === true
-      ? this.host.cur().spelled?.get(e)
+    return this.host.tree().isRefinedAs(e.id)
+      ? this.host.tree().spelledOf(e.id)
       : undefined;
   }
 
@@ -620,7 +620,7 @@ export class Transfers<H extends CodegenHost> {
     return (
       !this.host.isRef(to) &&
       !isDyn(this.host.tables.typing, to) &&
-      this.host.cur().boxedMembers?.has(e) !== true &&
+      this.host.tree().boxedMemberOf(e.id) === undefined &&
       !this.host.boxes(type, to) &&
       this.keepsAll(type, to)
     );
@@ -631,7 +631,7 @@ export class Transfers<H extends CodegenHost> {
   // only out of the place `movedOutOf` gives, which the move check asked before it took the place
   // to be left empty, and is copied out of every other.
   movesOut(this: Mut<this>, e: Ref<Expr>, at: Ref<Expr>): boolean {
-    if (!this.host.cur().consumes.has(at.id)) return false;
+    if (!this.host.tree().consumes(at.id)) return false;
     const given = this.host.typeAt(e);
     if (this.host.moveOnly(given!)) return this.emptiable(at);
     const from = this.host.places().movedOutOf(e);
@@ -663,7 +663,7 @@ export class Transfers<H extends CodegenHost> {
       // A getter's or a computed member's value is made where it is read, as a call's is.
       if (
         this.host.called(link) ||
-        this.host.cur().copiesOut.has(link) ||
+        this.host.tree().copiesOut(link.id) ||
         this.host.tables.computed.has(link) ||
         this.host.tables.jsMembers.has(link) ||
         this.host.tables.jsStatics.has(link)
@@ -1293,7 +1293,7 @@ export class Transfers<H extends CodegenHost> {
     if (inner.id !== given.id) return this.assignedTo(inner);
     if (given.kind !== "assign") return undefined;
     const target = bare(given.target);
-    return this.host.cur().consumes.has(target.id) ? target : undefined;
+    return this.host.tree().consumes(target.id) ? target : undefined;
   }
 
   // Whether `e`, which the move check recorded a move out of, names a place to leave empty. A field
@@ -1312,7 +1312,7 @@ export class Transfers<H extends CodegenHost> {
     return (
       this.emptiable(e) ||
       (e.kind === "member" &&
-        this.host.cur().narrowedFields?.has(e) === true &&
+        this.host.tree().narrowedFieldOf(e.id) !== undefined &&
         this.host.lendable(e.object, false)) ||
       (e.kind === "ident" && this.host.localAt(e) !== undefined)
     );
@@ -1326,7 +1326,7 @@ export class Transfers<H extends CodegenHost> {
   ): Ref<Expr, A> | undefined {
     const stored = this.assignedTo(given);
     if (stored !== undefined) return stored;
-    if (this.host.cur().consumes.has(given.id)) return given;
+    if (this.host.tree().consumes(given.id)) return given;
     if (
       given.kind === "nonNull" &&
       given.narrows === undefined &&
@@ -1357,7 +1357,7 @@ export class Transfers<H extends CodegenHost> {
     // So is a field narrowed to part of its union, in a place the field's own type is stored in.
     if (
       e.kind === "member" &&
-      this.host.cur().narrowedFields?.has(e) === true &&
+      this.host.tree().narrowedFieldOf(e.id) !== undefined &&
       this.host.lendable(e.object, false)
     ) {
       const field = this.host.stored(e);
@@ -1487,7 +1487,7 @@ export class Transfers<H extends CodegenHost> {
   // written to a slot passed first, and one it takes is passed by a pointer to a copy.
   declareShim(this: Mut<this>, instance: InstanceId): void {
     const name = this.host.bodyAt(instance).name;
-    const signature = this.host.inst(instance).signature!;
+    const signature = this.host.inst(instance).signature!.clone();
     const returns = this.host.inst(instance).returns;
     let params: string[] = cStructOf(this.host.tables.typing, returns)
       ? ["ptr"]
@@ -1557,12 +1557,19 @@ export class Transfers<H extends CodegenHost> {
         dims += `[${fixed.size}]`;
         held = fixed.element;
       }
-      fields.push(`${this.cType(held)} f${i}${dims};`);
+      const fAlign =
+        r.fields[i]!.align !== undefined
+          ? `_Alignas(${r.fields[i]!.align!}) `
+          : "";
+      fields.push(`${fAlign}${this.cType(held)} f${i}${dims};`);
     }
     const name = `fsh_s${this.host.cStructs.size}`;
     this.host.cStructs.set(t, name);
+    const kind = r.cUnion === true ? "union" : "struct";
+    const tAlign =
+      r.align !== undefined ? `__attribute__((aligned(${r.align}))) ` : "";
     this.host.cLines.push(
-      `typedef struct ${name} { ${fields.length === 0 ? "char f0;" : fields.join(" ")} } ${name};`,
+      `typedef ${kind} ${tAlign}${name} { ${fields.length === 0 ? "char f0;" : fields.join(" ")} } ${name};`,
     );
     return name;
   }
@@ -1574,16 +1581,16 @@ export class Transfers<H extends CodegenHost> {
     args: Ref<string[]>,
     hooks: Ref<Hooks<H>>,
   ): string | undefined {
-    const signature = this.host.inst(target).signature!;
+    const signature = this.host.inst(target).signature!.clone();
     const type = this.host.inst(target).returns;
     const out = cStructOf(this.host.tables.typing, type)
-      ? this.host.alloca(this.host.llvm(type))
+      ? this.host.allocaOf(type)
       : undefined;
     let passed: string[] = out !== undefined ? [`ptr ${out}`] : [];
     for (let i: usize = 0; i < args.length; i++) {
       const t = signature[i]!;
       if (cStructOf(this.host.tables.typing, t)) {
-        const slot = this.host.alloca(this.host.llvm(t));
+        const slot = this.host.allocaOf(t);
         this.host.emit(`store ${args[i]!}, ptr ${slot}`);
         passed.push(`ptr ${slot}`);
       } else
@@ -1651,7 +1658,7 @@ export class Transfers<H extends CodegenHost> {
   allocatesAlong(this: Mut<this>, e: Ref<Expr>, stop: Ref<Expr>): boolean {
     let cur: Ref<Expr> = e;
     while (true) {
-      if (this.host.cur().boxedMembers?.has(cur) === true) return true;
+      if (this.host.tree().boxedMemberOf(cur.id) !== undefined) return true;
       const to = this.host.coercionAt(cur);
       const from = this.host.typeAt(cur);
       if (to !== undefined && from !== undefined) {
@@ -1681,7 +1688,7 @@ export class Transfers<H extends CodegenHost> {
   boxesDynAlong(this: Mut<this>, e: Ref<Expr>, stop: Ref<Expr>): boolean {
     let cur: Ref<Expr> = e;
     while (true) {
-      if (this.host.cur().boxedMembers?.has(cur) === true) return true;
+      if (this.host.tree().boxedMemberOf(cur.id) !== undefined) return true;
       const to = this.host.coercionAt(cur);
       const from = this.host.typeAt(cur);
       if (
@@ -2632,11 +2639,11 @@ export class Transfers<H extends CodegenHost> {
       this.host.emit(`call void @fsh_rt_task_abort(ptr ${task})`);
       return undefined;
     }
-    if (this.host.cur().absent?.has(e) === true) return this.absentCall(e);
+    if (this.host.tree().isAbsent(e.id)) return this.absentCall(e);
     if (
       e.callee.kind === "member" &&
       this.host.unwraps(e.callee.object) &&
-      this.host.cur().optionalCallables?.has(e) !== true
+      this.host.tree().optionalCallableOf(e.id) === undefined
     )
       return this.link(e, e.callee.object, (cg) => cg.run(e));
     return this.host.run(e);
@@ -2742,7 +2749,8 @@ export class Transfers<H extends CodegenHost> {
       this.host.label(),
       this.host.label(),
     ];
-    const line = `br i1 ${new Conversions(this.host).holds(raw, option, ["null"])}, label %${none}, label %${some}`;
+    const nulls: Type[] = ["null"];
+    const line = `br i1 ${new Conversions(this.host).holds(raw, option, nulls)}, label %${none}, label %${some}`;
     this.host.emit(line);
     this.host.startBlock(some);
     const mark = this.host.pending.length;
@@ -2821,7 +2829,9 @@ export class Transfers<H extends CodegenHost> {
     const values =
       pointer !== undefined && pointer !== ""
         ? [`ptr ${pointer}`, ...args]
-        : args;
+        : this.host.hasTailEnv(target)
+          ? ["ptr null", ...args]
+          : args;
     // A narrow value crosses to C widened, both ways.
     const signature: Type[] =
       this.host.bodyAt(target).foreign === true
@@ -2866,10 +2876,23 @@ export class Transfers<H extends CodegenHost> {
       this.host.bodyAt(target).variadic === true
         ? ` (${this.host.cParams(target)})`
         : "";
+    const hpSlot =
+      via === undefined &&
+      pointed === undefined &&
+      !this.host.pointers(target).any
+        ? this.host.hotPatchSlot(target)
+        : undefined;
+    let callee = via ?? this.host.valueSymbol(target);
+    if (hpSlot !== undefined) {
+      callee = this.host.temp();
+      this.host.emit(
+        `${callee} = load atomic ptr, ptr ${hpSlot} acquire, align 8`,
+      );
+    }
     const call =
       pointed !== undefined
         ? pointed.call
-        : `call ${this.host.bodyAt(target).foreign === true ? crossed(this.host.tables.typing, type) : this.host.resultType(target)}${variadic} ${via ?? this.host.valueSymbol(target)}(${passed.join(", ")})`;
+        : `call ${this.host.bodyAt(target).foreign === true ? crossed(this.host.tables.typing, type) : this.host.resultType(target)}${variadic} ${callee}(${passed.join(", ")})`;
     if (type === "void" && this.host.inst(target).throws === undefined) {
       this.unwindingWith(call, undefined, hooks);
       this.errnoKept(target);
@@ -2900,7 +2923,7 @@ export class Transfers<H extends CodegenHost> {
   // the tracepoint. The program's strings are given up after, as a call taking them would.
   probe(this: Mut<this>, target: InstanceId, args: Ref<string[]>): void {
     const name = this.host.bodyAt(target).name;
-    const params = this.host.inst(target).signature!;
+    const params = this.host.inst(target).signature!.clone();
     let values: string[] = [];
     // Every probe argument is a word, a boolean or a pointer, whose LLVM type has no space.
     for (let i: usize = 0; i < params.length; i++)

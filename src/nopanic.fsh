@@ -1841,7 +1841,7 @@ function call(
   if (target !== undefined) {
     callee(p, tables, target!, e);
     // A method that changes its object changes what is known inside it.
-    const self = bodyOf(tables.arenas, tables.arenas.instanceOf(target!)).self;
+    const self = bodyOf(tables.arenas, tables.arenas.instanceOf(target!)).self === undefined ? undefined : bodyOf(tables.arenas, tables.arenas.instanceOf(target!)).self.clone();
     if (self !== undefined && (self!.mutable || self!.owned === true)) {
       const key = c.kind === "member" ? keyOf(tables, i, c.object) : undefined;
       forget(p, s, key ?? "*");
@@ -2040,7 +2040,7 @@ function given(
   for (let at: usize = 0; at < args.length; at++) {
     if (target !== undefined) {
       const f = tables.arenas.instanceOf(target!);
-      const params = bodyOf(tables.arenas, f).params;
+      const params = bodyOf(tables.arenas, f).params.clone();
       const local =
         at < params.length && !params[at]!.rest
           ? f.locals.getById(params[at]!.id)
@@ -2705,7 +2705,7 @@ function statement(
       );
     case "for": {
       const outer = [...st.held];
-      let started: State | undefined = undefined;
+      let started: State | undefined;
       if (stmt.init === undefined) started = st;
       else started = statement(p, tables, i, st, stmt.init!);
       if (started === undefined) return undefined;

@@ -47,7 +47,7 @@ const TESTING = new Set([
 export function mutantsIn(src: string): Mutant[] {
   let ids: Ids = { last: 0 };
   let found: Mutant[] = [];
-  let statements: Stmt[] = [];
+  let statements: Stmt[];
   try {
     statements = parse(src, ids);
   } catch (_e) {

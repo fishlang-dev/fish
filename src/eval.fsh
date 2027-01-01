@@ -48,7 +48,7 @@ export function evaluate(
   let compilation = newCompilation(session);
   compilation.reads = readsOf(file);
   let loaded = load(compilation, file, src);
-  let program: Stmt[] = [];
+  let program: Stmt[];
   try {
     program = expanded(compilation, loaded, false);
   } catch (e) {
