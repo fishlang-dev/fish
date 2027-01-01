@@ -13,31 +13,8 @@ inputs:
 outputs:
   version:
     description: The fishc version installed.
-    value: ${{ steps.resolve.outputs.version }}
   fishc:
     description: The path of the fishc binary.
-    value: ${{ steps.install.outputs.fishc }}
 runs:
-  using: composite
-  steps:
-    - id: resolve
-      shell: sh
-      env:
-        INPUT_VERSION: ${{ inputs.version }}
-      run: sh "$GITHUB_ACTION_PATH/setup.sh" resolve
-    - if: inputs.cache == 'true'
-      uses: actions/cache@v4
-      with:
-        path: |
-          ${{ steps.resolve.outputs.home }}/${{ steps.resolve.outputs.name }}
-          ~/.cache/fish/objects
-        key: ${{ steps.resolve.outputs.name }}
-    # Before fishc, so install.sh's hello world has a clang to build with.
-    - if: inputs.clang == 'true'
-      shell: sh
-      run: sh "$GITHUB_ACTION_PATH/setup.sh" clang
-    - id: install
-      shell: sh
-      env:
-        INPUT_RESOLVED: ${{ steps.resolve.outputs.version }}
-      run: sh "$GITHUB_ACTION_PATH/setup.sh" install
+  using: node20
+  main: dist/index.js
