@@ -303,6 +303,8 @@ export type Session = {
   ownership?: OwnershipLint;
   comptimeSteps?: i64;
   comptimeDepth?: i64;
+  // Seed for shuffled-layout test mode (`--layout-seed`); undefined keeps canonical field order.
+  layoutSeed?: u64;
   // What `std:build` tells a program: the target, whether the build is a release one, and each
   // `--flag`; undefined is a dev build for the host with no flags.
   build?: BuildInfo;
@@ -325,6 +327,8 @@ export type ScriptSettings = {
   build?: BuildInfo;
   comptimeSteps?: i64;
   comptimeDepth?: i64;
+  // Seed for shuffled-layout test mode (`--layout-seed`); undefined keeps canonical field order.
+  layoutSeed?: u64;
 };
 export type BuildScripts = (
   from: ScriptSettings,
@@ -432,13 +436,15 @@ function copyRegexTables(given: Ref<RegexTables | undefined>): RegexTables {
 
 export function newCompilation(session: Session): Compilation {
   const regex = copyRegexTables(session.regex);
+  let typing = new Typing();
+  typing.layoutSeed = session.layoutSeed;
   return {
     session,
     ids: { last: 0 },
     rewrites: new Rewrites(),
     names: { local: new Set(), madeUp: new Map() },
     regex,
-    typing: new Typing(),
+    typing,
     arenas: new Arenas(),
     counts: { enums: 0, expansions: 0, constants: 0, checks: 0 },
     upcasts: new Set(),
@@ -471,6 +477,8 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
     }
     fileNames = copied;
   }
+  let typing = new Typing();
+  typing.layoutSeed = c.session.layoutSeed;
   return {
     session: {
       locking: { locked: false },
@@ -482,12 +490,13 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
           : buildFor(c.session.build, undefined, c.session.build!.release),
       comptimeSteps: c.session.comptimeSteps,
       comptimeDepth: c.session.comptimeDepth,
+      layoutSeed: c.session.layoutSeed,
     },
     ids: { last: c.ids.last },
     rewrites: new Rewrites(),
     names: copyNames(c.names),
     regex: copyRegexTables(c.regex),
-    typing: new Typing(),
+    typing,
     arenas: new Arenas(),
     counts: {
       enums: c.counts.enums,

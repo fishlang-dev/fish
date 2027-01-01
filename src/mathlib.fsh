@@ -1,9 +1,4 @@
-import {
-  spawn,
-  spawnSync,
-  which,
-  type ChildProcess,
-} from "std:child_process";
+import { spawn, spawnSync, which, type ChildProcess } from "std:child_process";
 import { createHash, randomUUID } from "std:crypto";
 import {
   closeSync,
@@ -219,6 +214,8 @@ export function objectPath(session: Mut<BuildSession>, u: Ref<Unit>): string {
     .update("\0")
     .update(unitText(u))
     .update("\0");
+  if (session.layoutSeed !== undefined)
+    hash.update(`layout-seed:${session.layoutSeed!}\0`);
   // A native object is this fishc's, so a fishc built again makes its objects again.
   if (isNative(u)) {
     const { size, mtimeMs } = statSync(process.execPath);

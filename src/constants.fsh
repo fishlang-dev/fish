@@ -332,7 +332,9 @@ export class Constants<H extends CodegenHost> {
       parts.push(`${this.host.llvm(r.base)} ${base}`);
     }
     let i: usize = 0;
-    for (const f of r.fields) {
+    for (const f of this.host.tables.typing.storedFields(
+      type as Exclude<Type, string>,
+    )) {
       const d =
         v.kind === "variant"
           ? this.data(v.args[i], f.type, inArray)
