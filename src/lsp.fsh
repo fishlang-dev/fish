@@ -19,12 +19,15 @@ import {
   explainJson,
   functionsIn,
 } from "./explain.fsh";
-import { extractable, extractFunction } from "./extract.fsh";
 import {
-  hasPortableFunction,
-  portFunction,
-  siblingFshPath,
-} from "./port.fsh";
+  extractable,
+  extractableVar,
+  extractFunction,
+  extractVariable,
+  inlineableVar,
+  inlineVariable,
+} from "./extract.fsh";
+import { hasPortableFunction, portFunction, siblingFshPath } from "./port.fsh";
 import {
   analyzeTsOwnership,
   tsHoverAt,
@@ -69,10 +72,7 @@ import { format } from "./printer.fsh";
 import { formatRange } from "./fmt.fsh";
 import { findManifest, MANIFEST } from "./manifest.fsh";
 import { manifestCompletions, manifestHover } from "./lsp_manifest.fsh";
-import {
-  sqlCompletionsForDocument,
-  sqlHoverForDocument,
-} from "./lsp_sql.fsh";
+import { sqlCompletionsForDocument, sqlHoverForDocument } from "./lsp_sql.fsh";
 import { checkManifest, loadManifest, readWorkspace } from "./workspace.fsh";
 import { testOf } from "./tests.fsh";
 import { Queries } from "./queries.fsh";
@@ -1316,9 +1316,7 @@ function plain(e: Ref<Expr>): boolean {
 function layoutBlock(path: string, text: string, shown: string): string {
   try {
     return (
-      "\n\n```text\n" +
-      formatHoverLayouts(layoutsOf(path, text, shown)) +
-      "```"
+      "\n\n```text\n" + formatHoverLayouts(layoutsOf(path, text, shown)) + "```"
     );
   } catch (e) {
     return "";
@@ -3115,7 +3113,12 @@ const CAPABILITIES = {
   foldingRangeProvider: true,
   selectionRangeProvider: true,
   codeActionProvider: {
-    codeActionKinds: ["quickfix", "refactor.extract", "refactor.rewrite"],
+    codeActionKinds: [
+      "quickfix",
+      "refactor.extract",
+      "refactor.inline",
+      "refactor.rewrite",
+    ],
     resolveProvider: true,
   },
   signatureHelpProvider: { triggerCharacters: ["(", ","] },
@@ -3137,6 +3140,10 @@ const CAPABILITIES = {
 
 const EXTRACT = "Extract function";
 const EXTRACT_KIND = "refactor.extract.function";
+const EXTRACT_VAR = "Extract variable";
+const EXTRACT_VAR_KIND = "refactor.extract.constant";
+const INLINE_VAR = "Inline variable";
+const INLINE_VAR_KIND = "refactor.inline";
 const PORT_FUNCTION = "Port this function to Fish";
 const PORT_KIND = "refactor.rewrite";
 const QUICKFIX = "quickfix";
@@ -3587,7 +3594,7 @@ export class Server {
       this.documents.set(uri, changes[changes.length - 1]!.text);
       if (isPorted(uri)) {
         const nextVer =
-          params.textDocument?.version ?? ((this.tsVersions.get(uri) ?? 0) + 1);
+          params.textDocument?.version ?? (this.tsVersions.get(uri) ?? 0) + 1;
         this.tsVersions.set(uri, nextVer);
         this.tsHints.delete(uri);
       }
@@ -4131,6 +4138,7 @@ export class Server {
       ...this.tutorActions(params),
       ...this.throwActions(params),
       ...this.extraction(params),
+      ...this.varActions(params),
     ];
     return { result: "[" + all.join(",") + "]" };
   }
@@ -4316,6 +4324,75 @@ export class Server {
     return [
       `{"title":${JSON.stringify(EXTRACT)},"kind":${JSON.stringify(EXTRACT_KIND)},"edit":${made.edit}}`,
     ];
+  }
+
+  // "Extract variable" and "Inline variable": each edit is checked against the compiler before the
+  // action is offered, so refused or ill-typed edits are never shown.
+  varActions(params: Ref<Params>): string[] {
+    let out: string[] = [];
+    const uri = params.textDocument?.uri ?? "";
+    const text = this.documents.get(uri);
+    const range: Ref<Range | undefined> = params.range;
+    if (text === undefined || range === undefined || !uri.startsWith("file:"))
+      return out;
+    const start = offsetOf(text!, range!.start);
+    const end = offsetOf(text!, range!.end);
+    const canExtract = end > start && extractableVar(text!, start, end);
+    const canInline = inlineableVar(text!, start, end);
+    if (!canExtract && !canInline) return out;
+    try {
+      const path = resolve(fileURLToPath(uri));
+      let open = new Map<string, string>();
+      for (const [u, t] of this.documents)
+        if (u.startsWith("file:")) open.set(resolve(fileURLToPath(u)), t);
+      let lines = new Lines();
+      if (canExtract) {
+        const made = extractVariable(path, text!, open, start, end);
+        if (typeof made !== "string") {
+          const edits = [
+            {
+              range: {
+                start: position(lines, path, text!, made.insertAt),
+                end: position(lines, path, text!, made.insertAt),
+              },
+              newText: made.declaration,
+            },
+            {
+              range: {
+                start: position(lines, path, text!, made.start),
+                end: position(lines, path, text!, made.end),
+              },
+              newText: made.replacement,
+            },
+          ];
+          const edit = `{"changes":{${JSON.stringify(uri)}:${JSON.stringify(edits)}}}`;
+          out.push(
+            `{"title":${JSON.stringify(EXTRACT_VAR)},"kind":${JSON.stringify(EXTRACT_VAR_KIND)},"edit":${edit}}`,
+          );
+        }
+      }
+      if (canInline) {
+        const made = inlineVariable(path, text!, open, start, end);
+        if (typeof made !== "string") {
+          let edits: { range: Range; newText: string }[] = [];
+          for (const d of made.edits)
+            edits.push({
+              range: {
+                start: position(lines, path, text!, d.start),
+                end: position(lines, path, text!, d.end),
+              },
+              newText: d.text,
+            });
+          const edit = `{"changes":{${JSON.stringify(uri)}:${JSON.stringify(edits)}}}`;
+          out.push(
+            `{"title":${JSON.stringify(INLINE_VAR)},"kind":${JSON.stringify(INLINE_VAR_KIND)},"edit":${edit}}`,
+          );
+        }
+      }
+    } catch (e) {
+      return out;
+    }
+    return out;
   }
 
   // The quick fixes for a call whose error nothing handles, each as JSON with its edit, sought only
@@ -4514,8 +4591,9 @@ export class Server {
 
   // `codeAction/resolve`: the picked action with its edit, or why it can't be made.
   resolved(this: Mut<this>, params: Ref<Params>): Reply {
-    const data: Ref<{ uri: string; range: Range; action?: string } | undefined> =
-      params.data;
+    const data: Ref<
+      { uri: string; range: Range; action?: string } | undefined
+    > = params.data;
     if (data === undefined)
       return {
         code: -32602,
