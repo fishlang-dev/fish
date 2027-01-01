@@ -3210,7 +3210,15 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // The globals are filled before main; the runtime drops them at exit, before its leak check.
   /** @throws {CompileError} */
   fillConstants(this: Mut<this>): string[] {
-    if (this.constantGlobals.size === 0) return [];
+    if (this.constantGlobals.size === 0) {
+      const initDefs = this.initLines();
+      if (this.library && initDefs.length > 0)
+        return [
+          ...initDefs,
+          '@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @"fsh.init", ptr null }]',
+        ];
+      return initDefs;
+    }
     // Each constant's value, computed while compiling, before the filler that stores it.
     // In the order of their globals' names, whichever function asked for each first.
     const sorted = [...this.constantGlobals].toSorted((a, b) =>
@@ -3264,16 +3272,41 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     }
     if (this.body.length === 0 && !owns) {
       this.helperLines('@"fsh.constants"', saved, "");
-      return inTurn;
+      const initDefs = this.initLines();
+      if (this.library && initDefs.length > 0)
+        return [
+          ...inTurn,
+          ...initDefs,
+          '@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @"fsh.init", ptr null }]',
+        ];
+      return [...inTurn, ...initDefs];
     }
     this.emit('call void @fsh_rt_constants(ptr @"fsh.constants.drop")');
     const filler = this.helperLines('@"fsh.constants"', saved, "");
-    return [
-      ...inTurn,
-      ...filler,
-      ...dropper,
-      '@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @"fsh.constants", ptr null }]',
+    const initDefs = this.initLines();
+    const ctors =
+      this.library && initDefs.length > 0
+        ? '@llvm.global_ctors = appending global [2 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65534, ptr @"fsh.constants", ptr null }, { i32, ptr, ptr } { i32 65535, ptr @"fsh.init", ptr null }]'
+        : '@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @"fsh.constants", ptr null }]';
+    return [...inTurn, ...filler, ...dropper, ...initDefs, ctors];
+  }
+
+  // Emits `@"fsh.init"` calling every `@init` function in import-graph then source order.
+  private initLines(this: Mut<this>): string[] {
+    const inits = [...this.tables.inits];
+    if (inits.length === 0) return [];
+    let lines: string[] = [
+      `define internal void @"fsh.init"() ${this.unwinds} {`,
+      "entry:",
     ];
+    for (const i of inits) {
+      const sym = this.symbol(i);
+      lines.push(`  call void ${sym}()`);
+    }
+    lines.push("  ret void");
+    lines.push("}");
+    lines.push("");
+    return lines;
   }
 
   // The helper emitted since `saved` was set aside, as the lines defining `name`, with the function
@@ -3910,9 +3943,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
             "  %code = call i32 @fsh_rt_exiting(i32 0, i32 0)",
             "  ret i32 %code",
           ];
+      const initCall: string[] =
+        this.tables.inits.length > 0 ? ['  call void @"fsh.init"()'] : [];
       return [
         this.mainHead(),
         "  call void @fsh_rt_args(i32 %argc, ptr %argv)",
+        ...initCall,
         ...call,
         "}",
       ];
@@ -3934,6 +3970,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.temp(),
     ];
     this.emit("call void @fsh_rt_args(i32 %argc, ptr %argv)");
+    if (this.tables.inits.length > 0) this.emit('call void @"fsh.init"()');
     const main = this.valueSymbol(this.main);
     this.emit(`${result} = call ${type} ${main}()`);
     this.emit(`${failed} = extractvalue ${type} ${result}, 0`);
@@ -4058,6 +4095,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     );
     this.allocas.push(`  ${out} = alloca ${type}`);
     this.emit("call void @fsh_rt_args(i32 %argc, ptr %argv)");
+    if (this.tables.inits.length > 0) this.emit('call void @"fsh.init"()');
     const mainName = this.taskName(future);
     if (this.tables.typing.rec(future).gives === "i32")
       this.emit(

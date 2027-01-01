@@ -1,0 +1,14 @@
+export type StudyDiagnostic = { code: string; col: number; line: number; message: string; severity: string };
+export type StudyAnswer = { diagnostics: StudyDiagnostic[]; note: string; output: string[]; ran: boolean };
+export type StudyEvent = { codes: string[]; kind: string; ms: number; session: string; task: string };
+export type StudyHost = { addProblem: ((arg0: string, arg1: string) => void); clearProblems: (() => void); recordEvent: ((arg0: string, arg1: string[]) => void); setOutput: ((arg0: string) => void); setVerdict: ((arg0: string) => void) };
+export declare const WORKER_MISSING_VERDICT: "the compiler isn't here: build it with 'fishc run scripts/playground.fsh'";
+export declare const GIVEUP_VERDICT: "Here is a translation that compiles; run it to see why.";
+export declare function formatDiagnostic(d: StudyDiagnostic): string;
+export declare function formatOutput(answer: StudyAnswer): string;
+export declare function extractErrorCodes(diagnostics: StudyDiagnostic[]): string[];
+export declare function evaluateVerdict(errorCount: number, ran: boolean, printed: string, expected: string): string;
+export declare function isSolved(errorCount: number, ran: boolean, printed: string, expected: string): boolean;
+export declare function renderStudyAnswer(host: StudyHost, answer: StudyAnswer, expected: string): void;
+export declare function encodeEvent(session: string, task: string, kind: string, codes: string[], ms: number): string;
+export declare function isRunShortcut(key: string, ctrlKey: boolean, metaKey: boolean): boolean;

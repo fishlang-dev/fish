@@ -12,12 +12,15 @@
 // stage0.toml for this machine, building nothing.
 // `--source <tree>` builds the src of another tree, as a release builds its tagged commit's.
 // `--leaks` builds fishc with `--leaks`, for scripts/memsites.fsh to read what it holds.
-// A release build is linked with the mimalloc in vendor, in which fishc holds less memory than in
-// the system's allocator; builds made to look into fishc keep the system's.
+// `--allocator <system|mimalloc>` (or `--allocator=<system|mimalloc>`, or env `FISHC_ALLOCATOR`)
+// selects the allocator fishc links with. Release builds default to vendored mimalloc when stage 0
+// supports `--allocator`, in which fishc holds less memory than in the system allocator; debug,
+// `--leaks`, and `--sanitize` builds default to the system allocator, and combining `--leaks` or
+// `--sanitize` with mimalloc is rejected.
 // `--sanitize address|thread` builds it under that sanitizer, and `--debug` as an unoptimized
 // build with debug info in place of the release build, to reproduce a compiler crash under either.
 //   fishc run scripts/build.fsh -- [-o <fishc>] [--stage0 <fishc>|<tarball>] [--record] [--source <tree>] [--leaks]
-//                                  [--sanitize address|thread] [--debug]
+//                                  [--sanitize address|thread] [--debug] [--allocator system|mimalloc]
 import { spawn, spawnSync } from "std:child_process";
 import {
   chmodSync,
@@ -31,6 +34,11 @@ import {
 } from "std:fs";
 import { dirname, join, resolve } from "std:path";
 import { createHash } from "std:crypto";
+import {
+  helpSupportsAllocator,
+  resolveBuildPlan,
+  type BuildPlan,
+} from "./build_allocator.fsh";
 import { checkLinkedLibs } from "./linkcheck.fsh";
 import {
   cacheDir,
@@ -202,19 +210,29 @@ async function ran(
   }
 }
 
-// The flags stage 0's `fishc build` takes for the build `args` ask for: a release build, or with
-// `--debug` a dev build with debug info, plus `--leaks` and `--sanitize <kind>` as given.
-function buildFlags(args: Ref<string[]>): string[] {
-  let flags = args.includes("--debug") ? ["-g"] : ["--release"];
-  if (args.includes("--leaks")) flags.push("--leaks");
-  if (args.includes("--sanitize")) {
-    const kind = option(args, "--sanitize") ?? "";
-    if (kind !== "address" && kind !== "thread")
-      fail(`--sanitize takes address or thread, not '${kind}'`);
-    flags.push("--sanitize");
-    flags.push(kind);
+// Whether `stage0` advertises `--allocator` support in `fishc build --help`.
+function stage0SupportsAllocator(stage0: string): boolean {
+  const r = spawnSync(stage0, ["build", "--help"]);
+  const combined =
+    new TextDecoder().decode(r.stdout) +
+    "\n" +
+    new TextDecoder().decode(r.stderr);
+  return helpSupportsAllocator(combined);
+}
+
+function validatedPlan(
+  args: Ref<string[]>,
+  stage0SupportsMimalloc: boolean,
+): BuildPlan {
+  try {
+    return resolveBuildPlan(
+      args,
+      process.env.FISHC_ALLOCATOR,
+      stage0SupportsMimalloc,
+    );
+  } catch (e) {
+    return fail(e.message);
   }
-  return flags;
 }
 
 // `root`'s vendored mimalloc compiled into the cache, and the directory to put first on PATH for
@@ -285,7 +303,8 @@ export function stage0Tree(p: Ref<Pinned>): string {
 
 async function main(): Promise<void> throws IoError | Error {
   const args = process.argv.slice(2);
-  let flags = buildFlags(args);
+  // Validate CLI flags, FISHC_ALLOCATOR, and conflict guards before touching stage 0.
+  validatedPlan(args, true);
   const root = join(import.meta.dir, "..");
   const out = resolve(option(args, "-o") ?? join(root, "build", "fishc"));
   const given = option(args, "--stage0");
@@ -318,12 +337,19 @@ async function main(): Promise<void> throws IoError | Error {
   mkdirSync(dirname(out), { recursive: true });
   const tree = option(args, "--source");
   const source = tree === undefined ? root : resolve(tree!);
+  const supportsAlloc = stage0SupportsAllocator(stage0);
+  const plan = validatedPlan(args, supportsAlloc);
+  console.log(`allocator: ${plan.allocator} (${plan.allocatorSource})`);
   let path = process.env.PATH ?? "";
-  if (flags.length === 1 && flags[0]! === "--release") {
+  if (plan.useMimalloc) {
     path = `${vendoredMimalloc(source)}:${path}`;
-    flags.push("--allocator");
-    flags.push("mimalloc");
   }
-  const built = await compiled(stage0, join(source, "src"), out, flags, path);
+  const built = await compiled(
+    stage0,
+    join(source, "src"),
+    out,
+    plan.flags,
+    path,
+  );
   if (!built) fail(`stage 0 couldn't build ${out}`);
 }

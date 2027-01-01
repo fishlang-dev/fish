@@ -1,0 +1,15 @@
+export declare const BORROWS_SCHEME: "fsh-borrows";
+export declare const EXPLAIN_SCHEME: "fsh-explain";
+export type TaskSpec = { args: string[]; command: string; cwd: string; file: string; hasTest: boolean; isBuildGroup: boolean; label: string; test: string };
+export type ServerOptions = { codeLens: boolean; inlayHints: boolean; logPath: string };
+export type DocumentSelectorItem = { language: string; pattern: string; scheme: string };
+export declare function resolveFishcPath(configured: string): string;
+export declare function findPackageDir(file: string, exists: ((arg0: string) => boolean)): string;
+export declare function buildTaskSpec(command: string, file: string, relativePath: string, folderPath: string, pkgDir: string, hasTest: boolean, testName: string): TaskSpec;
+export declare function defaultTaskCommands(): string[];
+export declare function borrowsUriPath(filePath: string, hasName: boolean, name: string): string;
+export declare function explainUriPath(code: string): string;
+export declare function shouldKeepCodeLens(command: string, showExplainBorrows: boolean): boolean;
+export declare function configKeysToWatch(): string[];
+export declare function makeServerOptions(inlayHints: boolean, codeLens: boolean, logPath: string): ServerOptions;
+export declare function documentSelectors(migrationHintsEnabled: boolean): DocumentSelectorItem[];

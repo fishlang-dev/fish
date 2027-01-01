@@ -82,6 +82,8 @@ export const ENGLISH: Record<string, string> = {
   "parser.weak": "'@weak' marks a top-level function or a 'declare function'",
   "parser.weakArg": "'@weak' takes no arguments",
   "parser.weakProbe": "'@weak' and '@probe' can't mark the same declaration",
+  "parser.init": "'@init' marks a top-level function with a body",
+  "parser.initArg": "'@init' takes no arguments",
   "parser.markFunction": "'@{0}' marks a function, a method or a class",
   "parser.hintsBody": "'@inline' and '@cold' mark a function with a body",
   "parser.mustUseNote":
@@ -2154,6 +2156,13 @@ export const ENGLISH: Record<string, string> = {
   "check.macroTypeParams":
     "a macro takes no type parameters, as in 'macro function {0}(input: Ast): Ast'",
   "check.mainParams": "main() takes no parameters",
+  "check.initParams": "'@init' function takes no parameters",
+  "check.initGeneric": "'@init' function can't be generic",
+  "check.initAsync": "'@init' function can't be async",
+  "check.initGenerator": "'@init' function can't be a generator",
+  "check.initThrows": "'@init' function can't throw",
+  "check.initReturns": "'@init' function must return 'void'",
+  "check.initMain": "'@init' can't mark 'main'",
   "check.linkNoRoute":
     "the link to '{0}' reaches no route the program adds; link to a path one of its routes serves",
   "check.linkMethod":

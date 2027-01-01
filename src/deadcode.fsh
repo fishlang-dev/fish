@@ -227,6 +227,7 @@ function judged(s: Ref<Stmt>, generated: Ref<Generated>): boolean {
       !s.macro &&
       s.js === undefined &&
       s.name !== "main" &&
+      s.init !== true &&
       (s.decorators === undefined || s.decorators!.length === 0)
     );
   if (s.kind === "class") return s.decorators.length === 0;
