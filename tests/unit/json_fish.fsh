@@ -62,6 +62,7 @@ import {
 declare function fsh_rt_alloc(size: i64): MutPtr<u8>;
 declare function fsh_rt_free(p: MutPtr<u8>): void;
 declare function fsh_rt_str_release(s: Ptr<u8>): void;
+declare function fsh_rt_json_exact(): void;
 
 // Helper to construct a runtime `fsh_str*` from a Fish `string` for C-ABI calls.
 function toRuntimeFshStr(s: string): Ptr<u8> {
@@ -802,5 +803,218 @@ test("C-ABI json.fsh save/restore, index path, unexpected typo suggestion, and u
       `unexpected uErr: ${uErr}`,
     );
     fsh_rt_str_release(uBadInput);
+  }
+});
+
+test("C-ABI out-of-bounds collect_* returns valid persistent NUL string", () => {
+  unsafe {
+    fsh_rt_json_collect_clear();
+    const pNeg = fsh_rt_json_collect_path(-1);
+    const eNeg = fsh_rt_json_collect_expected(-1);
+    const mNeg = fsh_rt_json_collect_message(-1);
+    const pOob = fsh_rt_json_collect_path(99);
+    const eOob = fsh_rt_json_collect_expected(99);
+    const mOob = fsh_rt_json_collect_message(99);
+    assert((pNeg as usize) !== 0 && pNeg.read() === 0, "path(-1) valid NUL");
+    assert(
+      (eNeg as usize) !== 0 && eNeg.read() === 0,
+      "expected(-1) valid NUL",
+    );
+    assert((mNeg as usize) !== 0 && mNeg.read() === 0, "message(-1) valid NUL");
+    assert((pOob as usize) !== 0 && pOob.read() === 0, "path(99) valid NUL");
+    assert(
+      (eOob as usize) !== 0 && eOob.read() === 0,
+      "expected(99) valid NUL",
+    );
+    assert((mOob as usize) !== 0 && mOob.read() === 0, "message(99) valid NUL");
+    assert(fromCString(pNeg) === "", "fromCString(path(-1)) empty");
+    assert(fromCString(eOob) === "", "fromCString(expected(99)) empty");
+    assert(fromCString(mOob) === "", "fromCString(message(99)) empty");
+    assert(
+      (pNeg as usize) === (pOob as usize),
+      "persistent empty string pointer",
+    );
+  }
+});
+
+test("C-ABI json_in consumes exact flag and json_float rounding tie-breaks f32 vs f64 union", () => {
+  unsafe {
+    fsh_rt_json_exact();
+    const exactInput = toRuntimeFshStr("2e999");
+    const er = fsh_rt_json_in(exactInput);
+    let fExact: f64 = 0.0;
+    assert(
+      fsh_rt_json_float(er, mutPtrOf(fExact), cString("f64")) === 1,
+      "exact float ok",
+    );
+    assert(Number.isNaN(fExact), "2e999 in exact mode should be NaN");
+    assert((fsh_rt_json_close(er) as usize) === 0, "exact close ok");
+    fsh_rt_str_release(exactInput);
+
+    const normInput = toRuntimeFshStr("2e999");
+    const nr = fsh_rt_json_in(normInput);
+    let fNorm: f64 = 0.0;
+    assert(
+      fsh_rt_json_float(nr, mutPtrOf(fNorm), cString("f64")) === 1,
+      "normal float ok",
+    );
+    assert(
+      !Number.isNaN(fNorm) && !Number.isFinite(fNorm) && fNorm > 0.0,
+      "2e999 normal is +Inf",
+    );
+    assert((fsh_rt_json_close(nr) as usize) === 0, "normal close ok");
+    fsh_rt_str_release(normInput);
+
+    let desc: FixedArray<u8, 5> = [2, 8, 0, 8, 0];
+    let uBuf: FixedArray<u8, 136> = [
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    const rInput = toRuntimeFshStr("3.141592653589793");
+    const rr = fsh_rt_json_in(rInput);
+    let m = fsh_rt_json_union(
+      rr,
+      mutPtrOf(uBuf[0]),
+      ptrOf(desc[0]),
+      cString("f32 | f64"),
+    );
+    assert(m === 0, "first tries member 0 (f32)");
+    let f0: f64 = 0.0;
+    assert(
+      fsh_rt_json_float(rr, mutPtrOf(f0), cString("f32")) === 1,
+      "f32 reads 0.1",
+    );
+    m = fsh_rt_json_won(rr, mutPtrOf(uBuf[0]), ptrOf(desc[0]));
+    assert(
+      m === 1,
+      `f32 lost digits so union should try member 1 (f64), got ${m}`,
+    );
+    let f1: f64 = 0.0;
+    assert(
+      fsh_rt_json_float(rr, mutPtrOf(f1), cString("f64")) === 1,
+      "f64 reads 0.1",
+    );
+    m = fsh_rt_json_won(rr, mutPtrOf(uBuf[0]), ptrOf(desc[0]));
+    assert(m === -1, "f64 has 0 loss and wins union");
+    assert((fsh_rt_json_close(rr) as usize) === 0, "rounding union close ok");
+    fsh_rt_str_release(rInput);
+  }
+});
+
+test("C-ABI nested union lookahead, dry-run activation, and note memoization", () => {
+  unsafe {
+    // Discriminated object union via unionLook:
+    // Member 0: { kind: "a" }, Member 1: { kind: "b" }
+    let objDesc: FixedArray<u8, 29> = [
+      2, 1, 12, 1, 68, 1, 1, 4, 107, 105, 110, 100, 4, 1, 97, 1, 12, 1, 68, 1,
+      1, 4, 107, 105, 110, 100, 4, 1, 98,
+    ];
+    let uBuf: FixedArray<u8, 136> = [
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    const objInput = toRuntimeFshStr('{"kind":"b"}');
+    const or = fsh_rt_json_in(objInput);
+    const picked = fsh_rt_json_union(
+      or,
+      mutPtrOf(uBuf[0]),
+      ptrOf(objDesc[0]),
+      cString("A | B"),
+    );
+    assert(
+      picked === 1,
+      `unionLook should jump directly to member 1, got ${picked}`,
+    );
+    assert(fsh_rt_json_skip(or) === 1, "skip matched object");
+    assert(
+      fsh_rt_json_won(or, mutPtrOf(uBuf[0]), ptrOf(objDesc[0])) === -1,
+      "union settles",
+    );
+    assert((fsh_rt_json_close(or) as usize) === 0, "object union close ok");
+    fsh_rt_str_release(objInput);
+
+    // Nested union memoization: outer union of 2 array members, inner union of 2 array members.
+    let arrDesc: FixedArray<u8, 5> = [2, 2, 0, 2, 0];
+    let outerU: FixedArray<u8, 136> = [
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    let innerU: FixedArray<u8, 136> = [
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    const nestedInput = toRuntimeFshStr("[[1]]");
+    const nr = fsh_rt_json_in(nestedInput);
+    let om = fsh_rt_json_union(
+      nr,
+      mutPtrOf(outerU[0]),
+      ptrOf(arrDesc[0]),
+      cString("Outer"),
+    );
+    assert(om === 0, "outer tries member 0");
+    assert(fsh_rt_json_open(nr, 91, cString("array")) === 1, "open outer [");
+    let im = fsh_rt_json_union(
+      nr,
+      mutPtrOf(innerU[0]),
+      ptrOf(arrDesc[0]),
+      cString("Inner"),
+    );
+    assert(im === 0, "inner tries member 0 in dry-run");
+    im = fsh_rt_json_lost(
+      nr,
+      mutPtrOf(innerU[0]),
+      ptrOf(arrDesc[0]),
+      cString("Inner"),
+    );
+    assert(im === 1, "inner tries member 1");
+    assert(fsh_rt_json_skip(nr) === 1, "inner member 1 reads [1]");
+    im = fsh_rt_json_won(nr, mutPtrOf(innerU[0]), ptrOf(arrDesc[0]));
+    assert(im === 1, `inner dry-run replays winning member 1, got ${im}`);
+    assert(fsh_rt_json_skip(nr) === 1, "inner member 1 real read");
+    im = fsh_rt_json_won(nr, mutPtrOf(innerU[0]), ptrOf(arrDesc[0]));
+    assert(im === -1, "inner settles");
+
+    om = fsh_rt_json_lost(
+      nr,
+      mutPtrOf(outerU[0]),
+      ptrOf(arrDesc[0]),
+      cString("Outer"),
+    );
+    assert(om === 1, "outer tries member 1");
+    assert(fsh_rt_json_open(nr, 91, cString("array")) === 1, "re-open outer [");
+    im = fsh_rt_json_union(
+      nr,
+      mutPtrOf(innerU[0]),
+      ptrOf(arrDesc[0]),
+      cString("Inner"),
+    );
+    assert(
+      im === 1,
+      `memoized inner union should jump directly to member 1, got ${im}`,
+    );
+    assert(fsh_rt_json_skip(nr) === 1, "inner reads [1]");
+    im = fsh_rt_json_won(nr, mutPtrOf(innerU[0]), ptrOf(arrDesc[0]));
+    assert(im === -1, "inner settles immediately");
+    assert(fsh_rt_json_more(nr, 93, 0) === 0, "close outer ]");
+    om = fsh_rt_json_won(nr, mutPtrOf(outerU[0]), ptrOf(arrDesc[0]));
+    assert(om === -1, "outer settles");
+    assert((fsh_rt_json_close(nr) as usize) === 0, "nested union close ok");
+    fsh_rt_str_release(nestedInput);
   }
 });

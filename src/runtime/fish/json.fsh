@@ -4,6 +4,14 @@
 import {
   FSH_JSON_DEPTH,
   FSH_JSON_LOST,
+  FSH_JSON_OBJECT,
+  FSH_JSON_ARRAY,
+  FSH_JSON_STRING,
+  FSH_JSON_BOOL,
+  FSH_JSON_NULL,
+  FSH_JSON_NEEDED,
+  FSH_JSON_OMIT,
+  FSH_JSON_ABSENT,
   JSON_DATE_MIN_MS,
   JSON_DATE_MAX_MS,
   jsonIsBlank,
@@ -22,9 +30,21 @@ declare function fsh_rt_free(p: MutPtr<u8>): void;
 declare function fsh_rt_str_release(s: Ptr<u8>): void;
 declare function fsh_rt_stack_short(): i32;
 declare function fsh_rt_utc_offset(at: i64): i64;
+declare function fsh_rt_json_new(): MutPtr<u8>;
+declare function fsh_rt_json_done(w: MutPtr<u8>): Ptr<u8>;
+declare function fsh_rt_format_f32(x: f32, out: MutPtr<u8>): Ptr<u8>;
+declare function fsh_rt_format_f64(x: f64, out: MutPtr<u8>): Ptr<u8>;
 declare function strtod(nptr: Ptr<u8>, endptr: MutPtr<Ptr<u8>>): f64;
+declare function calloc(count: usize, size: usize): MutPtr<u8>;
+declare function free(p: MutPtr<u8>): void;
+declare function pthread_key_create(
+  key: MutPtr<u64>,
+  destructor: (p: MutPtr<u8>) => void,
+): i32;
+declare function pthread_getspecific(key: u64): MutPtr<u8>;
+declare function pthread_setspecific(key: u64, value: MutPtr<u8>): i32;
 
-// Reader layout (168 bytes).
+// Reader layout (192 bytes).
 const R_P: usize = 0;
 const R_N: usize = 8;
 const R_AT: usize = 16;
@@ -51,7 +71,10 @@ const R_ISSUES: usize = 136;
 const R_ISSUE_COUNT: usize = 144;
 const R_ISSUE_CAP: usize = 152;
 const R_SMALL: usize = 160;
-const READER_SIZE: i64 = 168;
+const R_NOTES: usize = 168;
+const R_NOTED: usize = 176;
+const R_NOTE_SLOTS: usize = 184;
+const READER_SIZE: i64 = 192;
 
 // Union state layout (120-byte header + 8 bytes per member cost).
 const U_MARK0: usize = 0;
@@ -76,11 +99,42 @@ const U_LEAST: usize = 104;
 const U_END: usize = 112;
 const U_COST: usize = 120;
 
+// Memoization note entry layout (40 bytes).
+const NOTE_AT: usize = 0;
+const NOTE_OF: usize = 8;
+const NOTE_VALUE: usize = 16;
+const NOTE_END: usize = 24;
+const NOTE_LOST: usize = 32;
+const NOTE_SIZE: i64 = 40;
+
+const FSH_JSON_NONE: i64 = 2;
+const FSH_JSON_SEEN: i64 = 1;
+const FSH_JSON_VALID: i64 = 3;
+const FSH_JSON_BROKEN: i64 = 5;
+const FSH_JSON_DEEP: i64 = 7;
+const FSH_JSON_SHORT: i64 = 64;
+const I64_MIN: i64 = -9223372036854775807 - 1;
+
+// Cached union failure layout (32 bytes).
+const FAIL_ERROR: usize = 0;
+const FAIL_ERROR_AT: usize = 8;
+const FAIL_WEAK: usize = 16;
+const FAIL_SETTLED: usize = 20;
+const FAIL_FORGOT: usize = 24;
+const FAIL_SIZE: i64 = 32;
+
 // Issue entry layout (24 bytes).
 const ISSUE_PATH: usize = 0;
 const ISSUE_EXPECTED: usize = 8;
 const ISSUE_MESSAGE: usize = 16;
 const ISSUE_SIZE: i64 = 24;
+
+// Per-thread collector state layout (32 bytes).
+const TLS_LIMIT: usize = 0;
+const TLS_ISSUES: usize = 8;
+const TLS_COUNT: usize = 16;
+const TLS_TRUNCATED: usize = 24;
+const TLS_SIZE: usize = 32;
 
 // fsh_str header layout (56 bytes + inline own[]).
 const STR_COUNT: usize = 0;
@@ -94,11 +148,13 @@ const STR_OWN: usize = 56;
 const STR_HEADER_SIZE: i64 = 56;
 const FSH_SMALL_MAX: i64 = 7;
 
-// Global error-collection state matching `fsh_json_tls_*`.
-const gCollectLimit = new Atomic<i64>(0);
-const gCollectIssues = new Atomic<i64>(0);
-const gCollectCount = new Atomic<i64>(0);
-const gCollectTruncated = new Atomic<i32>(0);
+// Persistent 1-byte NUL string singleton so empty C-string returns never dangle.
+const gEmptyCStr = new Atomic<i64>(0);
+
+// Process-once pthread key for per-thread JSON error collection state.
+// gTlsState: 0 = uninitialized, 1 = initializing, 2 = ready.
+const gTlsState = new Atomic<i32>(0);
+const gTlsKey = new Atomic<u64>(0);
 
 // Low-level pointer field helpers.
 function getI64(base: MutPtr<u8>, off: usize): i64 {
@@ -157,6 +213,20 @@ function isNullMutPtr(p: MutPtr<u8>): boolean {
   return unsafe { (p as usize) === 0 };
 }
 
+function emptyCStrPtr(): Ptr<u8> {
+  const cur = gEmptyCStr.load();
+  if (cur !== 0) return unsafe { cur as usize as Ptr<u8> };
+  unsafe {
+    const p = calloc(1, 1);
+    const pVal = p as usize as i64;
+    if (gEmptyCStr.compareExchange(0, pVal) === 0) {
+      return p as Ptr<u8>;
+    }
+    free(p);
+    return gEmptyCStr.load() as usize as Ptr<u8>;
+  }
+}
+
 function memCopy(dst: MutPtr<u8>, src: Ptr<u8>, n: i64): void {
   unsafe {
     for (let i: i64 = 0; i < n; i++) {
@@ -197,14 +267,6 @@ function dupCString(s: Ptr<u8>, n: i64): MutPtr<u8> {
     if (n > 0) memCopy(out, s, n);
     out.offset(n).write(0);
     return out;
-  }
-}
-
-function allocFishStringAsC(text: string): MutPtr<u8> {
-  unsafe {
-    const src = cString(text);
-    const n = cStrLen(src);
-    return dupCString(src, n);
   }
 }
 
@@ -322,6 +384,53 @@ function freeIssues(issuesAddr: usize, count: i64): void {
   }
 }
 
+function tlsDestroy(ptr: MutPtr<u8>): void {
+  if (isNullMutPtr(ptr)) return;
+  unsafe {
+    const issues = getMutPtr(ptr, TLS_ISSUES) as usize;
+    const count = getI64(ptr, TLS_COUNT);
+    freeIssues(issues, count);
+    free(ptr);
+  }
+}
+
+function tlsKey(): u64 {
+  if (gTlsState.load() === 2) return gTlsKey.load();
+  if (gTlsState.compareExchange(0, 1) === 0) {
+    unsafe {
+      let key: u64 = 0;
+      pthread_key_create(mutPtrOf(key), tlsDestroy);
+      gTlsKey.store(key);
+    }
+    gTlsState.store(2);
+    return gTlsKey.load();
+  }
+  while (gTlsState.load() !== 2) {}
+  return gTlsKey.load();
+}
+
+function tlsGet(): MutPtr<u8> {
+  const key = tlsKey();
+  unsafe {
+    const existing = pthread_getspecific(key);
+    if (!isNullMutPtr(existing)) return existing;
+    const created = calloc(1, TLS_SIZE);
+    pthread_setspecific(key, created);
+    return created;
+  }
+}
+
+// Consumes the per-thread exact-JSON flag set by `fsh_rt_json_exact()` in `numbers.c`.
+function consumeJsonExact(): i32 {
+  unsafe {
+    const w = fsh_rt_json_new();
+    const exact = (((w as usize) + 24) as Ptr<i32>).read();
+    const empty = fsh_rt_json_done(w);
+    fsh_rt_str_release(empty);
+    return exact;
+  }
+}
+
 function stripPathBytes(
   path: Ptr<u8>,
   len: i64,
@@ -330,10 +439,10 @@ function stripPathBytes(
 ): void {
   unsafe {
     if (len <= 0) {
-      outPtr.write(cString(""));
+      outPtr.write(emptyCStrPtr());
       outLen.write(0);
     } else if (len === 1 && path.read() === 36) {
-      outPtr.write(cString(""));
+      outPtr.write(emptyCStrPtr());
       outLen.write(0);
     } else if (len >= 2 && path.read() === 36 && path.offset(1).read() === 46) {
       outPtr.write(path.offset(2));
@@ -419,54 +528,63 @@ function recordFieldIssue(
 }
 
 export function fsh_rt_json_collect_begin(limit: i64): void {
-  freeIssues(gCollectIssues.load() as usize, gCollectCount.load());
-  gCollectIssues.store(0);
-  gCollectCount.store(0);
-  gCollectTruncated.store(0);
-  gCollectLimit.store(limit > 0 ? limit : 0);
+  const tls = tlsGet();
+  unsafe {
+    freeIssues(getMutPtr(tls, TLS_ISSUES) as usize, getI64(tls, TLS_COUNT));
+    setMutPtr(tls, TLS_ISSUES, nullPtr<u8>() as MutPtr<u8>);
+  }
+  setI64(tls, TLS_COUNT, 0);
+  setI32(tls, TLS_TRUNCATED, 0);
+  setI64(tls, TLS_LIMIT, limit > 0 ? limit : 0);
 }
 
 export function fsh_rt_json_collect_clear(): void {
-  freeIssues(gCollectIssues.load() as usize, gCollectCount.load());
-  gCollectIssues.store(0);
-  gCollectCount.store(0);
-  gCollectTruncated.store(0);
-  gCollectLimit.store(0);
+  const tls = tlsGet();
+  unsafe {
+    freeIssues(getMutPtr(tls, TLS_ISSUES) as usize, getI64(tls, TLS_COUNT));
+    setMutPtr(tls, TLS_ISSUES, nullPtr<u8>() as MutPtr<u8>);
+  }
+  setI64(tls, TLS_COUNT, 0);
+  setI32(tls, TLS_TRUNCATED, 0);
+  setI64(tls, TLS_LIMIT, 0);
 }
 
 export function fsh_rt_json_collect_count(): i64 {
-  return gCollectCount.load();
+  return getI64(tlsGet(), TLS_COUNT);
 }
 
 export function fsh_rt_json_collect_truncated(): i32 {
-  return gCollectTruncated.load();
+  return getI32(tlsGet(), TLS_TRUNCATED);
 }
 
 export function fsh_rt_json_collect_path(i: i64): Ptr<u8> {
+  const tls = tlsGet();
   unsafe {
-    const count = gCollectCount.load();
-    const issues = gCollectIssues.load() as usize;
-    if (i < 0 || i >= count || issues === 0) return cString("");
+    const count = getI64(tls, TLS_COUNT);
+    const issues = getMutPtr(tls, TLS_ISSUES) as usize;
+    if (i < 0 || i >= count || issues === 0) return emptyCStrPtr();
     const entry = (issues + ((i * ISSUE_SIZE) as usize)) as MutPtr<u8>;
     return getMutPtr(entry, ISSUE_PATH) as Ptr<u8>;
   }
 }
 
 export function fsh_rt_json_collect_expected(i: i64): Ptr<u8> {
+  const tls = tlsGet();
   unsafe {
-    const count = gCollectCount.load();
-    const issues = gCollectIssues.load() as usize;
-    if (i < 0 || i >= count || issues === 0) return cString("");
+    const count = getI64(tls, TLS_COUNT);
+    const issues = getMutPtr(tls, TLS_ISSUES) as usize;
+    if (i < 0 || i >= count || issues === 0) return emptyCStrPtr();
     const entry = (issues + ((i * ISSUE_SIZE) as usize)) as MutPtr<u8>;
     return getMutPtr(entry, ISSUE_EXPECTED) as Ptr<u8>;
   }
 }
 
 export function fsh_rt_json_collect_message(i: i64): Ptr<u8> {
+  const tls = tlsGet();
   unsafe {
-    const count = gCollectCount.load();
-    const issues = gCollectIssues.load() as usize;
-    if (i < 0 || i >= count || issues === 0) return cString("");
+    const count = getI64(tls, TLS_COUNT);
+    const issues = getMutPtr(tls, TLS_ISSUES) as usize;
+    if (i < 0 || i >= count || issues === 0) return emptyCStrPtr();
     const entry = (issues + ((i * ISSUE_SIZE) as usize)) as MutPtr<u8>;
     return getMutPtr(entry, ISSUE_MESSAGE) as Ptr<u8>;
   }
@@ -520,6 +638,86 @@ export function fsh_rt_json_recover(
   return ok;
 }
 
+// Memoization hash table over `(at, of)` matching `fsh_json_note`.
+function noteHash(at: i64, of: Ptr<u8>): u64 {
+  let h: u64 = 14695981039346656037;
+  h = (h ^ (at as u64)).wrappingMul(1099511628211);
+  const ofAddr = unsafe { of as usize } as u64;
+  h = (h ^ ofAddr).wrappingMul(1099511628211);
+  return h ^ (h >> 33);
+}
+
+function noteSlot(r: MutPtr<u8>, at: i64, of: Ptr<u8>): MutPtr<u8> {
+  const slots = getI64(r, R_NOTE_SLOTS);
+  const mask = (slots - 1) as u64;
+  let i = noteHash(at, of) & mask;
+  const notes = getMutPtr(r, R_NOTES);
+  unsafe {
+    while (true) {
+      const entry = ((notes as usize) +
+        (((i as i64) * NOTE_SIZE) as usize)) as MutPtr<u8>;
+      const val = getI64(entry, NOTE_VALUE);
+      if (
+        val === 0 ||
+        (getI64(entry, NOTE_AT) === at &&
+          (getPtr(entry, NOTE_OF) as usize) === (of as usize))
+      ) {
+        return entry;
+      }
+      i = (i + 1) & mask;
+    }
+  }
+}
+
+function noteKnown(r: MutPtr<u8>, at: i64, of: Ptr<u8>): MutPtr<u8> {
+  if (getI64(r, R_NOTED) === 0) return unsafe { nullPtr<u8>() as MutPtr<u8> };
+  const entry = noteSlot(r, at, of);
+  if (getI64(entry, NOTE_VALUE) === 0) {
+    return unsafe { nullPtr<u8>() as MutPtr<u8> };
+  }
+  return entry;
+}
+
+function noteDown(
+  r: MutPtr<u8>,
+  at: i64,
+  of: Ptr<u8>,
+  value: i64,
+  end: i64,
+): MutPtr<u8> {
+  const noted = getI64(r, R_NOTED);
+  const slots = getI64(r, R_NOTE_SLOTS);
+  if (noted * 2 >= slots) {
+    const oldNotes = getMutPtr(r, R_NOTES);
+    const nextSlots: i64 = slots > 0 ? slots * 2 : 16;
+    unsafe {
+      const fresh = fsh_rt_alloc(nextSlots * NOTE_SIZE);
+      memZero(fresh, nextSlots * NOTE_SIZE);
+      setMutPtr(r, R_NOTES, fresh);
+      setI64(r, R_NOTE_SLOTS, nextSlots);
+      for (let i: i64 = 0; i < slots; i++) {
+        const old = ((oldNotes as usize) +
+          ((i * NOTE_SIZE) as usize)) as MutPtr<u8>;
+        if (getI64(old, NOTE_VALUE) !== 0) {
+          const dst = noteSlot(r, getI64(old, NOTE_AT), getPtr(old, NOTE_OF));
+          memCopy(dst, old as Ptr<u8>, NOTE_SIZE);
+        }
+      }
+      if (!isNullMutPtr(oldNotes)) fsh_rt_free(oldNotes);
+    }
+  }
+  const entry = noteSlot(r, at, of);
+  if (getI64(entry, NOTE_VALUE) === 0) {
+    setI64(r, R_NOTED, getI64(r, R_NOTED) + 1);
+  }
+  setI64(entry, NOTE_AT, at);
+  setPtr(entry, NOTE_OF, of);
+  setI64(entry, NOTE_VALUE, value);
+  setI64(entry, NOTE_END, end);
+  setI64(entry, NOTE_LOST, 0);
+  return entry;
+}
+
 export function fsh_rt_json_in(s: Ptr<u8>): MutPtr<u8> {
   unsafe {
     const r = fsh_rt_alloc(READER_SIZE);
@@ -529,6 +727,7 @@ export function fsh_rt_json_in(s: Ptr<u8>): MutPtr<u8> {
     const bytesPtr = openFshStr(s, smallBuf, mutPtrOf(len));
     setPtr(r, R_P, bytesPtr);
     setI64(r, R_N, len);
+    setI32(r, R_EXACT, consumeJsonExact());
     setI64(r, R_AT, 0);
     setI64(r, R_DEPTH, 0);
     const pathBuf = fsh_rt_alloc(64);
@@ -537,8 +736,9 @@ export function fsh_rt_json_in(s: Ptr<u8>): MutPtr<u8> {
     setI64(r, R_PATH_LEN, 1);
     setI64(r, R_PATH_ROOM, 64);
     setI64(r, R_ERROR_AT, -1);
-    setI64(r, R_COLLECT_LIMIT, gCollectLimit.load());
-    gCollectLimit.store(0);
+    const tls = tlsGet();
+    setI64(r, R_COLLECT_LIMIT, getI64(tls, TLS_LIMIT));
+    setI64(tls, TLS_LIMIT, 0);
     return r;
   }
 }
@@ -549,14 +749,37 @@ export function fsh_rt_json_close(r: MutPtr<u8>): Ptr<u8> {
     const message: Ptr<u8> = isNullMutPtr(err)
       ? nullPtr<u8>()
       : makeFshStr(err as Ptr<u8>, cStrLen(err as Ptr<u8>));
+    const notes = getMutPtr(r, R_NOTES);
+    const slots = getI64(r, R_NOTE_SLOTS);
+    if (!isNullMutPtr(notes)) {
+      for (let i: i64 = 0; i < slots; i++) {
+        const entry = ((notes as usize) +
+          ((i * NOTE_SIZE) as usize)) as MutPtr<u8>;
+        const of = getPtr(entry, NOTE_OF);
+        const val = getI64(entry, NOTE_VALUE);
+        if (
+          isNullPtr(of) ||
+          val === 0 ||
+          val === FSH_JSON_NONE ||
+          (val & 1) !== 0
+        ) {
+          continue;
+        }
+        const fail = val as usize as MutPtr<u8>;
+        releaseMessage(getMutPtr(fail, FAIL_ERROR));
+        fsh_rt_free(fail);
+      }
+      fsh_rt_free(notes);
+    }
     const collectLimit = getI64(r, R_COLLECT_LIMIT);
     const issues = getMutPtr(r, R_ISSUES);
     const issueCount = getI64(r, R_ISSUE_COUNT);
     if (collectLimit > 0) {
-      freeIssues(gCollectIssues.load() as usize, gCollectCount.load());
-      gCollectIssues.store(issues as usize as i64);
-      gCollectCount.store(issueCount);
-      gCollectTruncated.store(getI32(r, R_TRUNCATED));
+      const tls = tlsGet();
+      freeIssues(getMutPtr(tls, TLS_ISSUES) as usize, getI64(tls, TLS_COUNT));
+      setMutPtr(tls, TLS_ISSUES, issues);
+      setI64(tls, TLS_COUNT, issueCount);
+      setI32(tls, TLS_TRUNCATED, getI32(r, R_TRUNCATED));
     } else {
       freeIssues(issues as usize, issueCount);
     }
@@ -805,7 +1028,7 @@ export function fsh_rt_json_unexpected(
       p = p.offset(n + 1);
     }
     const pathStr = fishStringFromBytes(
-      unsafe { getMutPtr(r, R_PATH) as Ptr<u8> },
+      getMutPtr(r, R_PATH) as Ptr<u8>,
       getI64(r, R_PATH_LEN),
     );
     const text = hasBest
@@ -1041,6 +1264,40 @@ export function fsh_rt_json_int(
   return 1;
 }
 
+// Whether a number loses digits when read as `what` (`f32` or `f64`), matching `fsh_json_rounded`.
+function jsonRounded(
+  x: f64,
+  what: Ptr<u8>,
+  p: Ptr<u8>,
+  length: i64,
+  whole: i32,
+): boolean {
+  unsafe {
+    const out = fsh_rt_alloc(400);
+    if (cStrLen(what) >= 2 && (what.offset(1).read() as i32) === 51) {
+      // "f32"
+      if (!Number.isFinite(x)) {
+        fsh_rt_free(out);
+        return false;
+      }
+      const formatted = fsh_rt_format_f32(x as f32, out);
+      const parsed = parseDoubleSlice(formatted, cStrLen(formatted));
+      fsh_rt_free(out);
+      return parsed !== x;
+    }
+    const absX = x < 0.0 ? -x : x;
+    if (whole === 0 || absX < 9007199254740992.0) {
+      fsh_rt_free(out);
+      return false;
+    }
+    const formatted = fsh_rt_format_f64(x, out);
+    const fLen = cStrLen(formatted);
+    const differs = fLen !== length || !memEq(formatted, p, length);
+    fsh_rt_free(out);
+    return differs;
+  }
+}
+
 export function fsh_rt_json_float(
   r: MutPtr<u8>,
   out: MutPtr<f64>,
@@ -1058,24 +1315,25 @@ export function fsh_rt_json_float(
   const at = getI64(r, R_AT);
   const p = unsafe { getPtr(r, R_P).offset(at) };
   unsafe {
+    let val: f64 = 0.0;
     if (
       getI32(r, R_EXACT) !== 0 &&
       length === 5 &&
       memEq(p, cString("2e999"), 5)
     ) {
-      out.write(0.0 / 0.0);
+      val = 0.0 / 0.0;
     } else {
-      out.write(parseDoubleSlice(p, length));
+      val = parseDoubleSlice(p, length);
     }
+    out.write(val);
     const negZero =
       length === 2 &&
       (p.read() as i32) === 45 &&
       (p.offset(1).read() as i32) === 48;
     if (
       getI32(r, R_RETRIED) !== 0 &&
-      getI32(r, R_EXACT) !== 0 &&
-      whole !== 0 &&
-      !negZero
+      ((getI32(r, R_EXACT) !== 0 && whole !== 0 && !negZero) ||
+        jsonRounded(val, what, p, length, whole))
     ) {
       setI64(r, R_LOST, getI64(r, R_LOST) + FSH_JSON_LOST);
     }
@@ -1305,6 +1563,13 @@ export function fsh_rt_json_key(r: MutPtr<u8>, out: MutPtr<Ptr<u8>>): i32 {
   return 1;
 }
 
+function jsonRereads(r: MutPtr<u8>): boolean {
+  return (
+    getI32(r, R_DRY) !== 0 ||
+    (getI32(r, R_RETRIED) !== 0 && getI32(r, R_QUIET) === 0)
+  );
+}
+
 function skipValue(r: MutPtr<u8>, valuesOut: MutPtr<i64>): i32 {
   const c = fsh_rt_json_peek(r);
   unsafe {
@@ -1320,7 +1585,34 @@ function skipValue(r: MutPtr<u8>, valuesOut: MutPtr<i64>): i32 {
   }
   if (c === 123 || c === 91) {
     const close: i32 = c === 123 ? 125 : 93;
+    const start = getI64(r, R_AT);
+    let inside: i64 = 0;
+    const known = noteKnown(r, start, unsafe { nullPtr<u8>() });
+    if (!isNullMutPtr(known) && getI64(known, NOTE_VALUE) > FSH_JSON_SEEN) {
+      const kval = getI64(known, NOTE_VALUE);
+      setI64(r, R_AT, getI64(known, NOTE_END));
+      unsafe {
+        valuesOut.write(valuesOut.read() + getI64(known, NOTE_LOST));
+      }
+      if (kval === FSH_JSON_VALID) return 1;
+      if (kval === FSH_JSON_BROKEN) return syntaxError(r);
+      setI64(r, R_DEPTH, FSH_JSON_DEPTH);
+      unsafe {
+        valuesOut.write(I64_MIN);
+        return fsh_rt_json_open(
+          r,
+          getPtr(r, R_P).offset(getI64(r, R_AT)).read() as i32,
+          cString("a value"),
+        );
+      }
+    }
+    const deep = getI64(r, R_DEPTH) >= FSH_JSON_DEPTH;
     const okOpen = unsafe { fsh_rt_json_open(r, c, cString("a value")) };
+    if (deep) {
+      unsafe {
+        valuesOut.write(I64_MIN);
+      }
+    }
     if (okOpen === 0) return 0;
     let more: i32 = 1;
     let ok: i32 = 1;
@@ -1336,9 +1628,38 @@ function skipValue(r: MutPtr<u8>, valuesOut: MutPtr<i64>): i32 {
           if (ok !== 0) fsh_rt_str_release(key);
         }
       }
-      if (ok !== 0) ok = skipValue(r, valuesOut);
+      if (ok !== 0) ok = unsafe { skipValue(r, mutPtrOf(inside)) };
     }
-    return ok !== 0 && more === 0 ? 1 : 0;
+    const doneOk = ok !== 0 && more === 0;
+    if (inside < 0) {
+      unsafe {
+        valuesOut.write(I64_MIN);
+      }
+    } else {
+      unsafe {
+        valuesOut.write(valuesOut.read() + inside);
+      }
+    }
+    if (
+      getI32(r, R_SPENT) === 0 &&
+      getI64(r, R_AT) - start >= FSH_JSON_SHORT &&
+      jsonRereads(r)
+    ) {
+      const tag = doneOk
+        ? FSH_JSON_VALID
+        : inside < 0
+          ? FSH_JSON_DEEP
+          : FSH_JSON_BROKEN;
+      const entry = noteDown(
+        r,
+        start,
+        unsafe { nullPtr<u8>() },
+        tag,
+        getI64(r, R_AT),
+      );
+      setI64(entry, NOTE_LOST, doneOk ? inside : 0);
+    }
+    return doneOk ? 1 : 0;
   }
   unsafe {
     if (
@@ -1376,6 +1697,102 @@ export function fsh_rt_json_empty(r: MutPtr<u8>, absent: i32): void {
   }
 }
 
+// Fast structural scanning helpers for union lookahead (`fsh_json_past_string`, `fsh_json_any`, `fsh_json_past`).
+function pastString(r: MutPtr<u8>, start: i64): i64 {
+  const p = getPtr(r, R_P);
+  const n = getI64(r, R_N);
+  let i = scanPlainPtr(p, start + 1, n);
+  unsafe {
+    while (i < n && (p.offset(i).read() as i32) !== 34) {
+      i += (p.offset(i).read() as i32) === 92 ? 2 : 1;
+      i = scanPlainPtr(p, i, n);
+    }
+  }
+  return i + 1;
+}
+
+function hasAnyChild(r: MutPtr<u8>, start: i64): i64 {
+  const p = getPtr(r, R_P);
+  const n = getI64(r, R_N);
+  unsafe {
+    const close: i32 = (p.offset(start).read() as i32) === 123 ? 125 : 93;
+    let i = start + 1;
+    while (i < n && jsonIsBlank(p.offset(i).read() as i32)) i += 1;
+    return i < n && (p.offset(i).read() as i32) !== close ? 1 : 0;
+  }
+}
+
+function pastValue(r: MutPtr<u8>, start: i64, outValues: MutPtr<i64>): i64 {
+  const p = getPtr(r, R_P);
+  const n = getI64(r, R_N);
+  unsafe {
+    outValues.write(1);
+    if (start >= n) return start;
+    const c0 = p.offset(start).read() as i32;
+    if (c0 === 34) return pastString(r, start);
+    if (c0 !== 123 && c0 !== 91) {
+      let i = start;
+      while (i < n) {
+        const c = p.offset(i).read() as i32;
+        if (c === 44 || c === 125 || c === 93 || jsonIsBlank(c)) break;
+        i += 1;
+      }
+      return i;
+    }
+    const known = noteKnown(r, start, nullPtr<u8>());
+    if (!isNullMutPtr(known)) {
+      outValues.write(1 + getI64(known, NOTE_LOST));
+      return getI64(known, NOTE_END);
+    }
+    const starts = fsh_rt_alloc(FSH_JSON_DEPTH * 8) as MutPtr<i64>;
+    const inside = fsh_rt_alloc(FSH_JSON_DEPTH * 8) as MutPtr<i64>;
+    let open: i64 = 1;
+    inside.write(hasAnyChild(r, start));
+    starts.write(start);
+    let i = start + 1;
+    while (i < n) {
+      const c = p.offset(i).read() as i32;
+      if (c === 34) {
+        i = pastString(r, i);
+        continue;
+      }
+      if (c === 44) {
+        inside.offset(open - 1).write(inside.offset(open - 1).read() + 1);
+      }
+      if (c === 123 || c === 91) {
+        if (open === FSH_JSON_DEPTH) break;
+        inside.offset(open).write(hasAnyChild(r, i));
+        starts.offset(open).write(i);
+        open += 1;
+      }
+      i += 1;
+      if (c === 125 || c === 93) {
+        open -= 1;
+        const st = starts.offset(open).read();
+        const cnt = inside.offset(open).read();
+        if (i - st >= FSH_JSON_SHORT) {
+          const entry = noteDown(r, st, nullPtr<u8>(), FSH_JSON_SEEN, i);
+          setI64(entry, NOTE_LOST, cnt);
+        }
+        if (open === 0) {
+          outValues.write(1 + cnt);
+          fsh_rt_free(starts as MutPtr<u8>);
+          fsh_rt_free(inside as MutPtr<u8>);
+          return i;
+        }
+        inside.offset(open - 1).write(inside.offset(open - 1).read() + cnt);
+      }
+    }
+    while (open > 0) {
+      open -= 1;
+      noteDown(r, starts.offset(open).read(), nullPtr<u8>(), FSH_JSON_SEEN, n);
+    }
+    fsh_rt_free(starts as MutPtr<u8>);
+    fsh_rt_free(inside as MutPtr<u8>);
+    return n;
+  }
+}
+
 // Union descriptor decoding (varint 6-bit chunks).
 function readDescCount(dPtr: MutPtr<Ptr<u8>>): i64 {
   let n: i64 = 0;
@@ -1402,6 +1819,355 @@ function readDescKinds(dPtr: MutPtr<Ptr<u8>>): i32 {
     dPtr.write(dPtr.read().offset(size));
   }
   return kinds;
+}
+
+function readDescNamed(
+  dPtr: MutPtr<Ptr<u8>>,
+  text: Ptr<u8>,
+  length: i64,
+): boolean {
+  const n = readDescCount(dPtr);
+  unsafe {
+    const name = dPtr.read();
+    dPtr.write(name.offset(n));
+    return n === length && memEq(name, text, n);
+  }
+}
+
+function decodeLookString(
+  r: MutPtr<u8>,
+  i: i64,
+  end: i64,
+  outLen: MutPtr<i64>,
+  outBlock: MutPtr<MutPtr<u8>>,
+): Ptr<u8> {
+  unsafe {
+    outBlock.write(nullPtr<u8>() as MutPtr<u8>);
+    const n = getI64(r, R_N);
+    if (end > n) return nullPtr<u8>();
+    const p = getPtr(r, R_P);
+    const rawLen = end - i - 2;
+    let hasBackslash = false;
+    for (let k = i; k < end; k++) {
+      if ((p.offset(k).read() as i32) === 92) {
+        hasBackslash = true;
+        break;
+      }
+    }
+    if (!hasBackslash) {
+      outLen.write(rawLen);
+      return p.offset(i + 1);
+    }
+    let readStr: Ptr<u8> = nullPtr<u8>();
+    setI64(r, R_AT, i);
+    if (fsh_rt_json_text(r, mutPtrOf(readStr), cString("string")) === 0) {
+      return nullPtr<u8>();
+    }
+    let small: FixedArray<u8, 8> = [0, 0, 0, 0, 0, 0, 0, 0];
+    let sLen: i64 = 0;
+    const sBytes = openFshStr(readStr, mutPtrOf(small[0]), mutPtrOf(sLen));
+    const block = fsh_rt_alloc(sLen + 1);
+    if (sLen > 0) memCopy(block, sBytes, sLen);
+    block.offset(sLen).write(0);
+    fsh_rt_str_release(readStr);
+    outLen.write(sLen);
+    outBlock.write(block);
+    return block as Ptr<u8>;
+  }
+}
+
+function matchLookLiteral(
+  r: MutPtr<u8>,
+  dPtr: MutPtr<Ptr<u8>>,
+  literals: i64,
+  i: i64,
+  kind: i32,
+): boolean {
+  unsafe {
+    let block: MutPtr<u8> = nullPtr<u8>() as MutPtr<u8>;
+    let text: Ptr<u8> = nullPtr<u8>();
+    let length: i64 = 0;
+    setI64(r, R_AT, i);
+    let numBlock: MutPtr<u8> = nullPtr<u8>() as MutPtr<u8>;
+    if (kind === FSH_JSON_NULL) {
+      text = cString("null");
+      length = 4;
+    } else if (kind === FSH_JSON_BOOL) {
+      const isTrue = (getPtr(r, R_P).offset(i).read() as i32) === 116;
+      text = isTrue ? cString("true") : cString("false");
+      length = isTrue ? 4 : 5;
+    } else if (kind === FSH_JSON_STRING) {
+      text = decodeLookString(
+        r,
+        i,
+        pastString(r, i),
+        mutPtrOf(length),
+        mutPtrOf(block),
+      );
+    } else {
+      let whole: i128 = 0;
+      if (fsh_rt_json_int(r, mutPtrOf(whole), 64, 1, cString("i64")) !== 0) {
+        const s = `${whole as i64}`;
+        const cs = cString(s);
+        length = cStrLen(cs);
+        numBlock = dupCString(cs, length);
+        text = numBlock as Ptr<u8>;
+      }
+    }
+    let found = false;
+    for (let l: i64 = 0; l < literals; l++) {
+      const ofKind = readDescCount(dPtr) as i32;
+      const cmpPtr = isNullPtr(text) ? emptyCStrPtr() : text;
+      const matched = readDescNamed(dPtr, cmpPtr, length);
+      if (matched && !isNullPtr(text) && ofKind === kind) found = true;
+    }
+    if (!isNullMutPtr(block)) fsh_rt_free(block);
+    if (!isNullMutPtr(numBlock)) fsh_rt_free(numBlock);
+    return found;
+  }
+}
+
+function ruleOutMember(u: MutPtr<u8>, m: i32): void {
+  setI64(u, U_COST + (m as usize) * 8, -1);
+  setI32(u, U_LEFT, getI32(u, U_LEFT) - 1);
+}
+
+// Popcount of a 64-bit mask.
+function popcount64(x: u64): i64 {
+  let v = x;
+  let c: i64 = 0;
+  while (v !== 0) {
+    v = v & (v - 1);
+    c += 1;
+  }
+  return c;
+}
+
+// Object lookahead (`fsh_json_look`): walks object keys once to rule out impossible union members
+// and compute minimum lost-value cost bounds before backtracking.
+function unionLook(r: MutPtr<u8>, u: MutPtr<u8>, of: Ptr<u8>): void {
+  const members = getI32(u, U_MEMBERS) as i64;
+  if (members <= 0) return;
+  unsafe {
+    const hasFields = fsh_rt_alloc(members);
+    const reqMask = fsh_rt_alloc(members * 8) as MutPtr<u64>;
+    const absMask = fsh_rt_alloc(members * 8) as MutPtr<u64>;
+    const seenReq = fsh_rt_alloc(members * 8) as MutPtr<u64>;
+    const seenOpt = fsh_rt_alloc(members * 8) as MutPtr<u64>;
+    const readValues = fsh_rt_alloc(members * 8) as MutPtr<i64>;
+    const emptyCnt = fsh_rt_alloc(members * 8) as MutPtr<i64>;
+    const bodyPtrs = fsh_rt_alloc(members * 8) as MutPtr<Ptr<u8>>;
+    const fieldCounts = fsh_rt_alloc(members * 8) as MutPtr<i64>;
+    memZero(hasFields, members);
+    memZero(reqMask as MutPtr<u8>, members * 8);
+    memZero(absMask as MutPtr<u8>, members * 8);
+    memZero(seenReq as MutPtr<u8>, members * 8);
+    memZero(seenOpt as MutPtr<u8>, members * 8);
+    memZero(readValues as MutPtr<u8>, members * 8);
+    memZero(emptyCnt as MutPtr<u8>, members * 8);
+
+    // Pre-scan member bodies to record field counts and required/absent bitmasks.
+    let d = of;
+    readDescCount(mutPtrOf(d));
+    for (let m: i64 = 0; m < members; m++) {
+      readDescCount(mutPtrOf(d));
+      const size = readDescCount(mutPtrOf(d));
+      let body = d;
+      d = d.offset(size);
+      const fields = readDescCount(mutPtrOf(body));
+      bodyPtrs.offset(m).write(body);
+      fieldCounts.offset(m).write(fields);
+      hasFields.offset(m).write(fields > 0 ? 1 : 0);
+      let needed: u64 = 0;
+      let absent: u64 = 0;
+      for (let f: i64 = 0; f < fields; f++) {
+        const flags = readDescCount(mutPtrOf(body)) as i32;
+        const literals = readDescCount(mutPtrOf(body));
+        const nlen = readDescCount(mutPtrOf(body));
+        body = body.offset(nlen);
+        for (let l: i64 = 0; l < literals; l++) {
+          readDescCount(mutPtrOf(body));
+          const llen = readDescCount(mutPtrOf(body));
+          body = body.offset(llen);
+        }
+        if ((flags & FSH_JSON_NEEDED) !== 0) {
+          if (needed < 64) {
+            reqMask
+              .offset(m)
+              .write(reqMask.offset(m).read() | ((1 as u64) << needed));
+          }
+          needed += 1;
+        }
+        if ((flags & FSH_JSON_ABSENT) !== 0) {
+          if (absent < 64) {
+            absMask
+              .offset(m)
+              .write(absMask.offset(m).read() | ((1 as u64) << absent));
+          }
+          absent += 1;
+        }
+      }
+    }
+
+    const p = getPtr(r, R_P);
+    const n = getI64(r, R_N);
+    let totalValues: i64 = 0;
+    let i = getI64(u, U_START) + 1;
+    let whole = false;
+    while (getI32(u, U_LEFT) > 1) {
+      while (i < n && jsonIsBlank(p.offset(i).read() as i32)) i += 1;
+      if (i >= n || (p.offset(i).read() as i32) !== 34) {
+        whole = i < n && (p.offset(i).read() as i32) === 125;
+        break;
+      }
+      const end = pastString(r, i);
+      let keyLen: i64 = 0;
+      let keyBlock: MutPtr<u8> = nullPtr<u8>() as MutPtr<u8>;
+      const key = decodeLookString(
+        r,
+        i,
+        end,
+        mutPtrOf(keyLen),
+        mutPtrOf(keyBlock),
+      );
+      i = end;
+      while (i < n && jsonIsBlank(p.offset(i).read() as i32)) i += 1;
+      if (isNullPtr(key) || i >= n || (p.offset(i).read() as i32) !== 58) {
+        if (!isNullMutPtr(keyBlock)) fsh_rt_free(keyBlock);
+        break;
+      }
+      i += 1;
+      while (i < n && jsonIsBlank(p.offset(i).read() as i32)) i += 1;
+      const kind = i < n ? jsonKindOfByte(p.offset(i).read() as i32) : 0;
+
+      // Match key against active members' fields.
+      const matchedMembers = fsh_rt_alloc(members);
+      memZero(matchedMembers, members);
+      for (let m: i64 = 0; m < members; m++) {
+        if (getI64(u, U_COST + (m as usize) * 8) < 0) continue;
+        const fields = fieldCounts.offset(m).read();
+        if (fields === 0) continue;
+        let body = bodyPtrs.offset(m).read();
+        let reqIdx: u64 = 0;
+        let optIdx: u64 = 0;
+        for (let f: i64 = 0; f < fields; f++) {
+          const flags = readDescCount(mutPtrOf(body)) as i32;
+          const literals = readDescCount(mutPtrOf(body));
+          const nlen = readDescCount(mutPtrOf(body));
+          const fname = body;
+          body = body.offset(nlen);
+          const litPtr = body;
+          for (let l: i64 = 0; l < literals; l++) {
+            readDescCount(mutPtrOf(body));
+            const llen = readDescCount(mutPtrOf(body));
+            body = body.offset(llen);
+          }
+          let rBit: i64 = -1;
+          let oBit: i64 = -1;
+          if ((flags & FSH_JSON_NEEDED) !== 0) {
+            if (reqIdx < 64) rBit = reqIdx as i64;
+            reqIdx += 1;
+          }
+          if ((flags & FSH_JSON_ABSENT) !== 0) {
+            if (optIdx < 64) oBit = optIdx as i64;
+            optIdx += 1;
+          }
+          if (nlen === keyLen && memEq(fname, key, keyLen)) {
+            if (rBit >= 0) {
+              seenReq
+                .offset(m)
+                .write(
+                  seenReq.offset(m).read() | ((1 as u64) << (rBit as u64)),
+                );
+            }
+            if (oBit >= 0) {
+              seenOpt
+                .offset(m)
+                .write(
+                  seenOpt.offset(m).read() | ((1 as u64) << (oBit as u64)),
+                );
+            }
+            if ((flags & kind) === 0) {
+              ruleOutMember(u, m as i32);
+              break;
+            }
+            if (literals > 0) {
+              let lp = litPtr;
+              if (!matchLookLiteral(r, mutPtrOf(lp), literals, i, kind)) {
+                ruleOutMember(u, m as i32);
+                break;
+              }
+            }
+            if ((flags & FSH_JSON_OMIT) !== 0 && kind === FSH_JSON_NULL) {
+              emptyCnt.offset(m).write(emptyCnt.offset(m).read() + 1);
+            }
+            matchedMembers.offset(m).write(1);
+            break;
+          }
+        }
+      }
+      if (!isNullMutPtr(keyBlock)) fsh_rt_free(keyBlock);
+      if (getI32(u, U_LEFT) <= 1) {
+        fsh_rt_free(matchedMembers);
+        break;
+      }
+      let values: i64 = 0;
+      i = pastValue(r, i, mutPtrOf(values));
+      totalValues += values;
+      for (let m: i64 = 0; m < members; m++) {
+        if (
+          matchedMembers.offset(m).read() !== 0 &&
+          getI64(u, U_COST + (m as usize) * 8) >= 0
+        ) {
+          readValues.offset(m).write(readValues.offset(m).read() + values);
+        }
+      }
+      fsh_rt_free(matchedMembers);
+      while (i < n && jsonIsBlank(p.offset(i).read() as i32)) i += 1;
+      if (i < n && (p.offset(i).read() as i32) === 44) {
+        i += 1;
+      } else if (i >= n || (p.offset(i).read() as i32) !== 125) {
+        break;
+      }
+    }
+
+    for (let m: i64 = 0; m < members; m++) {
+      if (
+        getI64(u, U_COST + (m as usize) * 8) < 0 ||
+        hasFields.offset(m).read() === 0
+      ) {
+        continue;
+      }
+      if (
+        whole &&
+        (seenReq.offset(m).read() & reqMask.offset(m).read()) !==
+          reqMask.offset(m).read()
+      ) {
+        ruleOutMember(u, m as i32);
+        continue;
+      }
+      const absentCost: i64 = whole
+        ? popcount64(absMask.offset(m).read() & ~seenOpt.offset(m).read())
+        : 0;
+      setI64(
+        u,
+        U_COST + (m as usize) * 8,
+        FSH_JSON_LOST * (totalValues - readValues.offset(m).read()) +
+          emptyCnt.offset(m).read() +
+          absentCost,
+      );
+    }
+
+    fsh_rt_free(hasFields);
+    fsh_rt_free(reqMask as MutPtr<u8>);
+    fsh_rt_free(absMask as MutPtr<u8>);
+    fsh_rt_free(seenReq as MutPtr<u8>);
+    fsh_rt_free(seenOpt as MutPtr<u8>);
+    fsh_rt_free(readValues as MutPtr<u8>);
+    fsh_rt_free(emptyCnt as MutPtr<u8>);
+    fsh_rt_free(bodyPtrs as MutPtr<u8>);
+    fsh_rt_free(fieldCounts as MutPtr<u8>);
+  }
 }
 
 function unionNextMember(u: MutPtr<u8>): i32 {
@@ -1450,6 +2216,15 @@ function unionSettle(r: MutPtr<u8>, what: Ptr<u8>): void {
   }
   expectedError(r, what, 1);
   setI32(r, R_SETTLED, 1);
+}
+
+function unionAgain(r: MutPtr<u8>, u: MutPtr<u8>): boolean {
+  const start = getI64(u, U_START);
+  if (start >= getI64(r, R_N)) return false;
+  const k = jsonKindOfByte(
+    unsafe { getPtr(r, R_P).offset(start).read() as i32 },
+  );
+  return (k & (FSH_JSON_OBJECT | FSH_JSON_ARRAY)) !== 0;
 }
 
 function unionLeave(r: MutPtr<u8>, u: MutPtr<u8>): void {
@@ -1504,7 +2279,39 @@ function unionFailed(r: MutPtr<u8>, u: MutPtr<u8>): i32 {
   return -1;
 }
 
-function unionAfter(r: MutPtr<u8>, u: MutPtr<u8>, what: Ptr<u8>): i32 {
+function unionBest(r: MutPtr<u8>, u: MutPtr<u8>, of: Ptr<u8>): i32 {
+  const best = getI32(u, U_BEST);
+  setI32(u, U_SETTLED_ON, 1);
+  setI32(u, U_MEMBER, best);
+  if (getI32(r, R_DRY) === 0) return best;
+  if (unionAgain(r, u)) {
+    const entry = noteDown(
+      r,
+      getI64(u, U_START),
+      of,
+      ((best as i64) << 1) | 1,
+      getI64(u, U_END),
+    );
+    setI64(entry, NOTE_LOST, getI64(u, U_LEAST));
+  }
+  if (getI32(u, U_DRY) !== 0) {
+    setI32(r, R_DRY, 0);
+    setI32(u, U_DRY, 0);
+    return best;
+  }
+  setI64(r, R_AT, getI64(u, U_END));
+  setI64(r, R_LOST, getI64(u, U_BEFORE) + getI64(u, U_LEAST));
+  setI32(r, R_QUIET, getI32(r, R_QUIET) - 1);
+  unionLeave(r, u);
+  return getI32(u, U_MEMBERS);
+}
+
+function unionAfter(
+  r: MutPtr<u8>,
+  u: MutPtr<u8>,
+  of: Ptr<u8>,
+  what: Ptr<u8>,
+): i32 {
   setI64(r, R_LOST, getI64(u, U_BEFORE));
   if (getI32(r, R_SPENT) !== 0) {
     if (getI32(u, U_LOUD) !== 0) releaseMessage(getMutPtr(u, U_ERROR));
@@ -1515,27 +2322,15 @@ function unionAfter(r: MutPtr<u8>, u: MutPtr<u8>, what: Ptr<u8>): i32 {
   }
   const m = unionNextMember(u);
   if (m >= 0) return m;
-  const best = getI32(u, U_BEST);
-  if (best >= 0) {
-    setI32(u, U_SETTLED_ON, 1);
-    setI32(u, U_MEMBER, best);
-    if (getI32(r, R_DRY) === 0) return best;
-    if (getI32(u, U_DRY) !== 0) {
-      setI32(r, R_DRY, 0);
-      setI32(u, U_DRY, 0);
-      return best;
-    }
-    setI64(r, R_AT, getI64(u, U_END));
-    setI64(r, R_LOST, getI64(u, U_BEFORE) + getI64(u, U_LEAST));
-    setI32(r, R_QUIET, getI32(r, R_QUIET) - 1);
-    unionLeave(r, u);
-    return getI32(u, U_MEMBERS);
-  }
+  if (getI32(u, U_BEST) >= 0) return unionBest(r, u, of);
   if (getI32(u, U_LOUD) === 0) {
     if (getI32(u, U_DRY) !== 0) setI32(r, R_DRY, 0);
     const nextQuiet = getI32(r, R_QUIET) - 1;
     setI32(r, R_QUIET, nextQuiet);
     if (nextQuiet === 0) return unionAloud(r, u);
+    if (unionAgain(r, u)) {
+      noteDown(r, getI64(u, U_START), of, FSH_JSON_NONE, 0);
+    }
     unionLeave(r, u);
     return -1;
   }
@@ -1556,6 +2351,21 @@ function unionAfter(r: MutPtr<u8>, u: MutPtr<u8>, what: Ptr<u8>): i32 {
         mutPtrOf(pathLen),
       );
       recordIssue(r, pathPtr, pathLen, what, getMutPtr(r, R_ERROR) as Ptr<u8>);
+    }
+  }
+  if (
+    !isNullMutPtr(getMutPtr(r, R_ERROR)) &&
+    getI32(r, R_UNIONS) > 1 &&
+    unionAgain(r, u)
+  ) {
+    unsafe {
+      const f = fsh_rt_alloc(FAIL_SIZE);
+      setMutPtr(f, FAIL_ERROR, retainMessage(getMutPtr(r, R_ERROR)));
+      setI64(f, FAIL_ERROR_AT, getI64(r, R_ERROR_AT));
+      setI32(f, FAIL_WEAK, getI32(r, R_WEAK));
+      setI32(f, FAIL_SETTLED, getI32(r, R_SETTLED));
+      setI32(f, FAIL_FORGOT, getI32(r, R_FORGOT));
+      noteDown(r, getI64(u, U_START), of, f as usize as i64, 0);
     }
   }
   return unionFailed(r, u);
@@ -1590,39 +2400,91 @@ export function fsh_rt_json_union(
       setI64(u, U_COST + (m as usize) * 8, 0);
     }
     setI32(r, R_UNIONS, getI32(r, R_UNIONS) + 1);
+
+    let known: i64 = 0;
+    let noteEnd: i64 = 0;
+    let noteLost: i64 = 0;
+    if (unionAgain(r, u)) {
+      const note = noteKnown(r, getI64(u, U_START), of);
+      if (!isNullMutPtr(note)) {
+        known = getI64(note, NOTE_VALUE);
+        noteEnd = getI64(note, NOTE_END);
+        noteLost = getI64(note, NOTE_LOST);
+      }
+    }
+    if ((known & 1) !== 0 && getI32(r, R_DRY) !== 0) {
+      setI32(r, R_UNIONS, getI32(r, R_UNIONS) - 1);
+      setI64(r, R_AT, noteEnd);
+      setI64(r, R_LOST, getI64(r, R_LOST) + noteLost);
+      return members;
+    }
     setI64(r, R_AT, getI64(u, U_MARK0));
+    if ((known & 1) !== 0) {
+      setI32(r, R_QUIET, getI32(r, R_QUIET) + 1);
+      setI32(u, U_SETTLED_ON, 1);
+      const chosen = (known >> 1) as i32;
+      setI32(u, U_MEMBER, chosen);
+      return chosen;
+    }
+    if (known !== 0 && getI32(r, R_QUIET) !== 0) {
+      setI32(r, R_UNIONS, getI32(r, R_UNIONS) - 1);
+      return -1;
+    }
+    if (known === FSH_JSON_NONE) return unionAloud(r, u);
+    if (known !== 0) {
+      const f = known as usize as MutPtr<u8>;
+      unionAloud(r, u);
+      setMutPtr(r, R_ERROR, retainMessage(getMutPtr(f, FAIL_ERROR)));
+      setI64(r, R_ERROR_AT, getI64(f, FAIL_ERROR_AT));
+      setI32(r, R_WEAK, getI32(f, FAIL_WEAK));
+      setI32(r, R_SETTLED, getI32(f, FAIL_SETTLED));
+      setI32(r, R_FORGOT, getI32(f, FAIL_FORGOT));
+      return unionFailed(r, u);
+    }
+
     setI32(r, R_QUIET, getI32(r, R_QUIET) + 1);
     for (let m: i32 = 0; m < members; m++) {
       const mk = readDescKinds(mutPtrOf(d));
-      if ((mk & kind) === 0) {
-        setI64(u, U_COST + (m as usize) * 8, -1);
-        setI32(u, U_LEFT, getI32(u, U_LEFT) - 1);
-      }
+      if ((mk & kind) === 0) ruleOutMember(u, m);
+    }
+    if (kind === FSH_JSON_OBJECT && getI32(u, U_LEFT) > 1) {
+      unionLook(r, u, of);
+      setI64(r, R_AT, getI64(u, U_MARK0));
     }
     if (getI32(u, U_LEFT) > 1) {
-      setI32(r, R_RETRIED, getI32(r, R_RETRIED) + 1);
-      setI32(u, U_RETRIED, 1);
+      if (
+        getI32(r, R_RETRIED) !== 0 &&
+        getI32(r, R_DRY) === 0 &&
+        unionAgain(r, u)
+      ) {
+        setI32(r, R_DRY, 1);
+        setI32(u, U_DRY, 1);
+      }
+      if (getI32(u, U_RETRIED) === 0) {
+        setI32(r, R_RETRIED, getI32(r, R_RETRIED) + 1);
+        setI32(u, U_RETRIED, 1);
+      }
     }
-    return unionAfter(r, u, what);
+    return unionAfter(r, u, of, what);
   }
 }
 
 export function fsh_rt_json_lost(
   r: MutPtr<u8>,
   u: MutPtr<u8>,
-  _of: Ptr<u8>,
+  of: Ptr<u8>,
   what: Ptr<u8>,
 ): i32 {
   unsafe {
     fsh_rt_json_restore(r, u as Ptr<i64>);
   }
-  return unionAfter(r, u, what);
+  return unionAfter(r, u, of, what);
 }
 
 export function fsh_rt_json_won(
   r: MutPtr<u8>,
   u: MutPtr<u8>,
-  _of: Ptr<u8>,
+  of: Ptr<u8>,
 ): i32 {
   const lost = getI64(r, R_LOST) - getI64(u, U_BEFORE);
   const member = getI32(u, U_MEMBER);
@@ -1640,18 +2502,39 @@ export function fsh_rt_json_won(
         fsh_rt_json_restore(r, u as Ptr<i64>);
       }
       setI64(r, R_LOST, getI64(u, U_BEFORE));
+      if (getI32(r, R_DRY) === 0 && unionAgain(r, u)) {
+        setI32(r, R_DRY, 1);
+        setI32(u, U_DRY, 1);
+      }
       return m;
     }
-    const chosen = getI32(u, U_BEST);
-    if (chosen !== member) {
+    if (getI32(u, U_BEST) !== member) {
       unsafe {
         fsh_rt_json_restore(r, u as Ptr<i64>);
       }
       setI64(r, R_LOST, getI64(u, U_BEFORE));
-      setI32(u, U_SETTLED_ON, 1);
-      setI32(u, U_MEMBER, chosen);
-      return chosen;
+      return unionBest(r, u, of);
     }
+  }
+  if (getI32(r, R_DRY) !== 0 && unionAgain(r, u)) {
+    const entry = noteDown(
+      r,
+      getI64(u, U_START),
+      of,
+      ((member as i64) << 1) | 1,
+      getI64(r, R_AT),
+    );
+    setI64(entry, NOTE_LOST, lost);
+  }
+  if (getI32(u, U_DRY) !== 0) {
+    setI32(r, R_DRY, 0);
+    setI32(u, U_DRY, 0);
+    unsafe {
+      fsh_rt_json_restore(r, u as Ptr<i64>);
+    }
+    setI64(r, R_LOST, getI64(u, U_BEFORE));
+    setI32(u, U_SETTLED_ON, 1);
+    return member;
   }
   if (getI32(u, U_LOUD) === 0) {
     setI32(r, R_QUIET, getI32(r, R_QUIET) - 1);
