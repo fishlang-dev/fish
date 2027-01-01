@@ -73,6 +73,7 @@ import { Glue } from "./glue.fsh";
 import { Constants } from "./constants.fsh";
 import { Rendering } from "./rendering.fsh";
 import { simpleKey } from "./typefns.fsh";
+import { escapeLlvmAsmString } from "./inlineasm.fsh";
 
 const I64_MAX_TEXT = "9223372036854775807";
 
@@ -1038,6 +1039,226 @@ export class StdCalls<H extends CodegenHost> {
         const narrow = this.host.temp();
         this.host.emit(`${narrow} = trunc i8 ${result} to i1`);
         return narrow;
+      }
+      if (
+        e.callee.kind === "ident" &&
+        e.callee.name === "asm" &&
+        this.host.callOf(e) === undefined &&
+        !this.host.typed(e.callee)
+      ) {
+        const tplArg: Ref<Expr> = e.args[0]!;
+        const tpl =
+          tplArg.kind === "string" ? escapeLlvmAsmString(tplArg.value) : "";
+        const isDirect = e.typeArgs.length === 1;
+        let isVolatile = true;
+        let outConstraints: string[] = [];
+        let outIsBool: boolean[] = [];
+        let outLlvmTypes: string[] = [];
+        let outTargetIndices: usize[] = [];
+        let tiedIndices: usize[] = [];
+        let tiedOutNums: usize[] = [];
+        let inConstraints: string[] = [];
+        let inArgs: string[] = [];
+        let clobberConstraints: string[] = [];
+        if (e.args.length === 2) {
+          const opts: Ref<Expr> = e.args[1]!;
+          if (opts.kind === "object") {
+            for (const prop of opts.props) {
+              if (prop.kind !== "property" || typeof prop.key !== "string")
+                continue;
+              if (prop.key === "volatile" && prop.value.kind === "bool") {
+                isVolatile = prop.value.value;
+              } else if (prop.key === "out") {
+                if (isDirect && prop.value.kind === "string") {
+                  const retType = this.host.valueType(e);
+                  const retLow = this.host.tables.typing.lower(retType);
+                  const isBool = retLow === "boolean";
+                  outConstraints.push(prop.value.value);
+                  outIsBool.push(isBool);
+                  outLlvmTypes.push(isBool ? "i8" : this.host.llvm(retType));
+                } else if (prop.value.kind === "array") {
+                  let oi: usize = 0;
+                  for (const entry of prop.value.elements) {
+                    const idx = oi;
+                    oi++;
+                    if (
+                      entry === undefined ||
+                      entry.kind !== "array" ||
+                      entry.elements.length !== 2 ||
+                      entry.elements[0] === undefined ||
+                      entry.elements[1] === undefined
+                    )
+                      continue;
+                    const cExpr: Ref<Expr> = entry.elements[0]!;
+                    const tExpr: Ref<Expr> = entry.elements[1]!;
+                    if (cExpr.kind !== "string") continue;
+                    const tType = this.host.valueType(tExpr);
+                    const tLow = this.host.tables.typing.lower(tType);
+                    const isBool = tLow === "boolean";
+                    const rawC = cExpr.value;
+                    const outNum = outConstraints.length;
+                    if (rawC.startsWith("+")) {
+                      outConstraints.push(`=${rawC.slice(1)}`);
+                      tiedIndices.push(idx);
+                      tiedOutNums.push(outNum);
+                    } else {
+                      outConstraints.push(rawC);
+                    }
+                    outIsBool.push(isBool);
+                    outLlvmTypes.push(isBool ? "i8" : this.host.llvm(tType));
+                    outTargetIndices.push(idx);
+                  }
+                }
+              } else if (prop.key === "in" && prop.value.kind === "array") {
+                for (const entry of prop.value.elements) {
+                  if (
+                    entry === undefined ||
+                    entry.kind !== "array" ||
+                    entry.elements.length !== 2 ||
+                    entry.elements[0] === undefined ||
+                    entry.elements[1] === undefined
+                  )
+                    continue;
+                  const cExpr: Ref<Expr> = entry.elements[0]!;
+                  const vExpr: Ref<Expr> = entry.elements[1]!;
+                  if (cExpr.kind !== "string") continue;
+                  const vType = this.host.valueType(vExpr);
+                  const vLow = this.host.tables.typing.lower(vType);
+                  const isBool = vLow === "boolean";
+                  let val = this.host.value(vExpr, false);
+                  if (isBool) {
+                    const wide = this.host.temp();
+                    this.host.emit(`${wide} = zext i1 ${val} to i8`);
+                    val = wide;
+                  }
+                  const ty = isBool ? "i8" : this.host.llvm(vType);
+                  inConstraints.push(cExpr.value);
+                  inArgs.push(`${ty} ${val}`);
+                }
+              } else if (
+                prop.key === "clobbers" &&
+                prop.value.kind === "array"
+              ) {
+                for (const entry of prop.value.elements) {
+                  if (entry !== undefined && entry.kind === "string")
+                    clobberConstraints.push(`~{${entry.value}}`);
+                }
+              }
+            }
+            // Evaluate tied input values for `+` output constraints after explicit inputs.
+            if (tiedIndices.length > 0) {
+              for (const prop of opts.props) {
+                if (
+                  prop.kind !== "property" ||
+                  prop.key !== "out" ||
+                  prop.value.kind !== "array"
+                )
+                  continue;
+                let oi: usize = 0;
+                for (const entry of prop.value.elements) {
+                  const idx = oi;
+                  oi++;
+                  let tiedPos: i64 = -1;
+                  for (let ti: usize = 0; ti < tiedIndices.length; ti++) {
+                    if (tiedIndices[ti]! === idx) {
+                      tiedPos = ti as i64;
+                      break;
+                    }
+                  }
+                  if (tiedPos < 0) continue;
+                  if (
+                    entry === undefined ||
+                    entry.kind !== "array" ||
+                    entry.elements.length !== 2 ||
+                    entry.elements[1] === undefined
+                  )
+                    continue;
+                  const outNum = tiedOutNums[tiedPos as usize]!;
+                  const tExpr: Ref<Expr> = entry.elements[1]!;
+                  const tType = this.host.valueType(tExpr);
+                  const tLow = this.host.tables.typing.lower(tType);
+                  const isBool = tLow === "boolean";
+                  let val = this.host.value(tExpr, false);
+                  if (isBool) {
+                    const wide = this.host.temp();
+                    this.host.emit(`${wide} = zext i1 ${val} to i8`);
+                    val = wide;
+                  }
+                  const ty = isBool ? "i8" : this.host.llvm(tType);
+                  inConstraints.push(`${outNum}`);
+                  inArgs.push(`${ty} ${val}`);
+                }
+              }
+            }
+          }
+        }
+        let allC: string[] = [];
+        for (const c of outConstraints) allC.push(c);
+        for (const c of inConstraints) allC.push(c);
+        for (const c of clobberConstraints) allC.push(c);
+        const conStr = escapeLlvmAsmString(allC.join(","));
+        const side = isVolatile ? " sideeffect" : "";
+        const argsStr = inArgs.join(", ");
+        if (outLlvmTypes.length === 0) {
+          this.host.emit(
+            `call void asm${side} "${tpl}", "${conStr}"(${argsStr})`,
+          );
+          return undefined;
+        }
+        const retLlvm =
+          outLlvmTypes.length === 1
+            ? outLlvmTypes[0]!
+            : `{ ${outLlvmTypes.join(", ")} }`;
+        const res = this.host.temp();
+        this.host.emit(
+          `${res} = call ${retLlvm} asm${side} "${tpl}", "${conStr}"(${argsStr})`,
+        );
+        if (isDirect) {
+          if (!outIsBool[0]!) return res;
+          const narrow = this.host.temp();
+          this.host.emit(`${narrow} = trunc i8 ${res} to i1`);
+          return narrow;
+        }
+        if (e.args.length === 2 && outTargetIndices.length > 0) {
+          const opts: Ref<Expr> = e.args[1]!;
+          if (opts.kind === "object") {
+            for (const prop of opts.props) {
+              if (
+                prop.kind !== "property" ||
+                prop.key !== "out" ||
+                prop.value.kind !== "array"
+              )
+                continue;
+              let outSlot: usize = 0;
+              for (const entry of prop.value.elements) {
+                if (
+                  entry === undefined ||
+                  entry.kind !== "array" ||
+                  entry.elements.length !== 2 ||
+                  entry.elements[1] === undefined
+                )
+                  continue;
+                const tExpr: Ref<Expr> = entry.elements[1]!;
+                let v = res;
+                if (outLlvmTypes.length > 1) {
+                  const ex = this.host.temp();
+                  this.host.emit(
+                    `${ex} = extractvalue ${retLlvm} ${res}, ${outSlot}`,
+                  );
+                  v = ex;
+                }
+                if (outIsBool[outSlot]!) {
+                  const narrow = this.host.temp();
+                  this.host.emit(`${narrow} = trunc i8 ${v} to i1`);
+                  v = narrow;
+                }
+                this.host.store(tExpr, v);
+                outSlot++;
+              }
+            }
+          }
+        }
+        return undefined;
       }
       if (
         e.callee.kind === "ident" &&

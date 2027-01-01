@@ -5660,6 +5660,73 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           if (p.kind === "property") this.expr(cx, p.value);
       return;
     }
+    // Inline assembly's options object is not typed as a whole: read its inputs and assign its outputs.
+    if (
+      e.callee.kind === "ident" &&
+      e.callee.name === "asm" &&
+      cx.instance.calls.get(e) === undefined &&
+      !cx.instance.types.has(e.callee)
+    ) {
+      if (e.args.length === 2) {
+        const opts: Ref<Expr> = e.args[1]!;
+        if (opts.kind === "object") {
+          // Pass 1: evaluate all explicit input expressions before any output is written.
+          for (const p of opts.props) {
+            if (p.kind !== "property" || p.key !== "in" || p.value.kind !== "array")
+              continue;
+            for (const entry of p.value.elements) {
+              if (
+                entry !== undefined &&
+                entry.kind === "array" &&
+                entry.elements.length === 2 &&
+                entry.elements[1] !== undefined
+              )
+                this.expr(cx, entry.elements[1]!);
+            }
+          }
+          // Pass 2: read `+` output targets (and evaluate index expressions for `=` targets).
+          for (const p of opts.props) {
+            if (p.kind !== "property" || p.key !== "out" || p.value.kind !== "array")
+              continue;
+            for (const entry of p.value.elements) {
+              if (
+                entry !== undefined &&
+                entry.kind === "array" &&
+                entry.elements.length === 2 &&
+                entry.elements[0] !== undefined &&
+                entry.elements[1] !== undefined
+              ) {
+                const cExpr: Ref<Expr> = entry.elements[0]!;
+                const tExpr: Ref<Expr> = entry.elements[1]!;
+                const reads = cExpr.kind === "string" && cExpr.value.startsWith("+");
+                if (reads) this.expr(cx, tExpr);
+                else this.indexes(cx, tExpr);
+              }
+            }
+          }
+          // Pass 3: record assignments to all output targets.
+          for (const p of opts.props) {
+            if (p.kind !== "property" || p.key !== "out" || p.value.kind !== "array")
+              continue;
+            for (const entry of p.value.elements) {
+              if (
+                entry !== undefined &&
+                entry.kind === "array" &&
+                entry.elements.length === 2 &&
+                entry.elements[0] !== undefined &&
+                entry.elements[1] !== undefined
+              ) {
+                const cExpr: Ref<Expr> = entry.elements[0]!;
+                const tExpr: Ref<Expr> = entry.elements[1]!;
+                const reads = cExpr.kind === "string" && cExpr.value.startsWith("+");
+                this.assign(cx, tExpr, e.end, reads);
+              }
+            }
+          }
+        }
+      }
+      return;
+    }
     if (cx.tables.bitCalls.has(e)) {
       const name = cx.tables.bitCalls.get(e)!;
       const rotate = name === "rotateLeft" || name === "rotateRight";

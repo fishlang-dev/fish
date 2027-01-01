@@ -246,6 +246,40 @@ export const ENGLISH: Record<string, string> = {
   "expr.asyncStoreCopies":
     "an AsyncLocalStorage's store must be a type that copies or a 'shared<T>', since 'getStore' gives a copy, and a '{0}' doesn't copy; hold it as 'AsyncLocalStorage<shared<{0}>>'",
   "expr.atArgs": "'at' takes a position, like 'at(-1)' for the last element",
+  "expr.asmClobberInvalid":
+    "'asm' clobber '{0}' is invalid; use a register or barrier name like 'memory', 'cc' or 'x0'",
+  "expr.asmClobbersArray":
+    "'asm' option 'clobbers' must be an array of string literals",
+  "expr.asmConstraintInvalid": "'asm' {0} constraint '{1}' is invalid: {2}",
+  "expr.asmConstraintLiteral": "'asm' {0} constraint must be a string literal",
+  "expr.asmDirectNeedsOut":
+    "'asm<T>' with a return type requires an 'out' constraint string like 'out: \"=r\"'",
+  "expr.asmDirectOutString":
+    "'asm<T>' with a return type takes a single 'out' constraint string, not an array",
+  "expr.asmInArray":
+    "'asm' option 'in' must be an array of '[constraint, value]' pairs",
+  "expr.asmOptionDuplicate": "'asm' option '{0}' was specified more than once",
+  "expr.asmOptionInvalid":
+    "'asm' option must be a literal property, not a spread, shorthand or computed key",
+  "expr.asmOptionUnknown":
+    "'asm' has no option '{0}'; valid options are 'in', 'out', 'clobbers' and 'volatile'",
+  "expr.asmOptionsObject":
+    "'asm' options must be an object literal like '{ in: [...], out: [...], clobbers: [...], volatile: true }'",
+  "expr.asmOutArray":
+    "'asm' option 'out' must be an array of '[constraint, target]' pairs (or pass a type argument 'asm<T>' for a direct output string)",
+  "expr.asmPair":
+    "'asm' {0} entry must be a 2-element '[constraint, {1}]' array literal",
+  "expr.asmScalarType":
+    "'asm' {0} must be a numeric, boolean or raw pointer type, not '{1}'",
+  "expr.asmTemplateEmpty":
+    "'asm' template cannot be empty without operands or clobbers",
+  "expr.asmTemplateLiteral": "'asm' template must be a string literal",
+  "expr.asmTemplateOperand":
+    "'asm' template references operand '${0}', but only {1} operand(s) were provided",
+  "expr.asmTypeArgs":
+    "'asm' takes at most one type argument (the return type for a direct output)",
+  "expr.asmVolatileBoolean":
+    "'asm' option 'volatile' must be a boolean literal ('true' or 'false')",
   "expr.atBindingNotCopy":
     "'{0}' isn't Copy, so it can't be bound by '@' and by names inside the pattern both; match a reference to it, or bind only one",
   "expr.atLeastArgs": "expected at least {0} arguments, but got {1}",
