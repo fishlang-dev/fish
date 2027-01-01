@@ -234,6 +234,10 @@ function checkInstance(
     refuse(st, bodySpan, "ss.budget");
     return st.refusal;
   }
+  if (body.throws !== undefined) {
+    refuse(st, bodySpan, "ss.exception", ["throws"]);
+    return st.refusal;
+  }
   // Owned parameters and owned `this` must not require heap-freeing or locking drops.
   if (body.self !== undefined && body.self!.owned === true) {
     const selfType = body.self!.type;
@@ -317,6 +321,45 @@ function checkPatternLocals(
       checkPatternLocals(tables, st, p.target);
       return;
     }
+    default:
+      return;
+  }
+}
+
+// Checks target bindings overwritten by a destructuring assignment so overwriting a `Mut<T>`
+// holding a heap-dropping type is refused even though the binding itself is a reference.
+function checkAssignPattern(
+  tables: Ref<Tables>,
+  st: Mut<SsState>,
+  p: Ref<Pattern>,
+): void {
+  const inst = tables.arenas.instanceOf(st.id);
+  switch (p.kind) {
+    case "ident": {
+      const local = inst.locals.getById(p.id);
+      if (local !== undefined) {
+        const bareTarget = bareType(tables, tables.arenas.localOf(local).type);
+        if (needsHeapDrop(tables, bareTarget))
+          refuse(st, { start: p.start, end: p.end }, "ss.dropValue", [
+            tables.typing.show(bareTarget),
+          ]);
+      }
+      return;
+    }
+    case "array": {
+      for (const item of p.elements)
+        if (item !== undefined) checkAssignPattern(tables, st, item);
+      if (p.rest !== undefined) checkAssignPattern(tables, st, p.rest);
+      return;
+    }
+    case "object": {
+      for (const prop of p.props) checkAssignPattern(tables, st, prop.value);
+      if (p.rest !== undefined) checkAssignPattern(tables, st, p.rest);
+      return;
+    }
+    case "default":
+      checkAssignPattern(tables, st, p.target);
+      return;
     default:
       return;
   }
@@ -488,13 +531,21 @@ function checkExpr(tables: Ref<Tables>, st: Mut<SsState>, e: Ref<Expr>): void {
       return;
     }
     case "object": {
+      const t = inst.types.get(e);
+      if (t !== undefined && needsHeapDrop(tables, t!))
+        refuse(st, at, "ss.dropValue", [tables.typing.show(t!)]);
       for (const p of e.props) checkProp(tables, st, p);
       return;
     }
     case "member": {
       checkExpr(tables, st, e.object);
       const getter = inst.calls.get(e);
-      if (getter !== undefined) checkCallee(tables, st, getter, at);
+      if (getter !== undefined) {
+        checkCallee(tables, st, getter, at);
+        const resType = inst.types.get(e);
+        if (resType !== undefined && needsHeapDrop(tables, resType!))
+          refuse(st, at, "ss.dropValue", [tables.typing.show(resType!)]);
+      }
       return;
     }
     case "index":
@@ -537,6 +588,12 @@ function checkExpr(tables: Ref<Tables>, st: Mut<SsState>, e: Ref<Expr>): void {
       checkExpr(tables, st, e.value);
       const setter = inst.calls.get(e);
       if (setter !== undefined) checkCallee(tables, st, setter, at);
+      const targetType = inst.types.get(e.target);
+      if (targetType !== undefined) {
+        const bareTarget = bareType(tables, targetType!);
+        if (needsHeapDrop(tables, bareTarget))
+          refuse(st, at, "ss.dropValue", [tables.typing.show(bareTarget)]);
+      }
       const resType = inst.types.get(e);
       if (e.op === "+=" && resType === "string")
         refuse(st, at, "ss.alloc", ["string concatenation"]);
@@ -547,6 +604,7 @@ function checkExpr(tables: Ref<Tables>, st: Mut<SsState>, e: Ref<Expr>): void {
     case "destructure":
       checkExpr(tables, st, e.value);
       checkPatternLocals(tables, st, e.pattern);
+      checkAssignPattern(tables, st, e.pattern);
       return;
     case "match":
       checkExpr(tables, st, e.subject);
@@ -556,6 +614,9 @@ function checkExpr(tables: Ref<Tables>, st: Mut<SsState>, e: Ref<Expr>): void {
         if (arm.body.kind === "block") checkStmt(tables, st, arm.body);
         else checkExpr(tables, st, arm.body);
       }
+      return;
+    case "throw":
+      refuse(st, at, "ss.exception", ["throw"]);
       return;
     case "yield":
       refuse(st, at, "ss.async", ["yield"]);
@@ -625,12 +686,9 @@ function checkNew(
     }
   }
   const ctor = inst.calls.get(e);
-  if (ctor !== undefined) {
-    checkCallee(tables, st, ctor, at);
-    return;
-  }
+  if (ctor !== undefined) checkCallee(tables, st, ctor, at);
   if (t !== undefined && needsHeapDrop(tables, t!))
-    refuse(st, at, "ss.alloc", [`new ${tables.typing.show(t!)}`]);
+    refuse(st, at, "ss.dropValue", [tables.typing.show(t!)]);
 }
 
 function checkCall(
@@ -645,6 +703,9 @@ function checkCall(
   for (const a of e.args) checkExpr(tables, st, a);
 
   // Check receiver for locks, channels, atomics, raw pointers, and integer methods.
+  const resType = inst.types.get(e);
+  if (resType !== undefined && needsHeapDrop(tables, resType!))
+    refuse(st, at, "ss.dropValue", [tables.typing.show(resType!)]);
   if (e.callee.kind === "member") {
     const recType = inst.types.get(e.callee.object);
     if (recType !== undefined) {

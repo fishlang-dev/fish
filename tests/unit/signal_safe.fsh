@@ -226,7 +226,7 @@ function bad(a: Ref<string>): void {
 function main(): void { bad("hi"); }
 `);
   assert(err !== undefined, "expected E0611 for string concatenation");
-  same(err!.code, "E0611", "array literal");
+  same(err!.code, "E0611", "string concatenation");
 });
 
 test("rejects owning/dropping a heap type parameter in @signalSafe", () => {
@@ -238,7 +238,7 @@ function bad(s: string): i32 {
 function main(): void { bad("hi"); }
 `);
   assert(err !== undefined, "expected E0611 for owned string parameter");
-  same(err!.code, "E0611", "array literal");
+  same(err!.code, "E0611", "owned string param");
 });
 
 test("rejects Lock usage inside @signalSafe", () => {
@@ -280,7 +280,7 @@ function handler(sig: i32): i32 {
 function main(): void { handler(1); }
 `);
   assert(err !== undefined, "expected E0611 for unmarked callee");
-  same(err!.code, "E0611", "array literal");
+  same(err!.code, "E0611", "unmarked callee");
   assert(
     err!.message.includes("helper"),
     `expected diagnostic to name 'helper', got: ${err!.message}`,
@@ -311,7 +311,7 @@ function handler(): void {
 function main(): void { handler(); }
 `);
   assert(err !== undefined, "expected E0611 for transitive unsafe call");
-  same(err!.code, "E0611", "array literal");
+  same(err!.code, "E0611", "transitive unsafe call");
   assert(
     err!.message.includes("handler -> mid -> allocateOne -> malloc"),
     `expected full call chain in diagnostic, got: ${err!.message}`,
@@ -327,7 +327,7 @@ function bad(sig: i32): i32 {
 function main(): void { bad(1); }
 `);
   assert(err !== undefined, "expected E0611 for overflow panic");
-  same(err!.code, "E0611", "array literal");
+  same(err!.code, "E0611", "overflow panic");
   assert(
     err!.message.includes("may panic"),
     `expected panic reason in diagnostic, got: ${err!.message}`,
@@ -344,7 +344,7 @@ function bad(idx: usize): u8 {
 function main(): void { bad(0 as usize); }
 `);
   assert(err !== undefined, "expected E0611 for OOB index panic");
-  same(err!.code, "E0611", "array literal");
+  same(err!.code, "E0611", "oob index panic");
 });
 
 test("rejects non-allowlisted foreign functions malloc and printf", () => {
@@ -425,4 +425,68 @@ function main(): void { bad(); }
 `);
   assert(err !== undefined, "expected E1104 for @signalSafe(1)");
   same(err!.code, "E1104", "parser arg");
+});
+
+test("rejects throw expression and throws signature on @signalSafe", () => {
+  const errThrowsSig = checkError(`
+@signalSafe
+function bad(x: i32): i32 throws i32 {
+  return x;
+}
+function main(): void {
+  try { bad(1); } catch (e) {}
+}
+`);
+  assert(errThrowsSig !== undefined, "expected E0611 for throws signature");
+  same(errThrowsSig!.code, "E0611", "throws signature");
+
+  const errThrowExpr = checkError(`
+@signalSafe
+function bad(x: i32 | undefined): i32 throws string {
+  return x ?? throw "boom";
+}
+function main(): void {
+  try { bad(1); } catch (e) {}
+}
+`);
+  assert(errThrowExpr !== undefined, "expected E0611 for throw expression");
+  same(errThrowExpr!.code, "E0611", "throw expression");
+});
+
+test("rejects overwriting Mut<string> place in @signalSafe", () => {
+  const errAssign = checkError(`
+@signalSafe
+function bad(s: Mut<string>): void {
+  s = "replaced";
+}
+function main(): void {
+  let s = "hello";
+  bad(s);
+}
+`);
+  assert(errAssign !== undefined, "expected E0611 for Mut<string> overwrite");
+  same(errAssign!.code, "E0611", "Mut<string> overwrite");
+});
+
+test("rejects temporary disposable class instance in sub-expression", () => {
+  const errTemp = checkError(`
+class Resource {
+  x: i32;
+  @signalSafe
+  constructor(x: i32) {
+    this.x = x;
+  }
+  [Symbol.dispose](): void {
+    console.log(this.x);
+  }
+}
+
+@signalSafe
+function bad(): i32 {
+  return new Resource(1).x;
+}
+function main(): void { bad(); }
+`);
+  assert(errTemp !== undefined, "expected E0611 for temporary disposable");
+  same(errTemp!.code, "E0611", "temporary disposable");
 });
