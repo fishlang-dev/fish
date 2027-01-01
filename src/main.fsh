@@ -339,6 +339,14 @@ import {
   resolveEnvFormat,
 } from "./envref.fsh";
 import {
+  emitDeployTarget,
+  extractDeployPlan,
+  formatDeployStdout,
+  parseDeployTarget,
+  writeDeployFiles,
+  type DeployOptions,
+} from "./deploy.fsh";
+import {
   commandNamed,
   completionScript,
   flagSuggestion,
@@ -9723,6 +9731,96 @@ function evalFile(
   return process.exit(0);
 }
 
+// `fishc deploy`: generate Kubernetes YAML or Terraform HCL derived from a program's ports,
+// config types, migrations and routes.
+function deployFile(
+  file: string | undefined,
+  emit: string | undefined,
+  out: string | undefined,
+  name: string | undefined,
+  image: string | undefined,
+  namespace: string | undefined,
+  replicasRaw: string | undefined,
+): never {
+  const targetRes = parseDeployTarget(emit);
+  if (targetRes.error !== undefined) fail(`fishc deploy: ${targetRes.error!}`);
+
+  let replicas: i64 | undefined = undefined;
+  if (replicasRaw !== undefined) {
+    const parsed = wholeNumber(replicasRaw!);
+    if (parsed === undefined)
+      fail(
+        `fishc deploy: --replicas takes a whole number above 0, not '${replicasRaw!}'`,
+      );
+    replicas = parsed! as i64;
+  }
+
+  let entryPath = file;
+  if (entryPath === undefined) {
+    const manifestPath = findManifest(process.cwd());
+    if (manifestPath !== undefined) {
+      try {
+        const m = loadManifest(manifestPath!);
+        const candidate = join(m.dir, m.entry);
+        if (existsSync(candidate)) entryPath = candidate;
+      } catch (e) {
+        fail(`fishc deploy: ${(e as { message: string }).message}`);
+      }
+    }
+    if (entryPath === undefined && existsSync("src/main.fsh"))
+      entryPath = "src/main.fsh";
+    if (entryPath === undefined && existsSync("main.fsh"))
+      entryPath = "main.fsh";
+    if (entryPath === undefined)
+      fail(
+        "fishc deploy: no entry file given and no fish.toml or src/main.fsh found",
+      );
+  }
+  if (!entryPath!.endsWith(".fsh"))
+    fail(`fishc deploy: '${entryPath!}' isn't a .fsh file`);
+  if (!existsSync(entryPath!))
+    fail(`fishc deploy: '${entryPath!}' doesn't exist`);
+
+  let src = "";
+  try {
+    src = readFileSync(entryPath!, "utf8");
+    let looked: string[] = [];
+    const kept = new Queries(
+      entryPath!,
+      undefined,
+      new Map<string, string>(),
+    ).checked(sessionWith(false, false, true), looked, undefined);
+
+    let opts: DeployOptions = {};
+    if (name !== undefined) opts.name = name!;
+    if (image !== undefined) opts.image = image!;
+    if (namespace !== undefined) opts.namespace = namespace!;
+    if (replicas !== undefined) opts.replicas = replicas!;
+
+    const extracted = extractDeployPlan(
+      kept.loaded,
+      kept.checked.tables.routeTable,
+      process.cwd(),
+      opts,
+    );
+    if (extracted.error !== undefined)
+      fail(`fishc deploy: ${extracted.error!}`);
+
+    const files = emitDeployTarget(extracted.plan!, targetRes.target!);
+    if (out === undefined) {
+      process.stdout.write(formatDeployStdout(files, targetRes.target!));
+    } else {
+      const written = writeDeployFiles(out!, files);
+      for (const p of written) console.log(p);
+    }
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, entryPath!, src));
+    else console.error(`fishc deploy: ${(e as { message: string }).message}`);
+    process.exit(1);
+  }
+  return process.exit(0);
+}
+
 // `fishc env`: settings reference from `loadEnv<T>()` types and `process.env` reads, as text, JSON
 // or `.env.example`, or checking that an existing file is up to date.
 function envFile(
@@ -11391,6 +11489,10 @@ async function main(): Promise<void> {
           "emit-obj": { type: "boolean" },
           "emit-ast": { type: "boolean" },
           "emit-types": { type: "boolean" },
+          emit: { type: "string" },
+          image: { type: "string" },
+          namespace: { type: "string" },
+          replicas: { type: "string" },
           sbom: { type: "boolean" },
           sign: { type: "string" },
           "sign-out": { type: "string" },
@@ -12457,6 +12559,31 @@ async function main(): Promise<void> {
     )
       fail(usageOf("eval"));
     evalFile(named!, values.format ?? "json", values.out, sessionFor());
+  }
+  if (command === "deploy") {
+    if (
+      positionals.length > 2 ||
+      flags.some(
+        (k) =>
+          k !== "panic" &&
+          k !== "emit" &&
+          k !== "out" &&
+          k !== "name" &&
+          k !== "image" &&
+          k !== "namespace" &&
+          k !== "replicas",
+      )
+    )
+      fail(usageOf("deploy"));
+    deployFile(
+      named,
+      values.emit,
+      values.out,
+      values.name,
+      values.image,
+      values.namespace,
+      values.replicas,
+    );
   }
   if (command === "env") {
     if (
