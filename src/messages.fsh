@@ -112,6 +112,8 @@ export const ENGLISH: Record<string, string> = {
   "parser.budgetFunction": "'@budget' marks a function or method with a body",
   "parser.constantTime": "'@constantTime' marks a function or method with a body",
   "parser.constantTimeArg": "'@constantTime' takes no arguments",
+  "parser.signalSafe": "'@signalSafe' marks a function, method, or 'declare function'",
+  "parser.signalSafeArg": "'@signalSafe' takes no arguments",
   "parser.markNames":
     "'@{0}' takes the names of warnings as strings, as in '@{0}(\"unused\")'",
   "parser.inlineArg":
@@ -5146,6 +5148,32 @@ export const ENGLISH: Record<string, string> = {
     "'@constantTime' function '{0}' cannot capture a secret value in a closure that is not marked '@constantTime'",
   "ct.selectType":
     "'@constantTime' function '{0}' cannot use 'ctSelect' with a secret condition on '{1}', which has no branchless lowering; use scalar integers, booleans, or integer SIMD vectors",
+  "ss.async":
+    "'@signalSafe' function '{0}' cannot be async or a generator, or use '{1}'",
+  "ss.budget":
+    "'@signalSafe' function '{0}' cannot also use '@budget' (allocation budgets touch non-reentrant thread-local state)",
+  "ss.alloc":
+    "'@signalSafe' function '{0}' cannot allocate on the heap here ({1}); use stack-allocated primitives or 'FixedArray' instead",
+  "ss.drop":
+    "'@signalSafe' function '{0}' cannot own or drop '{1}' (type '{2}'), whose drop frees heap memory or acquires a lock",
+  "ss.dropValue":
+    "'@signalSafe' function '{0}' cannot drop a temporary value of type '{1}', whose drop frees heap memory or acquires a lock",
+  "ss.lock":
+    "'@signalSafe' function '{0}' cannot use '{1}' (locks, channels, and task spawning are not async-signal-safe)",
+  "ss.exception":
+    "'@signalSafe' function '{0}' cannot use '{1}' (exception handling unwinds and allocates)",
+  "ss.closure":
+    "'@signalSafe' function '{0}' cannot create or call a closure or dynamic function value",
+  "ss.callee":
+    "'@signalSafe' function '{0}' cannot call '{1}', which is not marked '@signalSafe' (call chain: {2})",
+  "ss.foreign":
+    "'@signalSafe' function '{0}' cannot call foreign function '{1}', which is not on the POSIX async-signal-safe allowlist or marked '@signalSafe declare function' (call chain: {2})",
+  "ss.builtin":
+    "'@signalSafe' function '{0}' cannot call '{1}', which is not async-signal-safe",
+  "ss.panic":
+    "'@signalSafe' function '{0}' may panic here ({1}); panics allocate, lock stderr, and unwind",
+  "ss.lazy":
+    "'@signalSafe' function '{0}' cannot read lazy or runtime-initialized const '{1}'",
   "nopanic.assertion":
     "'@noPanic' function '{0}' may panic here: this assertion can't be proven to hold",
   "nopanic.await":

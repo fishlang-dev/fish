@@ -500,6 +500,16 @@ export class Evaluation<H extends CodegenHost> {
             this.host.runtimeConsts.has(read)
           )
             this.mayPanic(read, e);
+          if (
+            this.host.bodyAt(this.host.current).signalSafe === true &&
+            this.host.runtimeConsts.has(read)
+          ) {
+            const by = bodyWritten(this.host.bodyAt(this.host.current));
+            const name = e.kind === "ident" ? e.name : "";
+            this.host.deferred(
+              catalogued("E0611", "ss.lazy", [by, name], e.start, e.end),
+            );
+          }
           const at = this.host.lazyRead(read, e);
           const get18 = this.host.typeAt(e)!;
           if (this.host.isRef(get18)) return at;
