@@ -3,7 +3,8 @@
 import { mkdirSync, writeFileSync } from "std:fs";
 import { join } from "std:path";
 import { catalogModule, methodOf, type LocaleText } from "../../src/i18n.fsh";
-import { fishc, removed, same, scratch } from "./support.fsh";
+import { checkFileInProcess } from "./inprocess.fsh";
+import { removed, same, scratch } from "./support.fsh";
 
 // The error the files give, or their warnings joined by lines.
 function made(files: [string, string][]): string {
@@ -194,10 +195,10 @@ test("a catalog's key typo or wrong argument fails the check where the program w
       `import { Messages } from "std:i18n";\nfunction main() {\n  const m = Messages.for("en");\n  ${line}\n}\n`,
       files,
     );
-    const run = fishc(dir, ["check", "main.fsh"]);
+    const run = checkFileInProcess(join(dir, "main.fsh"));
     assert(
-      run.code === 1 && run.err.includes(at),
-      `${line}\nstderr:\n${run.err}`,
+      !run.ok && run.errorText.includes(at),
+      `${line}\nstderr:\n${run.errorText}`,
     );
     removed(dir);
   }
@@ -209,26 +210,26 @@ test("a translation's errors and warnings point at the import of std:i18n", () =
     ["en", `{"a": "A", "b": "B"}`],
     ["fr", `{"a": "{x}"}`],
   ]);
-  let run = fishc(dir, ["check", "main.fsh"]);
+  let run = checkFileInProcess(join(dir, "main.fsh"));
   assert(
-    run.code === 1 &&
-      run.err.includes(
+    !run.ok &&
+      run.errorText.includes(
         "main.fsh:1:1: error[E1120]: 'locales/fr.json', message 'a': the argument 'x' isn't in the message",
       ),
-    run.err,
+    run.errorText,
   );
   removed(dir);
   dir = pkg(main, [
     ["en", `{"a": "A", "b": "B"}`],
     ["fr", `{"a": "Á"}`],
   ]);
-  run = fishc(dir, ["check", "main.fsh"]);
+  run = checkFileInProcess(join(dir, "main.fsh"));
   assert(
-    run.code === 0 &&
-      run.err.includes(
+    run.ok &&
+      run.warningText.includes(
         "main.fsh:1:1: warning[W0021]: 'locales/fr.json' has no message 'b'",
       ),
-    run.err,
+    run.warningText,
   );
   removed(dir);
 });

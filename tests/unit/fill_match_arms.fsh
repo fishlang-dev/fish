@@ -5,6 +5,7 @@ import { dirname, join } from "std:path";
 import { pathToFileURL } from "std:url";
 import { fixBuffers } from "../../src/fix.fsh";
 import { Server, type Params } from "../../src/lsp.fsh";
+import { checkFileInProcess } from "./inprocess.fsh";
 import { fishc, removed, scratch, text } from "./support.fsh";
 
 type Position = { line: usize; character: usize };
@@ -189,10 +190,10 @@ function main() {
       `missing Shape arms:\n${fixed.updated}`,
     );
 
-    // Write fixed file, verify `fishc check` passes with 0 errors.
+    // Write fixed file, verify in-process check passes with 0 errors.
     const fixedPath = write(dir, "enums_checked.fsh", fixed.updated);
-    const chk = fishc(dir, ["check", fixedPath]);
-    assert(chk.code === 0, `fishc check failed:\n${chk.err}\n${fixed.updated}`);
+    const chk = checkFileInProcess(fixedPath);
+    assert(chk.ok, `check failed:\n${chk.errorText}\n${fixed.updated}`);
 
     // Build and verify reaching a generated `todo()` arm panics at runtime.
     const panicSrc = fixed.updated.replace(
@@ -246,8 +247,8 @@ function main() {
       `expected quit arm, got:\n${fixed.updated}`,
     );
     const checkedPath = write(dir, "tagged_checked.fsh", fixed.updated);
-    const chk = fishc(dir, ["check", checkedPath]);
-    assert(chk.code === 0, `fishc check failed:\n${chk.err}\n${fixed.updated}`);
+    const chk = checkFileInProcess(checkedPath);
+    assert(chk.ok, `check failed:\n${chk.errorText}\n${fixed.updated}`);
   } finally {
     removed(dir);
   }
@@ -348,8 +349,8 @@ function main() {
     );
 
     const checkedPath = write(dir, "misc_checked.fsh", fixed.updated);
-    const chk = fishc(dir, ["check", checkedPath]);
-    assert(chk.code === 0, `fishc check failed:\n${chk.err}\n${fixed.updated}`);
+    const chk = checkFileInProcess(checkedPath);
+    assert(chk.ok, `check failed:\n${chk.errorText}\n${fixed.updated}`);
   } finally {
     removed(dir);
   }
@@ -395,8 +396,8 @@ function main() {
       `expected empty match expanded with 4-space indent, got:\n${fixed.updated}`,
     );
     const checkedPath = write(dir, "indent4_checked.fsh", fixed.updated);
-    const chk = fishc(dir, ["check", checkedPath]);
-    assert(chk.code === 0, `fishc check failed:\n${chk.err}\n${fixed.updated}`);
+    const chk = checkFileInProcess(checkedPath);
+    assert(chk.ok, `check failed:\n${chk.errorText}\n${fixed.updated}`);
   } finally {
     removed(dir);
   }
@@ -461,8 +462,8 @@ function main() {
       `must not duplicate 'v1' binding:\n${fixed.updated}`,
     );
     const checkedPath = write(dir, "nested_checked.fsh", fixed.updated);
-    const chk = fishc(dir, ["check", checkedPath]);
-    assert(chk.code === 0, `fishc check failed:\n${chk.err}\n${fixed.updated}`);
+    const chk = checkFileInProcess(checkedPath);
+    assert(chk.ok, `check failed:\n${chk.errorText}\n${fixed.updated}`);
   } finally {
     removed(dir);
   }
