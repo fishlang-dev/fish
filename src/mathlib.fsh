@@ -20,7 +20,10 @@ import { runBuildScript } from "./buildscript.fsh";
 import { newSession, stopAfter, type Session } from "./compilation.fsh";
 import { structCost } from "./layout.fsh";
 import { joinBuilds } from "./objectcache.fsh";
-import { runtimeUnitCacheKey } from "./runtime_units.fsh";
+import {
+  resolveRuntimeUnitBackend,
+  runtimeUnitCacheKey,
+} from "./runtime_units.fsh";
 import { seedFromBundled } from "./runtimeseed.fsh";
 import { cacheDir, vendoredFlags } from "./target.fsh";
 
@@ -820,6 +823,8 @@ export function mathUnits(
   session: Mut<BuildSession>,
   target: string[] = [],
 ): Unit[] {
+  if (resolveRuntimeUnitBackend("math", session.runtimeUnits ?? []) === "fish")
+    return [];
   let all: Unit[] = [];
   const flags = vendoredFlags(target);
   for (const u of units(session))
@@ -843,6 +848,8 @@ export function mathObjects(
 export async function mathObjectsAsync(
   session: Mut<BuildSession>,
 ): Promise<string[]> {
+  if (resolveRuntimeUnitBackend("math", session.runtimeUnits ?? []) === "fish")
+    return [];
   const cc = session.cc ?? "clang";
   const all = units(session);
   let outs: string[] = [];
