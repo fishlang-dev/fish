@@ -215,28 +215,25 @@ async function drainStream(stream: Dyn<AsyncGenerator<string>>): Promise<void> {
   for await (const _chunk of stream) {}
 }
 
-type StartupResult = { conn: UnixStream | null };
-
 async function watchChildExit(
   exited: Promise<i64>,
   done: Channel<i64>,
-  startup: Channel<StartupResult>,
+  startupAbort: AbortController,
 ): Promise<void> {
   const code = await exited;
-  const _woke = startup.trySend({ conn: null });
+  startupAbort.abort();
   await done.send(code);
   done.close();
 }
 
-async function acceptOnce(
-  listener: UnixListener,
-  startup: Channel<StartupResult>,
-): Promise<void> {
+async function acceptWithSignal(
+  listener: Ref<UnixListener>,
+  signal: AbortSignal,
+): Promise<UnixStream | null> {
   try {
-    const conn = await listener.accept();
-    const _sent = startup.trySend({ conn });
+    return await listener.accept(signal);
   } catch (_e) {
-    const _sent = startup.trySend({ conn: null });
+    return null;
   }
 }
 
@@ -246,9 +243,10 @@ async function readSocketLine(
 ): Promise<{ line: string | null; pending: u8[] }> {
   const decoder = new TextDecoder();
   let buf = initialPending;
+  let scanFrom: usize = 0;
   while (true) {
     let nl: i64 = -1;
-    for (let i: usize = 0; i < buf.length; i++) {
+    for (let i: usize = scanFrom; i < buf.length; i++) {
       if (buf[i]! === 10) {
         nl = i as i64;
         break;
@@ -264,6 +262,7 @@ async function readSocketLine(
         rest.push(buf[i]!);
       return { line: decoder.decode(lineBytes), pending: rest };
     }
+    scanFrom = buf.length;
     try {
       const got = await conn.read(65536);
       if (got.length === 0) {
@@ -329,9 +328,9 @@ export class FishcWorker {
     let args = this.workerArgs.clone();
     args.push("--socket");
     args.push(socketPath.clone());
-    let pid: i64 = -1;
+    let pid: i64;
     const done = new Channel<i64>(1);
-    const startup = new Channel<StartupResult>(2);
+    const startupAbort = new AbortController();
     try {
       const child = spawnChild(this.fishc.clone(), args, {
         cwd: process.cwd(),
@@ -340,19 +339,18 @@ export class FishcWorker {
       pid = child.pid;
       spawn(drainStream(child.stdout));
       spawn(drainStream(child.stderr));
-      spawn(watchChildExit(child.exited, done.clone(), startup.clone()));
+      spawn(watchChildExit(child.exited, done.clone(), startupAbort.clone()));
     } catch (e) {
       removeSocketFile(socketPath);
       throw e;
     }
-    spawn(acceptOnce(listener, startup.clone()));
-    const startupWake = startup.clone();
+    const timerAbort = startupAbort.clone();
     const startupTimer = setTimeout(() => {
-      const _sent = startupWake.trySend({ conn: null });
+      timerAbort.abort();
     }, STARTUP_TIMEOUT_MS);
-    const started = await startup.receive();
+    const conn = await acceptWithSignal(listener, startupAbort.signal);
     clearTimeout(startupTimer);
-    if (started === null || started!.conn === null) {
+    if (conn === null) {
       if (pid > 0) {
         try {
           process.kill(pid, "SIGKILL");
@@ -367,7 +365,7 @@ export class FishcWorker {
     this.active = {
       pid,
       socketPath,
-      conn: started!.conn!,
+      conn: conn!,
       done,
     };
   }
