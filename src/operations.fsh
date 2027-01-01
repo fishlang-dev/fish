@@ -452,8 +452,7 @@ export class Operations<C extends Context> {
       this.ctx.tables().topKeys !== undefined
     )
       return this.ctx.tables().topKeys!.read(leaf);
-    if (t === "symbol")
-      throw unknownKey(leaf, "keys.dynamicSymbol", []);
+    if (t === "symbol") throw unknownKey(leaf, "keys.dynamicSymbol", []);
     throw unknownKey(leaf, "keys.ofType", [this.typing().show(t)]);
   }
 
@@ -593,6 +592,34 @@ export class Operations<C extends Context> {
     return type;
   }
 
+  // A `@threadLocal let` global read, written, or addressed inside `unsafe`.
+  /** @throws {CompileError} */
+  threadLocal(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "ident" }>>,
+    writing: boolean,
+  ): Type {
+    const info = this.ctx.tables().threadLocals.get(e.name)!;
+    this.expecting().needsUnsafe(
+      `${writing ? "writing" : "reading"} the '@threadLocal' variable '${e.name}'`,
+      { start: e.start, end: e.end },
+      "a thread-local static is mutable global state per thread",
+    );
+    const body = info.body;
+    const instance = this.ctx.instanceOf(body, undefined);
+    const raw = this.ctx.returnOf(instance, e);
+    const hasWrittenType =
+      this.ctx.view().arenas.bodyOf(body).returnType !== undefined;
+    const type = hasWrittenType ? raw : this.typing().widenLet(raw);
+    let entry = this.ctx.tables().threadLocals.get(e.name)!;
+    entry.instance = instance;
+    entry.type = type;
+    this.ctx.tables().threadLocals.set(e.name, entry);
+    this.ctx.tables().threadLocalUses.addId(e.id);
+    this.ctx.types().set(e, type);
+    return type;
+  }
+
   // A name no local binds: `undefined`, a package's const, a top-level const or function, or
   // nothing it can read.
   /** @throws {CompileError} */
@@ -602,6 +629,8 @@ export class Operations<C extends Context> {
   ): Type {
     if (e.name === "undefined") return "null";
     if (this.ctx.tables().cGlobals.has(e.name)) return this.cGlobal(e, false);
+    if (this.ctx.tables().threadLocals.has(e.name))
+      return this.threadLocal(e, false);
     // A package's const, read from JS.
     const jsConst = this.ctx
       .view()
@@ -858,6 +887,7 @@ export class Operations<C extends Context> {
     const tr = recOf(this.typing(), through);
     const object = this.typing().unfold(tr?.kind === "ref" ? tr.to : through);
     if (object === "never") return "never";
+    if (this.typing().isPoison(object)) return object;
     const or = recOf(this.typing(), object);
     const orKind = or !== undefined ? or.kind : undefined;
     const dict = or !== undefined && or.kind === "map" && or.dict !== undefined;
@@ -1278,11 +1308,24 @@ export class Operations<C extends Context> {
       throw unsupported("unsupported.holesInArrayLiterals", e);
     const fromObject = this.ctx.view().objectReads.get(e);
     if (fromObject !== undefined && !this.ctx.exprsState.wanted.has(e)) {
-      const read = this.builtins().objectRead(
+      const readInfo = this.builtins().objectRead(
         fromObject.name,
         fromObject.object,
-      ).type;
-      this.ctx.expect(e, read);
+      );
+      if (
+        fromObject.name === "keys" &&
+        fromObject.forIn === true &&
+        readInfo.fields.length > 0
+      ) {
+        let keyTypes: Type[] = [];
+        for (const f of readInfo.fields)
+          keyTypes.push(this.ctx.tables().typing.literalType(f.name));
+        const keyUnion = this.ctx.tables().typing.unionType(keyTypes);
+        const keyArr = this.ctx.tables().typing.arrayType(keyUnion);
+        this.ctx.expect(e, keyArr);
+      } else {
+        this.ctx.expect(e, readInfo.type);
+      }
     }
     const tuple = this.ctx.exprsState.tuples.get(e);
     if (tuple !== undefined) return this.library().tupleLiteral(e, tuple);
@@ -1632,17 +1675,38 @@ export class Operations<C extends Context> {
       }
     }
     const place = this.expecting().bare(e.target);
+    if (this.typing().isPoison(target)) {
+      this.ctx.value(e.value);
+      return target;
+    }
     this.coercion().setterRaises(e, e.target);
     const untyped = op === "=" ? this.ctx.untyped(place) : undefined;
     if (untyped?.waiting === true) return this.typesFirst(e, place);
+    const isChoiceTemp =
+      untyped !== undefined &&
+      place.kind === "ident" &&
+      place.name.startsWith("choice ");
+    if (isChoiceTemp && target === "never") {
+      if (untyped!.type !== undefined) this.ctx.expect(e.value, untyped!.type!);
+      return this.typesFirst(e, place);
+    }
     if (op === "=") this.ctx.expect(e.value, target);
     const assigned =
       op === "=" ? this.ctx.value(e.value) : this.ctx.read(e.value);
     if (op === "=") this.ctx.readOnlySubarray(e.value);
-    // A variable whose type is still open takes the integer type assigned to it.
+    if (
+      isChoiceTemp &&
+      assigned !== "never" &&
+      !this.ctx.tables().typing.fits(assigned, target)
+    ) {
+      const widened = this.typing().widenLet(assigned);
+      this.ctx.typedFirst(place, widened);
+      return widened;
+    }
+    // A variable whose type is still open takes the numeric type assigned to it.
     if (
       op === "=" &&
-      isInteger(assigned) &&
+      isNumeric(assigned) &&
       assigned !== target &&
       this.ctx.infer(place, assigned)
     )
@@ -1671,6 +1735,7 @@ export class Operations<C extends Context> {
         operandSpan(e.value),
         false,
       );
+      if (a !== target) return type;
     }
     // What a compound operator stores is its result, which only a check makes a brand's value,
     // however small the literal on its right is.
@@ -1941,8 +2006,7 @@ export class Operations<C extends Context> {
         ? this.pointee(this.ctx.held().types.get(place.object) ?? "void")
         : "void";
     const isDynMember =
-      place.kind === "member" &&
-      isDyn(this.ctx.tables().typing, objPointee);
+      place.kind === "member" && isDyn(this.ctx.tables().typing, objPointee);
     if (isSetter || isJs || isDynMember) {
       if (
         !this.typing().isCopy(result) &&
@@ -2653,6 +2717,8 @@ export class Operations<C extends Context> {
     right: Type,
     at: Ref<Expr>,
   ): Type {
+    if (this.typing().isPoison(left)) return left;
+    if (this.typing().isPoison(right)) return right;
     // A bigint's exponent is a bigint, as in JavaScript.
     if (left === "bigint" || right === "bigint")
       return binaryType(this.ctx.tables().typing, "*", left, right, {
@@ -2706,6 +2772,10 @@ export class Operations<C extends Context> {
   /** @throws {CompileError} */
   orElse(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>): Type {
     const left = this.ctx.read(e.left);
+    if (this.typing().isPoison(left)) {
+      this.ctx.value(e.right);
+      return left;
+    }
     // A destructuring default in a generic instance meets the Option, or the null, its type
     // parameter is, in a declaration too when the instance lowers a body of its own.
     const held = this.ctx.tables().typing.lowerKeepingBrands(left, true);
@@ -3220,7 +3290,8 @@ export class Operations<C extends Context> {
       isNumeric(type) ||
       type === "boolean" ||
       type === "bigint" ||
-      type === "never"
+      type === "never" ||
+      this.typing().isPoison(type)
     )
       return;
     // A union of those is written as whichever it holds, but not under an answer nothing checks yet:

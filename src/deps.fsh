@@ -249,7 +249,9 @@ function equivalents(): Map<string, Equivalent> {
   add(
     m,
     ["make-plural", "plurals-cldr", "@formatjs/intl-pluralrules"],
-    IN_STD("Intl.PluralRules and std:intl's pluralCategory and ordinalCategory"),
+    IN_STD(
+      "Intl.PluralRules and std:intl's pluralCategory and ordinalCategory",
+    ),
   );
   add(
     m,
@@ -370,7 +372,9 @@ function equivalents(): Map<string, Equivalent> {
   );
   m.set(
     "write-file-atomic",
-    IN_STD("std:fs's writeFileAtomicSync and std:fs/promises's writeFileAtomic"),
+    IN_STD(
+      "std:fs's writeFileAtomicSync and std:fs/promises's writeFileAtomic",
+    ),
   );
   m.set(
     "proper-lockfile",
@@ -380,6 +384,12 @@ function equivalents(): Map<string, Equivalent> {
     m,
     ["execa", "cross-spawn"],
     IN_STD("std:child_process's spawn, exec and execFile"),
+  );
+  m.set("node-pty", IN_STD("std:pty's openPty"));
+  add(
+    m,
+    ["simple-git", "isomorphic-git"],
+    IN_STD("std:git's GitRepo and openRepo"),
   );
   add(
     m,
@@ -443,6 +453,11 @@ function equivalents(): Map<string, Equivalent> {
     m,
     ["@octokit/webhooks-methods", "svix", "standardwebhooks"],
     IN_STD("std:webhook's verifyWebhook and webhook"),
+  );
+  add(
+    m,
+    ["@octokit/app", "@octokit/rest", "octokit"],
+    IN_STD("std:github's GitHubApp"),
   );
   add(
     m,
@@ -540,6 +555,18 @@ function equivalents(): Map<string, Equivalent> {
   );
   add(
     m,
+    ["xlsx", "exceljs", "read-excel-file", "write-excel-file", "node-xlsx"],
+    IN_STD("std:xlsx's readXlsx, writeXlsx, parseXlsx and toXlsx"),
+  );
+  add(
+    m,
+    ["chart.js", "recharts", "echarts", "chartjs-node-canvas"],
+    IN_STD(
+      "std:chart's renderChartSvg, renderChartHtml, renderChartPng and chart",
+    ),
+  );
+  add(
+    m,
     ["smol-toml", "@iarna/toml", "toml", "@ltd/j-toml"],
     IN_STD("std:toml's parseToml<T>"),
   );
@@ -627,16 +654,8 @@ function equivalents(): Map<string, Equivalent> {
     ["env-paths", "xdg-basedir", "appdirsjs", "platform-folders"],
     IN_STD("std:cli's appDirs"),
   );
-  add(
-    m,
-    ["ora", "nanospinner", "yocto-spinner"],
-    IN_STD("std:cli's Spinner"),
-  );
-  add(
-    m,
-    ["cli-progress", "progress"],
-    IN_STD("std:cli's ProgressBar"),
-  );
+  add(m, ["ora", "nanospinner", "yocto-spinner"], IN_STD("std:cli's Spinner"));
+  add(m, ["cli-progress", "progress"], IN_STD("std:cli's ProgressBar"));
   add(
     m,
     ["diff", "fast-diff"],
@@ -850,9 +869,7 @@ function equivalents(): Map<string, Equivalent> {
   add(
     m,
     ["bcryptjs", "bcrypt"],
-    IN_STD(
-      "Bun.password (argon2id and bcrypt) and std:auth's hashPassword",
-    ),
+    IN_STD("Bun.password (argon2id and bcrypt) and std:auth's hashPassword"),
   );
   m.set(
     "@noble/ciphers",

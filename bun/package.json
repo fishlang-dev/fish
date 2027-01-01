@@ -8,5 +8,5 @@
     ".": "./index.ts",
     "./preload": "./preload.ts"
   },
-  "files": ["index.ts", "preload.ts"]
+  "files": ["index.ts", "preload.ts", "dist"]
 }

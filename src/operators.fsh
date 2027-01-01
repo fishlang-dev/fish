@@ -267,6 +267,10 @@ export function binaryType(
   canConvertLeft = true,
 ): Type {
   // A value of no type is in code an instance never reaches, where anything goes.
+  if (typing.isPoison(left) || typing.isPoison(right))
+    return ["===", "!==", "<", "<=", ">", ">=", "&&", "||"].includes(op)
+      ? "boolean"
+      : typing.poisonType();
   if (left === "never" || right === "never")
     return ["===", "!==", "<", "<=", ">", ">=", "&&", "||"].includes(op)
       ? "boolean"

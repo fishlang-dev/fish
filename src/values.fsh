@@ -20,6 +20,7 @@ import type {
   TypeNode,
 } from "./parser.fsh";
 import { bindings, made } from "./match.fsh";
+import { isUninitPod } from "./places.fsh";
 import { fields } from "./resolve.fsh";
 import {
   ASYNC_ITERATOR,
@@ -103,8 +104,12 @@ import {
   I64_MAX,
   MISMATCH,
   NUMBER_PREDICATES,
+  RAW_ATOMIC_FETCH,
+  RAW_ATOMIC_NAMES,
   TIMER_CALLS,
   TIMER_METHODS,
+  validateAtomicFailureOrder,
+  validateAtomicOrder,
   arity,
   binaryWith,
   bitShortIntrinsic,
@@ -1118,6 +1123,17 @@ export class Expressions<C extends Context> implements Union<C> {
       callee.kind === "member"
         ? this.receivers().receiverType(callee)
         : undefined;
+    if (
+      callee.kind === "member" &&
+      receiver !== undefined &&
+      this.typing().isPoison(receiver)
+    ) {
+      for (const a of e.args) {
+        if (a.kind === "spread") this.value(a.value);
+        else this.value(a);
+      }
+      return { type: receiver, what: `'${callee.name}'` };
+    }
     // A method a class extending Map or Set doesn't declare is the embedded collection's.
     if (
       callee.kind === "member" &&
@@ -1670,6 +1686,88 @@ export class Expressions<C extends Context> implements Union<C> {
         what: `'${callee.name}'`,
       };
     }
+    // `dataPtr(arr)` and `mutDataPtr(arr)`: a raw pointer to an array's backing buffer, even when
+    // its length is zero, so an uninitialized buffer can be filled before `assumeInitialized`.
+    if (
+      callee.kind === "ident" &&
+      (callee.name === "dataPtr" || callee.name === "mutDataPtr") &&
+      this.ctx.lookup(callee.name, undefined) === undefined &&
+      !this.ctx.byName().has(callee.name) &&
+      !this.ctx.byName().has(`const ${callee.name}`)
+    ) {
+      const mutable = callee.name === "mutDataPtr";
+      if (e.typeArgs.length > 0)
+        throw catalogued(
+          "E0504",
+          "expr.noTypeArgs",
+          [callee.name],
+          e.start,
+          e.end,
+        );
+      if (e.args.length !== 1)
+        throw catalogued("E0504", "expr.oneArg", [callee.name], e.start, e.end);
+      const a: Ref<Expr> = e.args[0]!;
+      const held = this.value(a);
+      if (isRefType(this.typing(), held)) {
+        if (mutable && !this.typing().rec(held).mutable)
+          throw catalogued("E1006", "expr.dataPtrNeedsMut", [], a.start, a.end);
+        const inner = this.typing().unfold(this.typing().rec(held).to);
+        const rec = recOf(this.typing(), inner);
+        if (rec?.kind !== "array")
+          throw catalogued(
+            "E1006",
+            "expr.dataPtrNeedsArray",
+            [callee.name, this.typing().show(held)],
+            a.start,
+            a.end,
+          );
+        if (this.ctx.tables().typing.typedName(inner) === "Float16Array")
+          throw catalogued(
+            "E1006",
+            "expr.dataPtrFloat16",
+            [callee.name],
+            a.start,
+            a.end,
+          );
+        return {
+          type: this.ctx.tables().typing.pointerType(rec.element, mutable),
+          what: `'${callee.name}'`,
+        };
+      }
+      const inner = this.typing().unfold(held);
+      const rec = recOf(this.typing(), inner);
+      if (rec?.kind !== "array")
+        throw catalogued(
+          "E1006",
+          "expr.dataPtrNeedsArray",
+          [callee.name, this.typing().show(held)],
+          a.start,
+          a.end,
+        );
+      if (this.ctx.tables().typing.typedName(inner) === "Float16Array")
+        throw catalogued(
+          "E1006",
+          "expr.dataPtrFloat16",
+          [callee.name],
+          a.start,
+          a.end,
+        );
+      if (!this.place(a))
+        throw catalogued(
+          "E1006",
+          "expr.dataPtrPlace",
+          [callee.name],
+          a.start,
+          a.end,
+        );
+      if (mutable) this.changeable(a, "point mutably at");
+      const lent = this.ctx.tables().typing.refType(held, mutable);
+      this.coerce(a, held, lent, "");
+      return {
+        type: this.ctx.tables().typing.pointerType(rec.element, mutable),
+        what: `'${callee.name}'`,
+      };
+    }
     // std's `blackBox` lends its parameter at its address, as `ptrOf` would, for the opaque call
     // that hides it from the optimizer. Its type may be a type parameter: each instance lends a
     // reference as itself and a value from its slot.
@@ -1688,6 +1786,25 @@ export class Expressions<C extends Context> implements Union<C> {
       return {
         type: this.ctx.tables().typing.pointerType("u8", false),
         what: "'blackBox'",
+      };
+    }
+    // std's `__fnId(f)`: the u64 identity of a closure or stored callable, readable only by std.
+    if (
+      callee.kind === "ident" &&
+      callee.name === "__fnId" &&
+      (e.start >= STD_BASE ||
+        stdModuleAt(this.ctx.tables().files, e.start) !== undefined) &&
+      e.args.length === 1
+    ) {
+      const a: Ref<Expr> = e.args[0]!;
+      const t = this.value(a);
+      if (!isRefType(this.typing(), t)) {
+        const lent = this.ctx.tables().typing.refType(t, false);
+        this.coerce(a, t, lent, "");
+      }
+      return {
+        type: "u64",
+        what: "'__fnId'",
       };
     }
     // The literal classes a program's JSX writes, checked against the stylesheet fish.toml names.
@@ -2378,6 +2495,187 @@ export class Expressions<C extends Context> implements Union<C> {
         what: "'nullPtr'",
       };
     }
+    // `uninitialized<T>()`: an uninitialized plain-data value inside `unsafe`, lowered to LLVM
+    // `undef` so a buffer or `@c` struct can be filled without zeroing it first.
+    if (
+      callee.kind === "ident" &&
+      callee.name === "uninitialized" &&
+      this.ctx.lookup(callee.name, undefined) === undefined &&
+      !this.ctx.byName().has(callee.name) &&
+      !this.ctx.byName().has("const uninitialized")
+    ) {
+      this.expecting().needsUnsafe("'uninitialized'", {
+        start: callee.start,
+        end: callee.end,
+      });
+      if (e.typeArgs.length !== 1 || e.args.length > 0)
+        throw catalogued("E1006", "expr.uninitializedArgs", [], e.start, e.end);
+      const target = this.ctx.resolveType(e.typeArgs[0]!);
+      if (!isUninitPod(this.typing(), target))
+        throw catalogued(
+          "E1006",
+          "expr.uninitializedNotPod",
+          ["uninitialized", this.typing().show(target)],
+          e.typeArgs[0]!.start,
+          e.typeArgs[0]!.end,
+        );
+      return { type: target, what: "'uninitialized'" };
+    }
+    // `uninitializedArray<T>(capacity)`: an array with `capacity` uninitialized slots and
+    // `length = 0`, allocated without zeroing, for plain-data element types inside `unsafe`.
+    if (
+      callee.kind === "ident" &&
+      callee.name === "uninitializedArray" &&
+      this.ctx.lookup(callee.name, undefined) === undefined &&
+      !this.ctx.byName().has(callee.name) &&
+      !this.ctx.byName().has("const uninitializedArray")
+    ) {
+      this.expecting().needsUnsafe("'uninitializedArray'", {
+        start: callee.start,
+        end: callee.end,
+      });
+      if (e.typeArgs.length !== 1)
+        throw catalogued(
+          "E1006",
+          "expr.uninitializedArrayArgs",
+          [],
+          e.start,
+          e.end,
+        );
+      if (e.args.length !== 1)
+        throw catalogued(
+          "E0504",
+          "expr.oneArg",
+          ["uninitializedArray"],
+          e.start,
+          e.end,
+        );
+      const elem = this.ctx.resolveType(e.typeArgs[0]!);
+      if (!isUninitPod(this.typing(), elem))
+        throw catalogued(
+          "E1006",
+          "expr.uninitializedNotPod",
+          ["uninitializedArray", this.typing().show(elem)],
+          e.typeArgs[0]!.start,
+          e.typeArgs[0]!.end,
+        );
+      const capArg: Ref<Expr> = e.args[0]!;
+      this.expect(capArg, "i64");
+      const capType = this.value(capArg);
+      this.coerceAs(capArg, capType, "i64", "expr.argumentNotAssignable", []);
+      return {
+        type: this.ctx.tables().typing.arrayType(elem),
+        what: "'uninitializedArray'",
+      };
+    }
+    // `assumeInitialized(arr, count)`: marks the first `count` elements of a mutable plain-data
+    // array initialized after checking `0 <= count <= capacity`, inside `unsafe`.
+    if (
+      callee.kind === "ident" &&
+      callee.name === "assumeInitialized" &&
+      this.ctx.lookup(callee.name, undefined) === undefined &&
+      !this.ctx.byName().has(callee.name) &&
+      !this.ctx.byName().has("const assumeInitialized")
+    ) {
+      this.expecting().needsUnsafe("'assumeInitialized'", {
+        start: callee.start,
+        end: callee.end,
+      });
+      if (e.typeArgs.length > 1)
+        throw catalogued(
+          "E0504",
+          "expr.assumeInitializedTypeArgs",
+          [],
+          e.start,
+          e.end,
+        );
+      if (e.args.length !== 2)
+        throw catalogued(
+          "E0504",
+          "expr.takesArgs",
+          ["assumeInitialized", "2"],
+          e.start,
+          e.end,
+        );
+      const givenType =
+        e.typeArgs.length === 1
+          ? this.ctx.resolveType(e.typeArgs[0]!)
+          : undefined;
+      const aArg: Ref<Expr> = e.args[0]!;
+      const aHeld = this.value(aArg);
+      let arrType: ArrayType;
+      if (isRefType(this.typing(), aHeld)) {
+        if (!this.typing().rec(aHeld).mutable)
+          throw catalogued(
+            "E1006",
+            "expr.assumeInitializedNeedsMut",
+            [],
+            aArg.start,
+            aArg.end,
+          );
+        const inner = this.typing().unfold(this.typing().rec(aHeld).to);
+        if (recOf(this.typing(), inner)?.kind !== "array")
+          throw catalogued(
+            "E1006",
+            "expr.assumeInitializedNeedsArray",
+            [this.typing().show(aHeld)],
+            aArg.start,
+            aArg.end,
+          );
+        arrType = inner as ArrayType;
+      } else {
+        const inner = this.typing().unfold(aHeld);
+        if (recOf(this.typing(), inner)?.kind !== "array")
+          throw catalogued(
+            "E1006",
+            "expr.assumeInitializedNeedsArray",
+            [this.typing().show(aHeld)],
+            aArg.start,
+            aArg.end,
+          );
+        if (!this.place(aArg))
+          throw catalogued(
+            "E1006",
+            "expr.assumeInitializedNeedsMut",
+            [],
+            aArg.start,
+            aArg.end,
+          );
+        this.changeable(aArg, "mark elements initialized in");
+        const lent = this.ctx.tables().typing.refType(aHeld, true);
+        this.coerce(aArg, aHeld, lent, "");
+        arrType = inner as ArrayType;
+      }
+      const elem = this.typing().rec(arrType).element;
+      if (
+        givenType !== undefined &&
+        this.typing().unfold(givenType) !== this.typing().unfold(elem)
+      )
+        throw catalogued(
+          "E0504",
+          "expr.volatileTypeMismatch",
+          [
+            "assumeInitialized",
+            this.typing().show(givenType),
+            this.typing().show(arrType),
+          ],
+          aArg.start,
+          aArg.end,
+        );
+      if (!isUninitPod(this.typing(), elem))
+        throw catalogued(
+          "E1006",
+          "expr.uninitializedNotPod",
+          ["assumeInitialized", this.typing().show(elem)],
+          aArg.start,
+          aArg.end,
+        );
+      const nArg: Ref<Expr> = e.args[1]!;
+      this.expect(nArg, "i64");
+      const nType = this.value(nArg);
+      this.coerceAs(nArg, nType, "i64", "expr.argumentNotAssignable", []);
+      return { type: "void", what: "'assumeInitialized'" };
+    }
     // `volatileRead(p)` and `volatileWrite(p, v)`: volatile loads and stores through raw
     // pointers, never merged or removed by the optimizer, for signal handlers and shared memory.
     if (
@@ -2428,8 +2726,7 @@ export class Expressions<C extends Context> implements Union<C> {
           pArg.end,
         );
       const ptr = pType as PointerType;
-      if (isRefType(this.typing(), pHeld))
-        this.ctx.coercions().set(pArg, ptr);
+      if (isRefType(this.typing(), pHeld)) this.ctx.coercions().set(pArg, ptr);
       if (!reads && !pRec.mutable)
         throw catalogued(
           "E1006",
@@ -2468,6 +2765,184 @@ export class Expressions<C extends Context> implements Union<C> {
       const vt = this.value(vArg);
       this.coerceAs(vArg, vt, to, "expr.argumentNotAssignable", []);
       return { type: "void", what: "'volatileWrite'" };
+    }
+    // `atomicFence(order?)`: a memory fence with the requested (or seq_cst) ordering.
+    if (
+      callee.kind === "ident" &&
+      callee.name === "atomicFence" &&
+      this.ctx.lookup(callee.name, undefined) === undefined &&
+      !this.ctx.byName().has(callee.name) &&
+      !this.ctx.byName().has(`const ${callee.name}`)
+    ) {
+      if (e.typeArgs.length > 0)
+        throw catalogued(
+          "E0504",
+          "expr.atomicFenceTypeArgs",
+          [],
+          e.start,
+          e.end,
+        );
+      if (e.args.length > 1)
+        throw catalogued(
+          "E0504",
+          "expr.takesArgsOr",
+          ["atomicFence", "0", "1"],
+          e.start,
+          e.end,
+        );
+      if (e.args.length === 1) {
+        this.value(e.args[0]!);
+        validateAtomicOrder(e.args[0]!, "atomicFence", "fence");
+      }
+      return { type: "void", what: "'atomicFence'" };
+    }
+    // Raw-memory atomic intrinsics (`atomicLoad`, `atomicStore`, `atomicSwap`, `atomicExchange`,
+    // `atomicCompareExchange`, `atomicFetchAdd`/`Sub`/`And`/`Or`/`Xor`) on raw pointers inside
+    // `unsafe`, with optional explicit memory orderings.
+    if (
+      callee.kind === "ident" &&
+      RAW_ATOMIC_NAMES.has(callee.name) &&
+      this.ctx.lookup(callee.name, undefined) === undefined &&
+      !this.ctx.byName().has(callee.name) &&
+      !this.ctx.byName().has(`const ${callee.name}`)
+    ) {
+      const name = callee.name;
+      const isLoad = name === "atomicLoad";
+      const isStore = name === "atomicStore";
+      const isCas = name === "atomicCompareExchange";
+      const isFetch = RAW_ATOMIC_FETCH.has(name);
+      this.expecting().needsUnsafe(`'${name}'`, {
+        start: callee.start,
+        end: callee.end,
+      });
+      if (e.typeArgs.length > 1)
+        throw catalogued(
+          "E0504",
+          "expr.volatileTypeArgs",
+          [name],
+          e.start,
+          e.end,
+        );
+      const minArgs: usize = isLoad ? 1 : isCas ? 3 : 2;
+      const maxArgs: usize = isCas ? 5 : minArgs + 1;
+      if (e.args.length < minArgs || e.args.length > maxArgs)
+        throw catalogued(
+          "E0504",
+          isCas ? "expr.takesRange" : "expr.takesArgsOr",
+          [name, `${minArgs}`, `${maxArgs}`],
+          e.start,
+          e.end,
+        );
+      const givenType =
+        e.typeArgs.length === 1
+          ? this.ctx.resolveType(e.typeArgs[0]!)
+          : undefined;
+      const pArg: Ref<Expr> = e.args[0]!;
+      const pHeld = this.value(pArg);
+      const pRaw = isRefType(this.typing(), pHeld)
+        ? this.typing().rec(pHeld).to
+        : pHeld;
+      const pType = this.typing().unfold(pRaw);
+      const pRec = recOf(this.typing(), pType);
+      if (pRec?.kind !== "pointer")
+        throw catalogued(
+          "E1006",
+          "expr.atomicRawNeedsPtr",
+          [name, this.typing().show(pRaw)],
+          pArg.start,
+          pArg.end,
+        );
+      const ptr = pType as PointerType;
+      if (isRefType(this.typing(), pHeld)) this.ctx.coercions().set(pArg, ptr);
+      if (!isLoad && !pRec.mutable)
+        throw catalogued(
+          "E1006",
+          "expr.pointerNeedsMut",
+          [name],
+          pArg.start,
+          pArg.end,
+        );
+      const { to } = pRec;
+      if (
+        givenType !== undefined &&
+        this.typing().unfold(givenType) !== this.typing().unfold(to)
+      )
+        throw catalogued(
+          "E0504",
+          "expr.volatileTypeMismatch",
+          [name, this.typing().show(givenType), this.typing().show(pRaw)],
+          pArg.start,
+          pArg.end,
+        );
+      const lowered = this.ctx.tables().typing.lower(to);
+      if (lowered === "i128" || lowered === "u128")
+        throw catalogued(
+          "E1006",
+          "expr.atomicRawWide",
+          [name, this.typing().show(to)],
+          pArg.start,
+          pArg.end,
+        );
+      if (isFetch) {
+        const bitwise =
+          name === "atomicFetchAnd" ||
+          name === "atomicFetchOr" ||
+          name === "atomicFetchXor";
+        if (!isInteger(lowered) && !(bitwise && lowered === "boolean"))
+          throw catalogued(
+            "E0504",
+            bitwise
+              ? "expr.atomicRawIntegerOrBoolean"
+              : "expr.atomicRawInteger",
+            [name, this.typing().show(to)],
+            pArg.start,
+            pArg.end,
+          );
+      } else if (
+        !isInteger(lowered) &&
+        lowered !== "boolean" &&
+        kindOf(this.typing(), lowered) !== "pointer"
+      ) {
+        throw catalogued(
+          "E0504",
+          "expr.atomicRawKind",
+          [name, this.typing().show(to)],
+          pArg.start,
+          pArg.end,
+        );
+      }
+      for (let i: usize = 1; i < minArgs; i++) {
+        const vArg: Ref<Expr> = e.args[i]!;
+        this.expect(vArg, to);
+        const vt = this.value(vArg);
+        this.coerceAs(vArg, vt, to, "expr.argumentNotAssignable", []);
+      }
+      if (isCas) {
+        let succ = "seq_cst";
+        if (e.args.length >= 4) {
+          const succArg: Ref<Expr> = e.args[3]!;
+          this.value(succArg);
+          succ = validateAtomicOrder(succArg, name, "rmw");
+        }
+        if (e.args.length === 5) {
+          const failArg: Ref<Expr> = e.args[4]!;
+          this.value(failArg);
+          validateAtomicFailureOrder(failArg, name, succ);
+        }
+      } else if (e.args.length > minArgs) {
+        const orderArg: Ref<Expr> = e.args[minArgs]!;
+        this.value(orderArg);
+        const mode: "load" | "store" | "rmw" = isLoad
+          ? "load"
+          : isStore
+            ? "store"
+            : "rmw";
+        validateAtomicOrder(orderArg, name, mode);
+      }
+      return {
+        type: isStore ? "void" : to,
+        what: `'${name}'`,
+      };
     }
     // `BigInt(x)`: an integer of any size as a bigint. A float is refused rather than checked
     // for a fraction while the program runs.
@@ -2594,6 +3069,15 @@ export class Expressions<C extends Context> implements Union<C> {
     writing: boolean,
   ): Type {
     return this.operations().cGlobal(e, writing);
+  }
+
+  /** @throws {CompileError} */
+  threadLocal(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "ident" }>>,
+    writing: boolean,
+  ): Type {
+    return this.operations().threadLocal(e, writing);
   }
 
   /** @throws {CompileError} */
@@ -3185,6 +3669,7 @@ export class Expressions<C extends Context> implements Union<C> {
         if (e.narrows !== undefined)
           return this.interop().narrowedReturn(e.expr, e.narrows);
         let given = this.value(e.expr);
+        if (this.typing().isPoison(given)) return given;
         const wanted = this.ctx.exprsState.wanted.get(e);
         if (wanted !== undefined) {
           const other = this.readOther(e.expr, given, wanted);
@@ -3240,6 +3725,10 @@ export class Expressions<C extends Context> implements Union<C> {
         const object = isRefType(this.typing(), through)
           ? this.typing().rec(through).to
           : through;
+        if (this.typing().isPoison(object)) {
+          this.value(e.index);
+          return object;
+        }
         // A fixed array's element, checked against its known length when the program runs.
         if (isFixed(this.typing(), object)) {
           if (linked)
@@ -3576,6 +4065,8 @@ export class Expressions<C extends Context> implements Union<C> {
           );
         }
         // As `binaryType` says of an operand of no type.
+        if (this.typing().isPoison(type))
+          return e.op === "!" ? "boolean" : type;
         if (type === "never") return e.op === "!" ? "boolean" : "never";
         if (
           e.op === "!"
@@ -3623,6 +4114,7 @@ export class Expressions<C extends Context> implements Union<C> {
         const entry = this.receivers().dictEntry(e.operand);
         if (entry !== undefined) throw this.receivers().dictWrite(entry.place);
         const target = this.coercion().assignable(e.operand, true);
+        if (this.typing().isPoison(target)) return target;
         this.coercion().setterRaises(e, e.operand);
         // A loose brand takes back the base `++` gives; a strict one or a unit only through `as`.
         const brand = recOf(this.typing(), target);
@@ -4014,7 +4506,8 @@ export class Expressions<C extends Context> implements Union<C> {
         this.typing().rec(otherwise as RefType).mutable
       ) {
         if (
-          this.ctx.tables().typing.lower(a) === this.ctx.tables().typing.lower(b)
+          this.ctx.tables().typing.lower(a) ===
+          this.ctx.tables().typing.lower(b)
         )
           return then;
         if (!this.ctx.instance().concrete) {
@@ -4229,12 +4722,41 @@ export class Expressions<C extends Context> implements Union<C> {
     return type === "never" && this.operations().beforeChecks(e) !== undefined;
   }
 
+  // `fn !== null` or `fn === null` (either order) for a `@weak declare function`: tests whether
+  // the weak external symbol resolved at link time.
+  /** @throws {CompileError} */
+  private weakPresence(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "binary" }>>,
+  ): boolean {
+    if (e.op !== "===" && e.op !== "!==") return false;
+    const ident: Ref<Expr> | undefined =
+      e.left.kind === "ident" && e.right.kind === "null"
+        ? e.left
+        : e.right.kind === "ident" && e.left.kind === "null"
+          ? e.right
+          : undefined;
+    if (ident === undefined || ident.kind !== "ident") return false;
+    if (this.ctx.lookup(ident.name, undefined) !== undefined) return false;
+    const fId = this.ctx.byName().get(ident.name);
+    if (fId === undefined) return false;
+    const b = this.ctx.view().arenas.bodyOf(fId);
+    if (b.foreign !== true || b.weak !== true) return false;
+    const instance = this.ctx.instanceOf(fId, undefined);
+    this.ctx.tables().weakTests.set(e.id, {
+      instance,
+      when: e.op === "!==",
+    });
+    return true;
+  }
+
   /** @throws {CompileError} */
   binaryValue(
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "binary" }>>,
   ): Type {
     if (this.receivers().presence(e)) return "boolean";
+    if (this.weakPresence(e)) return "boolean";
     // The migration lint rewrites loose equality to strict, so native code never uses it.
     if (e.op === "==" || e.op === "!=")
       throw catalogued("E0802", "expr.looseEquality", [e.op], e.start, e.end);
@@ -4286,6 +4808,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (e.op === "in") {
       if (e.right.kind === "ident") this.ctx.exprsState.objects.add(e.right.id);
       const tested = this.value(e.right);
+      if (this.typing().isPoison(tested)) return "boolean";
       this.ctx.exprsState.once.add(e.right.id);
       if (this.expecting().dictOf(tested) !== undefined) {
         const key = this.expecting().dictKey(e.left);
@@ -4860,6 +5383,7 @@ export class Expressions<C extends Context> implements Union<C> {
     to: Type,
     message: string,
   ): void {
+    if (this.typing().isPoison(type) || this.typing().isPoison(to)) return;
     const now = this.ctx.tables().rewrites.rewritten(given);
     if (now !== undefined) this.coerceNow(now, type, to, message);
     else this.coerceNow(given, type, to, message);
@@ -4920,6 +5444,7 @@ export class Expressions<C extends Context> implements Union<C> {
     to: Type,
     message: string,
   ): void {
+    if (this.typing().isPoison(given) || this.typing().isPoison(to)) return;
     let type = given;
     const other = this.readOther(e, type, to);
     if (other !== undefined) {
@@ -4928,13 +5453,13 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     const tk = kindOf(this.typing(), to);
     const wants = tk === "ref" ? (to as RefType) : this.typing().optionRef(to);
-    if (wants !== undefined && this.typing().rec(wants).mutable)
+    if (wants !== undefined && this.typing().refMutable(wants))
       this.expecting().lendsShared(e);
     if (
       (e.kind === "ident" || e.kind === "member") &&
       (this.typing().isUnknown(to) ||
         (wants !== undefined &&
-          this.typing().isUnknown(this.typing().rec(wants).to)))
+          this.typing().isUnknown(this.typing().refTo(wants))))
     ) {
       const held = this.ctx.lentUnknown(e, wants !== undefined);
       const low = this.ctx.tables().typing.lower(type);
@@ -4943,15 +5468,14 @@ export class Expressions<C extends Context> implements Union<C> {
         held !== type &&
         (wants === undefined || low === "f64" || low === "f32")
       ) {
-        if (e.kind === "member")
-          this.ctx.instance().narrowedFields?.delete(e);
+        if (e.kind === "member") this.ctx.instance().narrowedFields?.delete(e);
         this.ctx.types().set(e, held);
         type = held;
       }
     }
     // Lent as a whole, an Option of a `Mut` is the slot it is in, as declared.
     if (wants !== undefined && this.ctx.exprsState.readShared.has(e.id)) {
-      const slot = this.typing().rec(wants).to;
+      const slot = this.typing().refTo(wants);
       if (
         slot !== type &&
         this.ctx.tables().typing.optionRef(slot) !== undefined &&
@@ -5001,7 +5525,7 @@ export class Expressions<C extends Context> implements Union<C> {
       isRefType(this.typing(), to) &&
       !isRefType(this.typing(), type)
     ) {
-      const target = this.typing().rec(to).to;
+      const target = this.typing().refTo(to as RefType);
       if (
         this.ctx.tables().typing.lower(type) !==
           this.ctx.tables().typing.lower(target) &&
@@ -5289,10 +5813,7 @@ export class Expressions<C extends Context> implements Union<C> {
       !this.ctx.tables().typing.fits(type, lent) &&
       this.ctx
         .tables()
-        .typing.fits(
-          this.typing().rec(type).to,
-          this.typing().rec(lent).to,
-        )
+        .typing.fits(this.typing().rec(type).to, this.typing().rec(lent).to)
     ) {
       this.ctx.coercions().set(e, to);
       return;
@@ -5941,7 +6462,7 @@ export class Expressions<C extends Context> implements Union<C> {
   condition(this: Mut<this>, e: Ref<Expr>): void {
     const type = this.operand(e);
     // A value of no type is in code an instance never reaches, where anything goes.
-    if (type === "never") return;
+    if (type === "never" || this.typing().isPoison(type)) return;
     if (this.typing().isOption(type))
       throw catalogued(
         "E0102",

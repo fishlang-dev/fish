@@ -88,10 +88,12 @@ type __EventInvoker = (slotPtr: MutPtr<u64>) => void;
 
 type __EventListenerEntry = shared<{
   id: i64;
+  fnId: u64;
   typeTag: u64;
   invoke: __EventInvoker;
   once: boolean;
   fired: Atomic<i64>;
+  removed: Atomic<i64>;
   signal: AbortSignal | undefined;
 }>;
 
@@ -113,6 +115,7 @@ class EventTarget<Events> {
       signal = options.signal;
     }
     if (signal !== undefined && signal.aborted) return;
+    const fnId = __fnId(listener);
     const key: string = type;
     const invoke: __EventInvoker = (slotPtr: MutPtr<u64>) => {
       let box = new Rc<CustomEvent<Events[K]>[]>([]);
@@ -130,25 +133,58 @@ class EventTarget<Events> {
     const id = this.#nextId.add(1);
     const entry: __EventListenerEntry = shared({
       id,
+      fnId,
       typeTag: __eventTypeVtable<Events[K]>(),
       invoke,
       once,
       fired: new Atomic<i64>(0),
+      removed: new Atomic<i64>(0),
       signal,
     });
     this.#listeners.update((map) => {
       const existing = map.get(key.clone());
       let list: __EventListenerEntry[] = [];
+      let duplicate = false;
       if (existing !== undefined) {
         for (const item of existing) {
           const dead =
             (item.signal !== undefined && item.signal!.aborted) ||
-            item.fired.load() !== 0;
-          if (!dead) list.push(item.clone());
+            item.fired.load() !== 0 ||
+            item.removed.load() !== 0;
+          if (!dead) {
+            if (item.fnId === fnId) duplicate = true;
+            list.push(item.clone());
+          }
         }
       }
-      list.push(entry);
+      if (!duplicate) list.push(entry);
       map.set(key, list);
+    });
+  }
+
+  removeEventListener<K extends keyof Events>(
+    type: K,
+    listener: (event: CustomEvent<Events[K]>) => void,
+  ): void {
+    const fnId = __fnId(listener);
+    const key: string = type;
+    this.#listeners.update((map) => {
+      const existing = map.get(key.clone());
+      if (existing === undefined) return;
+      let kept: __EventListenerEntry[] = [];
+      for (const item of existing) {
+        if (item.fnId === fnId && item.removed.load() === 0) {
+          item.removed.store(1);
+          continue;
+        }
+        const dead =
+          (item.signal !== undefined && item.signal!.aborted) ||
+          item.fired.load() !== 0 ||
+          item.removed.load() !== 0;
+        if (!dead) kept.push(item.clone());
+      }
+      if (kept.length === 0) map.delete(key);
+      else map.set(key, kept);
     });
   }
 
@@ -162,7 +198,8 @@ class EventTarget<Events> {
       for (const entry of existing) {
         const dead =
           (entry.signal !== undefined && entry.signal!.aborted) ||
-          entry.fired.load() !== 0;
+          entry.fired.load() !== 0 ||
+          entry.removed.load() !== 0;
         if (dead) continue;
         kept.push(entry.clone());
         if (entry.typeTag === tag) run.push(entry.clone());
@@ -174,6 +211,7 @@ class EventTarget<Events> {
     for (const entry of snapshot) {
       if (event.__state.read((s) => s.stopped)) break;
       if (entry.signal !== undefined && entry.signal!.aborted) continue;
+      if (entry.removed.load() !== 0) continue;
       if (entry.once) {
         if (entry.fired.compareExchange(0, 1) !== 0) continue;
         const removeId = entry.id;

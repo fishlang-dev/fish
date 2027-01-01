@@ -1,7 +1,13 @@
+import { createHash } from "std:crypto";
 import { catalogued, CompileError } from "./diag.fsh";
 import { nextId, respanExpr, type Ids } from "./nodes.fsh";
-import { parseExpression, type Expr } from "./parser.fsh";
-import { cloneExpr } from "./rebuild.fsh";
+import {
+  parseExpression,
+  type Expr,
+  type Param,
+  type TypeNode,
+} from "./parser.fsh";
+import { cloneExpr, cloneTypeNode } from "./rebuild.fsh";
 
 type Call = Extract<Expr, { kind: "call" }>;
 
@@ -10,6 +16,19 @@ export type MatchField = {
   name: string;
   nested: MatchField[];
 };
+
+// Source location and file content digest of a `toMatchInlineSnapshot(...)` call site.
+export type InlineSite = {
+  file: string;
+  argsStart: usize;
+  argsEnd: usize;
+  hash: string;
+};
+
+// SHA-256 digest of a source file's UTF-8 text, used to detect edits made since a test run began.
+export function inlineSourceHash(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
 
 // std:test's matchers, each checked as a call of one of Expectation's `__` methods given functions
 // written here and checked at the call, where the value's type is known: a generic class's methods
@@ -42,6 +61,7 @@ const MATCHERS = new Set<string>([
   "toBeDefined",
   "toThrow",
   "toMatchSnapshot",
+  "toMatchInlineSnapshot",
   "toHaveBeenCalled",
   "toHaveBeenCalledTimes",
   "toHaveBeenCalledWith",
@@ -54,7 +74,9 @@ function isIdentifier(name: string): boolean {
 }
 
 function propAccess(base: string, key: string): string {
-  return isIdentifier(key) ? `${base}.${key}` : `${base}[${JSON.stringify(key)}]`;
+  return isIdentifier(key)
+    ? `${base}.${key}`
+    : `${base}[${JSON.stringify(key)}]`;
 }
 
 function matchPredicate(
@@ -66,8 +88,7 @@ function matchPredicate(
   for (const f of fields) {
     const aNext = propAccess(aPath, f.name);
     const bNext = propAccess(bPath, f.name);
-    if (f.nested.length > 0)
-      parts.push(matchPredicate(f.nested, aNext, bNext));
+    if (f.nested.length > 0) parts.push(matchPredicate(f.nested, aNext, bNext));
     else parts.push(`${aNext} === ${bNext}`);
   }
   return parts.length === 0 ? "true" : `(${parts.join(" && ")})`;
@@ -97,6 +118,7 @@ export function expectationCall(
   matcher: string,
   isStringValue: boolean = false,
   matchFields: MatchField[] | undefined = undefined,
+  inlineSite: InlineSite | undefined = undefined,
 ): Expr | undefined {
   if (!MATCHERS.has(matcher)) return undefined;
   let receiver = cloneExpr(object);
@@ -107,6 +129,14 @@ export function expectationCall(
       throw catalogued(
         "E0504",
         "matchers.snapshotNot",
+        [],
+        object.start,
+        object.end,
+      );
+    if (matcher === "toMatchInlineSnapshot")
+      throw catalogued(
+        "E0504",
+        "matchers.inlineSnapshotNot",
         [],
         object.start,
         object.end,
@@ -139,6 +169,7 @@ export function expectationCall(
     negated,
     isStringValue,
     matchFields,
+    inlineSite,
   );
 }
 
@@ -153,6 +184,7 @@ function helperCall(
   negated: boolean,
   isStringValue: boolean,
   matchFields: MatchField[] | undefined,
+  inlineSite: InlineSite | undefined,
 ): Expr {
   const args: Ref<Expr[]> = e.args;
   for (const a of args)
@@ -241,6 +273,19 @@ function helperCall(
     source = isStringValue
       ? `R.__snapshot((x, v) => x.__shownString(v))`
       : `R.__snapshot(${SHOW})`;
+  } else if (matcher === "toMatchInlineSnapshot") {
+    takes(e, matcher, 0, 1, "matchers.takesInlineSnapshot");
+    const show = isStringValue ? "(x, v) => x.__shownString(v)" : SHOW;
+    const file = inlineSite !== undefined ? inlineSite!.file : "";
+    const argsStart = inlineSite !== undefined ? inlineSite!.argsStart : 0;
+    const argsEnd = inlineSite !== undefined ? inlineSite!.argsEnd : 0;
+    const hash = inlineSite !== undefined ? inlineSite!.hash : "";
+    if (given === 1) {
+      source = `R.__inlineSnapshot(A, ${JSON.stringify(file)}, ${argsStart}, ${argsEnd}, ${JSON.stringify(hash)}, ${show})`;
+      passed = true;
+    } else {
+      source = `R.__inlineSnapshot(undefined, ${JSON.stringify(file)}, ${argsStart}, ${argsEnd}, ${JSON.stringify(hash)}, ${show})`;
+    }
   } else if (matcher === "toHaveBeenCalled") {
     takes(e, matcher, 0, 0, "matchers.takesNothing");
     source = `R.__called((m) => m.__callCount())`;
@@ -294,6 +339,89 @@ function helperCall(
     }
   }
   return call;
+}
+
+// Whether a `fake<T>(seed, overrides)` call's second argument has already been wrapped in the
+// Partial<T> JSON-encoding arrow.
+export function isFakeWrapped(e: Ref<Call>): boolean {
+  if (e.args.length !== 2) return false;
+  const second: Ref<Expr> = e.args[1]!;
+  if (second.kind !== "call") return false;
+  const sc: Ref<Expr> = second.callee;
+  if (sc.kind !== "arrow" || sc.params.length !== 1) return false;
+  const param: Ref<Param> = sc.params[0]!;
+  return param.pattern.kind === "ident" && param.pattern.name === "__fake_ov";
+}
+
+// Wraps the `overrides` argument of `fake<T>(seed, overrides)` in an immediately-invoked arrow
+// typed as `(__fake_ov?: Partial<T>): string => ...` so overrides get full contextual typing
+// against `Partial<T>` and serialize only present fields to JSON.
+/** @throws {CompileError} */
+export function fakeOverridesExpr(
+  ids: Mut<Ids>,
+  written: Ref<TypeNode>,
+  ov: Ref<Expr>,
+): Expr {
+  const at = { start: ov.start, end: ov.end };
+  const partialType: TypeNode = {
+    id: nextId(ids),
+    kind: "ref",
+    name: "Partial",
+    args: [cloneTypeNode(written)],
+    ...at,
+  };
+  const stringType: TypeNode = {
+    id: nextId(ids),
+    kind: "ref",
+    name: "string",
+    args: [],
+    ...at,
+  };
+  const param: Param = {
+    ...at,
+    id: nextId(ids),
+    pattern: {
+      id: nextId(ids),
+      kind: "ident",
+      name: "__fake_ov",
+      ...at,
+    },
+    type: partialType,
+    optional: true,
+    rest: false,
+    default: undefined,
+    modifiers: [],
+    decorators: [],
+    comptime: false,
+  };
+  const body = respanExpr(
+    parseExpression(
+      '__fake_ov === undefined ? "" : JSON.stringify(__fake_ov)',
+      ids,
+    ),
+    at,
+  );
+  const encoder: Expr = {
+    id: nextId(ids),
+    kind: "arrow",
+    move: false,
+    async: false,
+    typeParams: [],
+    params: [param],
+    returnType: stringType,
+    throws: undefined,
+    body,
+    ...at,
+  };
+  return {
+    id: nextId(ids),
+    kind: "call",
+    callee: encoder,
+    typeArgs: [],
+    args: [cloneExpr(ov)],
+    optional: false,
+    ...at,
+  };
 }
 
 /** @throws {CompileError} */

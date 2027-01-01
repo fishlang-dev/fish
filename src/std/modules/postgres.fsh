@@ -13,16 +13,21 @@ import {
   __clampListLimit,
   __jobSettings,
   __jobState,
+  __nextCronSlot,
   __queueSettings,
+  __repeatSlotKey,
+  __resolvedRepeatKey,
   __retryDelay,
   __LEASE_LAPSED,
   type __RawJobRow,
   type DeadJob,
   type EnqueueOptions,
   type Job,
+  type JobSettings,
   type JobSummary,
   type QueueOptions,
   type QueueSettings,
+  type RepeatOptions,
 } from "std:jobs";
 declare function fsh_rt_crypto_digest(
   which: i64,
@@ -69,6 +74,26 @@ export class RowError extends Error {
   }
 }
 
+// Raised by withLock when wait is false and another session already holds the advisory lock.
+export class LockBusyError extends Error {
+  lockName: string;
+  constructor(message: string, lockName: string) {
+    super(message);
+    this.name = "LockBusyError";
+    this.lockName = lockName;
+  }
+}
+
+// Options for Postgres session advisory locks (withLock and tryWithLock).
+// wait defaults to true (blocking on pg_advisory_lock); false uses pg_try_advisory_lock.
+// timeoutMs bounds how long lock acquisition waits (0 or omitted means no limit).
+// signal cancels waiting for the lock and aborts the signal passed to fn.
+export type LockOptions = {
+  wait?: boolean;
+  timeoutMs?: i64;
+  signal?: AbortSignal;
+};
+
 // Options for Pool.connect, overriding URL query parameters when given.
 // Timeouts are whole milliseconds (0 means no limit). slowQueryMs logs queries
 // whose duration meets or exceeds it via std:log (omitted disables logging).
@@ -85,6 +110,11 @@ export type ConnectOptions = PoolOptions;
 // Per-query options for Pool and Transaction query/execute/exec methods.
 export type QueryOptions = {
   timeoutMs?: i64;
+};
+
+// Options for Pool.listen: an AbortSignal ends listening and closes its dedicated connection.
+export type ListenOptions = {
+  signal?: AbortSignal;
 };
 
 // Per-transaction options for Pool.begin.
@@ -1600,7 +1630,14 @@ export class Pool {
     const startedAt = Date.now();
     let result: Outcome | PostgresError;
     try {
-      result = await runTimed(conn, this.config, sql, params, simple, timeoutMs);
+      result = await runTimed(
+        conn,
+        this.config,
+        sql,
+        params,
+        simple,
+        timeoutMs,
+      );
     } catch (e) {
       logSlowQuery(this.config, sql, startedAt, 0);
       throw e;
@@ -1619,30 +1656,49 @@ export class Pool {
   }
 
   // The notifications sent on channel, read on a connection of its own outside the pool's max,
-  // until the loop leaves. A connection that breaks is opened again and listens again, what was
-  // sent meanwhile being lost as it is for any Postgres listener; after a minute of failed
-  // attempts the last failure is thrown, and a pool closed meanwhile ends the loop instead.
+  // until the loop leaves or options.signal aborts. A connection that breaks is opened again and
+  // listens again, what was sent meanwhile being lost as it is for any Postgres listener; after a
+  // minute of failed attempts the last failure is thrown, and a pool closed meanwhile ends the loop
+  // instead.
   async *listen(
     this: Ref<this>,
     channel: string,
+    options: ListenOptions = {},
   ): AsyncGenerator<Notification> throws PostgresError | IoError | AbortError {
+    const signal = options.signal ?? null;
+    if (signal !== null && signal.aborted) return;
     if (this.state.closed.load()) throw new IoError(CLOSED);
     let conn = await listening(this.config, channel);
+    if (signal !== null) conn.opening.push(signal.clone());
     while (true) {
+      if (signal !== null && signal.aborted) {
+        await conn.terminate();
+        return;
+      }
       let m: Message = { kind: 0, body: [] };
       let broken = false;
       try {
         m = await conn.next();
       } catch (e) {
+        if (e instanceof AbortError && signal !== null && signal.aborted) {
+          await conn.terminate();
+          return;
+        }
         if (!(e instanceof IoError)) throw e;
         broken = true;
       }
       // With no statement running, an ErrorResponse is the server ending the connection, as a
       // shutdown or pg_terminate_backend does.
       if (broken || m.kind === 69) {
-        const again = await relistened(this.config, this.state, channel);
+        const again = await relistened(
+          this.config,
+          this.state,
+          channel,
+          signal !== null ? signal.clone() : null,
+        );
         if (again === null) return;
         conn = again;
+        if (signal !== null) conn.opening.push(signal.clone());
       } else if (m.kind === 65) yield notification(m.body);
     }
   }
@@ -1811,6 +1867,438 @@ export class Pool {
     const deadline: i64 = txTimeoutMs > 0 ? Date.now() + txTimeoutMs : 0;
     return new Transaction(conn, permit, state, this.config.clone(), deadline);
   }
+
+  // Runs fn while holding a Postgres session-level advisory lock derived from name.
+  // Acquires a dedicated pooled connection outside any transaction, runs pg_advisory_lock($1)
+  // (or pg_try_advisory_lock($1) when options.wait is false), and passes fn an AbortSignal
+  // that aborts if the holding connection drops or options.signal aborts. Always runs
+  // pg_advisory_unlock($1) in finally and discards the connection if unlock fails or the
+  // connection was lost so a leaked session lock never poisons the pool.
+  async withLock<T, E = never>(
+    this: Ref<this>,
+    name: string,
+    fn: (signal: AbortSignal) => Promise<T> throws E,
+    options: LockOptions = {},
+  ): Promise<T> throws
+    E | LockBusyError | PostgresError | IoError | AbortError | TypeError {
+    const key = advisoryLockKey(name);
+    const wait = options.wait !== false;
+    const timeoutMs =
+      options.timeoutMs !== undefined
+        ? optionMillis(
+            options.timeoutMs,
+            "timeoutMs, how long waiting for an advisory lock may take",
+          )
+        : 0;
+    if (options.signal !== undefined && options.signal.aborted) {
+      throw new AbortError(options.signal.reason ?? "aborted");
+    }
+    const state = this.state.clone();
+    const _permit = await state.gate.acquire();
+    if (state.closed.load()) throw new IoError(CLOSED);
+    let conn = await taken(state, this.config);
+    const locked = await acquireAdvisoryLock(
+      conn,
+      this.config,
+      state,
+      key,
+      wait,
+      timeoutMs,
+      options.signal,
+    );
+    if (locked === null) {
+      throw new LockBusyError(
+        "advisory lock '" + name + "' is already held",
+        name,
+      );
+    }
+    return await runUnderAdvisoryLock<T, E>(
+      locked,
+      state,
+      key,
+      fn,
+      options.signal,
+    );
+  }
+
+  // Non-blocking variant of withLock: acquires via pg_try_advisory_lock($1) and returns null
+  // immediately if another session holds the lock.
+  async tryWithLock<T, E = never>(
+    this: Ref<this>,
+    name: string,
+    fn: (signal: AbortSignal) => Promise<T> throws E,
+    options: LockOptions = {},
+  ): Promise<T | null> throws
+    E | PostgresError | IoError | AbortError | TypeError {
+    const key = advisoryLockKey(name);
+    const timeoutMs =
+      options.timeoutMs !== undefined
+        ? optionMillis(
+            options.timeoutMs,
+            "timeoutMs, how long waiting for an advisory lock may take",
+          )
+        : 0;
+    if (options.signal !== undefined && options.signal.aborted) {
+      throw new AbortError(options.signal.reason ?? "aborted");
+    }
+    const state = this.state.clone();
+    const _permit = await state.gate.acquire();
+    if (state.closed.load()) throw new IoError(CLOSED);
+    let conn = await taken(state, this.config);
+    const locked = await acquireAdvisoryLock(
+      conn,
+      this.config,
+      state,
+      key,
+      false,
+      timeoutMs,
+      options.signal,
+    );
+    if (locked === null) return null;
+    return await runUnderAdvisoryLock<T, E>(
+      locked,
+      state,
+      key,
+      fn,
+      options.signal,
+    );
+  }
+}
+
+// Derives a deterministic 64-bit Postgres advisory lock key from a non-empty name
+// using the first 8 bytes of SHA-256 in big-endian signed 64-bit order.
+export function advisoryLockKey(name: string): i64 throws TypeError | IoError {
+  if (name.length === 0)
+    throw new TypeError("advisory lock name must not be empty");
+  const none: u8[] = [];
+  const hash = digest(0, none, new TextEncoder().encode(name), 0);
+  return get64(hash, 0);
+}
+
+// Runs fn while holding a Postgres session-level advisory lock derived from name on a
+// dedicated connection from pool. Session advisory locks are tied to the live TCP session:
+// if the holder disconnects or crashes, Postgres releases the lock automatically, and fn's
+// AbortSignal aborts as soon as the client observes the dropped connection.
+export async function withLock<T, E = never>(
+  pool: Ref<Pool>,
+  name: string,
+  fn: (signal: AbortSignal) => Promise<T> throws E,
+  options: LockOptions = {},
+): Promise<T> throws
+  E | LockBusyError | PostgresError | IoError | AbortError | TypeError {
+  return await pool.withLock<T, E>(name, fn, options);
+}
+
+// Non-blocking variant of withLock: tries pg_try_advisory_lock($1) and returns null if busy.
+export async function tryWithLock<T, E = never>(
+  pool: Ref<Pool>,
+  name: string,
+  fn: (signal: AbortSignal) => Promise<T> throws E,
+  options: LockOptions = {},
+): Promise<T | null> throws
+  E | PostgresError | IoError | AbortError | TypeError {
+  return await pool.tryWithLock<T, E>(name, fn, options);
+}
+
+function parsePgBool(outcome: Ref<Outcome>): boolean {
+  if (outcome.rows.length === 0 || outcome.rows[0].length === 0) return false;
+  const raw = outcome.rows[0][0].clone();
+  if (raw === null) return false;
+  const text = new TextDecoder().decode(raw);
+  return text === "t" || text === "true" || text === "1";
+}
+
+type AcquireWatchFlag = {
+  done: Atomic<boolean>;
+  timedOut: Atomic<boolean>;
+  cancelled: Atomic<boolean>;
+};
+
+async function watchLockAcquire(
+  timeoutMs: i64,
+  callerSignal: AbortSignal | null,
+  host: string,
+  port: i64,
+  pid: i64,
+  secret: i64,
+  stop: AbortSignal,
+  readAbort: AbortController,
+  flag: shared<AcquireWatchFlag>,
+): Promise<void> {
+  const waitSignal =
+    callerSignal !== null
+      ? AbortSignal.any([stop.clone(), callerSignal.clone()])
+      : stop.clone();
+  if (timeoutMs > 0) {
+    try {
+      await sleep(timeoutMs, waitSignal);
+    } catch (_e) {
+      if (flag.done.load()) return;
+      if (callerSignal !== null && callerSignal.aborted) {
+        flag.cancelled.store(true);
+        if (pid !== 0) await sendCancel(host, port, pid, secret);
+        readAbort.abort(callerSignal.reason ?? "aborted");
+        return;
+      }
+      return;
+    }
+    if (flag.done.load()) return;
+    flag.timedOut.store(true);
+    if (pid === 0) {
+      readAbort.abort();
+      return;
+    }
+    await sendCancel(host, port, pid, secret);
+    if (flag.done.load()) return;
+    try {
+      await sleep(5000, stop);
+    } catch (_e) {
+      return;
+    }
+    if (!flag.done.load()) readAbort.abort();
+  } else if (callerSignal !== null) {
+    while (!flag.done.load() && !callerSignal.aborted && !stop.aborted) {
+      try {
+        await sleep(60000, waitSignal.clone());
+      } catch (_e) {
+        break;
+      }
+    }
+    if (flag.done.load()) return;
+    if (callerSignal.aborted) {
+      flag.cancelled.store(true);
+      if (pid !== 0) await sendCancel(host, port, pid, secret);
+      readAbort.abort(callerSignal.reason ?? "aborted");
+    }
+  }
+}
+
+async function runLockAcquireQuery(
+  conn: Mut<Conn>,
+  config: Ref<Config>,
+  sql: string,
+  key: i64,
+  timeoutMs: i64,
+  callerSignal: Ref<AbortSignal | undefined>,
+): Promise<Outcome | PostgresError> throws IoError | AbortError {
+  const params: SqlValue[] = [key];
+  if (timeoutMs <= 0 && callerSignal === undefined) {
+    return await conn.run(sql, params);
+  }
+  const stop = new AbortController();
+  const readAbort = new AbortController();
+  conn.opening.push(readAbort.signal.clone());
+  const flag = shared<AcquireWatchFlag>({
+    done: new Atomic(false),
+    timedOut: new Atomic(false),
+    cancelled: new Atomic(false),
+  });
+  const watcher = spawn(
+    watchLockAcquire(
+      timeoutMs,
+      callerSignal !== undefined ? callerSignal.clone() : null,
+      config.host.clone(),
+      config.port,
+      conn.backendPid,
+      conn.backendSecret,
+      stop.signal.clone(),
+      readAbort,
+      flag.clone(),
+    ),
+  );
+  try {
+    const result = await conn.run(sql, params);
+    flag.done.store(true);
+    stop.abort();
+    conn.opening.pop();
+    await watcher;
+    return result;
+  } catch (e) {
+    flag.done.store(true);
+    stop.abort();
+    conn.opening.pop();
+    await watcher;
+    if (e instanceof AbortError && flag.timedOut.load()) {
+      let late = new IoError(
+        "waiting for Postgres advisory lock exceeded " +
+          String(timeoutMs) +
+          "ms timeout",
+      );
+      late.code = "ETIMEDOUT";
+      throw late;
+    }
+    throw e;
+  }
+}
+
+type LockLostFlag = {
+  lost: Atomic<boolean>;
+};
+
+async function acquireAdvisoryLock(
+  conn: Conn,
+  config: Ref<Config>,
+  state: Ref<shared<Shared>>,
+  key: i64,
+  wait: boolean,
+  timeoutMs: i64,
+  callerSignal: Ref<AbortSignal | undefined>,
+): Promise<Conn | null> throws PostgresError | IoError | AbortError {
+  let c = conn;
+  const sql = wait
+    ? "SELECT pg_advisory_lock($1)"
+    : "SELECT pg_try_advisory_lock($1) AS acquired";
+  let result: Outcome | PostgresError;
+  try {
+    result = await runLockAcquireQuery(
+      c,
+      config,
+      sql,
+      key,
+      timeoutMs,
+      callerSignal,
+    );
+  } catch (e) {
+    await c.terminate();
+    throw e;
+  }
+  if (result instanceof PostgresError) {
+    if (c.status === 73) {
+      try {
+        await returned(state, c);
+      } catch (_e) {}
+    } else {
+      await c.terminate();
+    }
+    throw result;
+  }
+  if (!wait && !parsePgBool(result)) {
+    await returned(state, c);
+    return null;
+  }
+  return c;
+}
+
+// Watches the idle lock-holding connection while fn runs. EOF, I/O failure, or an
+// unsolicited ErrorResponse (kind 69, such as pg_terminate_backend or server shutdown)
+// marks the connection lost and aborts lockAbort so fn stops promptly.
+async function monitorLockConn(
+  stream: TcpStream,
+  stop: AbortSignal,
+  lockAbort: AbortController,
+  flag: shared<LockLostFlag>,
+): Promise<void> {
+  let buf: u8[] = [];
+  let start: i64 = 0;
+  while (!stop.aborted) {
+    let got: u8[];
+    try {
+      got = await stream.read(65536, stop.clone());
+    } catch (e) {
+      if (stop.aborted || e instanceof AbortError) return;
+      flag.lost.store(true);
+      lockAbort.abort("Postgres advisory lock connection lost: " + e.message);
+      return;
+    }
+    if (got.length === 0) {
+      if (stop.aborted) return;
+      flag.lost.store(true);
+      lockAbort.abort("Postgres advisory lock connection closed by server");
+      return;
+    }
+    for (const b of got) buf.push(b);
+    while ((buf.length as i64) - start >= 5) {
+      const len = get32(buf, start + 1);
+      if (len < 4) {
+        flag.lost.store(true);
+        lockAbort.abort(
+          "Postgres advisory lock connection sent malformed data",
+        );
+        return;
+      }
+      if ((buf.length as i64) - start < 1 + len) break;
+      const kind = buf[start as usize];
+      start += 1 + len;
+      if (kind === 69) {
+        flag.lost.store(true);
+        lockAbort.abort(
+          "Postgres advisory lock connection terminated by server",
+        );
+        return;
+      }
+    }
+    if (start > 0) {
+      buf.splice(0, start);
+      start = 0;
+    }
+  }
+}
+
+async function releaseAdvisoryLockConn(
+  conn: Conn,
+  state: Ref<shared<Shared>>,
+  key: i64,
+  lost: boolean,
+): Promise<void> {
+  let c = conn;
+  if (lost) {
+    await c.terminate();
+    return;
+  }
+  let unlocked = false;
+  try {
+    const params: SqlValue[] = [key];
+    const res = await c.run("SELECT pg_advisory_unlock($1)", params);
+    if (!(res instanceof PostgresError)) {
+      unlocked = true;
+    }
+  } catch (_e) {
+    unlocked = false;
+  }
+  if (unlocked && c.status === 73) {
+    try {
+      await returned(state, c);
+    } catch (_e) {}
+  } else {
+    await c.terminate();
+  }
+}
+
+async function runUnderAdvisoryLock<T, E = never>(
+  conn: Conn,
+  state: Ref<shared<Shared>>,
+  key: i64,
+  fn: (signal: AbortSignal) => Promise<T> throws E,
+  callerSignal: Ref<AbortSignal | undefined>,
+): Promise<T> throws E {
+  const stopMonitor = new AbortController();
+  const lockAbort = new AbortController();
+  const lockSignal = lockAbort.signal.clone();
+  const flag = shared<LockLostFlag>({ lost: new Atomic(false) });
+  const monitor = spawn(
+    monitorLockConn(
+      conn.stream.clone(),
+      stopMonitor.signal.clone(),
+      lockAbort,
+      flag.clone(),
+    ),
+  );
+  const fnSignal =
+    callerSignal !== undefined
+      ? AbortSignal.any([lockSignal, callerSignal.clone()])
+      : lockSignal;
+  try {
+    const value = await fn(fnSignal);
+    stopMonitor.abort();
+    await monitor;
+    await releaseAdvisoryLockConn(conn, state, key, flag.lost.load());
+    return value;
+  } catch (e) {
+    stopMonitor.abort();
+    await monitor;
+    await releaseAdvisoryLockConn(conn, state, key, flag.lost.load());
+    throw e;
+  }
 }
 
 const CLOSED = "the pool is closed; connect a new one with Pool.connect";
@@ -1833,21 +2321,32 @@ async function listening(
 }
 
 // A listening connection opened again after one broke, tried with a backoff from 100 ms to 5 s for
-// a minute, a server still starting up included; null once the pool is closed.
+// a minute, a server still starting up included; null once the pool is closed or signal aborts.
 async function relistened(
   config: Ref<Config>,
   state: Ref<shared<Shared>>,
   channel: string,
+  signal: AbortSignal | null = null,
 ): Promise<Conn | null> throws PostgresError | IoError | AbortError {
   const until = Date.now() + 60000;
   let wait: i64 = 100;
   while (true) {
     if (state.closed.load()) return null;
-    await sleep(wait);
+    if (signal !== null && signal.aborted) return null;
+    try {
+      if (signal !== null) await sleep(wait, signal.clone());
+      else await sleep(wait);
+    } catch (e) {
+      if (e instanceof AbortError && signal !== null && signal.aborted)
+        return null;
+      throw e;
+    }
     wait = wait * 2 > 5000 ? 5000 : wait * 2;
     try {
       return await listening(config, channel);
     } catch (e) {
+      if (e instanceof AbortError && signal !== null && signal.aborted)
+        return null;
       if (e instanceof AbortError || Date.now() >= until) throw e;
     }
   }
@@ -2057,7 +2556,14 @@ export class Transaction {
     const startedAt = Date.now();
     let result: Outcome | PostgresError;
     try {
-      result = await runTimed(conn, this.config, sql, params, simple, timeoutMs);
+      result = await runTimed(
+        conn,
+        this.config,
+        sql,
+        params,
+        simple,
+        timeoutMs,
+      );
     } catch (e) {
       logSlowQuery(this.config, sql, startedAt, 0);
       __traceDone(traced, e.message);
@@ -2108,7 +2614,7 @@ export class Transaction {
 const ENDED = "the transaction has ended; begin another with Pool.begin";
 
 const PG_SCHEMA =
-  "CREATE TABLE IF NOT EXISTS fish_jobs (id BIGSERIAL PRIMARY KEY, queue TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'ready', attempts BIGINT NOT NULL DEFAULT 0, max_attempts BIGINT NOT NULL, run_at TIMESTAMPTZ NOT NULL, claim TEXT, last_error TEXT);\nALTER TABLE fish_jobs ADD COLUMN IF NOT EXISTS claim TEXT;\nCREATE INDEX IF NOT EXISTS fish_jobs_due ON fish_jobs (queue, run_at) WHERE state = 'ready'";
+  "CREATE TABLE IF NOT EXISTS fish_jobs (id BIGSERIAL PRIMARY KEY, queue TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'ready', attempts BIGINT NOT NULL DEFAULT 0, max_attempts BIGINT NOT NULL, run_at TIMESTAMPTZ NOT NULL, claim TEXT, last_error TEXT, priority BIGINT NOT NULL DEFAULT 0, unique_key TEXT, cron TEXT, tz TEXT, repeat_key TEXT);\nALTER TABLE fish_jobs ADD COLUMN IF NOT EXISTS claim TEXT;\nALTER TABLE fish_jobs ADD COLUMN IF NOT EXISTS priority BIGINT NOT NULL DEFAULT 0;\nALTER TABLE fish_jobs ADD COLUMN IF NOT EXISTS unique_key TEXT;\nALTER TABLE fish_jobs ADD COLUMN IF NOT EXISTS cron TEXT;\nALTER TABLE fish_jobs ADD COLUMN IF NOT EXISTS tz TEXT;\nALTER TABLE fish_jobs ADD COLUMN IF NOT EXISTS repeat_key TEXT;\nCREATE INDEX IF NOT EXISTS fish_jobs_due ON fish_jobs (queue, run_at) WHERE state = 'ready';\nCREATE INDEX IF NOT EXISTS fish_jobs_priority_due ON fish_jobs (queue, priority DESC, run_at, id) WHERE state = 'ready';\nCREATE UNIQUE INDEX IF NOT EXISTS fish_jobs_unique_active ON fish_jobs (queue, unique_key) WHERE state = 'ready' AND unique_key IS NOT NULL";
 
 const PG_LAPSED =
   "UPDATE fish_jobs SET state = 'dead', claim = NULL, last_error = '" +
@@ -2116,18 +2622,92 @@ const PG_LAPSED =
   "' WHERE queue = $1 AND state = 'ready' AND attempts >= max_attempts AND run_at <= now()";
 
 // The claim: one statement, so it commits alone, and SKIP LOCKED lets workers racing for the
-// oldest job each take a different one rather than wait on each other.
+// highest-priority oldest job each take a different one rather than wait on each other.
 const PG_CLAIM =
-  "UPDATE fish_jobs SET attempts = attempts + 1, run_at = now() + make_interval(secs => $2::bigint / 1000.0), claim = $3 WHERE id = (SELECT id FROM fish_jobs WHERE queue = $1 AND state = 'ready' AND attempts < max_attempts AND run_at <= now() ORDER BY run_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, queue, payload, attempts, max_attempts AS \"maxAttempts\"";
+  'UPDATE fish_jobs SET attempts = attempts + 1, run_at = now() + make_interval(secs => $2::bigint / 1000.0), claim = $3 WHERE id = (SELECT id FROM fish_jobs WHERE queue = $1 AND state = \'ready\' AND attempts < max_attempts AND run_at <= now() ORDER BY priority DESC, run_at, id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, queue, payload, attempts, max_attempts AS "maxAttempts", priority, unique_key AS "uniqueKey", cron, tz, repeat_key AS "repeatKey"';
 
-const PG_ENQUEUE =
-  "INSERT INTO fish_jobs (queue, payload, max_attempts, run_at) VALUES ($1, $2, $3, now() + make_interval(secs => $4::bigint / 1000.0)) RETURNING id";
+const PG_ENQUEUE_DELAY =
+  "INSERT INTO fish_jobs (queue, payload, max_attempts, run_at, priority, unique_key, cron, tz, repeat_key) VALUES ($1, $2, $3, now() + make_interval(secs => $4::bigint / 1000.0), $5, $6, $7, $8, $9) ON CONFLICT (queue, unique_key) WHERE state = 'ready' AND unique_key IS NOT NULL DO NOTHING RETURNING id";
 
-// Options for PostgresQueue.enqueue: the shared delay and maxAttempts, plus an optional open
-// Transaction to insert the job inside.
+const PG_ENQUEUE_AT =
+  "INSERT INTO fish_jobs (queue, payload, max_attempts, run_at, priority, unique_key, cron, tz, repeat_key) VALUES ($1, $2, $3, to_timestamp($4::double precision / 1000.0), $5, $6, $7, $8, $9) ON CONFLICT (queue, unique_key) WHERE state = 'ready' AND unique_key IS NOT NULL DO NOTHING RETURNING id";
+
+const PG_FIND_UNIQUE =
+  "SELECT id FROM fish_jobs WHERE queue = $1 AND unique_key = $2 AND state = 'ready' LIMIT 1";
+
+type PgPreparedJob = {
+  sql: string;
+  params: SqlValue[];
+  uniqueKey: string | null;
+};
+
+type PgClaimedRow = {
+  id: i64;
+  queue: string;
+  payload: string;
+  attempts: i64;
+  maxAttempts: i64;
+  priority: i64;
+  uniqueKey: string | null;
+  cron: string | null;
+  tz: string | null;
+  repeatKey: string | null;
+};
+
+function preparePgJob(
+  queue: Ref<string>,
+  payload: Ref<string>,
+  options: Ref<EnqueueOptions>,
+): PgPreparedJob throws TypeError {
+  const o: JobSettings = __jobSettings(options);
+  let sql = PG_ENQUEUE_DELAY;
+  let timeParam: i64 = o.delay;
+  let uniqueKey = o.uniqueKey;
+  let repeatKey = o.repeatKey;
+  if (o.cron !== null) {
+    const baseMs = Date.now() + o.delay;
+    const tzStr = o.tz ?? "utc";
+    const slotMs = __nextCronSlot(o.cron, baseMs, tzStr.clone());
+    const rk = __resolvedRepeatKey(
+      o.cron,
+      tzStr,
+      payload,
+      repeatKey,
+      uniqueKey,
+    );
+    uniqueKey = __repeatSlotKey(rk, slotMs);
+    repeatKey = rk;
+    sql = PG_ENQUEUE_AT;
+    timeParam = slotMs;
+  }
+  const params: SqlValue[] = [
+    queue.clone(),
+    payload.clone(),
+    o.maxAttempts,
+    timeParam,
+    o.priority,
+    uniqueKey === null ? null : uniqueKey.clone(),
+    o.cron === null ? null : o.cron.clone(),
+    o.tz === null ? null : o.tz.clone(),
+    repeatKey === null ? null : repeatKey.clone(),
+  ];
+  return { sql, params, uniqueKey };
+}
+
+// Options for PostgresQueue.enqueue: the shared delay, maxAttempts, priority, uniqueKey, and
+// repeating cron fields, plus an optional open Transaction to insert the job inside.
 export type PostgresEnqueueOptions =
   | EnqueueOptions
-  | { delay?: i64; maxAttempts?: i64; tx: Mut<Transaction> };
+  | {
+      delay?: i64;
+      maxAttempts?: i64;
+      priority?: i64;
+      uniqueKey?: string;
+      cron?: string;
+      tz?: string;
+      repeatKey?: string;
+      tx: Mut<Transaction>;
+    };
 
 // A queue of jobs in the Postgres table fish_jobs. Workers on any number of pools and machines
 // may claim from it at once; each due job goes to one of them.
@@ -2140,7 +2720,8 @@ export class PostgresQueue {
     this.options = options;
   }
 
-  // The queue in pool's database, making fish_jobs when it is missing.
+  // The queue in pool's database, making fish_jobs when it is missing and upgrading older schemas
+  // in place.
   static async open(
     pool: Pool,
     options: QueueOptions = {},
@@ -2157,7 +2738,9 @@ export class PostgresQueue {
   }
 
   // Adds a job to queue and gives its id. When options includes an open tx, inserts the job on
-  // that transaction so it commits or rolls back with whatever else tx wrote.
+  // that transaction so it commits or rolls back with whatever else tx wrote. When uniqueKey
+  // matches an active (waiting or running) job in the same queue, skips inserting a duplicate and
+  // returns that active job's id.
   async enqueue(
     this: Ref<this>,
     queue: string,
@@ -2169,24 +2752,35 @@ export class PostgresQueue {
       const base: EnqueueOptions = {
         delay: options.delay,
         maxAttempts: options.maxAttempts,
+        priority: options.priority,
+        uniqueKey: options.uniqueKey,
+        cron: options.cron,
+        tz: options.tz,
+        repeatKey: options.repeatKey,
       };
-      const o = __jobSettings(base);
-      const row = await options.tx.queryOne<{ id: i64 }>(PG_ENQUEUE, [
-        queue,
-        payload,
-        o.maxAttempts,
-        o.delay,
-      ]);
-      return row!.id;
+      return await this.enqueueIn(options.tx, queue, payload, base);
     }
-    const o = __jobSettings(options);
-    const row = await this.pool.queryOne<{ id: i64 }>(PG_ENQUEUE, [
-      queue,
-      payload,
-      o.maxAttempts,
-      o.delay,
-    ]);
-    return row!.id;
+    const prepared = preparePgJob(queue, payload, options);
+    for (let attempt: i64 = 0; attempt < 3; attempt++) {
+      const row = await this.pool.queryOne<{ id: i64 }>(
+        prepared.sql.clone(),
+        prepared.params.clone(),
+      );
+      if (row !== null) return row.id;
+      if (prepared.uniqueKey !== null) {
+        const existing = await this.pool.queryOne<{ id: i64 }>(PG_FIND_UNIQUE, [
+          queue.clone(),
+          prepared.uniqueKey.clone(),
+        ]);
+        if (existing !== null) return existing.id;
+      }
+    }
+    throw new PostgresError(
+      "failed to enqueue unique job after retries",
+      "23505",
+      null,
+      "ERROR",
+    );
   }
 
   // Adds a job to queue as part of tx, a transaction of the queue's database, and gives its id: the
@@ -2199,28 +2793,110 @@ export class PostgresQueue {
     options: EnqueueOptions = {},
   ): Promise<i64> throws
     PostgresError | RowError | IoError | AbortError | TypeError {
-    const o = __jobSettings(options);
-    const row = await tx.queryOne<{ id: i64 }>(PG_ENQUEUE, [
-      queue,
-      payload,
-      o.maxAttempts,
-      o.delay,
-    ]);
-    return row!.id;
+    const prepared = preparePgJob(queue, payload, options);
+    for (let attempt: i64 = 0; attempt < 3; attempt++) {
+      const row = await tx.queryOne<{ id: i64 }>(
+        prepared.sql.clone(),
+        prepared.params.clone(),
+      );
+      if (row !== null) return row.id;
+      if (prepared.uniqueKey !== null) {
+        const existing = await tx.queryOne<{ id: i64 }>(PG_FIND_UNIQUE, [
+          queue.clone(),
+          prepared.uniqueKey.clone(),
+        ]);
+        if (existing !== null) return existing.id;
+      }
+    }
+    throw new PostgresError(
+      "failed to enqueue unique job after retries",
+      "23505",
+      null,
+      "ERROR",
+    );
   }
 
-  // The oldest due job of queue, claimed for the queue's lease, or null when none is due.
+  // Schedules a repeating job on a five-field cron expression. Guarantees at-most-once enqueue
+  // per scheduled slot across concurrent callers or replicas.
+  async repeat(
+    this: Ref<this>,
+    queue: string,
+    payload: string,
+    cron: string,
+    options: RepeatOptions = {},
+  ): Promise<i64> throws
+    PostgresError | RowError | IoError | AbortError | TypeError {
+    const opts: EnqueueOptions = {
+      maxAttempts: options.maxAttempts,
+      priority: options.priority,
+      tz: options.tz,
+      repeatKey: options.repeatKey,
+      uniqueKey: options.uniqueKey,
+      cron,
+    };
+    return await this.enqueue(queue, payload, opts);
+  }
+
+  // Removes pending (unclaimed) scheduled slots for a repeating job identified by repeatKey.
+  async unrepeat(
+    this: Ref<this>,
+    queue: string,
+    repeatKey: string,
+  ): Promise<i64> throws PostgresError | IoError | AbortError {
+    return await this.pool.execute(
+      "DELETE FROM fish_jobs WHERE queue = $1 AND repeat_key = $2 AND state = 'ready' AND claim IS NULL",
+      [queue, repeatKey],
+    );
+  }
+
+  // The highest-priority, oldest due job of queue, claimed for the queue's lease, or null when
+  // none is due. For a repeating job on its first attempt, automatically schedules the next future
+  // cron slot with at-most-once deduplication.
   async claim(
     this: Ref<this>,
     queue: string,
   ): Promise<Job | null> throws
     PostgresError | RowError | IoError | AbortError {
+    const now = Date.now();
     await this.pool.execute(PG_LAPSED, [queue.clone()]);
-    return await this.pool.queryOne<Job>(PG_CLAIM, [
+    const row = await this.pool.queryOne<PgClaimedRow>(PG_CLAIM, [
       queue,
       this.options.lease,
       __claimToken(),
     ]);
+    if (row === null) return null;
+    if (row.attempts === 1 && row.cron !== null && row.repeatKey !== null) {
+      try {
+        const tzOpt = row.tz === null ? undefined : row.tz.clone();
+        let nextSlot = __nextCronSlot(row.cron, now, tzOpt);
+        let nextUniqueKey = __repeatSlotKey(row.repeatKey, nextSlot);
+        if (row.uniqueKey !== null && nextUniqueKey === row.uniqueKey) {
+          const tzOpt2 = row.tz === null ? undefined : row.tz.clone();
+          nextSlot = __nextCronSlot(row.cron, nextSlot, tzOpt2);
+          nextUniqueKey = __repeatSlotKey(row.repeatKey, nextSlot);
+        }
+        await this.pool.queryOne<{ id: i64 }>(PG_ENQUEUE_AT, [
+          row.queue.clone(),
+          row.payload.clone(),
+          row.maxAttempts,
+          nextSlot,
+          row.priority,
+          nextUniqueKey,
+          row.cron.clone(),
+          row.tz === null ? null : row.tz.clone(),
+          row.repeatKey.clone(),
+        ]);
+      } catch (_e) {
+        // Ignore invalid stored cron or transient conflict so claim still returns the claimed job.
+      }
+    }
+    return {
+      id: row.id,
+      queue: row.queue,
+      payload: row.payload,
+      attempts: row.attempts,
+      maxAttempts: row.maxAttempts,
+    };
   }
 
   // Ends a job that ran. False when its lease ran out and another worker claimed it again.
@@ -2752,4 +3428,137 @@ export class Replication {
     if (dropped instanceof PostgresError && dropped.code !== "42704")
       throw dropped;
   }
+}
+
+// Options for PostgresRoomAdapter.
+// channel names the Postgres LISTEN/NOTIFY channel shared by every copy of the service.
+export type PostgresRoomAdapterOptions = {
+  channel?: string;
+};
+
+type __pgRoomState = {
+  closed: boolean;
+  stopper: AbortController;
+  done: Channel<boolean> | null;
+};
+
+// Cross-server WebSocket room adapter over std:postgres LISTEN and NOTIFY.
+// Postgres NOTIFY payloads are limited to 8000 bytes; oversized messages or link failures
+// are dropped without buffering and increment droppedCount.
+// close() aborts the underlying LISTEN read signal and waits for the listener task and
+// dedicated connection to terminate cleanly.
+export class PostgresRoomAdapter {
+  #pool: Pool;
+  #channel: string;
+  #shared: shared<{
+    state: Lock<__pgRoomState>;
+    dropped: Atomic<i64>;
+  }>;
+
+  constructor(pool: Pool, options: PostgresRoomAdapterOptions = {}) {
+    this.#pool = pool;
+    this.#channel = options.channel ?? "fish_ws_rooms";
+    this.#shared = shared({
+      state: new Lock<__pgRoomState>({
+        closed: false,
+        stopper: new AbortController(),
+        done: null,
+      }),
+      dropped: new Atomic(0),
+    });
+  }
+
+  get channel(): string {
+    return this.#channel.clone();
+  }
+
+  get droppedCount(): i64 {
+    return this.#shared.dropped.load();
+  }
+
+  async publish(
+    this: Ref<this>,
+    _room: string,
+    payload: string,
+  ): Promise<null | Error> {
+    const sharedState = this.#shared.clone();
+    const isClosed = sharedState.state.update((s): boolean => s.closed);
+    if (isClosed) {
+      sharedState.dropped.add(1);
+      return new Error("PostgresRoomAdapter is closed");
+    }
+    if ((new TextEncoder().encode(payload).length as i64) > 8000) {
+      sharedState.dropped.add(1);
+      return new Error(
+        "PostgresRoomAdapter payload exceeds Postgres NOTIFY 8000-byte limit",
+      );
+    }
+    const pool = this.#pool.clone();
+    const channel = this.#channel.clone();
+    try {
+      await pool.notify(channel, payload);
+      return null;
+    } catch (e) {
+      sharedState.dropped.add(1);
+      return new Error(e.message);
+    }
+  }
+
+  async subscribe(
+    this: Ref<this>,
+    inbox: Channel<{ room: string; payload: string }>,
+  ): Promise<null | Error> {
+    const done = new Channel<boolean>(1);
+    const stop = this.#shared.state.update((s): AbortSignal | null => {
+      if (s.closed) return null;
+      s.done = done.clone();
+      return s.stopper.signal;
+    });
+    if (stop === null) {
+      done.close();
+      return new Error("PostgresRoomAdapter is closed");
+    }
+    const pool = this.#pool.clone();
+    const channel = this.#channel.clone();
+    const stopSig = stop!;
+    spawn(async () => {
+      try {
+        for await (const note of pool.listen(channel, {
+          signal: stopSig.clone(),
+        })) {
+          if (stopSig.aborted) break;
+          inbox.trySend({ room: "", payload: note.payload });
+        }
+      } catch (_e) {}
+      done.close();
+    });
+    return null;
+  }
+
+  async close(this: Ref<this>): Promise<void> {
+    const snap = this.#shared.state.update(
+      (
+        s,
+      ): {
+        stopper: AbortController;
+        done: Channel<boolean> | null;
+      } => {
+        s.closed = true;
+        const done = s.done !== null ? s.done!.clone() : null;
+        s.done = null;
+        return { stopper: s.stopper.clone(), done: done };
+      },
+    );
+    snap.stopper.abort();
+    if (snap.done !== null) {
+      await snap.done!.receive();
+    }
+  }
+}
+
+export function postgresRoomAdapter(
+  pool: Pool,
+  options: PostgresRoomAdapterOptions = {},
+): PostgresRoomAdapter {
+  return new PostgresRoomAdapter(pool, options);
 }

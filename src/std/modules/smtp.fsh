@@ -1,6 +1,25 @@
-import { randomUUID } from "crypto";
+import { randomUUID, sha256 } from "crypto";
 import { hostname } from "os";
 import { readFileSync } from "std:fs";
+
+declare function fsh_rt_crypto_sign(
+  which: i64,
+  key: Ptr<u8>,
+  keyLength: i64,
+  data: Ptr<u8>,
+  length: i64,
+  out: MutPtr<u8>,
+): i64;
+declare function fsh_rt_crypto_verify(
+  which: i64,
+  key: Ptr<u8>,
+  keyLength: i64,
+  data: Ptr<u8>,
+  length: i64,
+  sig: Ptr<u8>,
+  sigLength: i64,
+): i64;
+declare function fsh_rt_crypto_missing(): Ptr<u8>;
 
 // The account AUTH signs in as.
 export type SmtpAuth = { user: string; pass: string };
@@ -8,10 +27,30 @@ export type SmtpAuth = { user: string; pass: string };
 // must be for, when it isn't host.
 export type SmtpTlsOptions = { ca?: string; servername?: string };
 
+// RFC 6376 / RFC 8463 DKIM signing algorithms and canonicalization modes.
+export type DkimAlgorithm = "rsa-sha256" | "ed25519-sha256";
+export type DkimCanonicalization =
+  "relaxed/relaxed" | "simple/simple" | "relaxed/simple" | "simple/relaxed";
+
+// DKIM signing configuration for outgoing messages. Both Nodemailer's domainName/keySelector and
+// the shorter domain/selector aliases are accepted.
+export type DkimOptions = {
+  domainName?: string;
+  domain?: string;
+  keySelector?: string;
+  selector?: string;
+  privateKey: string;
+  algorithm?: DkimAlgorithm;
+  headers?: string[];
+  canonicalization?: DkimCanonicalization;
+  timestamp?: i64;
+};
+
 // As Nodemailer's SMTP transport takes them. secure is TLS from the start, as port 465 speaks;
 // otherwise a server offering STARTTLS is upgraded, unless ignoreTLS, and requireTLS fails on one
 // that doesn't. port is 465 when secure and 587 otherwise; name is what EHLO gives, the host's name
-// by default.
+// by default. pool reuses authenticated connections across sendMail calls up to maxConnections and
+// maxMessages per connection; rateLimit caps messages per rateDelta milliseconds.
 export type TransportOptions = {
   host?: string;
   port?: i64;
@@ -21,7 +60,15 @@ export type TransportOptions = {
   auth?: SmtpAuth;
   tls?: SmtpTlsOptions;
   name?: string;
+  dkim?: DkimOptions;
+  pool?: boolean;
+  maxConnections?: i64;
+  maxMessages?: i64;
+  rateDelta?: i64;
+  rateLimit?: i64;
 };
+
+export type SmtpOptions = TransportOptions;
 
 export type Envelope = { from: string; to: string[] };
 
@@ -151,6 +198,24 @@ function authMechanisms(exts: Ref<string[]>): string[] {
   return [];
 }
 
+type DkimConfig = {
+  domain: string;
+  selector: string;
+  privateKey: string;
+  algorithm: DkimAlgorithm;
+  headers: string[];
+  hasCustomHeaders: boolean;
+  canonicalization: DkimCanonicalization;
+  hasTimestamp: boolean;
+  timestamp: i64;
+};
+
+type HeaderField = {
+  name: string;
+  lowerName: string;
+  raw: string;
+};
+
 type Config = {
   host: string;
   port: i64;
@@ -163,16 +228,678 @@ type Config = {
   ca: string;
   servername: string;
   name: string;
+  dkim: DkimConfig | null;
+  pool: boolean;
+  maxConnections: i64;
+  maxMessages: i64;
+  rateDelta: i64;
+  rateLimit: i64;
 };
 
-// Sends mail through one SMTP server, as Nodemailer's createTransport gives: each sendMail opens a
-// connection, signs in when auth is given, sends the message and quits.
-// ponytail: a connection per message; a pool kept between sends would spare a handshake each.
+type PooledConn = {
+  stream: TcpStream;
+  buffer: u8[];
+  messagesSent: i64;
+};
+
+type PoolState = {
+  idle: PooledConn[];
+  inUse: i64;
+  closed: boolean;
+  sentAt: i64[];
+};
+
+const DEFAULT_DKIM_HEADERS: string[] = [
+  "from",
+  "to",
+  "cc",
+  "reply-to",
+  "subject",
+  "date",
+  "message-id",
+  "mime-version",
+  "content-type",
+  "content-transfer-encoding",
+];
+
+function smtpBytesOrOne(b: Ref<u8[]>): u8[] {
+  return b.length === 0 ? [0 as u8] : b.clone();
+}
+
+function smtpCryptoMissing(): string {
+  return unsafe { fromCString(fsh_rt_crypto_missing()) };
+}
+
+function isValidDkimLabel(s: string): boolean {
+  if (
+    s.length === 0 ||
+    s.startsWith(".") ||
+    s.endsWith(".") ||
+    s.includes("..")
+  )
+    return false;
+  for (const b of new TextEncoder().encode(s)) {
+    const ok =
+      (b >= 48 && b <= 57) ||
+      (b >= 65 && b <= 90) ||
+      (b >= 97 && b <= 122) ||
+      b === 45 ||
+      b === 46 ||
+      b === 95;
+    if (!ok) return false;
+  }
+  return true;
+}
+
+function isValidDkimHeaderName(s: string): boolean {
+  if (s.length === 0) return false;
+  for (const b of new TextEncoder().encode(s)) {
+    if (b < 33 || b > 126 || b === 58 || b === 59) return false;
+  }
+  return true;
+}
+
+function validateDkimOptions(
+  options: Ref<DkimOptions>,
+): DkimConfig throws TypeError {
+  const rawDomain =
+    options.domainName !== undefined
+      ? options.domainName
+      : options.domain !== undefined
+        ? options.domain
+        : "";
+  const domain = oneLine("dkim domain", rawDomain).trim();
+  if (domain.length === 0)
+    throw new TypeError("DKIM options need domainName or domain");
+  if (!isValidDkimLabel(domain))
+    throw new TypeError(
+      "DKIM domain '" + domain + "' contains invalid label characters",
+    );
+  const rawSelector =
+    options.keySelector !== undefined
+      ? options.keySelector
+      : options.selector !== undefined
+        ? options.selector
+        : "";
+  const selector = oneLine("dkim selector", rawSelector).trim();
+  if (selector.length === 0)
+    throw new TypeError("DKIM options need keySelector or selector");
+  if (!isValidDkimLabel(selector))
+    throw new TypeError(
+      "DKIM selector '" + selector + "' contains invalid label characters",
+    );
+  if (options.privateKey.trim().length === 0)
+    throw new TypeError("DKIM options need a PEM privateKey");
+  const algorithm: DkimAlgorithm = options.algorithm ?? "rsa-sha256";
+  const canonicalization: DkimCanonicalization =
+    options.canonicalization ?? "relaxed/relaxed";
+  let headers: string[] = [];
+  let hasCustomHeaders = false;
+  if (options.headers !== undefined) {
+    hasCustomHeaders = true;
+    for (const h of options.headers) {
+      const cleaned = oneLine("dkim header", h).trim().toLowerCase();
+      if (!isValidDkimHeaderName(cleaned))
+        throw new TypeError(
+          "DKIM header name '" + h + "' contains invalid characters",
+        );
+      headers.push(cleaned);
+    }
+  }
+  const hasTimestamp = options.timestamp !== undefined;
+  const timestamp = options.timestamp ?? 0;
+  if (hasTimestamp && timestamp < 0)
+    throw new TypeError(
+      "DKIM timestamp must be non-negative, not " + String(timestamp),
+    );
+  return {
+    domain: domain,
+    selector: selector,
+    privateKey: options.privateKey.clone(),
+    algorithm: algorithm,
+    headers: headers,
+    hasCustomHeaders: hasCustomHeaders,
+    canonicalization: canonicalization,
+    hasTimestamp: hasTimestamp,
+    timestamp: timestamp,
+  };
+}
+
+function splitRawMessage(raw: string): { headerBlock: string; body: string } {
+  const normalized = crlf(raw);
+  if (normalized.startsWith("\r\n")) {
+    return { headerBlock: "", body: normalized.slice(2) };
+  }
+  const sep = normalized.indexOf("\r\n\r\n");
+  if (sep >= 0) {
+    return {
+      headerBlock: normalized.slice(0, sep),
+      body: normalized.slice(sep + 4),
+    };
+  }
+  const headerBlock = normalized.endsWith("\r\n")
+    ? normalized.slice(0, (normalized.length as i64) - 2)
+    : normalized;
+  return { headerBlock: headerBlock, body: "" };
+}
+
+function parseHeaders(headerBlock: string): HeaderField[] {
+  if (headerBlock.length === 0) return [];
+  const lines = headerBlock.split("\r\n");
+  let fields: HeaderField[] = [];
+  for (const line of lines) {
+    if (
+      fields.length > 0 &&
+      line.length > 0 &&
+      (line[0] === " " || line[0] === "\t")
+    ) {
+      const idx = fields.length - 1;
+      fields[idx].raw = fields[idx].raw + "\r\n" + line;
+    } else {
+      const colon = line.indexOf(":");
+      const name = colon >= 0 ? line.slice(0, colon) : line;
+      fields.push({
+        name: name,
+        lowerName: name.trim().toLowerCase(),
+        raw: line,
+      });
+    }
+  }
+  return fields;
+}
+
+// RFC 6376 section 3.4.2 relaxed header canonicalization.
+function canonicalizeHeader(raw: string, mode: string): string {
+  if (mode === "simple") return raw;
+  const colon = raw.indexOf(":");
+  if (colon < 0) return raw.trim().toLowerCase();
+  const name = raw.slice(0, colon).trim().toLowerCase();
+  const unfolded = raw.slice(colon + 1).replaceAll("\r\n", "");
+  let out = "";
+  let inWsp = false;
+  for (const ch of unfolded) {
+    if (ch === " " || ch === "\t") {
+      if (out.length > 0) inWsp = true;
+    } else {
+      if (inWsp) {
+        out += " ";
+        inWsp = false;
+      }
+      out += ch;
+    }
+  }
+  return name + ":" + out;
+}
+
+function relaxBodyLine(line: string): string {
+  let out = "";
+  let pendingSpace = false;
+  for (const ch of line) {
+    if (ch === " " || ch === "\t") {
+      pendingSpace = true;
+    } else {
+      if (pendingSpace) {
+        out += " ";
+        pendingSpace = false;
+      }
+      out += ch;
+    }
+  }
+  return out;
+}
+
+// RFC 6376 sections 3.4.3 (simple) and 3.4.4 (relaxed) body canonicalization.
+function canonicalizeBody(body: string, mode: string): string {
+  const normalized = crlf(body);
+  let lines = normalized.split("\r\n");
+  if (mode === "relaxed") {
+    let relaxed: string[] = [];
+    for (const line of lines) relaxed.push(relaxBodyLine(line));
+    lines = relaxed;
+  }
+  while (lines.length > 0 && lines[lines.length - 1].length === 0) lines.pop();
+  if (lines.length === 0) return mode === "simple" ? "\r\n" : "";
+  return lines.join("\r\n") + "\r\n";
+}
+
+function splitCanonicalization(c: string): { header: string; body: string } {
+  const slash = c.indexOf("/");
+  if (slash < 0) return { header: c, body: "simple" };
+  return { header: c.slice(0, slash), body: c.slice(slash + 1) };
+}
+
+function signDkimConfig(
+  rawMessage: string,
+  cfg: Ref<DkimConfig>,
+): string throws TypeError {
+  const normalized = crlf(rawMessage);
+  const split = splitRawMessage(normalized);
+  const fields = parseHeaders(split.headerBlock);
+  const canon = splitCanonicalization(cfg.canonicalization);
+  const canonBody = canonicalizeBody(split.body, canon.body);
+  const bh = sha256(canonBody).toBase64();
+
+  let requested: string[] = [];
+  if (cfg.hasCustomHeaders) {
+    for (const h of cfg.headers) requested.push(h.clone());
+  } else {
+    for (const h of DEFAULT_DKIM_HEADERS) requested.push(h);
+  }
+
+  let used: boolean[] = [];
+  for (let i: usize = 0; i < fields.length; i++) used.push(false);
+
+  let signedNames: string[] = [];
+  let signedHeadersText = "";
+  for (const target of requested) {
+    let found: i64 = -1;
+    for (let i: i64 = (fields.length as i64) - 1; i >= 0; i--) {
+      if (!used[i as usize] && fields[i as usize].lowerName === target) {
+        found = i;
+        break;
+      }
+    }
+    if (found >= 0) {
+      used[found as usize] = true;
+      signedNames.push(target.clone());
+      signedHeadersText +=
+        canonicalizeHeader(fields[found as usize].raw, canon.header) + "\r\n";
+    } else if (cfg.hasCustomHeaders) {
+      // Explicit oversigning: name appears in h=, nothing hashed for absent header.
+      signedNames.push(target.clone());
+    }
+  }
+
+  let headerValue =
+    "v=1; a=" +
+    cfg.algorithm +
+    "; c=" +
+    cfg.canonicalization +
+    "; d=" +
+    cfg.domain +
+    "; s=" +
+    cfg.selector +
+    "; ";
+  if (cfg.hasTimestamp) {
+    headerValue += "t=" + String(cfg.timestamp) + "; ";
+  }
+  headerValue += "h=" + signedNames.join(":") + "; bh=" + bh + "; b=";
+
+  const dkimHeaderWithoutB = "DKIM-Signature: " + headerValue;
+  const signingInput =
+    signedHeadersText + canonicalizeHeader(dkimHeaderWithoutB, canon.header);
+  const enc = new TextEncoder();
+  const keyBytes = enc.encode(cfg.privateKey);
+  const inputBytes = enc.encode(signingInput);
+  // RFC 8463 signs the 32-byte SHA-256 digest with PureEdDSA; RSA-SHA256 hashes inside EVP_DigestSign.
+  const payload =
+    cfg.algorithm === "ed25519-sha256" ? sha256(inputBytes) : inputBytes;
+  const which: i64 = cfg.algorithm === "ed25519-sha256" ? 5 : 3;
+  const k = smtpBytesOrOne(keyBytes);
+  const p = smtpBytesOrOne(payload);
+  let out: u8[] = new Array(1024).fill(0 as u8);
+  const n = unsafe {
+    fsh_rt_crypto_sign(
+      which,
+      ptrOf(k[0]),
+      keyBytes.length as i64,
+      ptrOf(p[0]),
+      payload.length as i64,
+      mutPtrOf(out[0]),
+    )
+  };
+  if (n === -2)
+    throw new TypeError("DKIM signing needs OpenSSL: " + smtpCryptoMissing());
+  if (n < 0)
+    throw new TypeError(
+      "DKIM privateKey isn't a valid PEM private key for " + cfg.algorithm,
+    );
+  const sigB64 = out.slice(0, n).toBase64();
+  return dkimHeaderWithoutB + sigB64 + "\r\n" + normalized;
+}
+
+// Signs an RFC 5322 message with RFC 6376 / RFC 8463 DKIM and prepends the DKIM-Signature header.
+export function signDkim(
+  rawMessage: string,
+  options: DkimOptions,
+): string throws TypeError {
+  const cfg = validateDkimOptions(options);
+  return signDkimConfig(rawMessage, cfg);
+}
+
+function stripDkimBTag(rawHeader: string): string {
+  const colon = rawHeader.indexOf(":");
+  if (colon < 0) return rawHeader;
+  const prefix = rawHeader.slice(0, colon + 1);
+  const body = rawHeader.slice(colon + 1);
+  const n = body.length as i64;
+  let i: i64 = 0;
+  let atTagStart = true;
+  while (i < n) {
+    const ch = body.slice(i, i + 1);
+    if (atTagStart) {
+      if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+        i++;
+        continue;
+      }
+      if (ch === "b") {
+        let j = i + 1;
+        while (
+          j < n &&
+          (body.slice(j, j + 1) === " " ||
+            body.slice(j, j + 1) === "\t" ||
+            body.slice(j, j + 1) === "\r" ||
+            body.slice(j, j + 1) === "\n")
+        )
+          j++;
+        if (j < n && body.slice(j, j + 1) === "=") {
+          let end = j + 1;
+          while (end < n && body.slice(end, end + 1) !== ";") end++;
+          return prefix + body.slice(0, j + 1) + body.slice(end);
+        }
+      }
+      atTagStart = false;
+    }
+    if (ch === ";") atTagStart = true;
+    i++;
+  }
+  return rawHeader;
+}
+
+function stripAllWhitespace(s: string): string {
+  let out = "";
+  for (const ch of s) {
+    if (ch !== " " && ch !== "\t" && ch !== "\r" && ch !== "\n") out += ch;
+  }
+  return out;
+}
+
+// Verifies the first DKIM-Signature header on an RFC 5322 message against a PEM public key.
+export function verifyDkim(
+  rawMessage: string,
+  publicKey: string,
+): boolean throws TypeError {
+  if (publicKey.trim().length === 0)
+    throw new TypeError("verifyDkim needs a PEM publicKey");
+  const split = splitRawMessage(rawMessage);
+  const fields = parseHeaders(split.headerBlock);
+  let sigIdx: i64 = -1;
+  for (let i: usize = 0; i < fields.length; i++) {
+    if (fields[i].lowerName === "dkim-signature") {
+      sigIdx = i as i64;
+      break;
+    }
+  }
+  if (sigIdx < 0) return false;
+  const sigField = fields[sigIdx as usize].raw;
+  const colon = sigField.indexOf(":");
+  if (colon < 0) return false;
+  const tagText = sigField.slice(colon + 1);
+
+  let v = "";
+  let a = "";
+  let c = "simple/simple";
+  let h = "";
+  let bh = "";
+  let b = "";
+  let seenTags: string[] = [];
+  for (const part of tagText.split(";")) {
+    if (stripAllWhitespace(part).length === 0) continue;
+    const eq = part.indexOf("=");
+    if (eq < 0) return false;
+    const k = stripAllWhitespace(part.slice(0, eq));
+    if (k.length === 0 || seenTags.includes(k)) return false;
+    seenTags.push(k.clone());
+    const val = part.slice(eq + 1);
+    if (k === "v") v = stripAllWhitespace(val);
+    else if (k === "a") a = stripAllWhitespace(val);
+    else if (k === "c") c = stripAllWhitespace(val);
+    else if (k === "h") h = stripAllWhitespace(val);
+    else if (k === "bh") bh = stripAllWhitespace(val);
+    else if (k === "b") b = stripAllWhitespace(val);
+  }
+  if (v !== "1" || (a !== "rsa-sha256" && a !== "ed25519-sha256")) return false;
+  if (bh.length === 0 || b.length === 0) return false;
+
+  const canon = splitCanonicalization(c);
+  if (
+    (canon.header !== "simple" && canon.header !== "relaxed") ||
+    (canon.body !== "simple" && canon.body !== "relaxed")
+  )
+    return false;
+  const expectedBh = sha256(
+    canonicalizeBody(split.body, canon.body),
+  ).toBase64();
+  if (expectedBh !== bh) return false;
+
+  let used: boolean[] = [];
+  for (let i: usize = 0; i < fields.length; i++) used.push(false);
+  used[sigIdx as usize] = true;
+
+  let signedHeadersText = "";
+  if (h.length > 0) {
+    for (const rawName of h.split(":")) {
+      const target = rawName.trim().toLowerCase();
+      if (target.length === 0) continue;
+      for (let i: i64 = (fields.length as i64) - 1; i >= 0; i--) {
+        if (!used[i as usize] && fields[i as usize].lowerName === target) {
+          used[i as usize] = true;
+          signedHeadersText +=
+            canonicalizeHeader(fields[i as usize].raw, canon.header) + "\r\n";
+          break;
+        }
+      }
+    }
+  }
+
+  const strippedSig = stripDkimBTag(sigField);
+  const signingInput =
+    signedHeadersText + canonicalizeHeader(strippedSig, canon.header);
+  const enc = new TextEncoder();
+  const keyBytes = enc.encode(publicKey);
+  const inputBytes = enc.encode(signingInput);
+  const payload = a === "ed25519-sha256" ? sha256(inputBytes) : inputBytes;
+  let sigBytes: u8[];
+  try {
+    sigBytes = u8.fromBase64(b);
+  } catch (e) {
+    return false;
+  }
+  const which: i64 = a === "ed25519-sha256" ? 5 : 3;
+  const k = smtpBytesOrOne(keyBytes);
+  const p = smtpBytesOrOne(payload);
+  const s = smtpBytesOrOne(sigBytes);
+  const ok = unsafe {
+    fsh_rt_crypto_verify(
+      which,
+      ptrOf(k[0]),
+      keyBytes.length as i64,
+      ptrOf(p[0]),
+      payload.length as i64,
+      ptrOf(s[0]),
+      sigBytes.length as i64,
+    )
+  };
+  if (ok === -2)
+    throw new TypeError(
+      "DKIM verification needs OpenSSL: " + smtpCryptoMissing(),
+    );
+  return ok === 1;
+}
+
+async function openSession(
+  c: Ref<Config>,
+): Promise<Session> throws SmtpError | IoError | AbortError {
+  const signal = new AbortController().signal;
+  let s: Session;
+  try {
+    const stream = await TcpStream.connect(c.host, c.port);
+    s = new Session(stream);
+    if (c.secure)
+      await __tlsClient(s.stream, c.servername, c.ca, signal.clone());
+  } catch (e) {
+    throw new SmtpError(
+      "ECONNECTION",
+      "can't connect to the SMTP server at " +
+        c.host +
+        ":" +
+        String(c.port) +
+        ": " +
+        e.message,
+    );
+  }
+  const greeting = await s.reply();
+  if (greeting.code !== 220)
+    throw refused("EPROTOCOL", "the connection", greeting);
+  let exts = await hello(s, c.name);
+  if (!c.secure && !c.ignoreTLS && offers(exts, "STARTTLS")) {
+    await s.command("STARTTLS", 220, "ETLS", "STARTTLS");
+    try {
+      await __tlsClient(s.stream, c.servername, c.ca, signal.clone());
+    } catch (e) {
+      throw new SmtpError("ETLS", "STARTTLS's handshake failed: " + e.message);
+    }
+    s.buffer = [];
+    exts = await hello(s, c.name);
+  } else if (!c.secure && c.requireTLS) {
+    throw new SmtpError(
+      "ETLS",
+      "the SMTP server doesn't offer STARTTLS, which requireTLS asks for",
+    );
+  }
+  if (c.authed) await signIn(s, exts, c.user, c.pass);
+  return s;
+}
+
+async function transmit(
+  s: Mut<Session>,
+  from: string,
+  to: Ref<string[]>,
+  body: string,
+): Promise<{ accepted: string[]; rejected: string[]; response: string }> throws
+  SmtpError | IoError | AbortError {
+  await s.command("MAIL FROM:<" + from + ">", 250, "EENVELOPE", "MAIL FROM");
+  let accepted: string[] = [];
+  let rejected: string[] = [];
+  let last: Reply = { code: 0, text: "" };
+  for (const rcpt of to) {
+    await s.stream.write(
+      new TextEncoder().encode("RCPT TO:<" + rcpt + ">\r\n"),
+    );
+    const reply = await s.reply();
+    if (reply.code === 250 || reply.code === 251) accepted.push(rcpt.clone());
+    else {
+      rejected.push(rcpt.clone());
+      last = reply;
+    }
+  }
+  if (accepted.length === 0)
+    throw refused("EENVELOPE", "every recipient", last);
+  await s.command("DATA", 354, "EMESSAGE", "DATA");
+  await s.stream.write(new TextEncoder().encode(body));
+  const done = await s.reply();
+  if (done.code !== 250) throw refused("EMESSAGE", "the message", done);
+  return { accepted: accepted, rejected: rejected, response: done.text };
+}
+
+// Sends mail through one SMTP server, as Nodemailer's createTransport gives. With pool enabled,
+// open authenticated connections are reused across sendMail calls and retired on close() or
+// after maxMessages sends.
 export class SmtpTransport {
   private config: Config;
+  private pool: Lock<PoolState>;
 
   constructor(config: Config) {
     this.config = config;
+    const idle: PooledConn[] = [];
+    const sentAt: i64[] = [];
+    this.pool = new Lock<PoolState>({
+      idle: idle,
+      inUse: 0,
+      closed: false,
+      sentAt: sentAt,
+    });
+  }
+
+  private async waitRateLimit(this: Ref<this>): Promise<void> throws SmtpError {
+    const limit = this.config.rateLimit;
+    if (limit <= 0) return;
+    const delta = this.config.rateDelta;
+    while (true) {
+      const waitMs = this.pool.update((st): i64 => {
+        if (st.closed) return -1;
+        const now = Date.now();
+        const cutoff = now - delta;
+        let keep: i64[] = [];
+        for (const ts of st.sentAt) {
+          if (ts > cutoff) keep.push(ts);
+        }
+        st.sentAt = keep;
+        if ((st.sentAt.length as i64) < limit) {
+          st.sentAt.push(now);
+          return 0;
+        }
+        const remaining = st.sentAt[0] + delta - now;
+        return remaining > 0 ? remaining : 1;
+      });
+      if (waitMs < 0)
+        throw new SmtpError("ECONNECTION", "the SMTP transport is closed");
+      if (waitMs === 0) return;
+      await sleep(waitMs);
+    }
+  }
+
+  private async acquirePooled(
+    this: Ref<this>,
+    c: Ref<Config>,
+  ): Promise<{ session: Session; messagesSent: i64 }> throws
+    SmtpError | IoError | AbortError {
+    while (true) {
+      const taken = this.pool.update(
+        (st): { kind: i64; conn: PooledConn | null } => {
+          if (st.closed) return { kind: 0, conn: null };
+          if (st.idle.length > 0) {
+            const one = st.idle.pop();
+            if (one !== undefined) {
+              st.inUse += 1;
+              return { kind: 1, conn: one };
+            }
+          }
+          if (st.inUse < c.maxConnections) {
+            st.inUse += 1;
+            return { kind: 2, conn: null };
+          }
+          return { kind: 3, conn: null };
+        },
+      );
+      if (taken.kind === 0)
+        throw new SmtpError("ECONNECTION", "the SMTP transport is closed");
+      if (taken.kind === 3) {
+        await sleep(5);
+        continue;
+      }
+      if (taken.kind === 1 && taken.conn !== null) {
+        const conn = taken.conn;
+        let s = new Session(conn.stream);
+        s.buffer = conn.buffer;
+        let alive = true;
+        try {
+          await s.command("RSET", 250, "EPROTOCOL", "RSET");
+        } catch (e) {
+          alive = false;
+        }
+        if (alive) return { session: s, messagesSent: conn.messagesSent };
+      }
+      try {
+        const fresh = await openSession(c);
+        return { session: fresh, messagesSent: 0 };
+      } catch (e) {
+        this.pool.update((st) => {
+          st.inUse -= 1;
+        });
+        throw e;
+      }
+    }
   }
 
   async sendMail(
@@ -193,80 +920,92 @@ export class SmtpTransport {
       );
     const at = from.lastIndexOf("@");
     const messageId = "<" + randomUUID() + "@" + from.slice(at + 1) + ">";
-    const body = stuffed(compose(message, messageId));
-    const signal = new AbortController().signal;
-    let s: Session;
-    try {
-      const stream = await TcpStream.connect(c.host, c.port);
-      s = new Session(stream);
-      if (c.secure)
-        await __tlsClient(s.stream, c.servername, c.ca, signal.clone());
-    } catch (e) {
-      throw new SmtpError(
-        "ECONNECTION",
-        "can't connect to the SMTP server at " +
-          c.host +
-          ":" +
-          String(c.port) +
-          ": " +
-          e.message,
-      );
-    }
-    const greeting = await s.reply();
-    if (greeting.code !== 220)
-      throw refused("EPROTOCOL", "the connection", greeting);
-    let exts = await hello(s, c.name);
-    if (!c.secure && !c.ignoreTLS && offers(exts, "STARTTLS")) {
-      await s.command("STARTTLS", 220, "ETLS", "STARTTLS");
+    let raw = compose(message, messageId);
+    const dkim: Ref<DkimConfig | null> = c.dkim;
+    if (dkim !== null) raw = signDkimConfig(raw, dkim);
+    const body = stuffed(raw);
+
+    await this.waitRateLimit();
+
+    if (!c.pool) {
+      let s = await openSession(c);
+      const sent = await transmit(s, from.clone(), to, body);
+      // The message is sent; a server that drops the connection before answering QUIT changes nothing.
       try {
-        await __tlsClient(s.stream, c.servername, c.ca, signal.clone());
-      } catch (e) {
-        throw new SmtpError(
-          "ETLS",
-          "STARTTLS's handshake failed: " + e.message,
-        );
-      }
-      s.buffer = [];
-      exts = await hello(s, c.name);
-    } else if (!c.secure && c.requireTLS) {
-      throw new SmtpError(
-        "ETLS",
-        "the SMTP server doesn't offer STARTTLS, which requireTLS asks for",
-      );
+        await s.command("QUIT", 221, "EPROTOCOL", "QUIT");
+      } catch (e) {}
+      return {
+        messageId: messageId,
+        envelope: { from: from, to: to },
+        accepted: sent.accepted,
+        rejected: sent.rejected,
+        response: sent.response,
+      };
     }
-    if (c.authed) await signIn(s, exts, c.user, c.pass);
-    await s.command("MAIL FROM:<" + from + ">", 250, "EENVELOPE", "MAIL FROM");
-    let accepted: string[] = [];
-    let rejected: string[] = [];
-    let last: Reply = { code: 0, text: "" };
-    for (const rcpt of to) {
-      await s.stream.write(
-        new TextEncoder().encode("RCPT TO:<" + rcpt + ">\r\n"),
-      );
-      const reply = await s.reply();
-      if (reply.code === 250 || reply.code === 251) accepted.push(rcpt);
-      else {
-        rejected.push(rcpt);
-        last = reply;
-      }
-    }
-    if (accepted.length === 0)
-      throw refused("EENVELOPE", "every recipient", last);
-    await s.command("DATA", 354, "EMESSAGE", "DATA");
-    await s.stream.write(new TextEncoder().encode(body));
-    const done = await s.reply();
-    if (done.code !== 250) throw refused("EMESSAGE", "the message", done);
-    // The message is sent; a server that drops the connection before answering QUIT changes nothing.
+
+    const leased = await this.acquirePooled(c);
+    let s = leased.session;
+    let sent: { accepted: string[]; rejected: string[]; response: string };
     try {
-      await s.command("QUIT", 221, "EPROTOCOL", "QUIT");
-    } catch (e) {}
+      sent = await transmit(s, from.clone(), to, body);
+    } catch (e) {
+      this.pool.update((st) => {
+        st.inUse -= 1;
+      });
+      throw e;
+    }
+    const nextCount = leased.messagesSent + 1;
+    if (nextCount >= c.maxMessages) {
+      this.pool.update((st) => {
+        st.inUse -= 1;
+      });
+      try {
+        await s.command("QUIT", 221, "EPROTOCOL", "QUIT");
+      } catch (e) {}
+    } else {
+      const conn: PooledConn = {
+        stream: s.stream,
+        buffer: s.buffer,
+        messagesSent: nextCount,
+      };
+      const returned = this.pool.update((st): PooledConn | null => {
+        st.inUse -= 1;
+        if (st.closed) return conn;
+        st.idle.push(conn);
+        return null;
+      });
+      if (returned !== null) {
+        let closing = new Session(returned.stream);
+        closing.buffer = returned.buffer;
+        try {
+          await closing.command("QUIT", 221, "EPROTOCOL", "QUIT");
+        } catch (e) {}
+      }
+    }
     return {
       messageId: messageId,
       envelope: { from: from, to: to },
-      accepted: accepted,
-      rejected: rejected,
-      response: done.text,
+      accepted: sent.accepted,
+      rejected: sent.rejected,
+      response: sent.response,
     };
+  }
+
+  // Sends QUIT to every idle pooled connection and closes the transport.
+  async close(this: Ref<this>): Promise<void> {
+    let toClose = this.pool.update((st): PooledConn[] => {
+      st.closed = true;
+      return st.idle.splice(0);
+    });
+    while (toClose.length > 0) {
+      const conn = toClose.pop();
+      if (conn === undefined) break;
+      let s = new Session(conn.stream);
+      s.buffer = conn.buffer;
+      try {
+        await s.command("QUIT", 221, "EPROTOCOL", "QUIT");
+      } catch (e) {}
+    }
   }
 }
 
@@ -335,6 +1074,29 @@ export function createTransport(
     ca = tls.ca ?? "";
     servername = tls.servername ?? host.clone();
   }
+  const dkim =
+    options.dkim !== undefined ? validateDkimOptions(options.dkim) : null;
+  const pool = options.pool ?? false;
+  const maxConnections = options.maxConnections ?? 5;
+  if (maxConnections < 1)
+    throw new TypeError(
+      "SMTP maxConnections must be at least 1, not " + String(maxConnections),
+    );
+  const maxMessages = options.maxMessages ?? 100;
+  if (maxMessages < 1)
+    throw new TypeError(
+      "SMTP maxMessages must be at least 1, not " + String(maxMessages),
+    );
+  const rateDelta = options.rateDelta ?? 1000;
+  if (rateDelta < 1)
+    throw new TypeError(
+      "SMTP rateDelta must be at least 1 ms, not " + String(rateDelta),
+    );
+  const rateLimit = options.rateLimit ?? 0;
+  if (options.rateLimit !== undefined && rateLimit < 1)
+    throw new TypeError(
+      "SMTP rateLimit must be at least 1, not " + String(rateLimit),
+    );
   return new SmtpTransport({
     host: host,
     port: port,
@@ -347,5 +1109,11 @@ export function createTransport(
     ca: ca,
     servername: servername,
     name: name,
+    dkim: dkim,
+    pool: pool,
+    maxConnections: maxConnections,
+    maxMessages: maxMessages,
+    rateDelta: rateDelta,
+    rateLimit: rateLimit,
   });
 }

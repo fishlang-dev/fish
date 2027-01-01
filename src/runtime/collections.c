@@ -1,6 +1,6 @@
 // Gives back the room past the length, the whole buffer when the array is empty.
 void fsh_rt_array_shrink(fsh_array *a, int64_t size) {
-  if (a->capacity == a->length) return;
+  if (a->capacity < 0 || a->capacity == a->length) return;
   char *data = a->length ? fsh_rt_alloc(a->length * size) : NULL;
   if (a->length) memcpy(data, a->data, a->length * size);
   fsh_rt_free(a->data);
@@ -14,7 +14,7 @@ void fsh_rt_array_extend(fsh_array *a, fsh_array *from, int64_t size) {
   fsh_array_room(a, from->length, size);
   if (from->length) memcpy(a->data + a->length * size, from->data, from->length * size);
   a->length += from->length;
-  fsh_rt_free(from->data);
+  if (from->capacity >= 0) fsh_rt_free(from->data);
 }
 
 // Copies count bytes from from onto the end of the byte array a, growing it as pushes do.
@@ -36,7 +36,10 @@ void fsh_rt_array_take(fsh_array *a, int64_t at, int64_t count, int64_t size, fs
   out->data = count ? fsh_rt_alloc(count * size) : NULL;
   if (count) memcpy(out->data, a->data + at * size, count * size);
   out->length = out->capacity = count;
-  memmove(a->data + at * size, a->data + (at + count) * size, (a->length - at - count) * size);
+  if (a->length - at - count > 0) {
+    fsh_rt_array_detach(a, size);
+    memmove(a->data + at * size, a->data + (at + count) * size, (a->length - at - count) * size);
+  }
   a->length -= count;
 }
 
@@ -46,14 +49,17 @@ void fsh_rt_array_splice(fsh_array *a, int64_t at, int64_t count, int64_t items,
   out->data = count ? fsh_rt_alloc(count * size) : NULL;
   if (count) memcpy(out->data, a->data + at * size, count * size);
   out->length = out->capacity = count;
-  if (items == count) return;
   if (items > count) fsh_array_room(a, items - count, size);
+  else if (items > 0 || a->length - at - count > 0) fsh_rt_array_detach(a, size);
+  if (items == count) return;
   memmove(a->data + (at + items) * size, a->data + (at + count) * size, (a->length - at - count) * size);
   a->length += items - count;
 }
 
 // Reverses the elements in place, a byte at a time.
 void fsh_rt_array_reverse(fsh_array *a, int64_t size) {
+  if (a->length <= 1) return;
+  fsh_rt_array_detach(a, size);
   for (int64_t i = 0, j = a->length - 1; i < j; i++, j--) {
     char *x = a->data + i * size, *y = a->data + j * size;
     for (int64_t b = 0; b < size; b++) {

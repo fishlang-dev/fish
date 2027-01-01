@@ -70,15 +70,16 @@ const MODULES: Row[] = [
     ["fs"],
     "fs fs/promises bun:sqlite tar zip sim kv mmap migrations cassette test flags",
   ],
-  [["fs", "net"], "site sqlite smtp"],
-  [["spawn"], "child_process services worker"],
+  [["fs", "net"], "site sqlite smtp acme"],
+  [["net", "spawn"], "jsonrpc mcp"],
+  [["spawn"], "child_process services worker git pty"],
   [
     ["net"],
-    "tls dgram express dns dns/promises jsonrpc mcp llm oauth postgres redis grpc s3 kafka nats mqtt mongodb amqp mysql sentry proxy systemd",
+    "tls dgram express dns dns/promises llm oauth github postgres redis grpc s3 kafka nats mqtt mongodb amqp mysql sentry proxy systemd",
   ],
   [
     [],
-    "mcu graphql query build i18n assert mem buffer os crypto util path zlib compress cors logger ratelimit cache httpcache pool io idempotency timers/promises timeout faults async etag events problem zod decimal random math encoding text diff ulid secret date csv toml yaml ffi email peg xml markdown sanitize session csrf security async_hooks perf_hooks diagnostics_channel auth db admin jobs comptime log metrics pprof health collections webauthn search intl testclient load image qr wasm interp inspect compiler stdin readline punycode querystring string_decoder url",
+    "mcu graphql query build i18n assert mem buffer os crypto util path zlib compress cors logger ratelimit cache httpcache pool io idempotency timers/promises timeout faults async etag events problem zod decimal random math encoding text diff ulid secret date csv toml yaml ffi email peg xml xlsx markdown sanitize session csrf security async_hooks perf_hooks diagnostics_channel auth db admin jobs comptime log metrics pprof health collections webauthn search intl testclient load image qr chart wasm interp inspect compiler stdin readline punycode querystring string_decoder url",
   ],
 ];
 
@@ -177,11 +178,11 @@ const MEMBERS = new Map<string, Row[]>([
     [
       [
         ["net"],
-        "createServer createServerAsync Server ServerResponse ClientRequest request get",
+        "createServer createServerAsync Server ServerResponse ClientRequest request get RoomServer serveRooms",
       ],
       [
         [],
-        "METHODS STATUS_CODES validateHeaderName validateHeaderValue IncomingMessage __httpCreateState __httpBuildResponse",
+        "METHODS STATUS_CODES validateHeaderName validateHeaderValue IncomingMessage __httpCreateState __httpBuildResponse encodeRoomEnvelope decodeRoomEnvelope InProcessRoomAdapter inProcessRoomAdapter MemoryRoomBus MemoryRoomAdapter RoomConnection RoomHub",
       ],
     ],
   ],
@@ -251,7 +252,7 @@ const PRELUDE: Row[] = [
   ],
   [
     [],
-    "AbortController AbortError AbortSignal AggregateError Arena Atomic BinaryCursor BinaryError Blob Broadcast BroadcastReceiver Buffer Cell Channel ChannelSocket ClientError CompressionStream ConcurrentMap CookieJar CookieMap CustomEvent DataView Date DecompressionStream Error EvalError Event EventTarget File FinalizationRegistry FormData Headers Html Http1 Http2 Http2Hpack Http2Pace Http2Stream HttpHead IoError JsError JsonError LaggedError Lock Notify Parallel ParseArgsError Permit Performance PerformanceEntry PerformanceObserver PerformanceObserverEntryList PropRandom RangeError RawJSON ReadableStream ReadableStreamDefaultController ReadableStreamDefaultReader ReferenceError Request RequestCookies Response RwLock Semaphore ServerWebSocket Session SyntaxError TaskGroup TaskPanic TextDecoder TextDecoderStream TextEncoder TextEncoderStream TypeError URIError URL URLPattern URLSearchParams WaitGroup WeakMap WeakRef WeakSet WebSocketSender WritableStream WritableStreamDefaultWriter atob blackBox btoa decodeURI decodeURIComponent encodeURI encodeURIComponent expectType httpsRedirect ident lastError panic parallel performance print prompt range readLine schedule serveConnection setPanicHook skip sleep spawn supervise todo trusted unreachable yieldNow",
+    "AbortController AbortError AbortSignal AcmeError AggregateError Arena Atomic BinaryCursor BinaryError Blob Broadcast BroadcastReceiver Buffer Cell Channel ChannelSocket ClientError CompressionStream ConcurrentMap CookieJar CookieMap CustomEvent DataView Date DecompressionStream Error EvalError Event EventTarget File FinalizationRegistry FormData Headers Html Http1 Http2 Http2Hpack Http2Pace Http2Stream HttpHead IoError JsError JsonError LaggedError Lock Notify Parallel ParseArgsError Permit Performance PerformanceEntry PerformanceObserver PerformanceObserverEntryList PropRandom RangeError RawJSON ReadableStream ReadableStreamDefaultController ReadableStreamDefaultReader ReferenceError Request RequestCookies Response RwLock Semaphore ServerWebSocket Session SyntaxError TaskGroup TaskPanic TextDecoder TextDecoderStream TextEncoder TextEncoderStream TypeError URIError URL URLPattern URLSearchParams WaitGroup WeakMap WeakRef WeakSet WebSocketSender WritableStream WritableStreamDefaultWriter atob blackBox btoa decodeURI decodeURIComponent encodeURI encodeURIComponent expectType httpsRedirect ident lastError panic parallel performance print prompt range readLine schedule serveConnection setPanicHook skip sleep spawn supervise todo trusted unreachable yieldNow",
   ],
 ];
 
@@ -1382,7 +1383,11 @@ function walkReach(
     if (s.kind === "function") {
       bodySafe = true;
       addSafeParams(s.params, ownClasses, innerSafe);
-    } else if (s.kind === "for" && s.init !== undefined && s.init!.kind === "let") {
+    } else if (
+      s.kind === "for" &&
+      s.init !== undefined &&
+      s.init!.kind === "let"
+    ) {
       allSafe = true;
       for (const b of namesBound(s.init!)) innerSafe.delete(b);
     } else if (

@@ -19,6 +19,7 @@ import {
 import { tmpdir } from "std:os";
 import { join, resolve } from "std:path";
 import { createHash } from "std:crypto";
+import { checkLinkedLibs } from "./linkcheck.fsh";
 import {
   hostKey,
   pinned,
@@ -132,7 +133,15 @@ async function main(): Promise<void> throws IoError | Error {
   }
   const sum = createHash("sha256").update(readFileSync(file)).digest("hex");
   output("tar", ["-xzf", file, "-C", scratch, "--strip-components=1"]);
-  const shipped = stage0Digest(join(scratch, "bin", "fishc"));
+  const unpackedBin = join(scratch, "bin", "fishc");
+  const badLibs = checkLinkedLibs(unpackedBin, ROOT);
+  if (badLibs.length > 0) {
+    rmSync(scratch, { recursive: true, force: true });
+    fail(
+      `the fishc in ${name} links libraries neither the system nor Formula/fishc.rb provides: ${badLibs.join(", ")}`,
+    );
+  }
+  const shipped = stage0Digest(unpackedBin);
   rmSync(scratch, { recursive: true, force: true });
   if (shipped !== digest)
     fail(
@@ -152,7 +161,7 @@ async function main(): Promise<void> throws IoError | Error {
   );
   if (p.digests.size > 1)
     console.log(
-      "it names this target alone; the release workflow joins each target's with scripts/pins.sh",
+      "it names this target alone; the release workflow joins each target's with scripts/pins.fsh",
     );
   console.log("commit stage0.toml once the release is published");
 }

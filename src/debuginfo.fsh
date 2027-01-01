@@ -17,6 +17,37 @@ import {
 import { readText } from "std:comptime";
 import { quoted as escapedName } from "./emit.fsh";
 
+// DWARF member layouts that `debugType` in `src/emit.fsh` writes for strings, arrays and unions,
+// and the heap `fsh_str` field offsets from `src/runtime/prelude.c`. `scripts/lldbgen.fsh` reads
+// these layouts to generate `src/runtime/fish_lldb.py`.
+export type DebugLayouts = {
+  category: string;
+  module: string;
+  longest: usize;
+  stringParts: string[];
+  stringSmallTagMask: usize;
+  stringSmallLengthShift: usize;
+  stringSmallLengthMask: usize;
+  stringLengthOffset: usize;
+  stringBytesOffset: usize;
+  arrayParts: string[];
+  unionParts: string[];
+};
+
+export const DEBUG_LAYOUTS: DebugLayouts = {
+  category: "fish",
+  module: "fish_lldb",
+  longest: 1024,
+  stringParts: ["(text)"],
+  stringSmallTagMask: 1,
+  stringSmallLengthShift: 1,
+  stringSmallLengthMask: 7,
+  stringLengthOffset: 8,
+  stringBytesOffset: 16,
+  arrayParts: ["(buffer)", "(length)", "(capacity)"],
+  unionParts: ["(tag)", "(payload)"],
+};
+
 // lldb's display rules for strings, arrays and unions, which recognize the DWARF `debugType` writes
 // for them; `fishc debug` loads them.
 export const LLDB_RULES = readText("src/runtime/fish_lldb.py");

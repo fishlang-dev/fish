@@ -347,32 +347,36 @@ class __HttpStreamGuard {
   }
 
   [Symbol.dispose](this: Mut<this>) {
-    const cleanup = this.#state.reply.update((r): {
-      waiters: Channel<boolean>[];
-      closeCbs: (() => void)[];
-    } => {
-      if (!r.ended) r.aborted = true;
-      r.chunks = [];
-      r.bufferedBytes = 0;
-      r.needDrain = false;
-      let waiters: Channel<boolean>[] = [];
-      for (let i: usize = 0; i < r.drainWaiters.length; i++) {
-        waiters.push(r.drainWaiters[i].clone());
-      }
-      r.drainWaiters = [];
-      r.drainListeners = [];
-      r.onceDrainListeners = [];
-      let closeCbs: (() => void)[] = [];
-      for (let i: usize = 0; i < r.closeListeners.length; i++) {
-        closeCbs.push(r.closeListeners[i].clone());
-      }
-      for (let i: usize = 0; i < r.onceCloseListeners.length; i++) {
-        closeCbs.push(r.onceCloseListeners[i].clone());
-      }
-      r.closeListeners = [];
-      r.onceCloseListeners = [];
-      return { waiters: waiters, closeCbs: closeCbs };
-    });
+    const cleanup = this.#state.reply.update(
+      (
+        r,
+      ): {
+        waiters: Channel<boolean>[];
+        closeCbs: (() => void)[];
+      } => {
+        if (!r.ended) r.aborted = true;
+        r.chunks = [];
+        r.bufferedBytes = 0;
+        r.needDrain = false;
+        let waiters: Channel<boolean>[] = [];
+        for (let i: usize = 0; i < r.drainWaiters.length; i++) {
+          waiters.push(r.drainWaiters[i].clone());
+        }
+        r.drainWaiters = [];
+        r.drainListeners = [];
+        r.onceDrainListeners = [];
+        let closeCbs: (() => void)[] = [];
+        for (let i: usize = 0; i < r.closeListeners.length; i++) {
+          closeCbs.push(r.closeListeners[i].clone());
+        }
+        for (let i: usize = 0; i < r.onceCloseListeners.length; i++) {
+          closeCbs.push(r.onceCloseListeners[i].clone());
+        }
+        r.closeListeners = [];
+        r.onceCloseListeners = [];
+        return { waiters: waiters, closeCbs: closeCbs };
+      },
+    );
     for (const w of cleanup.waiters) {
       w.trySend(false);
       w.close();
@@ -386,58 +390,66 @@ class __HttpStreamGuard {
 async function* __httpBodyStream(state: __httpState): AsyncGenerator<u8[]> {
   using _guard = new __HttpStreamGuard(state.clone());
   while (true) {
-    const step = state.reply.update((r): {
-      hasChunk: boolean;
-      chunk: u8[];
-      done: boolean;
-    } => {
-      if (r.chunks.length > 0) {
-        const next = r.chunks.shift()!;
-        return { hasChunk: true, chunk: next, done: false };
-      }
-      const emptyChunk: u8[] = [];
-      return {
-        hasChunk: false,
-        chunk: emptyChunk,
-        done: r.ended || r.aborted,
-      };
-    });
+    const step = state.reply.update(
+      (
+        r,
+      ): {
+        hasChunk: boolean;
+        chunk: u8[];
+        done: boolean;
+      } => {
+        if (r.chunks.length > 0) {
+          const next = r.chunks.shift()!;
+          return { hasChunk: true, chunk: next, done: false };
+        }
+        const emptyChunk: u8[] = [];
+        return {
+          hasChunk: false,
+          chunk: emptyChunk,
+          done: r.ended || r.aborted,
+        };
+      },
+    );
     if (step.hasChunk) {
       const sentLen = step.chunk.length as i64;
       yield step.chunk;
-      const drained = state.reply.update((r): {
-        waiters: Channel<boolean>[];
-        listeners: (() => void)[];
-      } => {
-        if (r.bufferedBytes >= sentLen) r.bufferedBytes -= sentLen;
-        else r.bufferedBytes = 0;
-        if (r.bufferedBytes < r.highWaterMark) {
-          const fireDrain = r.needDrain;
-          r.needDrain = false;
-          let waiters: Channel<boolean>[] = [];
-          for (let i: usize = 0; i < r.drainWaiters.length; i++) {
-            waiters.push(r.drainWaiters[i].clone());
-          }
-          r.drainWaiters = [];
-          let listeners: (() => void)[] = [];
-          if (fireDrain) {
-            for (let i: usize = 0; i < r.drainListeners.length; i++) {
-              listeners.push(r.drainListeners[i].clone());
+      const drained = state.reply.update(
+        (
+          r,
+        ): {
+          waiters: Channel<boolean>[];
+          listeners: (() => void)[];
+        } => {
+          if (r.bufferedBytes >= sentLen) r.bufferedBytes -= sentLen;
+          else r.bufferedBytes = 0;
+          if (r.bufferedBytes < r.highWaterMark) {
+            const fireDrain = r.needDrain;
+            r.needDrain = false;
+            let waiters: Channel<boolean>[] = [];
+            for (let i: usize = 0; i < r.drainWaiters.length; i++) {
+              waiters.push(r.drainWaiters[i].clone());
             }
-            for (let i: usize = 0; i < r.onceDrainListeners.length; i++) {
-              listeners.push(r.onceDrainListeners[i].clone());
+            r.drainWaiters = [];
+            let listeners: (() => void)[] = [];
+            if (fireDrain) {
+              for (let i: usize = 0; i < r.drainListeners.length; i++) {
+                listeners.push(r.drainListeners[i].clone());
+              }
+              for (let i: usize = 0; i < r.onceDrainListeners.length; i++) {
+                listeners.push(r.onceDrainListeners[i].clone());
+              }
+              r.onceDrainListeners = [];
             }
-            r.onceDrainListeners = [];
+            return { waiters: waiters, listeners: listeners };
           }
-          return { waiters: waiters, listeners: listeners };
-        }
-        const emptyWaiters: Channel<boolean>[] = [];
-        const emptyListeners: (() => void)[] = [];
-        return {
-          waiters: emptyWaiters,
-          listeners: emptyListeners,
-        };
-      });
+          const emptyWaiters: Channel<boolean>[] = [];
+          const emptyListeners: (() => void)[] = [];
+          return {
+            waiters: emptyWaiters,
+            listeners: emptyListeners,
+          };
+        },
+      );
       for (const w of drained.waiters) {
         w.trySend(true);
         w.close();
@@ -453,28 +465,32 @@ async function* __httpBodyStream(state: __httpState): AsyncGenerator<u8[]> {
 }
 
 export function __httpBuildResponse(state: __httpState): Response {
-  const snap = state.reply.update((r): {
-    status: i64;
-    statusMessage: string;
-    names: string[];
-    values: string[][];
-    streamed: boolean;
-    body: u8[];
-  } => {
-    const emptyBody: u8[] = [];
-    const body = r.streamed ? emptyBody : r.body.clone();
-    if (!r.streamed) {
-      r.body = [];
-    }
-    return {
-      status: r.status,
-      statusMessage: r.statusMessage.clone(),
-      names: r.names.clone(),
-      values: r.values.clone(),
-      streamed: r.streamed,
-      body: body,
-    };
-  });
+  const snap = state.reply.update(
+    (
+      r,
+    ): {
+      status: i64;
+      statusMessage: string;
+      names: string[];
+      values: string[][];
+      streamed: boolean;
+      body: u8[];
+    } => {
+      const emptyBody: u8[] = [];
+      const body = r.streamed ? emptyBody : r.body.clone();
+      if (!r.streamed) {
+        r.body = [];
+      }
+      return {
+        status: r.status,
+        statusMessage: r.statusMessage.clone(),
+        names: r.names.clone(),
+        values: r.values.clone(),
+        streamed: r.streamed,
+        body: body,
+      };
+    },
+  );
   let out = new Headers();
   for (let i: usize = 0; i < snap.names.length; i++) {
     for (const v of snap.values[i]) {
@@ -547,10 +563,7 @@ export class ServerResponse {
 
   // Replaces any value the header had; an array is sent as one header line per value.
   // Throws ERR_HTTP_HEADERS_SENT once headers have been committed.
-  setHeader(
-    name: string,
-    value: string | i64 | string[],
-  ): void throws IoError {
+  setHeader(name: string, value: string | i64 | string[]): void throws IoError {
     let values: string[] = [];
     if (typeof value === "string") values.push(value);
     else if (Array.isArray(value)) values = value;
@@ -655,26 +668,30 @@ export class ServerResponse {
   write(chunk: string | u8[]): boolean {
     const bytes =
       typeof chunk === "string" ? new TextEncoder().encode(chunk) : chunk;
-    const outcome = this.#state.reply.update((r): {
-      ok: boolean;
-      firstCommit: boolean;
-      wake: boolean;
-    } => {
-      if (r.ended || r.aborted) {
-        return { ok: false, firstCommit: false, wake: false };
-      }
-      const firstCommit = !r.headersSent;
-      r.headersSent = true;
-      r.streamed = true;
-      const hasBytes = bytes.length > 0;
-      if (hasBytes) {
-        r.chunks.push(bytes.clone());
-        r.bufferedBytes += bytes.length as i64;
-      }
-      const ok = r.bufferedBytes < r.highWaterMark;
-      if (!ok) r.needDrain = true;
-      return { ok: ok, firstCommit: firstCommit, wake: hasBytes };
-    });
+    const outcome = this.#state.reply.update(
+      (
+        r,
+      ): {
+        ok: boolean;
+        firstCommit: boolean;
+        wake: boolean;
+      } => {
+        if (r.ended || r.aborted) {
+          return { ok: false, firstCommit: false, wake: false };
+        }
+        const firstCommit = !r.headersSent;
+        r.headersSent = true;
+        r.streamed = true;
+        const hasBytes = bytes.length > 0;
+        if (hasBytes) {
+          r.chunks.push(bytes.clone());
+          r.bufferedBytes += bytes.length as i64;
+        }
+        const ok = r.bufferedBytes < r.highWaterMark;
+        if (!ok) r.needDrain = true;
+        return { ok: ok, firstCommit: firstCommit, wake: hasBytes };
+      },
+    );
     if (outcome.firstCommit) this.#state.committed.close();
     if (outcome.wake) this.#state.wake.trySend(true);
     return outcome.ok;
@@ -684,16 +701,21 @@ export class ServerResponse {
   // Returns true if drained while still open, or false if the response ended or the client
   // disconnected.
   async drain(): Promise<boolean> {
-    const wait = this.#state.reply.update((r): {
-      waiter: Channel<boolean> | null;
-      open: boolean;
-    } => {
-      if (r.ended || r.aborted) return { waiter: null, open: false };
-      if (r.bufferedBytes < r.highWaterMark) return { waiter: null, open: true };
-      const ch = new Channel<boolean>(1);
-      r.drainWaiters.push(ch.clone());
-      return { waiter: ch, open: true };
-    });
+    const wait = this.#state.reply.update(
+      (
+        r,
+      ): {
+        waiter: Channel<boolean> | null;
+        open: boolean;
+      } => {
+        if (r.ended || r.aborted) return { waiter: null, open: false };
+        if (r.bufferedBytes < r.highWaterMark)
+          return { waiter: null, open: true };
+        const ch = new Channel<boolean>(1);
+        r.drainWaiters.push(ch.clone());
+        return { waiter: ch, open: true };
+      },
+    );
     if (wait.waiter === null) return wait.open;
     const ok = await wait.waiter!.receive();
     return ok === true;
@@ -723,54 +745,58 @@ export class ServerResponse {
     let bytes: u8[] = [];
     if (typeof chunk === "string") bytes = new TextEncoder().encode(chunk);
     else if (chunk !== null) bytes = chunk;
-    const outcome = this.#state.reply.update((r): {
-      firstEnd: boolean;
-      firstCommit: boolean;
-      streamed: boolean;
-      waiters: Channel<boolean>[];
-    } => {
-      if (r.ended) {
-        const emptyWaiters: Channel<boolean>[] = [];
-        return {
-          firstEnd: false,
-          firstCommit: false,
-          streamed: false,
-          waiters: emptyWaiters,
-        };
-      }
-      const firstCommit = !r.headersSent;
-      r.headersSent = true;
-      r.ended = true;
-      r.drainListeners = [];
-      r.onceDrainListeners = [];
-      if (r.streamed) {
-        if (!r.aborted && bytes.length > 0) {
-          r.chunks.push(bytes.clone());
-          r.bufferedBytes += bytes.length as i64;
+    const outcome = this.#state.reply.update(
+      (
+        r,
+      ): {
+        firstEnd: boolean;
+        firstCommit: boolean;
+        streamed: boolean;
+        waiters: Channel<boolean>[];
+      } => {
+        if (r.ended) {
+          const emptyWaiters: Channel<boolean>[] = [];
+          return {
+            firstEnd: false,
+            firstCommit: false,
+            streamed: false,
+            waiters: emptyWaiters,
+          };
         }
-        const emptyWaiters: Channel<boolean>[] = [];
+        const firstCommit = !r.headersSent;
+        r.headersSent = true;
+        r.ended = true;
+        r.drainListeners = [];
+        r.onceDrainListeners = [];
+        if (r.streamed) {
+          if (!r.aborted && bytes.length > 0) {
+            r.chunks.push(bytes.clone());
+            r.bufferedBytes += bytes.length as i64;
+          }
+          const emptyWaiters: Channel<boolean>[] = [];
+          return {
+            firstEnd: true,
+            firstCommit: firstCommit,
+            streamed: true,
+            waiters: emptyWaiters,
+          };
+        }
+        for (const b of bytes) r.body.push(b);
+        let waiters: Channel<boolean>[] = [];
+        for (let i: usize = 0; i < r.drainWaiters.length; i++) {
+          waiters.push(r.drainWaiters[i].clone());
+        }
+        r.drainWaiters = [];
+        r.closeListeners = [];
+        r.onceCloseListeners = [];
         return {
           firstEnd: true,
           firstCommit: firstCommit,
-          streamed: true,
-          waiters: emptyWaiters,
+          streamed: false,
+          waiters: waiters,
         };
-      }
-      for (const b of bytes) r.body.push(b);
-      let waiters: Channel<boolean>[] = [];
-      for (let i: usize = 0; i < r.drainWaiters.length; i++) {
-        waiters.push(r.drainWaiters[i].clone());
-      }
-      r.drainWaiters = [];
-      r.closeListeners = [];
-      r.onceCloseListeners = [];
-      return {
-        firstEnd: true,
-        firstCommit: firstCommit,
-        streamed: false,
-        waiters: waiters,
-      };
-    });
+      },
+    );
     if (outcome.firstCommit) this.#state.committed.close();
     if (outcome.firstEnd && outcome.streamed) this.#state.wake.close();
     for (const w of outcome.waiters) {
@@ -885,9 +911,10 @@ export function createServerAsync(listener: AsyncRequestListener): Server {
   return new Server(listener);
 }
 
-function __httpExtractHeaders(
-  source: Ref<Headers>,
-): { headers: Record<string, string>; rawHeaders: string[] } {
+function __httpExtractHeaders(source: Ref<Headers>): {
+  headers: Record<string, string>;
+  rawHeaders: string[];
+} {
   let headers: Record<string, string> = {};
   let rawHeaders: string[] = [];
   source.forEach((value, name) => {
@@ -1053,27 +1080,31 @@ export class ClientRequest {
   // Destroys the request and aborts any in-flight fetch. If end() has not yet dispatched,
   // settles immediately with AbortError so awaiting response() or end() never hangs.
   destroy(): void {
-    const preEnd = this.#state.draft.update((d): {
-      settledNow: boolean;
-      errCallbacks: ((err: Error) => void)[];
-    } => {
-      d.destroyed = true;
-      if (!d.ended && d.settled === null) {
-        d.ended = true;
-        d.settled = {
-          response: null,
-          aborted: true,
-          message: "request aborted",
-        };
-        let out: ((err: Error) => void)[] = [];
-        for (let i: usize = 0; i < d.onError.length; i++)
-          out.push(d.onError[i].clone());
-        d.onError = [];
-        d.onResponse = [];
-        return { settledNow: true, errCallbacks: out };
-      }
-      return { settledNow: false, errCallbacks: [] };
-    });
+    const preEnd = this.#state.draft.update(
+      (
+        d,
+      ): {
+        settledNow: boolean;
+        errCallbacks: ((err: Error) => void)[];
+      } => {
+        d.destroyed = true;
+        if (!d.ended && d.settled === null) {
+          d.ended = true;
+          d.settled = {
+            response: null,
+            aborted: true,
+            message: "request aborted",
+          };
+          let out: ((err: Error) => void)[] = [];
+          for (let i: usize = 0; i < d.onError.length; i++)
+            out.push(d.onError[i].clone());
+          d.onError = [];
+          d.onResponse = [];
+          return { settledNow: true, errCallbacks: out };
+        }
+        return { settledNow: false, errCallbacks: [] };
+      },
+    );
     this.#state.stopper.abort();
     if (preEnd.settledNow) {
       for (const cb of preEnd.errCallbacks) cb(new Error("request aborted"));
@@ -1213,22 +1244,19 @@ function __httpBuildUrl(options: Ref<RequestOptions>): string {
       host.includes(":") && !host.startsWith("[") ? "[" + host + "]" : host;
     if (options.port !== null) {
       const p = options.port!;
-      authority =
-        authority + ":" + (typeof p === "string" ? p : String(p));
+      authority = authority + ":" + (typeof p === "string" ? p : String(p));
     }
   } else if (options.host !== null && options.host!.length > 0) {
     authority = options.host!;
     if (options.port !== null && !authority.includes(":")) {
       const p = options.port!;
-      authority =
-        authority + ":" + (typeof p === "string" ? p : String(p));
+      authority = authority + ":" + (typeof p === "string" ? p : String(p));
     }
   } else {
     authority = "localhost";
     if (options.port !== null) {
       const p = options.port!;
-      authority =
-        authority + ":" + (typeof p === "string" ? p : String(p));
+      authority = authority + ":" + (typeof p === "string" ? p : String(p));
     }
   }
   let path = options.path ?? "/";
@@ -1330,4 +1358,1009 @@ export async function get(
 ): Promise<IncomingMessage> throws TypeError | IoError | AbortError {
   const req = request(urlOrOptions, optionsOrCallback, callback);
   return await req.end();
+}
+
+// ============================================================================
+// Cross-server WebSocket room fanout and pub/sub adapters
+// ============================================================================
+
+// A message transported across server copies by a RoomAdapter.
+// payload holds the serialized room envelope carrying the originating nodeId,
+// room name, frame kind (text or binary), and message body.
+export type RoomMessage = {
+  room: string;
+  payload: string;
+};
+
+// Transport adapter for cross-server WebSocket room fanout.
+// Any class implementing these methods can be passed as Dyn<RoomAdapter>.
+// publish() returns null on success or an Error when the link between copies is down;
+// messages sent while the link is down are dropped rather than buffered and counted
+// on both the adapter (droppedCount) and the server/hub (droppedRoomMessages).
+// subscribe() delivers incoming transport messages onto inbox until close() is called.
+export interface RoomAdapter {
+  publish(room: string, payload: string): Promise<null | Error>;
+  subscribe(inbox: Channel<RoomMessage>): Promise<null | Error>;
+  close(): Promise<void>;
+}
+
+export type WsRoomAdapter = RoomAdapter;
+
+// Wire envelope sent through a RoomAdapter so each server copy can ignore its own
+// published messages and reconstruct text or binary WebSocket frames on remote copies.
+export type RoomEnvelope = {
+  v: i64;
+  nodeId: string;
+  room: string;
+  binary: boolean;
+  data: string;
+};
+
+// Counters and state snapshot for a RoomHub or RoomServer.
+export type RoomStats = {
+  nodeId: string;
+  rooms: i64;
+  connections: i64;
+  publishedLocal: i64;
+  publishedRemote: i64;
+  receivedRemote: i64;
+  ignoredSelf: i64;
+  droppedRemote: i64;
+};
+
+// Options for constructing a RoomHub.
+// Without an adapter, rooms stay in one process with zero serialization or network overhead.
+export type RoomHubOptions = {
+  adapter?: Dyn<RoomAdapter>;
+  nodeId?: string;
+};
+
+// Options for serveRooms(), extending ServeOptions with an optional cross-server RoomAdapter
+// and explicit nodeId.
+export type ServeRoomsOptions = ServeOptions & {
+  adapter?: Dyn<RoomAdapter>;
+  nodeId?: string;
+};
+
+// Encodes a text or binary WebSocket room message into a JSON envelope stamped with nodeId.
+export function encodeRoomEnvelope(
+  nodeId: string,
+  room: string,
+  data: string | u8[],
+): string {
+  const env: RoomEnvelope =
+    typeof data === "string"
+      ? { v: 1, nodeId: nodeId, room: room, binary: false, data: data }
+      : {
+          v: 1,
+          nodeId: nodeId,
+          room: room,
+          binary: true,
+          data: data.toBase64(),
+        };
+  return JSON.stringify(env);
+}
+
+// Decodes a serialized room envelope, returning null if malformed or unsupported.
+export function decodeRoomEnvelope(raw: Ref<string>): RoomEnvelope | null {
+  try {
+    const env = JSON.parse<RoomEnvelope>(raw);
+    if (env.v !== 1 || env.nodeId.length === 0 || env.room.length === 0)
+      return null;
+    return env;
+  } catch (_e) {
+    return null;
+  }
+}
+
+const __roomNodeSeq = new Atomic(0);
+
+function __roomRandomNodeId(): string {
+  const seq = __roomNodeSeq.add(1) + 1;
+  const now = Date.now();
+  const r1 = Math.floor(Math.random() * 4294967296.0) as i64;
+  const r2 = Math.floor(Math.random() * 4294967296.0) as i64;
+  return (
+    "node-" +
+    String(now) +
+    "-" +
+    String(seq) +
+    "-" +
+    String(r1) +
+    "-" +
+    String(r2)
+  );
+}
+
+// Zero-overhead in-process RoomAdapter default. Keeps rooms strictly inside one process:
+// publish(), subscribe(), and close() are no-ops and never allocate network resources.
+export class InProcessRoomAdapter {
+  get droppedCount(): i64 {
+    return 0;
+  }
+
+  async publish(
+    this: Ref<this>,
+    _room: string,
+    _payload: string,
+  ): Promise<null | Error> {
+    return null;
+  }
+
+  async subscribe(
+    this: Ref<this>,
+    _inbox: Channel<RoomMessage>,
+  ): Promise<null | Error> {
+    return null;
+  }
+
+  async close(this: Ref<this>): Promise<void> {}
+}
+
+export function inProcessRoomAdapter(): InProcessRoomAdapter {
+  return new InProcessRoomAdapter();
+}
+
+type __memSub = {
+  id: i64;
+  inbox: Channel<RoomMessage>;
+};
+
+type __memBusState = {
+  subs: __memSub[];
+  nextId: i64;
+  linkDown: boolean;
+  published: i64;
+  delivered: i64;
+};
+
+// In-memory pub/sub broker for multi-server room tests without external daemons.
+// Mirrors Redis, NATS, and Postgres pub/sub semantics: every published message is fanned out
+// to all active subscribers including the publisher itself, so self-origin deduplication is
+// exercised end to end. setLinkDown(true) simulates a network partition between copies.
+export class MemoryRoomBus {
+  #state: shared<{ bus: Lock<__memBusState> }>;
+
+  constructor() {
+    this.#state = shared({
+      bus: new Lock<__memBusState>({
+        subs: [],
+        nextId: 1,
+        linkDown: false,
+        published: 0,
+        delivered: 0,
+      }),
+    });
+  }
+
+  // Creates a new MemoryRoomAdapter attached to this bus (one per server copy).
+  adapter(this: Ref<this>): MemoryRoomAdapter {
+    return new MemoryRoomAdapter(this.#state.clone());
+  }
+
+  // Toggles a simulated link outage across the bus. While down, adapter publishes fail
+  // immediately, drop the remote message, and increment the dropped-message counters.
+  setLinkDown(this: Ref<this>, down: boolean): void {
+    this.#state.bus.update((b) => {
+      b.linkDown = down;
+    });
+  }
+
+  get linkDown(): boolean {
+    return this.#state.bus.update((b): boolean => b.linkDown);
+  }
+
+  get publishedCount(): i64 {
+    return this.#state.bus.update((b): i64 => b.published);
+  }
+
+  get deliveredCount(): i64 {
+    return this.#state.bus.update((b): i64 => b.delivered);
+  }
+
+  get subscriberCount(): i64 {
+    return this.#state.bus.update((b): i64 => b.subs.length as i64);
+  }
+}
+
+type __memAdapterInner = {
+  closed: boolean;
+  linkDown: boolean;
+  subId: i64;
+  inbox: Channel<RoomMessage> | null;
+};
+
+// Per-server adapter backed by a MemoryRoomBus.
+export class MemoryRoomAdapter {
+  #bus: shared<{ bus: Lock<__memBusState> }>;
+  #inner: shared<{
+    state: Lock<__memAdapterInner>;
+    dropped: Atomic<i64>;
+  }>;
+
+  constructor(bus: shared<{ bus: Lock<__memBusState> }>) {
+    this.#bus = bus;
+    this.#inner = shared({
+      state: new Lock<__memAdapterInner>({
+        closed: false,
+        linkDown: false,
+        subId: 0,
+        inbox: null,
+      }),
+      dropped: new Atomic(0),
+    });
+  }
+
+  // Simulates a link failure for this server copy alone.
+  setLinkDown(this: Ref<this>, down: boolean): void {
+    this.#inner.state.update((s) => {
+      s.linkDown = down;
+    });
+  }
+
+  // Number of remote room publishes dropped because the link was down or closed.
+  get droppedCount(): i64 {
+    return this.#inner.dropped.load();
+  }
+
+  async publish(
+    this: Ref<this>,
+    room: string,
+    payload: string,
+  ): Promise<null | Error> {
+    const localDown = this.#inner.state.update(
+      (s): boolean => s.closed || s.linkDown,
+    );
+    if (localDown) {
+      this.#inner.dropped.add(1);
+      return new Error("room adapter link is down");
+    }
+    const result = this.#bus.bus.update(
+      (
+        b,
+      ): {
+        ok: boolean;
+        targets: Channel<RoomMessage>[];
+      } => {
+        if (b.linkDown) {
+          const empty: Channel<RoomMessage>[] = [];
+          return { ok: false, targets: empty };
+        }
+        b.published += 1;
+        let targets: Channel<RoomMessage>[] = [];
+        for (let i: usize = 0; i < b.subs.length; i++) {
+          targets.push(b.subs[i].inbox.clone());
+        }
+        b.delivered += targets.length as i64;
+        return { ok: true, targets: targets };
+      },
+    );
+    if (!result.ok) {
+      this.#inner.dropped.add(1);
+      return new Error("room adapter link is down");
+    }
+    for (const ch of result.targets) {
+      ch.trySend({ room: room.clone(), payload: payload.clone() });
+    }
+    return null;
+  }
+
+  async subscribe(
+    this: Ref<this>,
+    inbox: Channel<RoomMessage>,
+  ): Promise<null | Error> {
+    const id = this.#bus.bus.update((b): i64 => {
+      const assigned = b.nextId;
+      b.nextId += 1;
+      b.subs.push({ id: assigned, inbox: inbox.clone() });
+      return assigned;
+    });
+    const accepted = this.#inner.state.update((s): boolean => {
+      if (s.closed) return false;
+      s.subId = id;
+      s.inbox = inbox.clone();
+      return true;
+    });
+    if (!accepted) {
+      this.#bus.bus.update((b) => {
+        for (let i: usize = 0; i < b.subs.length; i++) {
+          if (b.subs[i].id === id) {
+            b.subs.splice(i as i64, 1);
+            break;
+          }
+        }
+      });
+      return new Error("MemoryRoomAdapter is closed");
+    }
+    return null;
+  }
+
+  async close(this: Ref<this>): Promise<void> {
+    const snap = this.#inner.state.update(
+      (
+        s,
+      ): {
+        subId: i64;
+        inbox: Channel<RoomMessage> | null;
+      } => {
+        s.closed = true;
+        const subId = s.subId;
+        const inbox = s.inbox !== null ? s.inbox!.clone() : null;
+        s.subId = 0;
+        s.inbox = null;
+        return { subId: subId, inbox: inbox };
+      },
+    );
+    if (snap.subId !== 0) {
+      this.#bus.bus.update((b) => {
+        for (let i: usize = 0; i < b.subs.length; i++) {
+          if (b.subs[i].id === snap.subId) {
+            b.subs.splice(i as i64, 1);
+            break;
+          }
+        }
+      });
+    }
+    if (snap.inbox !== null) snap.inbox!.close();
+  }
+}
+
+type __roomTable = {
+  rooms: Map<string, Map<i64, WebSocketSender>>;
+  byConn: Map<i64, Set<string>>;
+};
+
+type __roomOutbound = {
+  room: string;
+  envelope: string;
+};
+
+type __roomAdapterSlot = {
+  adapter: Dyn<RoomAdapter>[];
+  started: boolean;
+  closed: boolean;
+  inbox: Channel<RoomMessage> | null;
+  outbound: Channel<__roomOutbound> | null;
+  inDone: Channel<boolean> | null;
+  outDone: Channel<boolean> | null;
+  inFlight: i64;
+  drainWaiters: Channel<boolean>[];
+};
+
+type __roomHubState = shared<{
+  nodeId: string;
+  nextConnId: Atomic<i64>;
+  table: Lock<__roomTable>;
+  transport: Lock<__roomAdapterSlot>;
+  publishedLocal: Atomic<i64>;
+  publishedRemote: Atomic<i64>;
+  receivedRemote: Atomic<i64>;
+  ignoredSelf: Atomic<i64>;
+  droppedRemote: Atomic<i64>;
+}>;
+
+// Per-connection handle bound to a RoomHub.
+// Implements Symbol.dispose so `using conn = hub.attach(ws)` automatically removes the
+// connection from every room it joined when the WebSocket handler returns.
+export class RoomConnection {
+  id: i64;
+  #hub: RoomHub;
+  #sender: WebSocketSender;
+
+  constructor(id: i64, hub: RoomHub, sender: WebSocketSender) {
+    this.id = id;
+    this.#hub = hub;
+    this.#sender = sender;
+  }
+
+  subscribe(this: Ref<this>, room: string): void {
+    this.#hub.subscribeSender(this.id, this.#sender.clone(), room);
+  }
+
+  unsubscribe(this: Ref<this>, room: string): void {
+    this.#hub.unsubscribeId(this.id, room);
+  }
+
+  isSubscribed(this: Ref<this>, room: string): boolean {
+    return this.#hub.isSubscribedId(this.id, room);
+  }
+
+  send(this: Ref<this>, data: string | u8[]): void {
+    this.#sender.send(data);
+  }
+
+  // Publishes to every other local connection in room and fans out across the adapter.
+  publish(this: Ref<this>, room: string, data: string | u8[]): i64 {
+    return this.#hub.publishExcluding(room, data, this.id);
+  }
+
+  // Like publish(), awaiting the remote adapter publish before returning.
+  async publishAsync(
+    this: Ref<this>,
+    room: string,
+    data: string | u8[],
+  ): Promise<i64> {
+    return await this.#hub.publishExcludingAsync(room, data, this.id);
+  }
+
+  leave(this: Ref<this>): void {
+    this.#hub.leaveId(this.id);
+  }
+
+  [Symbol.dispose](this: Mut<this>): void {
+    this.#hub.leaveId(this.id);
+  }
+}
+
+// Per-server WebSocket room registry with optional cross-server fanout over a RoomAdapter.
+// Without an adapter, rooms stay strictly in-process with zero serialization or background tasks.
+// With an adapter, each hub stamps outgoing envelopes with its unique nodeId and ignores
+// incoming envelopes carrying its own nodeId, so local connections receive each message once
+// and never echoed back through the originating server.
+// If publishing to the adapter fails because the link between copies is down, local connections
+// still receive the message, the remote delivery is dropped (never buffered), and
+// droppedRoomMessages increments.
+export class RoomHub {
+  #state: __roomHubState;
+
+  constructor(options: RoomHubOptions = {}) {
+    let adapters: Dyn<RoomAdapter>[] = [];
+    if (options.adapter !== null) adapters.push(options.adapter!);
+    const nodeId = options.nodeId ?? __roomRandomNodeId();
+    this.#state = shared({
+      nodeId: nodeId,
+      nextConnId: new Atomic(1),
+      table: new Lock<__roomTable>({
+        rooms: new Map<string, Map<i64, WebSocketSender>>(),
+        byConn: new Map<i64, Set<string>>(),
+      }),
+      transport: new Lock<__roomAdapterSlot>({
+        adapter: adapters,
+        started: false,
+        closed: false,
+        inbox: null,
+        outbound: null,
+        inDone: null,
+        outDone: null,
+        inFlight: 0,
+        drainWaiters: [],
+      }),
+      publishedLocal: new Atomic(0),
+      publishedRemote: new Atomic(0),
+      receivedRemote: new Atomic(0),
+      ignoredSelf: new Atomic(0),
+      droppedRemote: new Atomic(0),
+    });
+  }
+
+  get nodeId(): string {
+    return this.#state.nodeId.clone();
+  }
+
+  // Count of remote room publishes lost because the adapter link was down or errored.
+  get droppedRoomMessages(): i64 {
+    return this.#state.droppedRemote.load();
+  }
+
+  // Snapshot of current room membership and delivery counters.
+  roomStats(this: Ref<this>): RoomStats {
+    const counts = this.#state.table.update(
+      (
+        t,
+      ): {
+        rooms: i64;
+        connections: i64;
+      } => ({
+        rooms: t.rooms.size as i64,
+        connections: t.byConn.size as i64,
+      }),
+    );
+    return {
+      nodeId: this.#state.nodeId.clone(),
+      rooms: counts.rooms,
+      connections: counts.connections,
+      publishedLocal: this.#state.publishedLocal.load(),
+      publishedRemote: this.#state.publishedRemote.load(),
+      receivedRemote: this.#state.receivedRemote.load(),
+      ignoredSelf: this.#state.ignoredSelf.load(),
+      droppedRemote: this.#state.droppedRemote.load(),
+    };
+  }
+
+  // Attaches a ServerWebSocket to this hub and returns a disposable RoomConnection handle.
+  attach(this: Ref<this>, ws: Ref<ServerWebSocket>): RoomConnection {
+    const id = this.#state.nextConnId.add(1);
+    return new RoomConnection(id, this.clone(), ws.sender());
+  }
+
+  // Subscribes a connection sender to room. Joining twice is a no-op.
+  subscribeSender(
+    this: Ref<this>,
+    id: i64,
+    sender: WebSocketSender,
+    room: string,
+  ): void {
+    if (sender.closed) return;
+    this.#state.table.update((t) => {
+      let members = t.rooms.get(room) ?? new Map<i64, WebSocketSender>();
+      if (members.has(id)) return;
+      members.set(id, sender.clone());
+      t.rooms.set(room.clone(), members);
+      let joined = t.byConn.get(id) ?? new Set<string>();
+      joined.add(room.clone());
+      t.byConn.set(id, joined);
+    });
+  }
+
+  // Removes a connection from one room.
+  unsubscribeId(this: Ref<this>, id: i64, room: string): void {
+    this.#state.table.update((t) => {
+      const members = t.rooms.get(room);
+      if (members !== null) {
+        let updated = members!;
+        updated.delete(id);
+        if (updated.size === 0) t.rooms.delete(room);
+        else t.rooms.set(room.clone(), updated);
+      }
+      const joined = t.byConn.get(id);
+      if (joined !== null) {
+        let set = joined!;
+        set.delete(room);
+        if (set.size === 0) t.byConn.delete(id);
+        else t.byConn.set(id, set);
+      }
+    });
+  }
+
+  // Whether a connection is currently subscribed to room.
+  isSubscribedId(this: Ref<this>, id: i64, room: string): boolean {
+    return this.#state.table.update((t): boolean => {
+      const members = t.rooms.get(room);
+      if (members === null) return false;
+      return members!.has(id);
+    });
+  }
+
+  // Removes a connection from every room it joined.
+  leaveId(this: Ref<this>, id: i64): void {
+    this.#state.table.update((t) => {
+      const joined = t.byConn.get(id);
+      if (joined === null) return;
+      for (const room of joined!) {
+        const members = t.rooms.get(room);
+        if (members !== null) {
+          let updated = members!;
+          updated.delete(id);
+          if (updated.size === 0) t.rooms.delete(room);
+          else t.rooms.set(room.clone(), updated);
+        }
+      }
+      t.byConn.delete(id);
+    });
+  }
+
+  // Starts listening on the configured RoomAdapter and starts the outbound publisher worker.
+  // Idempotent; no-op when no adapter is configured.
+  async start(this: Ref<this>): Promise<void> throws IoError {
+    const inbox = new Channel<RoomMessage>(256);
+    const outbound = new Channel<__roomOutbound>(256);
+    const inDone = new Channel<boolean>(1);
+    const outDone = new Channel<boolean>(1);
+    const adapter = this.#state.transport.update(
+      (slot): Dyn<RoomAdapter> | null => {
+        if (slot.closed || slot.started || slot.adapter.length === 0)
+          return null;
+        slot.started = true;
+        slot.inbox = inbox.clone();
+        slot.outbound = outbound.clone();
+        slot.inDone = inDone.clone();
+        slot.outDone = outDone.clone();
+        return slot.adapter[0].clone();
+      },
+    );
+    if (adapter === null) {
+      inbox.close();
+      outbound.close();
+      inDone.close();
+      outDone.close();
+      return;
+    }
+    const err = await adapter!.subscribe(inbox.clone());
+    if (err !== null) {
+      this.#state.transport.update((slot) => {
+        slot.started = false;
+        slot.inbox = null;
+        slot.outbound = null;
+        slot.inDone = null;
+        slot.outDone = null;
+      });
+      inbox.close();
+      outbound.close();
+      inDone.close();
+      outDone.close();
+      throw new IoError("room adapter subscribe failed: " + err.message);
+    }
+    const inState = this.#state.clone();
+    spawn(async () => {
+      while (true) {
+        const msg = await inbox.receive();
+        if (msg === null) break;
+        __roomHandleRemote(inState.clone(), msg);
+      }
+      inDone.close();
+    });
+    const outState = this.#state.clone();
+    const outAdapter = adapter!;
+    spawn(async () => {
+      while (true) {
+        const item = await outbound.receive();
+        if (item === null) break;
+        await __roomPublishRemote(
+          outState.clone(),
+          outAdapter.clone(),
+          item.room,
+          item.envelope,
+        );
+      }
+      outDone.close();
+    });
+  }
+
+  // Sends data to every local connection in room and fans out to remote copies if an adapter
+  // is configured. Returns the number of local connections delivered to.
+  publish(this: Ref<this>, room: string, data: string | u8[]): i64 {
+    return this.publishExcluding(room, data, 0);
+  }
+
+  // Like publish(), awaiting remote adapter delivery so callers can observe remote completion
+  // or link-down drops deterministically.
+  async publishAsync(
+    this: Ref<this>,
+    room: string,
+    data: string | u8[],
+  ): Promise<i64> {
+    return await this.publishExcludingAsync(room, data, 0);
+  }
+
+  // Sends data to every local connection in room except skipId, and fans out remotely.
+  publishExcluding(
+    this: Ref<this>,
+    room: string,
+    data: string | u8[],
+    skipId: i64,
+  ): i64 {
+    const local = __roomDeliverLocal(this.#state, room, data, skipId);
+    this.#state.publishedLocal.add(1);
+    const outCh = this.#state.transport.update(
+      (slot): { hasAdapter: boolean; ch: Channel<__roomOutbound> | null } => {
+        if (slot.adapter.length === 0) return { hasAdapter: false, ch: null };
+        if (slot.closed || slot.outbound === null)
+          return { hasAdapter: true, ch: null };
+        slot.inFlight += 1;
+        return { hasAdapter: true, ch: slot.outbound!.clone() };
+      },
+    );
+    if (!outCh.hasAdapter) return local;
+    if (outCh.ch === null) {
+      this.#state.droppedRemote.add(1);
+      return local;
+    }
+    const envelope = encodeRoomEnvelope(
+      this.#state.nodeId.clone(),
+      room.clone(),
+      data,
+    );
+    const unsent = outCh.ch!.trySend({
+      room: room.clone(),
+      envelope: envelope,
+    });
+    if (unsent !== null) {
+      this.#state.droppedRemote.add(1);
+      __roomFinishFlight(this.#state);
+    }
+    return local;
+  }
+
+  // Like publishExcluding(), awaiting the remote adapter publish before returning.
+  async publishExcludingAsync(
+    this: Ref<this>,
+    room: string,
+    data: string | u8[],
+    skipId: i64,
+  ): Promise<i64> {
+    const local = __roomDeliverLocal(this.#state, room, data, skipId);
+    this.#state.publishedLocal.add(1);
+    const pick = this.#state.transport.update(
+      (slot): { hasAdapter: boolean; adapter: Dyn<RoomAdapter> | null } => {
+        if (slot.adapter.length === 0)
+          return { hasAdapter: false, adapter: null };
+        if (slot.closed || !slot.started)
+          return { hasAdapter: true, adapter: null };
+        slot.inFlight += 1;
+        return { hasAdapter: true, adapter: slot.adapter[0].clone() };
+      },
+    );
+    if (!pick.hasAdapter) return local;
+    if (pick.adapter === null) {
+      this.#state.droppedRemote.add(1);
+      return local;
+    }
+    const envelope = encodeRoomEnvelope(
+      this.#state.nodeId.clone(),
+      room.clone(),
+      data,
+    );
+    await __roomPublishRemote(
+      this.#state.clone(),
+      pick.adapter!,
+      room.clone(),
+      envelope,
+    );
+    return local;
+  }
+
+  // Waits for any in-flight background adapter publishes triggered by sync publish() to settle.
+  async flush(this: Ref<this>): Promise<void> {
+    const waiter = this.#state.transport.update(
+      (slot): Channel<boolean> | null => {
+        if (slot.inFlight === 0) return null;
+        const ch = new Channel<boolean>(1);
+        slot.drainWaiters.push(ch.clone());
+        return ch;
+      },
+    );
+    if (waiter !== null) {
+      await waiter!.receive();
+    }
+  }
+
+  // Waits for in-flight publishes, closes the adapter (unsubscribing and stopping background
+  // tasks cleanly), and clears local room memberships. Idempotent.
+  async close(this: Ref<this>): Promise<void> {
+    const snap = this.#state.transport.update(
+      (
+        slot,
+      ): {
+        adapter: Dyn<RoomAdapter> | null;
+        inbox: Channel<RoomMessage> | null;
+        outbound: Channel<__roomOutbound> | null;
+        inDone: Channel<boolean> | null;
+        outDone: Channel<boolean> | null;
+      } => {
+        if (slot.closed) {
+          return {
+            adapter: null,
+            inbox: null,
+            outbound: null,
+            inDone: null,
+            outDone: null,
+          };
+        }
+        slot.closed = true;
+        const adapter =
+          slot.adapter.length > 0 ? slot.adapter[0].clone() : null;
+        const inbox = slot.inbox !== null ? slot.inbox!.clone() : null;
+        const outbound = slot.outbound !== null ? slot.outbound!.clone() : null;
+        const inDone = slot.inDone !== null ? slot.inDone!.clone() : null;
+        const outDone = slot.outDone !== null ? slot.outDone!.clone() : null;
+        slot.inbox = null;
+        slot.outbound = null;
+        slot.inDone = null;
+        slot.outDone = null;
+        return {
+          adapter: adapter,
+          inbox: inbox,
+          outbound: outbound,
+          inDone: inDone,
+          outDone: outDone,
+        };
+      },
+    );
+    this.#state.table.update((t) => {
+      t.rooms = new Map<string, Map<i64, WebSocketSender>>();
+      t.byConn = new Map<i64, Set<string>>();
+    });
+    if (snap.outbound !== null) snap.outbound!.close();
+    if (snap.outDone !== null) await snap.outDone!.receive();
+    await this.flush();
+    if (snap.adapter !== null) {
+      await snap.adapter!.close();
+    }
+    if (snap.inbox !== null) snap.inbox!.close();
+    if (snap.inDone !== null) await snap.inDone!.receive();
+  }
+}
+
+function __roomDeliverLocal(
+  state: Ref<__roomHubState>,
+  room: Ref<string>,
+  data: Ref<string | u8[]>,
+  skipId: i64,
+): i64 {
+  const targets = state.table.update((t): WebSocketSender[] => {
+    const members = t.rooms.get(room);
+    if (members === null) return [];
+    let out: WebSocketSender[] = [];
+    for (const [id, sender] of members!) {
+      if (id !== skipId && !sender.closed) out.push(sender.clone());
+    }
+    return out;
+  });
+  for (const sender of targets) {
+    sender.send(data.clone());
+  }
+  return targets.length as i64;
+}
+
+function __roomFinishFlight(state: Ref<__roomHubState>): void {
+  const waiters = state.transport.update((slot): Channel<boolean>[] => {
+    if (slot.inFlight > 0) slot.inFlight -= 1;
+    if (slot.inFlight > 0) return [];
+    let out: Channel<boolean>[] = [];
+    for (let i: usize = 0; i < slot.drainWaiters.length; i++) {
+      out.push(slot.drainWaiters[i].clone());
+    }
+    slot.drainWaiters = [];
+    return out;
+  });
+  for (const w of waiters) w.close();
+}
+
+async function __roomPublishRemote(
+  state: __roomHubState,
+  adapter: Dyn<RoomAdapter>,
+  room: string,
+  envelope: string,
+): Promise<void> {
+  const err = await adapter.publish(room, envelope);
+  if (err !== null) {
+    state.droppedRemote.add(1);
+  } else {
+    state.publishedRemote.add(1);
+  }
+  __roomFinishFlight(state);
+}
+
+function __roomHandleRemote(state: __roomHubState, msg: RoomMessage): void {
+  const env = decodeRoomEnvelope(msg.payload);
+  if (env === null) return;
+  if (env.nodeId === state.nodeId) {
+    state.ignoredSelf.add(1);
+    return;
+  }
+  state.receivedRemote.add(1);
+  if (env.binary) {
+    try {
+      const bytes = u8.fromBase64(env.data);
+      __roomDeliverLocal(state, env.room, bytes, 0);
+    } catch (_e) {}
+  } else {
+    __roomDeliverLocal(state, env.room, env.data, 0);
+  }
+}
+
+// Running HTTP/WebSocket server paired with a RoomHub for cross-server room fanout.
+export class RoomServer {
+  port: i64;
+  #server: HttpServer;
+  #hub: RoomHub;
+
+  constructor(server: HttpServer, hub: RoomHub) {
+    this.port = server.port;
+    this.#server = server;
+    this.#hub = hub;
+  }
+
+  get nodeId(): string {
+    return this.#hub.nodeId;
+  }
+
+  get hub(): RoomHub {
+    return this.#hub.clone();
+  }
+
+  get droppedRoomMessages(): i64 {
+    return this.#hub.droppedRoomMessages;
+  }
+
+  roomStats(this: Ref<this>): RoomStats {
+    return this.#hub.roomStats();
+  }
+
+  // Publishes to every local WebSocket connection in room and fans out through the adapter.
+  publish(this: Ref<this>, room: string, data: string | u8[]): i64 {
+    return this.#hub.publish(room, data);
+  }
+
+  // Like publish(), awaiting remote adapter delivery before returning.
+  async publishAsync(
+    this: Ref<this>,
+    room: string,
+    data: string | u8[],
+  ): Promise<i64> {
+    return await this.#hub.publishAsync(room, data);
+  }
+
+  // Waits for any background adapter publishes triggered by sync publish() to settle.
+  async flushRooms(this: Ref<this>): Promise<void> {
+    await this.#hub.flush();
+  }
+
+  // Stops accepting new connections; the hub and adapter close automatically once the
+  // server finishes stopping.
+  stop(this: Ref<this>): void {
+    this.#server.stop();
+  }
+
+  // Stops the HTTP server, unsubscribes and closes the room adapter cleanly, and waits until
+  // all connections and adapter tasks have ended.
+  async close(this: Ref<this>): Promise<void> {
+    this.#server.stop();
+    await this.#hub.close();
+    await this.#server.finished;
+  }
+
+  get finished(): Promise<void> {
+    return this.#server.finished;
+  }
+}
+
+// Starts an HTTP/WebSocket server paired with a RoomHub.
+// When options.adapter or a hub with an adapter is provided, rooms fan out across every copy
+// of the service sharing that transport; otherwise rooms stay in one process with zero overhead.
+export async function serveRooms(
+  options: ServeRoomsOptions,
+  handler: (req: Request) => Promise<Response>,
+  hub?: RoomHub,
+): Promise<RoomServer> throws IoError {
+  if (hub !== null && (options.adapter !== null || options.nodeId !== null)) {
+    throw new IoError(
+      "serveRooms takes adapter/nodeId either in options or on the passed RoomHub, not both",
+    );
+  }
+  const activeHub =
+    hub !== null
+      ? hub!
+      : new RoomHub({
+          adapter: options.adapter,
+          nodeId: options.nodeId,
+        });
+  await activeHub.start();
+  let serveOpts: ServeOptions = {
+    reusePort: options.reusePort,
+    listen: options.listen,
+    port: options.port,
+    hostname: options.hostname,
+    unix: options.unix,
+    tls: options.tls,
+    listener: options.listener,
+    signal: options.signal,
+    onListen: options.onListen,
+    maxBodySize: options.maxBodySize,
+    maxHeaderSize: options.maxHeaderSize,
+    headerTimeout: options.headerTimeout,
+    idleTimeout: options.idleTimeout,
+    writeTimeout: options.writeTimeout,
+    trace: options.trace,
+    restart: options.restart,
+    trustProxy: options.trustProxy,
+    server: options.server,
+    limits: options.limits,
+    maxConnections: options.maxConnections,
+    serverTiming: options.serverTiming,
+    error: options.error,
+  };
+  try {
+    const server = await serve(serveOpts, handler);
+    const cleanupHub = activeHub.clone();
+    const serverDone = server.finished;
+    spawn(async () => {
+      await serverDone;
+      await cleanupHub.close();
+    });
+    return new RoomServer(server, activeHub);
+  } catch (e) {
+    await activeHub.close();
+    throw e;
+  }
 }

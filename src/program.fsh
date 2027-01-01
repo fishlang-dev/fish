@@ -24,6 +24,7 @@ export const FILE_SPAN = 2 ** 24;
 export type SourceFile = {
   base: usize;
   file: string;
+  path?: string;
   src: string;
   std: boolean;
   pkg?: string;

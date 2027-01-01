@@ -582,7 +582,7 @@ export class Lowering {
       this.movReg(rd, X0);
       return;
     }
-    if (this.ir.symDefined[sym as usize]!) {
+    if (this.ir.symDefined[sym as usize]! && !this.ir.symWeak[sym as usize]!) {
       this.reloc(sym, RELOC_PAGE21);
       this.emit(0x90000000 | rd);
       this.reloc(sym, RELOC_PAGEOFF12);

@@ -426,12 +426,7 @@ export type Narrowing = {
 };
 
 export type DropKind =
-  | "scope"
-  | "return"
-  | "throw"
-  | "break"
-  | "continue"
-  | "overwrite";
+  "scope" | "return" | "throw" | "break" | "continue" | "overwrite";
 
 export type DropPoint = {
   at: usize;
@@ -612,6 +607,7 @@ export type Instance = {
     loops: NodeMap<Stmt, usize>;
     awaits: NodeMap<Expr, usize>;
     matches: NodeMap<Expr, usize>;
+    finallies: NodeMap<Stmt, usize>;
     copies: Map<LocalId, usize>;
     // The buffer keeping each copy lent across a pause, by the node id of the expression lent.
     lent: Map<usize, usize>;
@@ -688,6 +684,10 @@ export type Body = Span &
     hints?: string[];
     // Whether `@probe` marks it: a C-less declaration whose calls fire a USDT tracepoint.
     probe?: true;
+    // Whether `@weak` marks it: weak external declaration (`extern_weak`) or weak definition (`weak`).
+    weak?: true;
+    // Whether `@init` marks it: runs before `main` in import-graph then source order.
+    init?: true;
     // The JSDoc `@deprecated` tag on its declaration, or its class's for a constructor, so a call of
     // it warns.
     deprecated?: Deprecation;
@@ -895,12 +895,7 @@ export type DynNarrower = {
 // an error, a RawJSON, or an object/class carrying specific fields.
 export type DynField = { name: string; literal?: LiteralValue };
 export type DynTestKind =
-  | ClassType
-  | "Map"
-  | "Set"
-  | "Error"
-  | "RawJSON"
-  | { fields: DynField[] };
+  ClassType | "Map" | "Set" | "Error" | "RawJSON" | { fields: DynField[] };
 
 export type DynTest = {
   dyn: DynType;

@@ -2,34 +2,30 @@
 // loader fishc.js, once per request: the request goes in on stdin and the answer comes out on
 // stdout. Each run is a fresh instance, so no run sees another's memory.
 import { run } from "./fishc.js";
+import {
+  checkCompilerOutput,
+  encodeRequest,
+  formatFailure,
+  isStackOverflow,
+  stackOverflowAnswer,
+} from "./worker.core.js";
 
 self.onmessage = async (event) => {
   const out = [];
   const err = [];
   try {
-    const stdin = new TextEncoder().encode(JSON.stringify({ source: event.data.source }));
+    const stdin = new TextEncoder().encode(encodeRequest(event.data.source));
     const code = await run({ stdin, stdout: (line) => out.push(line), stderr: (line) => err.push(line) });
-    const text = out.join("\n");
-    if (text.trim() === "") throw new Error(err.join("\n") || `the compiler exited with ${code} and gave no answer`);
-    self.postMessage({ answer: JSON.parse(text) });
+    const checked = checkCompilerOutput(code, out, err);
+    if (!checked.ok) throw new Error(checked.error);
+    self.postMessage({ answer: JSON.parse(checked.text) });
   } catch (e) {
     const msg = e?.message ?? "";
-    if (
-      (e instanceof RangeError && /stack|recursion/i.test(msg)) ||
-      e?.name === "InternalError" ||
-      (e instanceof WebAssembly.RuntimeError && /stack/i.test(msg))
-    ) {
-      self.postMessage({
-        answer: {
-          diagnostics: [],
-          explain: "",
-          ran: false,
-          output: [],
-          note: "the playground ran out of call stack; a native build runs it",
-        },
-      });
+    const name = e?.name ?? "";
+    if (isStackOverflow(name, msg, e instanceof RangeError, e instanceof WebAssembly.RuntimeError)) {
+      self.postMessage({ answer: stackOverflowAnswer() });
       return;
     }
-    self.postMessage({ failure: `${e.message ?? e}${err.length > 0 ? "\n" + err.join("\n") : ""}` });
+    self.postMessage({ failure: formatFailure(String(e?.message ?? e), err) });
   }
 };

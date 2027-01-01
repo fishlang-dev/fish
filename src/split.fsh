@@ -323,7 +323,7 @@ function declaration(item: Ref<Item>): string {
   const params = header
     .slice(open as i64, (closing(header, open) + 1) as i64)
     .replace(/ %("[^"<][^"]*"|[\w.$-]+)/g, "");
-  return `declare ${header.slice("define ".length as i64, at).replace(/^internal /, "")}@${item.name}${params}`;
+  return `declare ${header.slice("define ".length as i64, at).replace(/^(?:internal|weak) /, "")}@${item.name}${params}`;
 }
 
 // The index of the bracket closing the one at `open`.

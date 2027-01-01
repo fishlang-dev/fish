@@ -1,6 +1,8 @@
 import { hmac, randomBytes, timingSafeEqual } from "std:crypto";
 
 declare function fsh_rt_random_fill(at: MutPtr<u8>, count: usize): void;
+declare function fsh_rt_utc_offset(at: i64): i64;
+declare function fsh_rt_zone_offset(name: Ptr<u8>, length: i64, at: i64): i64;
 
 // Jobs in a database table, fish_jobs, made when a queue opens and finds it missing: std:postgres's
 // PostgresQueue claims them with FOR UPDATE SKIP LOCKED, std:sqlite's SqliteQueue inside a
@@ -30,9 +32,28 @@ export type DeadJob = {
 // an hour.
 export type QueueOptions = { lease?: i64; backoff?: i64 };
 
-// How long a job waits before it is due (ms, default none), and how many times it may be tried
-// (default 5).
-export type EnqueueOptions = { delay?: i64; maxAttempts?: i64 };
+// How long a job waits before it is due (ms, default none), how many times it may be tried
+// (default 5), its priority (default 0; higher priority claimed first), an optional uniqueKey
+// that deduplicates active (waiting or running) jobs in the same queue, and optional repeating
+// cron schedule fields.
+export type EnqueueOptions = {
+  delay?: i64;
+  maxAttempts?: i64;
+  priority?: i64;
+  uniqueKey?: string;
+  cron?: string;
+  tz?: string;
+  repeatKey?: string;
+};
+
+// Options for scheduling a repeating cron job.
+export type RepeatOptions = {
+  maxAttempts?: i64;
+  priority?: i64;
+  tz?: string;
+  repeatKey?: string;
+  uniqueKey?: string;
+};
 
 // A queue's options with their defaults filled in.
 export type QueueSettings = { lease: i64; backoff: i64 };
@@ -52,17 +73,303 @@ export function __queueSettings(
   return { lease, backoff };
 }
 
-export type JobSettings = { delay: i64; maxAttempts: i64 };
+export type JobSettings = {
+  delay: i64;
+  maxAttempts: i64;
+  priority: i64;
+  uniqueKey: string | null;
+  cron: string | null;
+  tz: string | null;
+  repeatKey: string | null;
+};
+
+type JobCron = {
+  minutes: boolean[];
+  hours: boolean[];
+  days: boolean[];
+  months: boolean[];
+  weekdays: boolean[];
+  dayStar: boolean;
+  weekdayStar: boolean;
+};
+
+function jobCronIsUtc(zone: Ref<string>): boolean {
+  const u = zone.toUpperCase();
+  return u === "UTC" || u === "ETC/UTC" || u === "GMT" || u === "Z";
+}
+
+function jobCronZoneOffsetMaybe(zone: Ref<string>, ms: i64): i64 | undefined {
+  const name = new TextEncoder().encode(zone.clone());
+  const at = (ms - (((ms % 1000) + 1000) % 1000)) / 1000;
+  const none: i64 = 1000000000;
+  const seconds =
+    name.length === 0
+      ? none
+      : unsafe { fsh_rt_zone_offset(ptrOf(name[0]), name.length as i64, at) };
+  if (seconds === none) return undefined;
+  return seconds * 1000;
+}
+
+function jobCronCheckZone(
+  timezone: string | undefined,
+): string throws TypeError {
+  if (timezone === undefined || jobCronIsUtc(timezone)) return "utc";
+  if (timezone === "local") return "local";
+  if (jobCronZoneOffsetMaybe(timezone, 0) === undefined)
+    throw new TypeError(
+      'unknown timezone "' +
+        timezone +
+        '": expected "utc", "local", or an IANA time zone name',
+    );
+  return timezone;
+}
+
+function jobCronZoneOffset(zone: Ref<string>, ms: i64): i64 {
+  if (zone === "utc") return 0;
+  if (zone === "local") return 1000 * unsafe { fsh_rt_utc_offset(ms / 1000) };
+  const offset = jobCronZoneOffsetMaybe(zone, ms);
+  return offset ?? 0;
+}
+
+function jobCronValue(text: string, names: Ref<string[]>, first: i64): i64 {
+  const named = names.indexOf(text.toUpperCase());
+  if (named >= 0) return named + first;
+  if (text.length === 0 || text.length > 4) return -1;
+  let n: i64 = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i) as i64;
+    if (c < 48 || c > 57) return -1;
+    n = n * 10 + c - 48;
+  }
+  return n;
+}
+
+function jobCronField(
+  expression: Ref<string>,
+  field: string,
+  what: string,
+  min: i64,
+  max: i64,
+  names: Ref<string[]>,
+): boolean[] throws TypeError {
+  let out: boolean[] = new Array(max + 1).fill(false);
+  for (const part of field.split(",")) {
+    const slash = part.indexOf("/");
+    const range = slash < 0 ? part : part.slice(0, slash);
+    const step = slash < 0 ? 1 : jobCronValue(part.slice(slash + 1), [], 0);
+    let lo = min;
+    let hi = max;
+    if (range !== "*") {
+      const dash = range.indexOf("-");
+      lo = jobCronValue(dash < 0 ? range : range.slice(0, dash), names, min);
+      hi =
+        dash >= 0
+          ? jobCronValue(range.slice(dash + 1), names, min)
+          : slash >= 0
+            ? max
+            : lo;
+    }
+    if (lo < min || hi > max || lo > hi || step < 1)
+      throw new TypeError(
+        'in the cron expression "' +
+          expression +
+          '", the ' +
+          what +
+          " field takes values from " +
+          String(min) +
+          " to " +
+          String(max) +
+          ', so "' +
+          part +
+          "\" isn't one",
+      );
+    for (let v = lo; v <= hi; v += step) out[v as usize] = true;
+  }
+  return out;
+}
+
+function jobCronParse(expression: Ref<string>): JobCron throws TypeError {
+  const fields = expression
+    .replaceAll("\t", " ")
+    .split(" ")
+    .filter((f) => f.length > 0);
+  if (fields.length !== 5)
+    throw new TypeError(
+      'a cron expression has five fields, minute hour day-of-month month weekday, as in "*/5 * * * *", so "' +
+        expression +
+        "\" isn't one",
+    );
+  const minutes = jobCronField(expression, fields[0], "minute", 0, 59, []);
+  const hours = jobCronField(expression, fields[1], "hour", 0, 23, []);
+  const days = jobCronField(expression, fields[2], "day-of-month", 1, 31, []);
+  const months = jobCronField(
+    expression,
+    fields[3],
+    "month",
+    1,
+    12,
+    "JAN,FEB,MAR,APR,MAY,JUN,JUL,AUG,SEP,OCT,NOV,DEC".split(","),
+  );
+  let weekdays = jobCronField(
+    expression,
+    fields[4],
+    "weekday",
+    0,
+    7,
+    "SUN,MON,TUE,WED,THU,FRI,SAT".split(","),
+  );
+  if (weekdays[7]) weekdays[0] = true;
+  const dayStar = fields[2].startsWith("*");
+  const weekdayStar = fields[4].startsWith("*");
+  if (!dayStar && weekdayStar) {
+    let first: i64 = 1;
+    while (!days[first as usize]) first++;
+    const lengths = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let comes = false;
+    for (let m: i64 = 1; m <= 12; m++)
+      if (months[m as usize] && lengths[m as usize] >= first) comes = true;
+    if (!comes)
+      throw new TypeError(
+        'the cron expression "' +
+          expression +
+          '" never runs: no month it chooses has day ' +
+          String(first),
+      );
+  }
+  return { minutes, hours, days, months, weekdays, dayStar, weekdayStar };
+}
+
+function jobCronDay(cron: Ref<JobCron>, day: i64, weekday: i64): boolean {
+  const byDay = cron.days[day as usize];
+  const byWeekday = cron.weekdays[weekday as usize];
+  return cron.dayStar || cron.weekdayStar
+    ? byDay && byWeekday
+    : byDay || byWeekday;
+}
+
+function jobCronWall(cron: Ref<JobCron>, after: i64): i64 {
+  let t = (after / 60000 + 1) * 60000;
+  while (true) {
+    const d = new Date(t);
+    const month = (d.getUTCMonth() as i64) + 1;
+    const day = d.getUTCDate() as i64;
+    const weekday = d.getUTCDay() as i64;
+    const hour = d.getUTCHours() as i64;
+    const minute = d.getUTCMinutes() as i64;
+    if (!cron.months[month as usize] || !jobCronDay(cron, day, weekday))
+      t = (t / 86400000 + 1) * 86400000;
+    else if (!cron.hours[hour as usize]) t = (t / 3600000 + 1) * 3600000;
+    else if (!cron.minutes[minute as usize]) t += 60000;
+    else return t;
+  }
+}
+
+function jobCronResolveWall(wall: i64, zone: Ref<string>): i64 {
+  const o0 = jobCronZoneOffset(zone, wall);
+  const t0 = wall - o0;
+  const halfDay: i64 = 43200000;
+  const oBefore = jobCronZoneOffset(zone, t0 - halfDay);
+  const oAfter = jobCronZoneOffset(zone, t0 + halfDay);
+  if (oBefore === oAfter) return wall - oBefore;
+  const tBefore = wall - oBefore;
+  const tAfter = wall - oAfter;
+  const validBefore = jobCronZoneOffset(zone, tBefore) === oBefore;
+  const validAfter = jobCronZoneOffset(zone, tAfter) === oAfter;
+  if (validBefore && validAfter) return tBefore < tAfter ? tBefore : tAfter;
+  if (validBefore) return tBefore;
+  if (validAfter) return tAfter;
+  let lo = (tAfter < tBefore ? tAfter : tBefore) / 1000;
+  let hi = (tAfter < tBefore ? tBefore : tAfter) / 1000;
+  const startOffset = jobCronZoneOffset(zone, lo * 1000);
+  while (hi - lo > 1) {
+    const mid = lo + (hi - lo) / 2;
+    if (jobCronZoneOffset(zone, mid * 1000) === startOffset) lo = mid;
+    else hi = mid;
+  }
+  const trans = hi * 1000;
+  const rem = ((trans % 60000) + 60000) % 60000;
+  return rem === 0 ? trans : trans + (60000 - rem);
+}
+
+function jobCronNextChecked(
+  cron: Ref<JobCron>,
+  after: i64,
+  zone: Ref<string>,
+): i64 {
+  if (zone === "utc") return jobCronWall(cron, after);
+  let cursor = after + jobCronZoneOffset(zone, after);
+  while (true) {
+    const wall = jobCronWall(cron, cursor);
+    const at = jobCronResolveWall(wall, zone);
+    if (at > after) return at;
+    cursor = wall;
+  }
+}
 
 export function __jobSettings(
   options: Ref<EnqueueOptions>,
 ): JobSettings throws TypeError {
   const delay = options.delay ?? 0;
   const maxAttempts = options.maxAttempts ?? 5;
+  const priority = options.priority ?? 0;
   if (delay < 0) throw new TypeError("a job's delay can't be negative");
   if (maxAttempts < 1)
     throw new TypeError("a job needs maxAttempts of at least 1");
-  return { delay, maxAttempts };
+  let uniqueKey: string | null = null;
+  if (options.uniqueKey !== undefined) {
+    if (options.uniqueKey.length === 0)
+      throw new TypeError("a job's uniqueKey can't be empty");
+    uniqueKey = options.uniqueKey.clone();
+  }
+  let cron: string | null = null;
+  let tz: string | null = null;
+  let repeatKey: string | null = null;
+  if (options.cron !== undefined) {
+    if (options.cron.length === 0)
+      throw new TypeError("a job's cron expression can't be empty");
+    jobCronParse(options.cron);
+    cron = options.cron.clone();
+    tz = jobCronCheckZone(options.tz);
+  } else if (options.tz !== undefined) {
+    tz = jobCronCheckZone(options.tz);
+  }
+  if (options.repeatKey !== undefined) {
+    if (options.repeatKey.length === 0)
+      throw new TypeError("a job's repeatKey can't be empty");
+    repeatKey = options.repeatKey.clone();
+  }
+  return { delay, maxAttempts, priority, uniqueKey, cron, tz, repeatKey };
+}
+
+// Computes the next UTC epoch timestamp (ms) matching cron after afterMs in tz (default UTC).
+export function __nextCronSlot(
+  cron: Ref<string>,
+  afterMs: i64,
+  tz: string | undefined,
+): i64 throws TypeError {
+  const parsed = jobCronParse(cron);
+  const zone = jobCronCheckZone(tz);
+  return jobCronNextChecked(parsed, afterMs, zone);
+}
+
+// Deterministic per-slot unique key for a repeating job so multiple replicas enqueue each
+// scheduled slot at most once.
+export function __repeatSlotKey(repeatKey: Ref<string>, slotMs: i64): string {
+  return "repeat:" + repeatKey + ":" + String(slotMs);
+}
+
+// Resolves a stable repeat key for a repeating job from explicit repeatKey, uniqueKey, or
+// the schedule and payload.
+export function __resolvedRepeatKey(
+  cron: Ref<string>,
+  tz: Ref<string>,
+  payload: Ref<string>,
+  repeatKey: Ref<string | null>,
+  uniqueKey: Ref<string | null>,
+): string {
+  if (repeatKey !== null) return repeatKey.clone();
+  if (uniqueKey !== null) return uniqueKey.clone();
+  return cron + "|" + tz + "|" + payload;
 }
 
 // The delay before the retry after attempt n: backoff, doubled for each attempt after the first.
@@ -207,7 +514,10 @@ function ensureCsrfToken(
   secret: Ref<string>,
   cookieName: Ref<string>,
 ): { token: string; setCookie: string | null } {
-  const existing = verifyCsrfCookie(req.cookies.get(cookieName.clone()), secret);
+  const existing = verifyCsrfCookie(
+    req.cookies.get(cookieName.clone()),
+    secret,
+  );
   if (existing !== null) return { token: existing, setCookie: null };
   const token = randomBytes(32).toBase64({
     alphabet: "base64url",
@@ -222,7 +532,10 @@ function checkCsrfSubmission(
   secret: Ref<string>,
   cookieName: Ref<string>,
 ): boolean {
-  const expected = verifyCsrfCookie(req.cookies.get(cookieName.clone()), secret);
+  const expected = verifyCsrfCookie(
+    req.cookies.get(cookieName.clone()),
+    secret,
+  );
   if (expected === null) return false;
   let given = req.headers.get("x-csrf-token");
   if (given === null && form !== null) {
@@ -399,8 +712,22 @@ function renderJobsPage(
     '<p id="meta">' +
     escapeHtml(summary) +
     "</p>" +
-    renderSection("Waiting", "waiting", waiting, false, retryAction, csrfToken) +
-    renderSection("Running", "running", running, false, retryAction, csrfToken) +
+    renderSection(
+      "Waiting",
+      "waiting",
+      waiting,
+      false,
+      retryAction,
+      csrfToken,
+    ) +
+    renderSection(
+      "Running",
+      "running",
+      running,
+      false,
+      retryAction,
+      csrfToken,
+    ) +
     renderSection("Dead", "dead", dead, true, retryAction, csrfToken) +
     "</body></html>\n"
   );

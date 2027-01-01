@@ -17,7 +17,7 @@ import {
   type Tables,
   type Value,
 } from "./compilation.fsh";
-import { AstValues, comptimeCall } from "./comptime.fsh";
+import { AstValues, comptimeCall, ComptimeHost } from "./comptime.fsh";
 import { CompileError, copyNames, formatError, type Source } from "./diag.fsh";
 import {
   expandMacros,
@@ -218,7 +218,8 @@ export function transformed(
   const whole: Value = { kind: "array", items };
   let given: Value = null;
   try {
-    given = comptimeCall(t.host, id, [whole], site);
+    let comptime = new ComptimeHost(t.host.tables);
+    given = comptimeCall(comptime, id, [whole], site);
   } catch (e) {
     if (e instanceof CompileError)
       throw sourced(e, copyNames(t.compilation.names), t.sources);

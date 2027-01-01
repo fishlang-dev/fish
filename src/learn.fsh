@@ -1,5 +1,5 @@
-// `fishc learn`: exercises that fail to compile until the ownership problem in them is fixed, each
-// with the error it starts with, a hint, and a solution the unit tests check it against.
+// `fishc learn`: exercises that fail to compile until the problem in them is fixed, each with
+// the error it starts with, a hint, and a solution the unit tests check it against.
 
 // An exercise: the file it is written to, what it teaches, the error code it fails with as given,
 // a hint, its code as given, and a version that compiles.
@@ -166,6 +166,96 @@ export const EXERCISES: Exercise[] = [
     code: "type Point = { x: i64; y: i64 };\n\nfunction main() {\n  let points: Point[] = [{ x: 1, y: 2 }, { x: 3, y: 4 }];\n  const first = points[0];\n  console.log(first.x, points.length);\n}\n",
     solved:
       "type Point = { x: i64; y: i64 };\n\nfunction main() {\n  let points: Point[] = [{ x: 1, y: 2 }, { x: 3, y: 4 }];\n  const first: Ref<Point> = points[0];\n  console.log(first.x, points.length);\n}\n",
+  },
+  {
+    file: "16_async_tasks.fsh",
+    title: "async and tasks",
+    why: "`spawn` runs async work concurrently and `Promise.all` waits for every task to finish, so it must be awaited where it is called.",
+    error: "E0305",
+    hint: "Put `await` before `Promise.all([...])`.",
+    code: "async function doubleSoon(n: i64): Promise<i64> {\n  return n * 2;\n}\n\nasync function main(): Promise<void> {\n  const [a, b] = Promise.all([\n    spawn(doubleSoon(10)),\n    spawn(doubleSoon(11)),\n  ]);\n  console.log(a + b);\n}\n",
+    solved:
+      "async function doubleSoon(n: i64): Promise<i64> {\n  return n * 2;\n}\n\nasync function main(): Promise<void> {\n  const [a, b] = await Promise.all([\n    spawn(doubleSoon(10)),\n    spawn(doubleSoon(11)),\n  ]);\n  console.log(a + b);\n}\n",
+  },
+  {
+    file: "17_generics.fsh",
+    title: "generics",
+    why: "A generic type parameter `T` has no methods of its own until a bound says what interface it satisfies.",
+    error: "E0502",
+    hint: "Constrain the type parameter: `function showAll<T extends Labelled>(items: Ref<T[]>): string`.",
+    code: 'interface Labelled {\n  label(): string;\n}\n\nclass Tag {\n  name: string;\n  constructor(name: string) {\n    this.name = name;\n  }\n  label(): string {\n    return this.name;\n  }\n}\n\nfunction showAll<T>(items: Ref<T[]>): string {\n  let out: string[] = [];\n  for (const item of items) out.push(item.label());\n  return out.join(", ");\n}\n\nfunction main() {\n  const tags = [new Tag("a"), new Tag("b")];\n  console.log(showAll(tags));\n}\n',
+    solved:
+      'interface Labelled {\n  label(): string;\n}\n\nclass Tag {\n  name: string;\n  constructor(name: string) {\n    this.name = name;\n  }\n  label(): string {\n    return this.name;\n  }\n}\n\nfunction showAll<T extends Labelled>(items: Ref<T[]>): string {\n  let out: string[] = [];\n  for (const item of items) out.push(item.label());\n  return out.join(", ");\n}\n\nfunction main() {\n  const tags = [new Tag("a"), new Tag("b")];\n  console.log(showAll(tags));\n}\n',
+  },
+  {
+    file: "18_interfaces.fsh",
+    title: "interfaces",
+    why: "Classes satisfy interfaces structurally, but an array of mixed concrete types needs `Dyn<Shape>` so each element is boxed behind the interface.",
+    error: "E0115",
+    hint: "Change `Shape[]` to `Dyn<Shape>[]`.",
+    code: "interface Shape {\n  area(): i64;\n}\n\nclass Square {\n  side: i64;\n  constructor(side: i64) {\n    this.side = side;\n  }\n  area(): i64 {\n    return this.side * this.side;\n  }\n}\n\nclass Rect {\n  w: i64;\n  h: i64;\n  constructor(w: i64, h: i64) {\n    this.w = w;\n    this.h = h;\n  }\n  area(): i64 {\n    return this.w * this.h;\n  }\n}\n\nfunction main() {\n  const shapes: Shape[] = [new Square(3), new Rect(2, 5)];\n  let total: i64 = 0;\n  for (const s of shapes) total += s.area();\n  console.log(total);\n}\n",
+    solved:
+      "interface Shape {\n  area(): i64;\n}\n\nclass Square {\n  side: i64;\n  constructor(side: i64) {\n    this.side = side;\n  }\n  area(): i64 {\n    return this.side * this.side;\n  }\n}\n\nclass Rect {\n  w: i64;\n  h: i64;\n  constructor(w: i64, h: i64) {\n    this.w = w;\n    this.h = h;\n  }\n  area(): i64 {\n    return this.w * this.h;\n  }\n}\n\nfunction main() {\n  const shapes: Dyn<Shape>[] = [new Square(3), new Rect(2, 5)];\n  let total: i64 = 0;\n  for (const s of shapes) total += s.area();\n  console.log(total);\n}\n",
+  },
+  {
+    file: "19_closures.fsh",
+    title: "closures",
+    why: "A closure that moves an owned value out can only run once, so it can't be passed to a callback that may call it more than once.",
+    error: "E0210",
+    hint: "Read `prefix.length as i64` directly (or clone `prefix`) so the closure borrows instead of moving.",
+    code: 'function applyTwice(f: () => i64): i64 {\n  return f() + f();\n}\n\nfunction main() {\n  const prefix = ["fish", "lang"];\n  const count = () => {\n    const moved = prefix;\n    return moved.length as i64;\n  };\n  console.log(applyTwice(count));\n}\n',
+    solved:
+      'function applyTwice(f: () => i64): i64 {\n  return f() + f();\n}\n\nfunction main() {\n  const prefix = ["fish", "lang"];\n  const count = () => prefix.length as i64;\n  console.log(applyTwice(count));\n}\n',
+  },
+  {
+    file: "20_handler_errors.fsh",
+    title: "errors in handlers",
+    why: "A helper marked `@throws {NotFound}` can fail with `NotFound`, so a route handler must catch it and map it to an HTTP response.",
+    error: "E0602",
+    hint: "Wrap `lookup(...)` in `try { ... } catch (e) { return new Response(e.message, { status: 404 }); }`.",
+    code: 'class NotFound extends Error {}\n\n/** @throws {NotFound} */\nfunction lookup(id: string): string {\n  if (id === "1") return "cod";\n  throw new NotFound("no item " + id);\n}\n\nasync function getItem(req: Request): Promise<Response> {\n  const name = lookup(req.param("id"));\n  return new Response(name);\n}\n\nasync function main(): Promise<void> {\n  let app = new Router();\n  app.get("/items/:id", getItem);\n  const res = await app.handle(new Request("http://h/items/9"));\n  console.log(res.status, await res.text());\n}\n',
+    solved:
+      'class NotFound extends Error {}\n\n/** @throws {NotFound} */\nfunction lookup(id: string): string {\n  if (id === "1") return "cod";\n  throw new NotFound("no item " + id);\n}\n\nasync function getItem(req: Request): Promise<Response> {\n  try {\n    const name = lookup(req.param("id"));\n    return new Response(name);\n  } catch (e) {\n    return new Response(e.message, { status: 404 });\n  }\n}\n\nasync function main(): Promise<void> {\n  let app = new Router();\n  app.get("/items/:id", getItem);\n  const res = await app.handle(new Request("http://h/items/9"));\n  console.log(res.status, await res.text());\n}\n',
+  },
+  {
+    file: "21_api_router.fsh",
+    title: "http api: router and json",
+    why: "A `Router` handler that returns a class as JSON needs `@derive(Json)` on that class so the compiler knows how to serialize it.",
+    error: "E0509",
+    hint: "Add `@derive(Json)` above `class Item`.",
+    code: 'class Item {\n  id: i64;\n  name: string;\n  constructor(id: i64, name: string) {\n    this.id = id;\n    this.name = name;\n  }\n}\n\nasync function main(): Promise<void> {\n  let app = new Router();\n  app.get("/items", async (_req): Promise<Item[]> => [new Item(1, "cod")]);\n  const res = await app.handle(new Request("http://h/items"));\n  console.log(res.status, await res.text());\n}\n',
+    solved:
+      '@derive(Json)\nclass Item {\n  id: i64;\n  name: string;\n  constructor(id: i64, name: string) {\n    this.id = id;\n    this.name = name;\n  }\n}\n\nasync function main(): Promise<void> {\n  let app = new Router();\n  app.get("/items", async (_req): Promise<Item[]> => [new Item(1, "cod")]);\n  const res = await app.handle(new Request("http://h/items"));\n  console.log(res.status, await res.text());\n}\n',
+  },
+  {
+    file: "22_api_params_body.fsh",
+    title: "http api: params and body",
+    why: "A `POST` route's second parameter is decoded from the JSON request body, so its type must be written explicitly.",
+    error: "E0511",
+    hint: "Annotate the body parameter: `async (_req, body: NewItem): Promise<Item>`.",
+    code: 'type NewItem = { name: string };\ntype Item = { id: i64; name: string };\n\nclass BadInput extends Error implements IntoResponse {\n  intoResponse(): Response {\n    return new Response(this.message, { status: 400 });\n  }\n}\n\nasync function main(): Promise<void> {\n  let app = new Router();\n  app.get("/items/:id", async (req): Promise<Item> => ({\n    id: 1,\n    name: req.param("id"),\n  }));\n  app.post("/items", async (_req, body): Promise<Item> => {\n    if (body.name.trim().length === 0) throw new BadInput("name is required");\n    return { id: 2, name: body.name };\n  });\n  const res = await app.handle(\n    new Request("http://h/items", {\n      method: "POST",\n      body: \'{"name":"trout"}\',\n    }),\n  );\n  console.log(res.status, await res.text());\n}\n',
+    solved:
+      'type NewItem = { name: string };\ntype Item = { id: i64; name: string };\n\nclass BadInput extends Error implements IntoResponse {\n  intoResponse(): Response {\n    return new Response(this.message, { status: 400 });\n  }\n}\n\nasync function main(): Promise<void> {\n  let app = new Router();\n  app.get("/items/:id", async (req): Promise<Item> => ({\n    id: 1,\n    name: req.param("id"),\n  }));\n  app.post("/items", async (_req, body: NewItem): Promise<Item> => {\n    if (body.name.trim().length === 0) throw new BadInput("name is required");\n    return { id: 2, name: body.name };\n  });\n  const res = await app.handle(\n    new Request("http://h/items", {\n      method: "POST",\n      body: \'{"name":"trout"}\',\n    }),\n  );\n  console.log(res.status, await res.text());\n}\n',
+  },
+  {
+    file: "23_api_state.fsh",
+    title: "http api: shared state",
+    why: "`StateRouter` clones shared state into every request, so a plain field can't be mutated directly across concurrent handlers.",
+    error: "E0304",
+    hint: "Store `nextId` as `Atomic<i64>` (`new Atomic(0)`) and increment it with `state.nextId.add(1) + 1`.",
+    code: 'type NewItem = { name: string };\ntype Item = { id: i64; name: string };\ntype AppState = shared<{ nextId: i64 }>;\n\nclass BadInput extends Error implements IntoResponse {\n  intoResponse(): Response {\n    return new Response(this.message, { status: 400 });\n  }\n}\n\nasync function create(\n  _req: Request,\n  state: AppState,\n  body: NewItem,\n): Promise<Item> throws BadInput {\n  if (body.name.trim().length === 0) throw new BadInput("name is required");\n  state.nextId += 1;\n  return { id: state.nextId, name: body.name };\n}\n\nasync function main(): Promise<void> {\n  const initial: AppState = shared({ nextId: 0 });\n  let app = new Router().state(initial);\n  app.post("/items", create);\n  const res = await app.handle(\n    new Request("http://h/items", {\n      method: "POST",\n      body: \'{"name":"salmon"}\',\n    }),\n  );\n  console.log(res.status, await res.text());\n}\n',
+    solved:
+      'type NewItem = { name: string };\ntype Item = { id: i64; name: string };\ntype AppState = shared<{ nextId: Atomic<i64> }>;\n\nclass BadInput extends Error implements IntoResponse {\n  intoResponse(): Response {\n    return new Response(this.message, { status: 400 });\n  }\n}\n\nasync function create(\n  _req: Request,\n  state: AppState,\n  body: NewItem,\n): Promise<Item> throws BadInput {\n  if (body.name.trim().length === 0) throw new BadInput("name is required");\n  return { id: state.nextId.add(1) + 1, name: body.name };\n}\n\nasync function main(): Promise<void> {\n  const initial: AppState = shared({ nextId: new Atomic(0) });\n  let app = new Router().state(initial);\n  app.post("/items", create);\n  const res = await app.handle(\n    new Request("http://h/items", {\n      method: "POST",\n      body: \'{"name":"salmon"}\',\n    }),\n  );\n  console.log(res.status, await res.text());\n}\n',
+  },
+  {
+    file: "24_api_testclient.fsh",
+    title: "http api: test client",
+    why: "`testClient(app)` takes ownership of the router so it can dispatch in-process requests without a socket; send further requests through the client.",
+    error: "E0201",
+    hint: 'Replace `app.handle(new Request(...))` with `client.get("/items/trout")`.',
+    code: 'import { testClient } from "std:testclient";\n\ntype Item = { id: i64; name: string };\n\nasync function main(): Promise<void> {\n  let app = new Router();\n  app.get("/items/:id", async (req): Promise<Item> => ({\n    id: 1,\n    name: req.param("id"),\n  }));\n  const client = testClient(app);\n  const first = await client.get("/items/cod");\n  const second = await app.handle(new Request("http://h/items/trout"));\n  console.log(first.status, await first.text());\n  console.log(second.status, await second.text());\n}\n',
+    solved:
+      'import { testClient } from "std:testclient";\n\ntype Item = { id: i64; name: string };\n\nasync function main(): Promise<void> {\n  let app = new Router();\n  app.get("/items/:id", async (req): Promise<Item> => ({\n    id: 1,\n    name: req.param("id"),\n  }));\n  const client = testClient(app);\n  const first = await client.get("/items/cod");\n  const second = await client.get("/items/trout");\n  console.log(first.status, await first.text());\n  console.log(second.status, await second.text());\n}\n',
   },
 ];
 

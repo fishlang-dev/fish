@@ -40,6 +40,10 @@ import type {
   TypeParam,
 } from "./parser.fsh";
 import type { RegexTables } from "./regex.fsh";
+import {
+  copyRuntimeUnitOverrides,
+  type RuntimeUnitOverride,
+} from "./runtime_units.fsh";
 import type { RustName, RustTables } from "./rust.fsh";
 import type { Suppression } from "./suppress.fsh";
 import {
@@ -231,6 +235,7 @@ export type Compilation = {
   generated: Generated;
   looked: string[];
   published?: Set<string>;
+  initOrder?: string[];
   editionWarnings?: CompileError[];
   syntax?: CompileError[];
   importWarnings?: CompileError[];
@@ -303,6 +308,10 @@ export type Session = {
   ownership?: OwnershipLint;
   comptimeSteps?: i64;
   comptimeDepth?: i64;
+  // Seed for shuffled-layout test mode (`--layout-seed`); undefined keeps canonical field order.
+  layoutSeed?: u64;
+  // Per-unit runtime backend overrides (`--runtime-unit <unit>=<c|fish>`).
+  runtimeUnits?: RuntimeUnitOverride[];
   // What `std:build` tells a program: the target, whether the build is a release one, and each
   // `--flag`; undefined is a dev build for the host with no flags.
   build?: BuildInfo;
@@ -325,6 +334,10 @@ export type ScriptSettings = {
   build?: BuildInfo;
   comptimeSteps?: i64;
   comptimeDepth?: i64;
+  // Seed for shuffled-layout test mode (`--layout-seed`); undefined keeps canonical field order.
+  layoutSeed?: u64;
+  // Per-unit runtime backend overrides (`--runtime-unit <unit>=<c|fish>`).
+  runtimeUnits?: RuntimeUnitOverride[];
 };
 export type BuildScripts = (
   from: ScriptSettings,
@@ -344,6 +357,11 @@ export function scriptSettings(session: Ref<Session>): ScriptSettings {
     build,
     comptimeSteps: session.comptimeSteps,
     comptimeDepth: session.comptimeDepth,
+    layoutSeed: session.layoutSeed,
+    runtimeUnits:
+      session.runtimeUnits === undefined
+        ? undefined
+        : copyRuntimeUnitOverrides(session.runtimeUnits!),
   };
 }
 
@@ -417,22 +435,30 @@ function copyRegexTables(given: Ref<RegexTables | undefined>): RegexTables {
   let folds = new Map<string, u32[][]>();
   if (given !== undefined) {
     for (const [k, v] of given.properties)
-      properties.set(k, v.map(([a, b]): [u32, u32] => [a, b]));
+      properties.set(
+        k,
+        v.map(([a, b]): [u32, u32] => [a, b]),
+      );
     for (const [k, v] of given.folds)
-      folds.set(k, v.map((m) => [...m]));
+      folds.set(
+        k,
+        v.map((m) => [...m]),
+      );
   }
   return { properties, folds };
 }
 
 export function newCompilation(session: Session): Compilation {
   const regex = copyRegexTables(session.regex);
+  let typing = new Typing();
+  typing.layoutSeed = session.layoutSeed;
   return {
     session,
     ids: { last: 0 },
     rewrites: new Rewrites(),
     names: { local: new Set(), madeUp: new Map() },
     regex,
-    typing: new Typing(),
+    typing,
     arenas: new Arenas(),
     counts: { enums: 0, expansions: 0, constants: 0, checks: 0 },
     upcasts: new Set(),
@@ -465,6 +491,8 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
     }
     fileNames = copied;
   }
+  let typing = new Typing();
+  typing.layoutSeed = c.session.layoutSeed;
   return {
     session: {
       locking: { locked: false },
@@ -476,12 +504,17 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
           : buildFor(c.session.build, undefined, c.session.build!.release),
       comptimeSteps: c.session.comptimeSteps,
       comptimeDepth: c.session.comptimeDepth,
+      layoutSeed: c.session.layoutSeed,
+      runtimeUnits:
+        c.session.runtimeUnits === undefined
+          ? undefined
+          : copyRuntimeUnitOverrides(c.session.runtimeUnits!),
     },
     ids: { last: c.ids.last },
     rewrites: new Rewrites(),
     names: copyNames(c.names),
     regex: copyRegexTables(c.regex),
-    typing: new Typing(),
+    typing,
     arenas: new Arenas(),
     counts: {
       enums: c.counts.enums,
@@ -494,6 +527,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
       base: f.base,
       made: f.made !== undefined ? copyMade(f.made!) : undefined,
       file: f.file,
+      path: f.path,
       src: f.src,
       std: f.std,
       pkg: f.pkg,
@@ -509,6 +543,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
     versionSpecs: new Map<usize, VersionSpec>(),
     strictJsonTypes: new Set<usize>(),
     fileNames,
+    initOrder: c.initOrder === undefined ? undefined : [...c.initOrder!],
     generated: c.generated.copy(),
     looked: [...c.looked],
     reads:
@@ -561,6 +596,11 @@ export type Route = {
   child?: LocalId;
   body?: Type;
   response?: Type;
+  handlerBody?: BodyId;
+  handlerLocal?: LocalId;
+  handlerId?: usize;
+  handlerStart?: usize;
+  handlerEnd?: usize;
   channel?: boolean;
   version?: string;
   versioned?: true;
@@ -593,13 +633,15 @@ export type RouterAuth = {
 };
 // A route a router declared in a body serves, in the order it is tried: its method in upper case,
 // `ALL` for every method, its path as std's Router splits it, a mounted router's under its prefix,
-// the call adding it and the router's name.
+// the call adding it and the router's name. `unknown` is set when the path or method is only known
+// at run time.
 export type RouteRow = {
   router: string;
   method: string;
   path: string;
   start: usize;
   end: usize;
+  unknown?: true;
 };
 // A path a std Router serves with no route of its own: `static`'s prefix and everything under it,
 // or the one path `docs`, `openapi` and `ws` answer, for GET; `path` is left out when computed.
@@ -653,6 +695,9 @@ export type Tables = {
   versionedTypes: TypeMap<Type, VersionInfo>;
   fileNames?: Compilation["fileNames"];
   published?: Compilation["published"];
+  initOrder?: Compilation["initOrder"];
+  // `@init` function instances to run before `main`, in import-graph then source order.
+  inits: InstanceId[];
   editionWarnings?: Compilation["editionWarnings"];
   checkFloor?: usize;
   syntax?: Compilation["syntax"];
@@ -764,6 +809,20 @@ export type Tables = {
   // as one.
   cGlobals: Map<string, { type: TypeNode; mutable: boolean }>;
   cGlobalUses: NodeSet<Expr>;
+  // `@threadLocal let` top-level variables, by name, with their constant-initializer body and
+  // checked instance/type, and each identifier read, written, or addressed as one.
+  threadLocals: Map<
+    string,
+    {
+      body: BodyId;
+      instance: InstanceId | undefined;
+      type: Type | undefined;
+      exported: boolean;
+      start: usize;
+      end: usize;
+    }
+  >;
+  threadLocalUses: NodeSet<Expr>;
 
   // The member reads a pipe wrote in for its topic. A generic body is checked once, so whether one
   // is a stored field or a getter's is only known for each instance.
@@ -774,8 +833,11 @@ export type Tables = {
   // object it reads, so a generic body's next instance types the literal as the call did.
   objectReads: NodeMap<
     Expr,
-    { name: "keys" | "values" | "entries"; object: Expr }
+    { name: "keys" | "values" | "entries"; object: Expr; forIn?: boolean }
   >;
+  // `Object.keys(o)` calls synthesized by `for (const k in o)` so `k` gets the union of `o`'s
+  // field names rather than `string`.
+  forInKeys: NodeSet<Expr>;
   // The Map method calls a dictionary's reads, writes, deletes and key tests became, the only
   // method calls a dictionary takes. A generic body's next instance meets them already made.
   dictCalls: NodeSet<Expr>;
@@ -832,6 +894,9 @@ export type Tables = {
   // The arrows the checker writes around a function given as a value or a timer's callback, which
   // keep no frame in a backtrace, since nobody wrote them.
   madeArrows: NodeSet<Expr>;
+  // Synthetic arrows standing for a top-level declared function named as a value, mapped to that
+  // function's body id so repeated references to the same function share one identity.
+  fnValueBodies: Map<usize, BodyId>;
   // The calls `f.call`, `f.apply` and `f.bind` make of a function with a `this` parameter, the
   // only calls it takes.
   thisCalls: NodeSet<Expr>;
@@ -1043,6 +1108,9 @@ export type Tables = {
   // Each test of whether an optional method is there, `h.m !== undefined` or
   // `typeof h.m === "function"`: the receiver, the method, and what the test gives when it is.
   presenceTests: NodeMap<Expr, { object: Expr; name: string; when: boolean }>;
+  // Each test of whether a `@weak declare function` symbol resolved at link time:
+  // `fn !== null` or `fn === null`.
+  weakTests: Map<usize, { instance: InstanceId; when: boolean }>;
 
   // Each generic class's statics, declared with its first instance.
   genericStatics: NodeMap<ClassNode, Map<string, BodyId>>;
@@ -1143,6 +1211,7 @@ export function newTables({
   strictJsonTypes,
   fileNames,
   published,
+  initOrder,
   editionWarnings,
   syntax,
   importWarnings,
@@ -1175,6 +1244,8 @@ export function newTables({
     versionedTypes: new TypeMap<Type, VersionInfo>(),
     fileNames,
     published,
+    initOrder,
+    inits: [],
     editionWarnings,
     syntax,
     importWarnings,
@@ -1234,12 +1305,25 @@ export function newTables({
     cCallbacks: new NodeMap<Expr, InstanceId>(),
     cGlobals: new Map<string, { type: TypeNode; mutable: boolean }>(),
     cGlobalUses: new NodeSet<Expr>(),
+    threadLocals: new Map<
+      string,
+      {
+        body: BodyId;
+        instance: InstanceId | undefined;
+        type: Type | undefined;
+        exported: boolean;
+        start: usize;
+        end: usize;
+      }
+    >(),
+    threadLocalUses: new NodeSet<Expr>(),
     substituted: new NodeSet<Expr>(),
     ofElements: new NodeMap<Expr, TypeNode>(),
     objectReads: new NodeMap<
       Expr,
-      { name: "keys" | "values" | "entries"; object: Expr }
+      { name: "keys" | "values" | "entries"; object: Expr; forIn?: boolean }
     >(),
+    forInKeys: new NodeSet<Expr>(),
     dictCalls: new NodeSet<Expr>(),
     dictAs: new NodeSet<Expr>(),
     unionArms: new Map<usize, Type>(),
@@ -1264,6 +1348,7 @@ export function newTables({
     >(),
     presetParams: new NodeMap<Param, Type>(),
     madeArrows: new NodeSet<Expr>(),
+    fnValueBodies: new Map<usize, BodyId>(),
     thisCalls: new NodeSet<Expr>(),
     arrowNames: new NodeMap<Expr, string>(),
     jsThrowing: new NodeSet<Expr>(),
@@ -1372,6 +1457,7 @@ export function newTables({
       Expr,
       { object: Expr; name: string; when: boolean }
     >(),
+    weakTests: new Map<usize, { instance: InstanceId; when: boolean }>(),
     genericStatics: new NodeMap<ClassNode, Map<string, BodyId>>(),
     classScopes: new NodeMap<TypeParam, Map<string, Type>>(),
     expanding: new Set<string>(),

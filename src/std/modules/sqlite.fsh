@@ -22,7 +22,10 @@ import {
   __clampListLimit,
   __jobSettings,
   __jobState,
+  __nextCronSlot,
   __queueSettings,
+  __repeatSlotKey,
+  __resolvedRepeatKey,
   __retryDelay,
   __LEASE_LAPSED,
   __claimToken,
@@ -30,9 +33,11 @@ import {
   type DeadJob,
   type EnqueueOptions,
   type Job,
+  type JobSettings,
   type JobSummary,
   type QueueOptions,
   type QueueSettings,
+  type RepeatOptions,
 } from "std:jobs";
 declare function fsh_rt_sqlite_database(): i64;
 declare function fsh_rt_sqlite_open(
@@ -1111,7 +1116,9 @@ export class Database {
     }
     await spawnBlocking(() => connect(handle, path, readonly, timeout, wal));
     if (db.replica !== null) {
-      await db.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
+      await db.exec(
+        "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;",
+      );
       if (intervalMs > 0)
         await startReplicatorInterval(db.replica.clone(), intervalMs);
     }
@@ -1185,8 +1192,7 @@ export class Database {
     if (pagesPerStep <= 0)
       throw new SqliteError("pagesPerStep must be a positive integer", 21);
     const pauseMs = options.pauseMs ?? 5;
-    if (pauseMs < 0)
-      throw new SqliteError("pauseMs can't be negative", 21);
+    if (pauseMs < 0) throw new SqliteError("pauseMs can't be negative", 21);
     const tmpPath = path + ".tmp-" + String(process.pid) + "-" + backupNonce();
     using bk = new BackupHandle(
       unsafe { fsh_rt_sqlite_backup_new(this.handle) },
@@ -1842,19 +1848,108 @@ export class Statement {
   }
 }
 
-const SQLITE_SCHEMA =
-  "CREATE TABLE IF NOT EXISTS fish_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'ready', attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL, run_at INTEGER NOT NULL, claim TEXT, last_error TEXT);\nCREATE INDEX IF NOT EXISTS fish_jobs_due ON fish_jobs (queue, run_at) WHERE state = 'ready';\nCREATE INDEX IF NOT EXISTS fish_jobs_claim ON fish_jobs (claim)";
+const SQLITE_CREATE_TABLE =
+  "CREATE TABLE IF NOT EXISTS fish_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, queue TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'ready', attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL, run_at INTEGER NOT NULL, claim TEXT, last_error TEXT, priority INTEGER NOT NULL DEFAULT 0, unique_key TEXT, cron TEXT, tz TEXT, repeat_key TEXT)";
+
+const SQLITE_INDEXES =
+  "CREATE INDEX IF NOT EXISTS fish_jobs_due ON fish_jobs (queue, run_at) WHERE state = 'ready';\nCREATE INDEX IF NOT EXISTS fish_jobs_priority_due ON fish_jobs (queue, priority DESC, run_at, id) WHERE state = 'ready';\nCREATE INDEX IF NOT EXISTS fish_jobs_claim ON fish_jobs (claim);\nCREATE UNIQUE INDEX IF NOT EXISTS fish_jobs_unique_active ON fish_jobs (queue, unique_key) WHERE state = 'ready' AND unique_key IS NOT NULL";
 
 const ENQUEUE =
-  "INSERT INTO fish_jobs (queue, payload, max_attempts, run_at) VALUES (?, ?, ?, ?)";
+  "INSERT INTO fish_jobs (queue, payload, max_attempts, run_at, priority, unique_key, cron, tz, repeat_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (queue, unique_key) WHERE state = 'ready' AND unique_key IS NOT NULL DO NOTHING";
 
-function jobRow(
-  queue: string,
-  payload: string,
-  options: EnqueueOptions,
-): SqlValue[] throws TypeError {
-  const o = __jobSettings(options);
-  return [queue, payload, o.maxAttempts, Date.now() + o.delay];
+const SQLITE_FIND_UNIQUE =
+  "SELECT id FROM fish_jobs WHERE queue = ? AND unique_key = ? AND state = 'ready' LIMIT 1";
+
+type SqlitePreparedJob = {
+  params: SqlValue[];
+  uniqueKey: string | null;
+};
+
+type SqliteClaimedRow = {
+  id: i64;
+  queue: string;
+  payload: string;
+  attempts: i64;
+  maxAttempts: i64;
+  priority: i64;
+  uniqueKey: string | null;
+  cron: string | null;
+  tz: string | null;
+  repeatKey: string | null;
+};
+
+async function upgradeSqliteJobsSchema(
+  db: Ref<Database>,
+): Promise<void> throws SqliteError {
+  await db.exec(SQLITE_CREATE_TABLE);
+  let existing = new Set<string>();
+  try {
+    const cols = await db.query<{ name: string }>(
+      "PRAGMA table_info(fish_jobs)",
+    );
+    for (const c of cols) existing.add(c.name.clone());
+  } catch (e) {
+    if (e instanceof SqliteError) throw e;
+    throw new SqliteError(e.message, 1);
+  }
+  const migrations: [string, string][] = [
+    ["claim", "ALTER TABLE fish_jobs ADD COLUMN claim TEXT"],
+    [
+      "priority",
+      "ALTER TABLE fish_jobs ADD COLUMN priority INTEGER NOT NULL DEFAULT 0",
+    ],
+    ["unique_key", "ALTER TABLE fish_jobs ADD COLUMN unique_key TEXT"],
+    ["cron", "ALTER TABLE fish_jobs ADD COLUMN cron TEXT"],
+    ["tz", "ALTER TABLE fish_jobs ADD COLUMN tz TEXT"],
+    ["repeat_key", "ALTER TABLE fish_jobs ADD COLUMN repeat_key TEXT"],
+  ];
+  for (const m of migrations) {
+    if (!existing.has(m[0])) {
+      try {
+        await db.exec(m[1].clone());
+      } catch (e) {
+        if (!e.message.includes("duplicate column name")) throw e;
+      }
+    }
+  }
+  await db.exec(SQLITE_INDEXES);
+}
+
+function prepareSqliteJob(
+  queue: Ref<string>,
+  payload: Ref<string>,
+  options: Ref<EnqueueOptions>,
+): SqlitePreparedJob throws TypeError {
+  const o: JobSettings = __jobSettings(options);
+  const baseMs = Date.now() + o.delay;
+  let runAt = baseMs;
+  let uniqueKey = o.uniqueKey;
+  let repeatKey = o.repeatKey;
+  if (o.cron !== null) {
+    const tzStr = o.tz ?? "utc";
+    runAt = __nextCronSlot(o.cron, baseMs, tzStr.clone());
+    const rk = __resolvedRepeatKey(
+      o.cron,
+      tzStr,
+      payload,
+      repeatKey,
+      uniqueKey,
+    );
+    uniqueKey = __repeatSlotKey(rk, runAt);
+    repeatKey = rk;
+  }
+  const params: SqlValue[] = [
+    queue.clone(),
+    payload.clone(),
+    o.maxAttempts,
+    runAt,
+    o.priority,
+    uniqueKey === null ? null : uniqueKey.clone(),
+    o.cron === null ? null : o.cron.clone(),
+    o.tz === null ? null : o.tz.clone(),
+    repeatKey === null ? null : repeatKey.clone(),
+  ];
+  return { params, uniqueKey };
 }
 
 function quoted(text: Ref<string>): string {
@@ -1886,15 +1981,24 @@ function claimScript(
     q +
     " AND state = 'ready' AND attempts < max_attempts AND run_at <= " +
     String(now) +
-    " ORDER BY run_at, id LIMIT 1);\nCOMMIT"
+    " ORDER BY priority DESC, run_at, id LIMIT 1);\nCOMMIT"
   );
 }
 
-// Options for SqliteQueue.enqueue: the shared delay and maxAttempts, plus an optional open
-// Transaction to insert the job inside.
+// Options for SqliteQueue.enqueue: the shared delay, maxAttempts, priority, uniqueKey, and
+// repeating cron fields, plus an optional open Transaction to insert the job inside.
 export type SqliteEnqueueOptions =
   | EnqueueOptions
-  | { delay?: i64; maxAttempts?: i64; tx: Ref<Transaction> };
+  | {
+      delay?: i64;
+      maxAttempts?: i64;
+      priority?: i64;
+      uniqueKey?: string;
+      cron?: string;
+      tz?: string;
+      repeatKey?: string;
+      tx: Ref<Transaction>;
+    };
 
 // A queue of jobs in the SQLite table fish_jobs. Connections in many processes may claim from it
 // at once, taking turns at SQLite's write lock; each due job goes to one of them.
@@ -1907,13 +2011,13 @@ export class SqliteQueue {
     this.options = options;
   }
 
-  // The queue in db, making fish_jobs when it is missing.
+  // The queue in db, making fish_jobs when it is missing and upgrading older schemas in place.
   static async open(
     db: Database,
     options: QueueOptions = {},
   ): Promise<SqliteQueue> throws SqliteError | TypeError {
     const s = __queueSettings(options);
-    await db.exec(SQLITE_SCHEMA);
+    await upgradeSqliteJobsSchema(db);
     return new SqliteQueue(db, s);
   }
 
@@ -1923,7 +2027,9 @@ export class SqliteQueue {
   }
 
   // Adds a job to queue and gives its id. When options includes an open tx, inserts the job on
-  // that transaction so it commits or rolls back with whatever else tx wrote.
+  // that transaction so it commits or rolls back with whatever else tx wrote. When uniqueKey
+  // matches an active (waiting or running) job in the same queue, skips inserting a duplicate and
+  // returns that active job's id.
   async enqueue(
     this: Ref<this>,
     queue: string,
@@ -1934,12 +2040,31 @@ export class SqliteQueue {
       const base: EnqueueOptions = {
         delay: options.delay,
         maxAttempts: options.maxAttempts,
+        priority: options.priority,
+        uniqueKey: options.uniqueKey,
+        cron: options.cron,
+        tz: options.tz,
+        repeatKey: options.repeatKey,
       };
-      const out = await options.tx.run(ENQUEUE, jobRow(queue, payload, base));
-      return out.lastInsertRowid;
+      return await this.enqueueIn(options.tx, queue, payload, base);
     }
-    const out = await this.db.run(ENQUEUE, jobRow(queue, payload, options));
-    return out.lastInsertRowid;
+    const prepared = prepareSqliteJob(queue, payload, options);
+    for (let attempt: i64 = 0; attempt < 3; attempt++) {
+      const out = await this.db.run(ENQUEUE, prepared.params.clone());
+      if (out.changes > 0) return out.lastInsertRowid;
+      if (prepared.uniqueKey === null) return out.lastInsertRowid;
+      try {
+        const existing = await this.db.queryOne<{ id: i64 }>(
+          SQLITE_FIND_UNIQUE,
+          [queue.clone(), prepared.uniqueKey.clone()],
+        );
+        if (existing !== null) return existing.id;
+      } catch (e) {
+        if (e instanceof SqliteError) throw e;
+        throw new SqliteError(e.message, 1);
+      }
+    }
+    throw new SqliteError("failed to enqueue unique job after retries", 19);
   }
 
   // Adds a job to queue as part of tx, a transaction of the queue's database, and gives its id: the
@@ -1951,23 +2076,105 @@ export class SqliteQueue {
     payload: string,
     options: EnqueueOptions = {},
   ): Promise<i64> throws SqliteError | TypeError {
-    const out = await tx.run(ENQUEUE, jobRow(queue, payload, options));
-    return out.lastInsertRowid;
+    const prepared = prepareSqliteJob(queue, payload, options);
+    for (let attempt: i64 = 0; attempt < 3; attempt++) {
+      const out = await tx.run(ENQUEUE, prepared.params.clone());
+      if (out.changes > 0) return out.lastInsertRowid;
+      if (prepared.uniqueKey === null) return out.lastInsertRowid;
+      try {
+        const existing = await tx.queryOne<{ id: i64 }>(SQLITE_FIND_UNIQUE, [
+          queue.clone(),
+          prepared.uniqueKey.clone(),
+        ]);
+        if (existing !== null) return existing.id;
+      } catch (e) {
+        if (e instanceof SqliteError) throw e;
+        throw new SqliteError(e.message, 1);
+      }
+    }
+    throw new SqliteError("failed to enqueue unique job after retries", 19);
   }
 
-  // The oldest due job of queue, claimed for the queue's lease, or null when none is due.
+  // Schedules a repeating job on a five-field cron expression. Guarantees at-most-once enqueue
+  // per scheduled slot across concurrent callers or replicas.
+  async repeat(
+    this: Ref<this>,
+    queue: string,
+    payload: string,
+    cron: string,
+    options: RepeatOptions = {},
+  ): Promise<i64> throws SqliteError | TypeError {
+    const opts: EnqueueOptions = {
+      maxAttempts: options.maxAttempts,
+      priority: options.priority,
+      tz: options.tz,
+      repeatKey: options.repeatKey,
+      uniqueKey: options.uniqueKey,
+      cron,
+    };
+    return await this.enqueue(queue, payload, opts);
+  }
+
+  // Removes pending (unclaimed) scheduled slots for a repeating job identified by repeatKey.
+  async unrepeat(
+    this: Ref<this>,
+    queue: string,
+    repeatKey: string,
+  ): Promise<i64> throws SqliteError {
+    const out = await this.db.run(
+      "DELETE FROM fish_jobs WHERE queue = ? AND repeat_key = ? AND state = 'ready' AND claim IS NULL",
+      [queue, repeatKey],
+    );
+    return out.changes;
+  }
+
+  // The highest-priority, oldest due job of queue, claimed for the queue's lease, or null when
+  // none is due. For a repeating job on its first attempt, automatically schedules the next future
+  // cron slot with at-most-once deduplication.
   async claim(
     this: Ref<this>,
     queue: string,
   ): Promise<Job | null> throws SqliteError | RowError {
+    const now = Date.now();
     const claim = __claimToken();
-    await this.db.__whole(
-      claimScript(queue, Date.now(), this.options.lease, claim),
-    );
-    return await this.db.queryOne<Job>(
-      "SELECT id, queue, payload, attempts, max_attempts AS maxAttempts FROM fish_jobs WHERE claim = ?",
+    await this.db.__whole(claimScript(queue, now, this.options.lease, claim));
+    const row = await this.db.queryOne<SqliteClaimedRow>(
+      "SELECT id, queue, payload, attempts, max_attempts AS maxAttempts, priority, unique_key AS uniqueKey, cron, tz, repeat_key AS repeatKey FROM fish_jobs WHERE claim = ?",
       [claim],
     );
+    if (row === null) return null;
+    if (row.attempts === 1 && row.cron !== null && row.repeatKey !== null) {
+      try {
+        const tzOpt = row.tz === null ? undefined : row.tz.clone();
+        let nextSlot = __nextCronSlot(row.cron, now, tzOpt);
+        let nextUniqueKey = __repeatSlotKey(row.repeatKey, nextSlot);
+        if (row.uniqueKey !== null && nextUniqueKey === row.uniqueKey) {
+          const tzOpt2 = row.tz === null ? undefined : row.tz.clone();
+          nextSlot = __nextCronSlot(row.cron, nextSlot, tzOpt2);
+          nextUniqueKey = __repeatSlotKey(row.repeatKey, nextSlot);
+        }
+        await this.db.run(ENQUEUE, [
+          row.queue.clone(),
+          row.payload.clone(),
+          row.maxAttempts,
+          nextSlot,
+          row.priority,
+          nextUniqueKey,
+          row.cron.clone(),
+          row.tz === null ? null : row.tz.clone(),
+          row.repeatKey.clone(),
+        ]);
+      } catch (_e) {
+        // Ignore invalid stored cron or transient conflict so claim still returns the claimed job.
+      }
+    }
+    return {
+      id: row.id,
+      queue: row.queue,
+      payload: row.payload,
+      attempts: row.attempts,
+      maxAttempts: row.maxAttempts,
+    };
   }
 
   // Ends a job that ran. False when its lease ran out and another worker claimed it again.

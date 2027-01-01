@@ -40,6 +40,53 @@ export function rotr<T>(x: T, n: u32): T {
   while (true) {}
 }
 
+// JavaScript 32-bit wrapping arithmetic on i64 and f64: matching ToInt32 (`x | 0` / `~~x`),
+// ToUint32 (`x >>> 0`) and 32-bit wrapping shifts/add/sub without overflowing i64.
+
+// Truncates an i64 to a signed 32-bit integer in [-2^31, 2^31 - 1], matching JavaScript ToInt32.
+export function toInt32(x: i64): i64 {
+  return x as i32 as i64;
+}
+
+// Truncates an i64 to an unsigned 32-bit integer in [0, 2^32 - 1], matching JavaScript ToUint32.
+export function toUint32(x: i64): i64 {
+  return x as u32 as i64;
+}
+
+// Left-shifts an i64 with JavaScript 32-bit wrapping (`(x << (n & 31)) | 0`), returning a signed
+// 32-bit integer in [-2^31, 2^31 - 1].
+export function shl32(x: i64, n: i64): i64 {
+  const shift = (n as u32) & 31;
+  return ((x as u32) << shift) as i32 as i64;
+}
+
+// Wrapping 32-bit signed addition, returning a value in [-2^31, 2^31 - 1].
+export function add32(a: i64, b: i64): i64 {
+  return (a as u32).wrappingAdd(b as u32) as i32 as i64;
+}
+
+// Wrapping 32-bit signed subtraction, returning a value in [-2^31, 2^31 - 1].
+export function sub32(a: i64, b: i64): i64 {
+  return (a as u32).wrappingSub(b as u32) as i32 as i64;
+}
+
+// Truncates an f64 to a signed 32-bit integer in [-2^31, 2^31 - 1], matching JavaScript ToInt32:
+// NaN, +-0 and +-Infinity become 0, and finite values truncate toward zero modulo 2^32.
+export function floatToInt32(x: f64): i64 {
+  if (!Number.isFinite(x) || x === 0) return 0;
+  const mod = Math.trunc(x) % 4294967296.0;
+  const u = mod < 0 ? mod + 4294967296.0 : mod;
+  return u as u64 as i32 as i64;
+}
+
+// Truncates an f64 to an unsigned 32-bit integer in [0, 2^32 - 1], matching JavaScript ToUint32.
+export function floatToUint32(x: f64): i64 {
+  if (!Number.isFinite(x) || x === 0) return 0;
+  const mod = Math.trunc(x) % 4294967296.0;
+  const u = mod < 0 ? mod + 4294967296.0 : mod;
+  return u as u64 as u32 as i64;
+}
+
 // Integer math on i64, as Rust's num-integer gives it.
 
 // A magnitude as an unsigned number, so i64's MIN has one.

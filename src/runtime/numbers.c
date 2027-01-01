@@ -1481,5 +1481,12 @@ typedef struct fsh_json_in {
   int64_t lost;
   // Set once the stack ran short: nothing more is read, and that error is the one given.
   int32_t spent;
+  // Multi-error collection for typed HTTP request validation: collect_limit > 0 collects up to
+  // collect_limit structured issues instead of stopping at the first.
+  int64_t collect_limit;
+  struct fsh_json_issue *issues;
+  int64_t issue_count, issue_cap;
+  int32_t truncated;
+  int32_t syntax_err;
 } fsh_json_in;
 

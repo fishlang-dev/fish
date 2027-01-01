@@ -362,7 +362,10 @@ export function blockArity(
       ? 1
       : name === "startTls" && std
         ? 3
-        : (name === "protocol" || name === "tlsSession" || name === "isQuiet") && std
+        : (name === "protocol" ||
+              name === "tlsSession" ||
+              name === "isQuiet") &&
+            std
           ? 0
           : undefined;
   return undefined;
@@ -378,6 +381,166 @@ export const ATOMIC_UPDATES = new Set([
   "or",
   "xor",
 ]);
+
+// Memory orderings accepted by Atomic methods, raw pointer atomics and fences.
+export const ATOMIC_ORDERS = new Set([
+  "relaxed",
+  "acquire",
+  "release",
+  "acq_rel",
+  "seq_cst",
+]);
+
+// Raw-memory atomic intrinsic names (usable only inside `unsafe`).
+export const RAW_ATOMIC_NAMES = new Set([
+  "atomicLoad",
+  "atomicStore",
+  "atomicSwap",
+  "atomicExchange",
+  "atomicCompareExchange",
+  "atomicFetchAdd",
+  "atomicFetchSub",
+  "atomicFetchAnd",
+  "atomicFetchOr",
+  "atomicFetchXor",
+]);
+
+// Raw fetch-modify-write intrinsic names mapped to their LLVM `atomicrmw` operation.
+export const RAW_ATOMIC_FETCH = new Map<string, string>([
+  ["atomicFetchAdd", "add"],
+  ["atomicFetchSub", "sub"],
+  ["atomicFetchAnd", "and"],
+  ["atomicFetchOr", "or"],
+  ["atomicFetchXor", "xor"],
+]);
+
+// Maps a Fish ordering name to LLVM IR's ordering keyword.
+export function llvmOrdering(order: string): string {
+  return order === "relaxed" ? "monotonic" : order;
+}
+
+// Reads a literal ordering string from `args[index]`, or returns `fallback`.
+export function atomicOrderAt(
+  args: Ref<Expr[]>,
+  index: usize,
+  fallback: string,
+): string {
+  if (args.length <= index) return fallback;
+  const arg: Ref<Expr> = args[index]!;
+  return arg.kind === "string" ? arg.value : fallback;
+}
+
+// Default failure ordering for a compare-exchange given its success ordering.
+export function defaultFailureOrder(success: string): string {
+  if (success === "acq_rel") return "acquire";
+  if (success === "release") return "relaxed";
+  return success;
+}
+
+// Whether `failure` is a legal compare-exchange failure ordering for `success`.
+export function failureOrderAllowed(success: string, failure: string): boolean {
+  if (failure === "relaxed") return true;
+  if (failure === "acquire")
+    return (
+      success === "acquire" || success === "acq_rel" || success === "seq_cst"
+    );
+  if (failure === "seq_cst") return success === "seq_cst";
+  return false;
+}
+
+// Validates a literal memory ordering argument for a load, store, rmw or fence operation.
+/** @throws {CompileError} */
+export function validateAtomicOrder(
+  arg: Ref<Expr>,
+  opName: string,
+  mode: "load" | "store" | "rmw" | "fence",
+): string {
+  if (arg.kind !== "string")
+    throw catalogued(
+      "E0504",
+      "expr.atomicOrderLiteral",
+      [opName],
+      arg.start,
+      arg.end,
+    );
+  const order = arg.value;
+  if (!ATOMIC_ORDERS.has(order))
+    throw catalogued(
+      "E0504",
+      "expr.atomicOrderUnknown",
+      [order],
+      arg.start,
+      arg.end,
+    );
+  if (mode === "load" && (order === "release" || order === "acq_rel"))
+    throw catalogued(
+      "E0504",
+      "expr.atomicOrderLoad",
+      [opName, order],
+      arg.start,
+      arg.end,
+    );
+  if (mode === "store" && (order === "acquire" || order === "acq_rel"))
+    throw catalogued(
+      "E0504",
+      "expr.atomicOrderStore",
+      [opName, order],
+      arg.start,
+      arg.end,
+    );
+  if (mode === "fence" && order === "relaxed")
+    throw catalogued(
+      "E0504",
+      "expr.atomicOrderFence",
+      [opName, order],
+      arg.start,
+      arg.end,
+    );
+  return order;
+}
+
+// Validates a compare-exchange failure ordering against its success ordering.
+/** @throws {CompileError} */
+export function validateAtomicFailureOrder(
+  arg: Ref<Expr>,
+  opName: string,
+  success: string,
+): string {
+  if (arg.kind !== "string")
+    throw catalogued(
+      "E0504",
+      "expr.atomicOrderLiteral",
+      [opName],
+      arg.start,
+      arg.end,
+    );
+  const failure = arg.value;
+  if (!ATOMIC_ORDERS.has(failure))
+    throw catalogued(
+      "E0504",
+      "expr.atomicOrderUnknown",
+      [failure],
+      arg.start,
+      arg.end,
+    );
+  if (failure === "release" || failure === "acq_rel")
+    throw catalogued(
+      "E0504",
+      "expr.atomicOrderFailure",
+      [opName, failure],
+      arg.start,
+      arg.end,
+    );
+  if (!failureOrderAllowed(success, failure))
+    throw catalogued(
+      "E0504",
+      "expr.atomicOrderFailureStronger",
+      [opName, failure, success],
+      arg.start,
+      arg.end,
+    );
+  return failure;
+}
 
 // A UdpSocket's socket options, in the order fsh_rt_udp_option numbers them.
 export const TRIES = ["tryAcquire", "trySend", "tryReceive", "tryLock"];
@@ -801,6 +964,12 @@ export interface Context {
   ): void;
   // Whether a variable whose type is still open takes `to`, for a use needing it.
   infer(this: Mut<this>, e: Ref<Expr>, to: Type): boolean;
+  // Whether `e` names an open whole-number literal variable or `reduce` accumulator.
+  isCandidate(this: Mut<this>, e: Ref<Expr>): boolean;
+  // The float type demanded for a `reduce` or `reduceRight` whole-number literal initial value.
+  reduceDemand(this: Mut<this>, e: Ref<Expr>): Numeric | undefined;
+  // Demands a float type for a `reduce` or `reduceRight` whole-number literal initial value.
+  demandReduce(this: Mut<this>, initId: usize, to: Numeric): boolean;
   // Whether `e` names a `let` written with neither a type nor a value, whether its first
   // assignment is still to come, and the type that assignment gave it.
   untyped(
@@ -846,6 +1015,12 @@ export interface Context {
   constArg(this: Mut<this>, given: Ref<Expr>): Type;
   /** @throws {CompileError} */
   cGlobal(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "ident" }>>,
+    writing: boolean,
+  ): Type;
+  /** @throws {CompileError} */
+  threadLocal(
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "ident" }>>,
     writing: boolean,

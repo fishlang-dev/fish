@@ -2836,9 +2836,35 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           if (!late) after = this.finish(cx, s, normal, ends);
         }
         // A cancel is checked last: an error another way out has too is told without it.
+        // For an async function (not an async generator), dropping or cancelling a suspended
+        // future is synchronous and cannot await an async `finally` block, so a pausing `finally`
+        // is skipped on cancel while enclosing sync `finally` blocks and `Symbol.dispose`
+        // destructors still run.
+        const asyncFinallySkippedOnCancel =
+          cx.f.async === true &&
+          cx.f.generator !== true &&
+          pauses({ of: "stmts", node: s.finalizer! });
         for (const exit of fin.exits) {
           if (exit.kind !== "cancel") continue;
           const pause = { ...exit.pause! };
+          if (asyncFinallySkippedOnCancel) {
+            this.state = join(exit.acc, null);
+            let gone = this.scopedList(cx, s.block);
+            const caught =
+              s.param !== undefined ? this.localAt(cx, s) : undefined;
+            if (caught !== undefined) gone.push(caught);
+            if (s.handler !== undefined)
+              for (const x of this.scopedList(cx, s.handler)) gone.push(x);
+            const tail =
+              s.handler !== undefined && s.handler.length > 0
+                ? s.handler[s.handler.length - 1]!.end
+                : s.block.length > 0
+                  ? s.block[s.block.length - 1]!.end
+                  : s.start;
+            this.dropped(cx, gone, tail);
+            this.canceling(cx, pause);
+            continue;
+          }
           try {
             this.state = this.finish(
               cx,
@@ -5637,10 +5663,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (cx.tables.bitCalls.has(e)) {
       const name = cx.tables.bitCalls.get(e)!;
       const rotate = name === "rotateLeft" || name === "rotateRight";
-      if (
-        e.callee.kind === "member" &&
-        e.args.length === (rotate ? 1 : 0)
-      )
+      if (e.callee.kind === "member" && e.args.length === (rotate ? 1 : 0))
         this.expr(cx, e.callee.object);
       for (const a of e.args) this.expr(cx, a);
       return;
@@ -10678,8 +10701,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           this.change(cx, bareTarget.object, e.end);
           if (
             cx.tables.typing.holdsRef(
-              this.coercions.get(e.value.id) ??
-                cx.instance.types.get(e.value)!,
+              this.coercions.get(e.value.id) ?? cx.instance.types.get(e.value)!,
             )
           )
             this.keepOne(cx, bareTarget.object, e.value);
@@ -12988,7 +13010,10 @@ function stmtUses(
       if (s.handler !== undefined && instance.caught.get(s) !== undefined) {
         const caught = instance.locals.getById(s.id);
         if (caught !== undefined)
-          st.born.set(caught, s.handler.length > 0 ? s.handler[0]!.start : s.end);
+          st.born.set(
+            caught,
+            s.handler.length > 0 ? s.handler[0]!.start : s.end,
+          );
         for (const x of s.handler) stmtUses(tables, instance, st, x);
       }
       if (s.finalizer !== undefined)
@@ -13208,9 +13233,7 @@ function exprUses(
     case "arrow": {
       const callee = instance.calls.get(e);
       if (callee !== undefined) {
-        for (const from of tables.arenas
-          .instanceOf(callee)
-          .captures!.values())
+        for (const from of tables.arenas.instanceOf(callee).captures!.values())
           if (from !== "this") markUsed(tables, st, from, call ?? e.end);
       }
       const held = instance.made?.get(e);

@@ -52,6 +52,7 @@ import {
   type ClosureType,
   type FunctionType,
   type Integer,
+  type Numeric,
   type Type,
   type Typing,
 } from "./typing.fsh";
@@ -95,10 +96,14 @@ export interface CheckerHost extends RegistryHost {
   candidates: Map<LocalId, Declarator>;
   closureBodies: TypeMap<ClosureType, InstanceId>;
   continued: NodeSet<Stmt>;
-  demands: NodeMap<Declarator, Integer>;
+  demands: NodeMap<Declarator, Numeric>;
+  reduceCandidates: Map<LocalId, usize>;
+  reduceDemands: Map<usize, Numeric>;
   firstTypes: Map<usize, Type>;
   exhaustive: NodeSet<Stmt>;
   tryCallees: [CompileError, BodyId[]][];
+  bodyErrors: CompileError[];
+  bodyCauses: [CompileError, CompileError][];
 }
 
 // What the body checker's parts reach on the body checker they are views over: its state, the
@@ -139,6 +144,8 @@ export interface BodyHost<X extends CheckerHost> extends Context {
     e: Ref<CompileError>,
     from: Ref<Standing>,
   ): boolean;
+  recordBodyError(this: Mut<this>, e: Ref<CompileError>): boolean;
+  bindFailed(this: Mut<this>, s: Ref<Stmt>): void;
   // The bindings the innermost scope holds.
   innerLocals(): LocalId[];
   narrowableId(this: Mut<this>, lId: LocalId): boolean;

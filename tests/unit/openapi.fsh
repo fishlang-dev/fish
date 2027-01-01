@@ -110,7 +110,8 @@ function document(paths: string, schemas: string = ""): string {
 function ok(schema: string): string {
   return `"200":{"description":"OK","content":{"application/json":{"schema":${schema}}}}`;
 }
-const REFUSED = `"400":{"description":"Bad Request","content":{"text/plain":{"schema":{"type":"string"}}}},"415":{"description":"Unsupported Media Type","content":{"text/plain":{"schema":{"type":"string"}}}}`;
+const PROBLEM_SCHEMAS = `"ProblemDetails":{"type":"object","properties":{"detail":{"type":"string"},"errors":{"type":"array","items":{"$ref":"#/components/schemas/ValidationIssue"}},"status":{"type":"integer"},"title":{"type":"string"},"truncated":{"type":"boolean"},"type":{"type":"string"}},"required":["detail","status","title","type"]},"ValidationIssue":{"type":"object","properties":{"expected":{"type":"string"},"message":{"type":"string"},"path":{"type":"string"}},"required":["expected","message","path"]}`;
+const REFUSED = `"400":{"description":"Bad Request","content":{"application/problem+json":{"schema":{"$ref":"#/components/schemas/ProblemDetails"}}}},"415":{"description":"Unsupported Media Type","content":{"application/problem+json":{"schema":{"$ref":"#/components/schemas/ProblemDetails"}}}}`;
 function formed(schema: string): string {
   return `"requestBody":{"required":true,"content":{"application/json":{"schema":${schema}},"application/x-www-form-urlencoded":{"schema":${schema}},"multipart/form-data":{"schema":${schema}}}}`;
 }
@@ -145,6 +146,7 @@ type Item = { id: u32; price: f64; note?: string; color: Color; size: "s" | "m";
       made.document,
       document(
         `"/items":{"post":{${formed(taken)},"responses":{${ok(given)},${REFUSED}}}}`,
+        PROBLEM_SCHEMAS,
       ),
       "the document",
     );
@@ -202,6 +204,7 @@ enum Cmd { Move(i64, i64), Say(string), Stop }
       made.document,
       document(
         `"/run":{"post":{"requestBody":{"required":true,"content":{"application/json":{"schema":${cmd}}}},"responses":{"204":{"description":"No Content"},${REFUSED}}}}`,
+        PROBLEM_SCHEMAS,
       ),
       "the document",
     );
@@ -375,7 +378,7 @@ async function main(): Promise<void> {
 }
 `;
 
-const SERVICE_DOCUMENT = `{"openapi":"3.1.0","info":{"title":"main.fsh","version":"0.0.0"},"paths":{"/users":{"post":{"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},"application/x-www-form-urlencoded":{"schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},"multipart/form-data":{"schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}},"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"}},"required":["id","name"]}}}},"400":{"description":"Bad Request","content":{"text/plain":{"schema":{"type":"string"}}}},"415":{"description":"Unsupported Media Type","content":{"text/plain":{"schema":{"type":"string"}}}}}}}}}`;
+const SERVICE_DOCUMENT = `{"openapi":"3.1.0","info":{"title":"main.fsh","version":"0.0.0"},"paths":{"/users":{"post":{"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},"application/x-www-form-urlencoded":{"schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},"multipart/form-data":{"schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}},"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"}},"required":["id","name"]}}}},"400":{"description":"Bad Request","content":{"application/problem+json":{"schema":{"$ref":"#/components/schemas/ProblemDetails"}}}},"415":{"description":"Unsupported Media Type","content":{"application/problem+json":{"schema":{"$ref":"#/components/schemas/ProblemDetails"}}}}}}}},"components":{"schemas":{${PROBLEM_SCHEMAS}}}}`;
 
 // A directory holding `files`, each a name and its text.
 function project(files: Ref<[string, string][]>): string {

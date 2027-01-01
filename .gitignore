@@ -15,7 +15,7 @@ GEMINI.md
 build/
 
 # Release tarballs scripts/release.fsh writes
-dist/
+/dist/
 
 # The Rust HTTP service benchmarks/run.fsh builds with cargo
 benchmarks/http/rust/target/

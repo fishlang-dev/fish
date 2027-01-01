@@ -299,6 +299,10 @@ function fixed(args: Ref<Args>, cwd: string): Answer {
       out.push(
         `${write ? "fixed" : "would fix"} [${a.kind}] ${displayFixPath(a.file, cwd)}:${a.line}: ${a.message}`,
       );
+  for (const s of report.skipped)
+    out.push(
+      `skipped [${s.kind}] ${displayFixPath(s.file, cwd)}:${s.line}: ${s.message}`,
+    );
   const entry = realpathSync(read.path);
   const text =
     report.edited.get(entry) ?? report.originals.get(entry) ?? read.src;

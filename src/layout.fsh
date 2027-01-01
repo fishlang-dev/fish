@@ -961,9 +961,12 @@ export function layoutOf(typing: Ref<Typing>, t: Type): string {
   let parts: string[] = [];
   if (r.kind === "class" && r.base !== undefined)
     parts.push(llvmOf(typing, r.base));
-  const held: Ref<Field[]> =
-    r.kind === "generator" || r.kind === "future" ? r.frame : r.fields;
-  for (const f of held) parts.push(llvmOf(typing, f.type));
+  if (r.kind === "generator" || r.kind === "future") {
+    for (const f of r.frame) parts.push(llvmOf(typing, f.type));
+  } else {
+    for (const f of typing.storedFields(t)) parts.push(llvmOf(typing, f.type));
+  }
+  if (r.kind === "closure") parts.push("i64");
   return parts.length === 0 ? "{}" : `{ ${parts.join(", ")} }`;
 }
 
@@ -2858,12 +2861,13 @@ export class Conversions<H extends Slots> {
       for (let i: usize = 0; i < fields.length; i++) {
         const name = fields[i]![0];
         const type = fields[i]![1];
+        const at = this.host.tables.typing.fieldSlot(to as ObjectType, i);
         if (name === "length") {
           const made = this.convert(length, "usize", type);
-          result = this.inserted(result, to, made, type, i);
+          result = this.inserted(result, to, made, type, at);
         } else {
           const empty = this.convert("zeroinitializer", "null", type);
-          result = this.inserted(result, to, empty, type, i);
+          result = this.inserted(result, to, empty, type, at);
         }
       }
       return result;
@@ -2947,7 +2951,7 @@ export class Conversions<H extends Slots> {
     for (let i: usize = 0; i < fields.length; i++) {
       const name = fields[i]![0];
       const type = fields[i]![1];
-      const at = i + (embeds !== undefined ? 1 : 0);
+      const at = this.host.tables.typing.fieldSlot(to, i);
       // An optional field the value leaves out is empty.
       const given = this.host.tables.typing.field(from, name);
       if (given === undefined) {
@@ -3636,7 +3640,9 @@ export class Conversions<H extends Slots> {
         if (targetIndex.get(m)! !== memberIndex.get(m)!) kept = false;
       let moved = tag;
       if (!kept) {
-        const steps = held.map((m) => targetIndex.get(m)! - memberIndex.get(m)!);
+        const steps = held.map(
+          (m) => targetIndex.get(m)! - memberIndex.get(m)!,
+        );
         // Members keep their order, so most tags change by one step, taken without a branch.
         let counts = new Map<i64, usize>();
         let step: i64 = steps[0]!;

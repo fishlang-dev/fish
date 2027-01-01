@@ -1099,7 +1099,13 @@ function autoAccessor(
             kind: "union",
             types: [
               cloneTypeNode(m.type),
-              { id: nextId(tables.ids), kind: "ref", name: "null", args: [], ...span },
+              {
+                id: nextId(tables.ids),
+                kind: "ref",
+                name: "null",
+                args: [],
+                ...span,
+              },
             ],
             ...span,
           }
@@ -1270,7 +1276,8 @@ function autoAccessor(
       kind: "get",
       name,
       params: [],
-      returnType: valueType !== undefined ? cloneTypeNode(valueType) : undefined,
+      returnType:
+        valueType !== undefined ? cloneTypeNode(valueType) : undefined,
       body: [
         {
           id: nextId(tables.ids),
@@ -3040,7 +3047,8 @@ function checkAbstracts(
             arenas
               .classOf(at)
               .fields.some(
-                (f) => f.name === a.name && (a.table !== "setters" || !f.readonly),
+                (f) =>
+                  f.name === a.name && (a.table !== "setters" || !f.readonly),
               )
           )
             field = true;
@@ -3448,6 +3456,8 @@ export function cloneSignature(f: Ref<Body>): Body {
   if (f.noPanic !== undefined) out.noPanic = f.noPanic;
   if (f.hints !== undefined) out.hints = [...f.hints];
   if (f.probe !== undefined) out.probe = f.probe;
+  if (f.weak !== undefined) out.weak = f.weak;
+  if (f.init !== undefined) out.init = f.init;
   if (f.js !== undefined) out.js = cloneJsName(f.js);
   if (f.rust !== undefined)
     out.rust = {
@@ -3762,7 +3772,10 @@ function hasBody(m: Ref<ClassMember>): boolean {
 }
 
 // A class and the bases it embeds, nearest first, starting from `from`.
-export function chainFrom(arenas: Ref<Arenas>, from: ClassId | undefined): ClassId[] {
+export function chainFrom(
+  arenas: Ref<Arenas>,
+  from: ClassId | undefined,
+): ClassId[] {
   let out: ClassId[] = [];
   let at = from;
   while (at !== undefined) {

@@ -1308,6 +1308,9 @@ class Request {
   // The client's address as serve saw it: the peer's, or with trustProxy the one X-Forwarded-For
   // names past the trusted proxies; "" for a request made in the program or over a unix socket.
   remoteAddr: string = "";
+  // The verified client certificate presented during the TLS handshake, or null when none was
+  // presented or the connection is plain HTTP.
+  clientCertificate: ClientCertificate | null = null;
   // What fetch does with a redirect: follows it, returns it, or fails.
   redirect: "follow" | "manual" | "error" = "follow";
   // The session std:session's session middleware opened for the request.
@@ -1318,6 +1321,9 @@ class Request {
   // The CSP nonce std:security's securityHeaders({ nonce: true }) generated for the request;
   // "" for none.
   #cspNonce: string = "";
+  // The validation error cap and custom response hook attached by Router.dispatch.
+  #validationLimit: i64 = 50;
+  #validationHook: ValidationErrorHandler[];
 
   // Given a Request in place of init, the new one takes its method, headers, body, signal and
   // redirect, as the Fetch standard's does.
@@ -1362,6 +1368,8 @@ class Request {
     });
     this.signal = signal;
     this.#origin = origin;
+    const validationHook: ValidationErrorHandler[] = [];
+    this.#validationHook = validationHook;
     if (given !== null) this.__take(given);
   }
 
@@ -1437,10 +1445,14 @@ class Request {
     copy.path = this.path;
     copy.params = this.params.clone();
     copy.remoteAddr = this.remoteAddr;
+    copy.clientCertificate =
+      this.clientCertificate !== null ? this.clientCertificate.clone() : null;
     copy.redirect = this.redirect;
     copy.session = this.session.clone();
     copy.#user = this.#user.clone();
     copy.#cspNonce = this.#cspNonce.clone();
+    copy.#validationLimit = this.#validationLimit;
+    copy.#validationHook = this.#validationHook.map((h) => h.clone());
     copy.#body = this.#body.clone();
     copy.#bytes = this.#bytes.clone();
     copy.#origin = this.#origin.clone();
@@ -1501,7 +1513,8 @@ class Request {
       if (kept !== null) this.#body = kept;
       return;
     }
-    const bytes = (await __streamBytes(ReadableStream.from(__streamDyn(given)))) ?? [];
+    const bytes =
+      (await __streamBytes(ReadableStream.from(__streamDyn(given)))) ?? [];
     this.keep(bytes);
     this.#body = bytes;
   }
@@ -1565,8 +1578,23 @@ class Request {
     return new Blob([bytes], { type: this.headers.get("content-type") ?? "" });
   }
 
-  // The body read as JSON into a T.
-  async json<T>(): Promise<T> throws JsonError {
+  __setValidation(this: Mut<this>, limit: i64, hook: ValidationErrorHandler[]) {
+    this.#validationLimit = limit;
+    this.#validationHook = hook;
+  }
+
+  __validationLimit(this: Ref<this>): i64 {
+    return this.#validationLimit;
+  }
+
+  __validationHandler(this: Ref<this>): ValidationErrorHandler | null {
+    return this.#validationHook.length > 0
+      ? this.#validationHook[0].clone()
+      : null;
+  }
+
+  // The body read as raw JSON text without parsing, shared between Request.json and typed routes.
+  async __rawJsonText(): Promise<string> throws JsonError {
     const given = this.#bytes.s.update((s) => s.pop());
     if (given !== null) {
       this.#bytes.taken.store(1);
@@ -1576,14 +1604,19 @@ class Request {
       );
       const sent = new TextDecoder().decode(bytes);
       this.keep(bytes);
-      return JSON.parse<T>(sent);
+      return sent;
     }
     const broken = __streamBroken(this.#origin);
     if (broken !== null)
       throw new JsonError("the body's stream failed: " + broken);
     if (this.kept() === null && this.#bytes.taken.load() !== 0)
       throw new JsonError("this Request's body was already read");
-    const text = await this.text();
+    return await this.text();
+  }
+
+  // The body read as JSON into a T.
+  async json<T>(): Promise<T> throws JsonError {
+    const text = await this.__rawJsonText();
     return JSON.parse<T>(text);
   }
 
@@ -2471,8 +2504,7 @@ async function __streamBytes(
   const limit = maxBytes ?? 0;
   let out: u8[] = [];
   for await (const chunk of stream.__values()) {
-    if (limit > 0 && ((out.length + chunk.length) as i64) > limit)
-      return null;
+    if (limit > 0 && ((out.length + chunk.length) as i64) > limit) return null;
     for (const b of chunk) out.push(b);
   }
   return out;
@@ -2620,13 +2652,78 @@ type ServeInfo = { hostname: string; port: i64 };
 // it runs as a task of its own, and if it panics too the client gets the empty 500. reusePort:
 // true binds with SO_REUSEPORT, so several processes, or servers, can listen on one port and the
 // system shares connections among them, as Bun's does; each binding the port must ask for it.
+type AcmeChallengeType = "http-01" | "tls-alpn-01";
+
+type AcmeAccountRecord = {
+  accountUrl: string;
+  privateKeyPem: string;
+  directory: string;
+};
+
+type AcmeCertRecord = {
+  certPem: string;
+  keyPem: string;
+  domains: string[];
+  expiresAt: i64;
+  issuedAt: i64;
+};
+
+interface AcmeStore {
+  getAccount(key: string): Promise<AcmeAccountRecord | null | Error>;
+  setAccount(key: string, account: AcmeAccountRecord): Promise<null | Error>;
+  getCertificate(key: string): Promise<AcmeCertRecord | null | Error>;
+  setCertificate(key: string, cert: AcmeCertRecord): Promise<null | Error>;
+  cloneStore(): Dyn<AcmeStore>;
+}
+
+type AcmeStatus = {
+  ok: boolean;
+  domains: string[];
+  expiresAt: i64;
+  lastRenewedAt: i64;
+  lastError: string | null;
+  renewals: i64;
+  failures: i64;
+};
+
+type AcmeOptions = {
+  domains: string[];
+  email?: string;
+  directory?: string;
+  termsOfServiceAgreed?: boolean;
+  challenge?: AcmeChallengeType;
+  storageDir?: string;
+  store?: Dyn<AcmeStore>;
+  ca?: string;
+  insecure?: boolean;
+  httpChallengePort?: i64;
+  httpChallengeHost?: string;
+  tlsAlpnChallengePort?: i64;
+  tlsAlpnChallengeHost?: string;
+  renewBeforeMs?: i64;
+  checkIntervalMs?: i64;
+  pollIntervalMs?: i64;
+  maxPollAttempts?: i64;
+  retryBaseMs?: i64;
+  retryMaxMs?: i64;
+  onStatus?: (status: AcmeStatus) => void;
+};
+
 type ServeOptions = {
   reusePort?: boolean;
   listen?: { hostname?: string; port?: i64 }[];
   port?: i64;
   hostname?: string;
   unix?: string;
-  tls?: { cert: string; key: string };
+  tls?: {
+    cert?: string;
+    key?: string;
+    ca?: string | u8[];
+    clientAuth?: TlsClientAuth;
+    requestCert?: boolean;
+    rejectUnauthorized?: boolean;
+    acme?: AcmeOptions;
+  };
   listener?: TlsListener;
   signal?: AbortSignal;
   onListen?: (info: ServeInfo) => void;
@@ -2660,6 +2757,7 @@ type __serveLimits = {
   idleTimeout: i64;
   writeTimeout: i64;
   secure: boolean;
+  clientCert: ClientCertificate | null;
   trace: boolean;
   trustProxy: __ipRange[];
   peer: string;
@@ -2702,11 +2800,39 @@ type __routerRoutes = {
   dynamic: usize[];
   patterns: Map<string, RegExp>;
 };
+// One field or element mistake found while reading a typed route's request body.
+type ValidationIssue = {
+  path: string;
+  expected: string;
+  message: string;
+};
+
+// RFC 9457 problem details answered for a typed route's 400 or 415 response.
+type ProblemDetails = {
+  type: string;
+  title: string;
+  status: i64;
+  detail: string;
+  errors?: ValidationIssue[];
+  truncated?: boolean;
+};
+
+// Customizes the Response a Router answers for a typed route's 400 or 415 problem details.
+type ValidationErrorHandler = (
+  problem: ProblemDetails,
+  req: Request,
+) => Response;
+
 // strictSlash: true has a path that misses a route only by a trailing slash redirected to the
 // route's form, keeping the query, as gorilla/mux's StrictSlash does: 301 for GET and HEAD, 308 for
 // other methods so the method and body are kept. caseSensitive: false matches a route's fixed
-// segments in any case; :params keep the case they were sent in.
-type RouterOptions = { strictSlash?: boolean; caseSensitive?: boolean };
+// segments in any case; :params keep the case they were sent in. maxValidationErrors caps how many
+// request-body mistakes are collected at once (default 50).
+type RouterOptions = {
+  strictSlash?: boolean;
+  caseSensitive?: boolean;
+  maxValidationErrors?: i64;
+};
 // The OpenAPI security scheme a custom middleware enforces when passed to `router.use(mw, { security })`,
 // or "none" when it enforces no authentication.
 type UseSecurity =
@@ -2795,10 +2921,16 @@ function __routerPatternsOf(
 // A router's routes and middleware, shared so each middleware's next can hold them, and the
 // handler notFound set, when one was. Each is behind a read-write lock, so requests look them up
 // at once and only adding a route or middleware waits for them.
+type __routerValidation = {
+  limit: i64;
+  handler: ValidationErrorHandler[];
+};
+
 type __routerTable = {
   routes: RwLock<__routerRoutes>;
   middleware: RwLock<__routerMiddleware[]>;
   notFound: RwLock<ServeHandler[]>;
+  validation: RwLock<__routerValidation>;
 };
 
 // A value a route's handler gives or throws that makes its own response, as axum's trait does.
@@ -2820,17 +2952,62 @@ class HttpServer {
   port: i64;
   #stopper: AbortController;
   #ended: Channel<boolean>;
+  #listeners: Lock<TlsListener[]>;
+  #acme: __AcmeHandle | null;
 
-  constructor(port: i64, stopper: AbortController, ended: Channel<boolean>) {
+  constructor(
+    port: i64,
+    stopper: AbortController,
+    ended: Channel<boolean>,
+    listeners?: TlsListener[],
+    acme?: __AcmeHandle,
+  ) {
     this.port = port;
     this.#stopper = stopper;
     this.#ended = ended;
+    this.#listeners = new Lock<TlsListener[]>(listeners ?? []);
+    this.#acme = acme ?? null;
+  }
+
+  // Returns the current ACME certificate status when serve() was started with tls.acme, or null.
+  acmeStatus(): AcmeStatus | null {
+    const h: Ref<__AcmeHandle | null> = this.#acme;
+    if (h === null) return null;
+    return __acmeHandleStatus(h);
   }
 
   // Stops the server as a shutdown signal would: nothing new is accepted, requests in flight are
   // answered and idle connections close. It returns at once; finished settles once that is done.
   stop(): void {
+    this.#listeners.update((list) => {
+      list.splice(0);
+    });
     this.#stopper.abort();
+  }
+
+  // Reloads the TLS certificate, key, and/or client-verification CA bundle atomically on all
+  // active listeners for subsequent handshakes without dropping existing connections.
+  reloadTls(
+    certOrOptions: string | TlsReloadOptions,
+    key?: string,
+    options?: TlsReloadOptions,
+  ): void throws IoError {
+    const active = this.#listeners.update((list): TlsListener[] => {
+      let out: TlsListener[] = [];
+      for (const l of list) out.push(l.clone());
+      return out;
+    });
+    for (const l of active) {
+      if (typeof certOrOptions === "string") {
+        if (options !== null && options !== undefined) {
+          l.reload(certOrOptions.clone(), (key ?? "").clone(), options.clone());
+        } else {
+          l.reload(certOrOptions.clone(), (key ?? "").clone());
+        }
+      } else {
+        l.reload(certOrOptions.clone());
+      }
+    }
   }
 
   // Sends a message to every WebSocket connection subscribed to the room, giving how many it went
@@ -2864,6 +3041,113 @@ async function serve(
     over.close();
     return new HttpServer(options.port ?? 0, new AbortController(), over);
   }
+  const given = options.signal !== null ? options.signal.clone() : null;
+  const restarted = new AbortController();
+  const stopper = new AbortController();
+  const stop = AbortSignal.any([
+    given ?? shutdownSignal(),
+    restarted.signal,
+    stopper.signal,
+  ]);
+  let hasTls = false;
+  let cert = "";
+  let key = "";
+  let ca = "";
+  let clientAuthMode = "0";
+  let acmeHandle: __AcmeHandle | null = null;
+  let opts = options;
+  if (opts.tls !== null) {
+    hasTls = true;
+    const tls = opts.tls;
+    opts.tls = null;
+    ca = __tlsCaPem(tls.ca);
+    clientAuthMode = __tlsClientAuthMode(
+      tls.clientAuth,
+      tls.requestCert,
+      tls.rejectUnauthorized,
+      ca,
+    );
+    const acmeOpts = tls.acme;
+    if (acmeOpts !== null && acmeOpts !== undefined) {
+      if (
+        (tls.cert !== null && tls.cert !== undefined && tls.cert.length > 0) ||
+        (tls.key !== null && tls.key !== undefined && tls.key.length > 0)
+      ) {
+        throw new IoError(
+          "serve's tls.acme cannot be combined with static tls.cert or tls.key",
+        );
+      }
+      const prepared = await __acmePrepare(acmeOpts, stop.clone());
+      cert = __acmeCertPem(prepared);
+      key = __acmeKeyPem(prepared);
+      acmeHandle = prepared;
+    } else {
+      cert = tls.cert ?? "";
+      key = tls.key ?? "";
+      if (cert.length === 0 || key.length === 0) {
+        throw new IoError(
+          "serve's tls option requires both 'cert' and 'key', or 'acme'",
+        );
+      }
+    }
+  }
+  return await __serveWithPrepared(
+    opts,
+    handler,
+    restarted,
+    stopper,
+    stop,
+    hasTls,
+    cert,
+    key,
+    ca,
+    clientAuthMode,
+    acmeHandle,
+  );
+}
+
+// Plain non-ACME server entrypoint used by ACME's own HTTP-01 challenge responder so
+// serve -> __acmePrepare -> startHttpChallengeServer does not form an async recursion cycle.
+async function __servePlain(
+  options: ServeOptions,
+  handler: (req: Request) => Promise<Response>,
+): Promise<HttpServer> throws IoError {
+  const given = options.signal !== null ? options.signal.clone() : null;
+  const restarted = new AbortController();
+  const stopper = new AbortController();
+  const stop = AbortSignal.any([
+    given ?? shutdownSignal(),
+    restarted.signal,
+    stopper.signal,
+  ]);
+  return await __serveWithPrepared(
+    options,
+    handler,
+    restarted,
+    stopper,
+    stop,
+    false,
+    "",
+    "",
+    "",
+    "0",
+    null,
+  );
+}
+
+async function __serveWithPrepared(
+  options: ServeOptions,
+  handler: (req: Request) => Promise<Response>,
+  restarted: AbortController,
+  stopper: AbortController,
+  stop: AbortSignal,
+  hasTls: boolean,
+  cert: string,
+  key: string,
+  ca: string,
+  clientAuthMode: string,
+  acmeHandle: __AcmeHandle | null,
+): Promise<HttpServer> throws IoError {
   const unix = options.unix;
   if (unix !== null && (options.port !== null || options.hostname !== null))
     throw new IoError(
@@ -2875,7 +3159,7 @@ async function serve(
     (unix !== null ||
       options.port !== null ||
       options.hostname !== null ||
-      options.tls !== null)
+      hasTls)
   )
     throw new IoError(
       "serve takes a 'listener' in place of 'port', 'hostname', 'unix' and 'tls', not beside them",
@@ -2967,7 +3251,8 @@ async function serve(
       "writeTimeout",
       "milliseconds, or 0 for no timeout",
     ),
-    secure: options.tls !== null || ready !== null,
+    secure: hasTls || ready !== null,
+    clientCert: null,
     trace: options.trace !== false,
     trustProxy: __ipRanges(options.trustProxy),
     peer: "",
@@ -2992,62 +3277,72 @@ async function serve(
     throw new IoError(
       "serve's restart option hands over one TCP listener; serving on several addresses can't be restarted yet",
     );
-  // With no signal of its own, the server stops at the first SIGINT or SIGTERM, or once a restart
-  // has a new process listening.
-  const given = options.signal;
-  const restarted = new AbortController();
-  const stopper = new AbortController();
-  const stop = AbortSignal.any([
-    given ?? shutdownSignal(),
-    restarted.signal,
-    stopper.signal,
-  ]);
   // Each connection's handshake runs in its first read, in its own task and within the limits.
   let listeners: TlsListener[] = [];
   let names: string[] = [];
-  let cert = "";
-  let key = "";
-  const tls = options.tls;
-  if (tls !== null) {
-    cert = tls.cert;
-    key = tls.key;
-  }
   let unixIno: i64[] | null = null;
-  if (ready !== null) {
-    listeners.push(ready);
-    names.push(hostname);
-  } else if (addresses !== null) {
-    for (const a of addresses) {
-      const name = a.hostname ?? "0.0.0.0";
-      const targetPort = a.port ?? 8000;
-      if (reusePort) __serveReusePort();
-      let made: TcpListener;
-      try {
-        made = await TcpListener.bind(name, targetPort);
-      } catch (e) {
-        throw __listenBindError(name, targetPort, e);
+  try {
+    if (ready !== null) {
+      listeners.push(ready);
+      names.push(hostname);
+    } else if (addresses !== null) {
+      for (const a of addresses) {
+        const name = a.hostname ?? "0.0.0.0";
+        const targetPort = a.port ?? 8000;
+        if (reusePort) __serveReusePort();
+        let made: TcpListener;
+        try {
+          made = await TcpListener.bind(name, targetPort);
+        } catch (e) {
+          throw __listenBindError(name, targetPort, e);
+        }
+        listeners.push(
+          __serveTls(
+            made,
+            cert.clone(),
+            key.clone(),
+            ca.clone(),
+            clientAuthMode.clone(),
+          ),
+        );
+        names.push(name);
       }
-      listeners.push(__serveTls(made, cert.clone(), key.clone()));
-      names.push(name);
-    }
-  } else {
-    let made: TcpListener;
-    if (unix !== null) {
-      made = await TcpListener.unix(unix);
-      let stat: i64[] = [0, 0];
-      if (unsafe { fsh_rt_unix_inode(cString(unix), mutPtrOf(stat[0])) } !== 0)
-        unixIno = stat;
     } else {
-      if (reusePort) __serveReusePort();
-      try {
-        made = await TcpListener.bind(hostname, port);
-      } catch (e) {
-        throw __listenBindError(hostname, port, e);
+      let made: TcpListener;
+      if (unix !== null) {
+        made = await TcpListener.unix(unix);
+        let stat: i64[] = [0, 0];
+        if (
+          unsafe { fsh_rt_unix_inode(cString(unix), mutPtrOf(stat[0])) } !== 0
+        )
+          unixIno = stat;
+      } else {
+        if (reusePort) __serveReusePort();
+        try {
+          made = await TcpListener.bind(hostname, port);
+        } catch (e) {
+          throw __listenBindError(hostname, port, e);
+        }
       }
+      listeners.push(
+        __serveTls(
+          made,
+          cert.clone(),
+          key.clone(),
+          ca.clone(),
+          clientAuthMode.clone(),
+        ),
+      );
+      names.push(hostname);
     }
-    listeners.push(__serveTls(made, cert.clone(), key.clone()));
-    names.push(hostname);
+  } catch (e) {
+    if (acmeHandle !== null) __acmeStopHandle(acmeHandle);
+    throw e;
   }
+  let serverListeners: TlsListener[] = [];
+  for (const l of listeners) serverListeners.push(l.clone());
+  let renewalListeners: TlsListener[] = [];
+  for (const l of listeners) renewalListeners.push(l.clone());
   let ports: i64[] = [];
   const listen = options.onListen;
   for (let i: usize = 0; i < listeners.length; i++) {
@@ -3063,7 +3358,26 @@ async function serve(
     fsh_rt_restart_ready();
   }
   if (restart) spawn(__serveRestarts(bound, restarted, stop.clone()));
-  const boxed: ServeHandler = __proxyServed(handler);
+  let servedHandler: ServeHandler;
+  if (acmeHandle !== null) {
+    const chHandle = __acmeCloneHandle(acmeHandle);
+    const innerHandler = handler;
+    servedHandler = async (req: Request): Promise<Response> => {
+      const chRes = __acmeChallengeResponse(chHandle, req);
+      if (chRes !== null) return chRes;
+      return await innerHandler(req);
+    };
+    await __acmeStartRenewal(
+      __acmeCloneHandle(acmeHandle),
+      renewalListeners,
+      ca.clone(),
+      clientAuthMode.clone(),
+      stop.clone(),
+    );
+  } else {
+    servedHandler = handler;
+  }
+  const boxed: ServeHandler = __proxyServed(servedHandler);
   if (limits.trace) spawn(__traceMetricsEvery(stop.clone()));
   const ended = new Channel<boolean>(1);
   const live = shared({ count: new Atomic(0) });
@@ -3098,7 +3412,10 @@ async function serve(
     socket = null;
     socketIno = null;
   }
-  return new HttpServer(bound, stopper, ended);
+  if (acmeHandle !== null) {
+    return new HttpServer(bound, stopper, ended, serverListeners, acmeHandle);
+  }
+  return new HttpServer(bound, stopper, ended, serverListeners);
 }
 
 declare function fsh_rt_tcp_reuse_port(): i32;
@@ -3357,20 +3674,23 @@ function __panicWrite(req: Ref<__PanicRequest>, panic: Ref<string>): void {
     );
 }
 
-// A listener serving TLS with serve's tls option's PEM certificate chain and key, when cert isn't
-// "", failing when they can't be used.
+// A listener serving TLS with serve's tls option's PEM certificate chain, key, and optional
+// client-verification CA and mode, when cert isn't "", failing when they can't be used.
 function __serveTls(
   made: TcpListener,
   cert: string,
   key: string,
+  ca: string,
+  mode: string,
 ): TlsListener throws IoError {
   let listener = made;
   if (cert.length > 0) {
-    const why = listener.listenTls(cert, key);
+    const packed = __tlsPackServerKey(key.clone(), mode.clone(), ca.clone());
+    const why = listener.listenTls(cert.clone(), packed);
     if (why.length > 0)
       throw new IoError("serve can't use its tls option: " + why);
   }
-  return new TlsListener(shared({ listener: listener }));
+  return __tlsListenerOf(listener, cert, key, ca, mode);
 }
 
 // A handler answering every request with a 308 to the same path and query over HTTPS on port, 443
@@ -3696,6 +4016,9 @@ async function serveConnection(
       ),
     );
     if (opening === null || opening.length === 0) return;
+    if (limits.secure) {
+      limits.clientCert = __tlsClientCert(conn);
+    }
     buffer = opening;
     if (Http2.prefaceSoFar(buffer)) {
       await Http2.serve(conn, buffer, handler, host, stop, limits);
@@ -3839,6 +4162,8 @@ async function serveConnection(
         req.headers,
         limits.trustProxy,
       );
+      req.clientCertificate =
+        limits.clientCert !== null ? limits.clientCert.clone() : null;
       // The request's span is current only while the handler's task is made, which so starts
       // under it: this task goes on to the connection's next request.
       let traced: __traceRecord[] = [];
@@ -4121,10 +4446,21 @@ class Router {
     };
     const middleware: __routerMiddleware[] = [];
     const missing: ServeHandler[] = [];
+    const maxValidationErrors =
+      options !== null &&
+      options.maxValidationErrors !== null &&
+      options.maxValidationErrors! > 0
+        ? options.maxValidationErrors!
+        : 50;
+    const validationHandlers: ValidationErrorHandler[] = [];
     const table = shared<__routerTable>({
       routes: new RwLock<__routerRoutes>(routes),
       middleware: new RwLock<__routerMiddleware[]>(middleware),
       notFound: new RwLock<ServeHandler[]>(missing),
+      validation: new RwLock<__routerValidation>({
+        limit: maxValidationErrors,
+        handler: validationHandlers,
+      }),
     });
     const held = table.clone();
     this.table = table;
@@ -4147,11 +4483,7 @@ class Router {
 
   // Wraps every route and the 404, whenever it is added; the first added runs outermost.
   // `options.security` marks the OpenAPI security scheme a custom middleware enforces, or "none".
-  use(
-    this: Mut<this>,
-    middleware: __routerMiddleware,
-    _options?: UseOptions,
-  ) {
+  use(this: Mut<this>, middleware: __routerMiddleware, _options?: UseOptions) {
     this.table.middleware.update((m) => {
       m.push(middleware);
     });
@@ -4162,6 +4494,15 @@ class Router {
     this.table.notFound.update((n) => {
       n.splice(0);
       n.push(handler);
+    });
+  }
+
+  // The handler formatting a typed route's 400 or 415 problem details into a Response, in place
+  // of the default application/problem+json answer.
+  onValidationError(this: Mut<this>, handler: ValidationErrorHandler) {
+    this.table.validation.update((v) => {
+      v.handler.splice(0);
+      v.handler.push(handler);
     });
   }
 
@@ -4748,6 +5089,12 @@ class Router {
       if (params === null)
         return new Response("Bad Request\n", { status: 400 });
       if (found.route.length > 0) __errorsSetRoute(found.route.clone());
+      const validation = table.validation.read((v) => ({
+        limit: v.limit,
+        hook: v.handler.map((h) => h.clone()),
+      }));
+      let dispatched = req;
+      dispatched.__setValidation(validation.limit, validation.hook);
       const again = Router.routing(table.clone(), depth + 1);
       if (!found.prefix) {
         const res = await Router.run(
@@ -4755,7 +5102,7 @@ class Router {
           found.group,
           params,
           again,
-          req,
+          dispatched,
         );
         return res;
       }
@@ -4767,9 +5114,10 @@ class Router {
         params,
         again,
         found.next,
-        req.clone(),
+        dispatched.clone(),
       );
       if (!step.missed || step.res.status !== 404) return step.res;
+      req = dispatched;
       from = step.next;
     }
   }
@@ -5277,6 +5625,10 @@ class StateRouter<S> {
     this.router.notFound(this.bound(handler));
   }
 
+  onValidationError(this: Mut<this>, handler: ValidationErrorHandler) {
+    this.router.onValidationError(handler);
+  }
+
   // A plain router's routes under a prefix, as Router.route mounts one.
   mount(this: Mut<this>, prefix: string, child: Router) {
     this.router.route(prefix, child);
@@ -5340,12 +5692,111 @@ class StateRouter<S> {
   }
 }
 
-// What the checker writes around a route's handler that says its types: a 400 saying why the
-// body isn't the JSON or form its type reads, a 415 for a body of any other content type, a 204
-// for a handler giving nothing, what a handler gives as JSON or as its own response, and the
-// response for what it throws, chosen by the error's type.
-function __routerRefused(message: string): Response {
-  return new Response(message, { status: 400 });
+declare function fsh_rt_json_collect_begin(limit: i64): void;
+declare function fsh_rt_json_collect_clear(): void;
+declare function fsh_rt_json_collect_count(): i64;
+declare function fsh_rt_json_collect_truncated(): i32;
+declare function fsh_rt_json_collect_path(i: i64): Ptr<u8>;
+declare function fsh_rt_json_collect_expected(i: i64): Ptr<u8>;
+declare function fsh_rt_json_collect_message(i: i64): Ptr<u8>;
+
+// Carries drained validation issues out of __routerRead and __routerForm so thread-local C state
+// never lives across an await or Promise rejection.
+class __routerBodyError extends Error {
+  issues: ValidationIssue[];
+  truncated: boolean;
+  constructor(message: string, issues: ValidationIssue[], truncated: boolean) {
+    super(message);
+    this.name = "JsonError";
+    this.issues = issues;
+    this.truncated = truncated;
+  }
+}
+
+// Drains and clears thread-local collected JSON validation issues synchronously.
+function __routerDrainIssues(): {
+  issues: ValidationIssue[];
+  truncated: boolean;
+} {
+  const count = unsafe { fsh_rt_json_collect_count() };
+  const truncated = unsafe { fsh_rt_json_collect_truncated() } !== 0;
+  let issues: ValidationIssue[] = [];
+  for (let i: i64 = 0; i < count; i++) {
+    const path = unsafe { fromCString(fsh_rt_json_collect_path(i)) };
+    const expected = unsafe { fromCString(fsh_rt_json_collect_expected(i)) };
+    const msg = unsafe { fromCString(fsh_rt_json_collect_message(i)) };
+    issues.push({ path, expected, message: msg });
+  }
+  unsafe {
+    fsh_rt_json_collect_clear();
+  }
+  return { issues, truncated };
+}
+
+// Formats a typed route's 400 or 415 problem details through the router's onValidationError hook
+// when one is set, or as RFC 9457 application/problem+json.
+function __routerProblemResponse(
+  req: Ref<Request>,
+  problem: ProblemDetails,
+): Response {
+  const hook = req.__validationHandler();
+  if (hook !== null) return hook(problem, req.clone());
+  let res = new Response(JSON.stringify(problem), {
+    status: problem.status,
+  });
+  res.headers.set("content-type", "application/problem+json");
+  return res;
+}
+
+// Reads a typed route's JSON body while collecting every missing and mistyped field up to the
+// router's configured limit.
+async function __routerRead<T>(
+  req: Ref<Request>,
+): Promise<T> throws __routerBodyError {
+  let text = "";
+  try {
+    text = await req.__rawJsonText();
+  } catch (e) {
+    throw new __routerBodyError(e.message, [], false);
+  }
+  unsafe {
+    fsh_rt_json_collect_begin(req.__validationLimit());
+  }
+  try {
+    const value = JSON.parse<T>(text);
+    unsafe {
+      fsh_rt_json_collect_clear();
+    }
+    return value;
+  } catch (e) {
+    const drained = __routerDrainIssues();
+    throw new __routerBodyError(e.message, drained.issues, drained.truncated);
+  }
+}
+
+// What the checker writes around a route's handler that says its types: a 400 saying every
+// mistake in why the body isn't the JSON or form its type reads, a 415 for a body of any other
+// content type, a 204 for a handler giving nothing, what a handler gives as JSON or as its own
+// response, and the response for what it throws, chosen by the error's type.
+function __routerRefused(
+  req: Ref<Request>,
+  error: Ref<__routerBodyError>,
+): Response {
+  const issues = error.issues.clone();
+  const truncated = error.truncated;
+  let detail = error.message.clone();
+  if (issues.length > 1)
+    detail = String(issues.length) + " validation errors in request body";
+  else if (issues.length === 1) detail = issues[0].message.clone();
+  let problem: ProblemDetails = {
+    type: "about:blank",
+    title: "Bad Request",
+    status: 400,
+    detail,
+  };
+  if (issues.length > 0) problem.errors = issues;
+  if (truncated) problem.truncated = true;
+  return __routerProblemResponse(req, problem);
 }
 
 // How a typed route reads its body, by its Content-Type: 0 as JSON, when that is JSON or absent; 1
@@ -5372,16 +5823,21 @@ function __routerMedia(req: Ref<Request>, forms: boolean): i64 {
 
 function __routerUnsupported(req: Ref<Request>, forms: boolean): Response {
   const type = req.headers.get("content-type") ?? "";
-  return new Response(
+  const detail =
     "the body is read from " +
-      (forms
-        ? "application/json, application/x-www-form-urlencoded or multipart/form-data"
-        : "application/json") +
-      ", not '" +
-      type +
-      "'",
-    { status: 415 },
-  );
+    (forms
+      ? "application/json, application/x-www-form-urlencoded or multipart/form-data"
+      : "application/json") +
+    ", not '" +
+    type +
+    "'";
+  const problem: ProblemDetails = {
+    type: "about:blank",
+    title: "Unsupported Media Type",
+    status: 415,
+    detail,
+  };
+  return __routerProblemResponse(req, problem);
 }
 
 // A form's fields read as a T, through the JSON they make. `shape` has a line per field of T: its
@@ -5393,9 +5849,10 @@ function __routerUnsupported(req: Ref<Request>, forms: boolean): Response {
 async function __routerForm<T>(
   req: Ref<Request>,
   shape: string,
-): Promise<T> throws JsonError {
+): Promise<T> throws __routerBodyError {
   const type = req.headers.get("content-type") ?? "";
   const essence = type.split(";")[0].trim().toLowerCase();
+  const limit = req.__validationLimit();
   let form: FormData;
   let raw = "";
   try {
@@ -5407,45 +5864,94 @@ async function __routerForm<T>(
       form = __formData(type, bytes);
     }
   } catch (e) {
-    throw new JsonError(e.message);
+    throw new __routerBodyError(e.message, [], false);
   }
-  let failed: string | null = null;
-  try {
-    let parts: string[] = [];
-    let known = new Set<string>();
-    for (const line of shape.split("\n")) {
-      if (line.length === 0) continue;
-      const kind = line.slice(0, 1);
-      const name = line.slice(1);
-      known.add(name);
-      const one = kind.toLowerCase();
-      let values: string[] = [];
-      for (const v of form.getAll(name))
-        if (typeof v === "string") values.push(__routerFormValue(one, name, v));
-      if (kind !== one)
-        parts.push(JSON.stringify(name) + ":[" + values.join(",") + "]");
-      else if (values.length > 0)
-        parts.push(JSON.stringify(name) + ":" + values[0]);
-    }
-    let seenExtra = new Set<string>();
-    for (const [k, _v] of form.entries()) {
-      if (!known.has(k) && !seenExtra.has(k)) {
-        seenExtra.add(k);
-        parts.push(JSON.stringify(k) + ":null");
+  let parts: string[] = [];
+  let known = new Set<string>();
+  let badFields = new Set<string>();
+  let formIssues: ValidationIssue[] = [];
+  for (const line of shape.split("\n")) {
+    if (line.length === 0) continue;
+    const kind = line.slice(0, 1);
+    const name = line.slice(1);
+    known.add(name);
+    const one = kind.toLowerCase();
+    let values: string[] = [];
+    for (const v of form.getAll(name)) {
+      if (typeof v === "string") {
+        try {
+          values.push(__routerFormValue(one, name, v));
+        } catch (e) {
+          badFields.add(name);
+          formIssues.push({
+            path: name.clone(),
+            expected: one === "b" ? "boolean" : "number",
+            message: e.message,
+          });
+        }
       }
     }
-    return JSON.parse<T>("{" + parts.join(",") + "}");
+    if (kind !== one)
+      parts.push(JSON.stringify(name) + ":[" + values.join(",") + "]");
+    else if (values.length > 0)
+      parts.push(JSON.stringify(name) + ":" + values[0]);
+  }
+  let seenExtra = new Set<string>();
+  for (const [k, _v] of form.entries()) {
+    if (!known.has(k) && !seenExtra.has(k)) {
+      seenExtra.add(k);
+      parts.push(JSON.stringify(k) + ":null");
+    }
+  }
+  let failed: string | null = null;
+  let jsonIssues: ValidationIssue[] = [];
+  let truncated = false;
+  unsafe {
+    fsh_rt_json_collect_begin(limit);
+  }
+  try {
+    const parsed = JSON.parse<T>("{" + parts.join(",") + "}");
+    unsafe {
+      fsh_rt_json_collect_clear();
+    }
+    if (formIssues.length === 0) return parsed;
+    failed = formIssues[0].message.clone();
   } catch (e) {
+    const drained = __routerDrainIssues();
+    jsonIssues = drained.issues;
+    truncated = drained.truncated;
     failed = e.message;
   }
   if (
     essence === "application/x-www-form-urlencoded" &&
     __routerStartsJsonObject(raw)
   )
-    throw new JsonError(
+    throw new __routerBodyError(
       "the body looks like JSON sent with Content-Type: application/x-www-form-urlencoded; send Content-Type: application/json instead",
+      [],
+      false,
     );
-  throw new JsonError(failed!);
+  let merged: ValidationIssue[] = [];
+  if (formIssues.length > 0) {
+    for (const issue of formIssues) {
+      if ((merged.length as i64) >= limit) {
+        truncated = true;
+        break;
+      }
+      merged.push(issue.clone());
+    }
+    for (const issue of jsonIssues) {
+      if (badFields.has(issue.path)) continue;
+      if ((merged.length as i64) >= limit) {
+        truncated = true;
+        break;
+      }
+      merged.push(issue.clone());
+    }
+  } else {
+    merged = jsonIssues;
+  }
+  throw new __routerBodyError(failed!, merged, truncated);
 }
 
 // Whether `text` begins as a JSON object (`{` followed, after optional JSON whitespace, by `"` or

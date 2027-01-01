@@ -40,6 +40,15 @@ type Apps = {
   prefixes: Map<string, string>;
   top: Set<string>;
   serveNames: Set<string>;
+  jsonParsers: Set<string>;
+  reqTypes: Set<string>;
+  reqProps: Map<string, string>;
+  expressMiddleware: Set<string>;
+  expressHandlers: Set<string>;
+  expressErrorHandlers: Set<string>;
+  appErrorHandler: Map<string, string>;
+  appErrorDefs: Map<string, string>;
+  mountedExpressApps: Set<string>;
 };
 
 // A top-level server entrypoint to turn into `async function main()`.
@@ -52,13 +61,18 @@ type ServiceEntry = {
   explicit: boolean;
 };
 // A handler being rewritten: `ctx` is Hono's or Koa's context, `req` the request's name, `res`
-// Express's `res` or Fastify's `reply`, and `next` Koa middleware's continuation.
+// Express's `res` or Fastify's `reply`, and `next` Express or Koa middleware's continuation.
 type Handler = {
   framework: Framework;
   ctx: string;
   req: string;
   res: string;
   next: string;
+  err: string;
+  appError: string;
+  bodyVar: string;
+  bodyType: string;
+  middleware: boolean;
 };
 
 const HTML = `"content-type": "text/html; charset=utf-8"`;
@@ -125,7 +139,9 @@ export function migrateRoutes(
     if (
       call !== undefined &&
       declared.has(targetOf(call!)) &&
-      registration(a, call!) !== undefined
+      (registration(a, call!) !== undefined ||
+        isExpressErrorCall(a, call!) ||
+        isDroppedExpressCall(a, call!))
     )
       a.top.add(targetOf(call!));
   }
@@ -135,7 +151,11 @@ export function migrateRoutes(
   for (const st of program) {
     const call = topCall(st);
     if (call === undefined) continue;
-    if (isDroppedKoaCall(a, call!)) {
+    if (
+      isDroppedKoaCall(a, call!) ||
+      isDroppedExpressCall(a, call!) ||
+      isExpressErrorCall(a, call!)
+    ) {
       edits.push({ start: st.start, end: lineEnd(src, st.end), text: "" });
       count++;
       continue;
@@ -187,12 +207,17 @@ export function migrateRoutes(
     const name = topApp(a, decl);
     if (name !== undefined && a.top.has(name!)) {
       let body = [`  let ${name!} = new Router();`];
+      const stripMw = expressStripHeaderMiddleware(a, name!);
+      if (stripMw !== undefined) body.push(indentBlock(`${stripMw!};`, "  "));
       for (const [app, r] of moved) if (app === name!) body.push(`  ${r};`);
       body.push(`  return ${name!};`);
+      const errDef = a.appErrorDefs.get(name!);
+      const errPrefix = errDef === undefined ? "" : `${errDef!}\n\n`;
+      const exp = st.kind === "export" ? "export " : "";
       edits.push({
-        start: decl.start,
-        end: stmtEnd(src, decl.end),
-        text: `function ${name!}(): Router {\n${body.join("\n")}\n}`,
+        start: st.start,
+        end: stmtEnd(src, st.end),
+        text: `${errPrefix}${exp}function ${name!}(): Router {\n${body.join("\n")}\n}`,
       });
     } else if (mainStmtIndex >= 0 && i === (mainStmtIndex as usize)) {
       const entry = serviceEntry(a, st, program, i);
@@ -225,6 +250,15 @@ function appsOf(src: string, program: Ref<Stmt[]>): Apps {
     prefixes: new Map<string, string>(),
     top: new Set<string>(),
     serveNames: new Set<string>(),
+    jsonParsers: new Set<string>(),
+    reqTypes: new Set<string>(),
+    reqProps: new Map<string, string>(),
+    expressMiddleware: new Set<string>(),
+    expressHandlers: new Set<string>(),
+    expressErrorHandlers: new Set<string>(),
+    appErrorHandler: new Map<string, string>(),
+    appErrorDefs: new Map<string, string>(),
+    mountedExpressApps: new Set<string>(),
   };
   for (const st of program) {
     if (st.kind !== "import") continue;
@@ -236,6 +270,17 @@ function appsOf(src: string, program: Ref<Stmt[]>): Apps {
       if (st.named !== undefined) {
         for (const s of st.named!) {
           if (s.name === "serve") a.serveNames.add(s.alias ?? s.name);
+        }
+      }
+      continue;
+    }
+    if (st.module === "body-parser") {
+      a.imports.push([st.start, st.end]);
+      if (st.default !== undefined) a.jsonParsers.add(st.default!);
+      if (st.named !== undefined) {
+        for (const s of st.named!) {
+          if (s.name === "json" || s.name === "urlencoded")
+            a.jsonParsers.add(s.alias ?? s.name);
         }
       }
       continue;
@@ -259,6 +304,11 @@ function appsOf(src: string, program: Ref<Stmt[]>): Apps {
       )
         a.factories.set(local, framework!);
       if (
+        framework === "express" &&
+        (s.name === "json" || s.name === "urlencoded")
+      )
+        a.jsonParsers.add(local);
+      if (
         s.name === "Hono" ||
         s.name === "Express" ||
         s.name === "Application" ||
@@ -269,8 +319,10 @@ function appsOf(src: string, program: Ref<Stmt[]>): Apps {
         a.types.add(local);
     }
   }
-  if (a.factories.size > 0)
+  if (a.factories.size > 0) {
     for (const st of program) bindings(a, { of: "stmt", node: st });
+    collectExpressInfo(a, program);
+  }
   return a;
 }
 
@@ -390,13 +442,75 @@ function rewrite(
   const below = nested || !(n.of === "stmt" && n.node.kind === "export");
   if (n.of === "stmt") {
     const st: Ref<Stmt> = n.node;
-    if (st.kind === "expr" && isDroppedKoaCall(a, st.expr)) {
+    if (isExpressGlobalAugment(st)) {
+      out.push({
+        start: stmtRemovalStart(a.src, st.start),
+        end: lineEnd(a.src, st.end),
+        text: "",
+      });
+      return 1;
+    }
+    const reqAlias = expressReqTypeDecl(a, st);
+    if (reqAlias !== undefined) {
+      out.push({
+        start: st.start,
+        end: stmtEnd(a.src, st.end),
+        text: reqAlias!,
+      });
+      return 1;
+    }
+    const fnRewrite = rewriteNamedExpressFn(a, st);
+    if (fnRewrite !== undefined) {
+      out.push({
+        start: st.start,
+        end: stmtEnd(a.src, st.end),
+        text: fnRewrite!,
+      });
+      return 1;
+    }
+    if (
+      st.kind === "expr" &&
+      (isDroppedKoaCall(a, st.expr) ||
+        isDroppedExpressCall(a, st.expr) ||
+        isExpressErrorCall(a, st.expr))
+    ) {
       out.push({
         start: stmtRemovalStart(a.src, st.start),
         end: stmtRemovalEnd(a.src, st.end),
         text: "",
       });
       return 1;
+    }
+    if (
+      nested &&
+      st.kind === "let" &&
+      st.declarations.length === 1 &&
+      st.declarations[0]!.init !== undefined &&
+      factory(a, st.declarations[0]!.init!) !== undefined
+    ) {
+      const target: Ref<Pattern> = st.declarations[0]!.target;
+      if (target.kind === "ident") {
+        const appName = target.name;
+        const errDef = a.appErrorDefs.get(appName);
+        const stripMw = expressStripHeaderMiddleware(a, appName);
+        if (errDef !== undefined || stripMw !== undefined) {
+          const lineStart = a.src.lastIndexOf("\n", st.start as i64);
+          const indent =
+            lineStart >= 0
+              ? a.src.slice(lineStart + 1, st.start as i64).replace(/\S.*$/, "")
+              : "  ";
+          let parts = [`let ${appName} = new Router();`];
+          if (errDef !== undefined) parts.push(indentBlock(errDef!, indent));
+          if (stripMw !== undefined)
+            parts.push(indentBlock(`${stripMw!};`, indent));
+          out.push({
+            start: st.start,
+            end: stmtEnd(a.src, st.end),
+            text: parts.join("\n"),
+          });
+          return 0;
+        }
+      }
     }
     if (
       nested &&
@@ -422,6 +536,10 @@ function rewrite(
       out.push({ start: t.start, end: t.end, text: "Router" });
       return 0;
     }
+    if (t.kind === "ref" && a.reqTypes.has(t.name)) {
+      out.push({ start: t.start, end: t.end, text: "Request" });
+      return 0;
+    }
   } else if (n.of === "expr") {
     const e: Ref<Expr> = n.node;
     const text = registration(a, e);
@@ -444,7 +562,7 @@ function rewrite(
 
 // A registration on a known app written for a Router: `app.get(path, handler)` and the other
 // methods, a sub-app mounted with Hono's `route`, Express's `use`, or Koa's `use(router.routes())`,
-// and Koa's `app.use(async (ctx, next) => ...)` middleware or fallback handler.
+// Express middleware and per-route middleware, and Koa's `app.use(async (ctx, next) => ...)`.
 function registration(a: Ref<Apps>, e: Ref<Expr>): string | undefined {
   if (e.kind !== "call") return undefined;
   const callee: Ref<Expr> = e.callee;
@@ -453,6 +571,8 @@ function registration(a: Ref<Apps>, e: Ref<Expr>): string | undefined {
   if (target.kind !== "ident") return undefined;
   const framework = a.apps.get(target.name);
   if (framework === undefined) return undefined;
+  if (framework === "express")
+    return expressRegistration(a, target.name, callee.name, e.args);
   if (framework === "koa" && callee.name === "use" && e.args.length === 1)
     return koaUse(a, target.name, e.args[0]!);
   let pathIdx: usize = 0;
@@ -472,17 +592,14 @@ function registration(a: Ref<Apps>, e: Ref<Expr>): string | undefined {
   if (path.kind === "spread") return undefined;
   const pathText = prefixedPath(a, target.name, path);
   const second: Ref<Expr> = e.args[handlerIdx]!;
-  if (
-    callee.name === "route" ||
-    (framework === "express" && callee.name === "use")
-  ) {
+  if (callee.name === "route") {
     if (second.kind !== "ident" || !a.apps.has(second.name)) return undefined;
     return `${target.name}.route(${pathText}, ${second.name}${a.top.has(second.name) ? "()" : ""})`;
   }
   const method =
     framework === "koa" && callee.name === "del" ? "delete" : callee.name;
   if (!ROUTE_METHODS.has(method)) return undefined;
-  const h = handler(a, framework!, second, false);
+  const h = handler(a, framework!, second, false, target.name);
   return h === undefined
     ? undefined
     : `${target.name}.${method}(${pathText}, ${h!})`;
@@ -533,11 +650,11 @@ function koaUse(
     if (arg.generator || !paramNames(arg.params, names)) return undefined;
   }
   if (names.length === 2) {
-    const mw = handler(a, "koa", arg, true);
+    const mw = handler(a, "koa", arg, true, appName);
     return mw === undefined ? undefined : `${appName}.use(${mw!})`;
   }
   if (names.length <= 1) {
-    const h = handler(a, "koa", arg, false);
+    const h = handler(a, "koa", arg, false, appName);
     return h === undefined ? undefined : `${appName}.all("/*", ${h!})`;
   }
   return undefined;
@@ -668,7 +785,7 @@ function fetchHandlerMethod(
   const afterParams =
     p.params.length > 0
       ? p.params[p.params.length - 1]!.end
-      : ((openParen as usize) + 1);
+      : (openParen as usize) + 1;
   const closeParen = a.src.indexOf(")", afterParams as i64);
   if (closeParen < 0) return undefined;
   const openBrace = a.src.indexOf("{", closeParen + 1);
@@ -879,7 +996,10 @@ function serviceEntry(
     const d: Ref<Declarator> = st.declarations[0]!;
     if (d.target.kind === "ident" && d.init !== undefined) {
       const entry = serverCallEntry(a, d.init!);
-      if (entry !== undefined && !identUsedOutside(program, index, d.target.name))
+      if (
+        entry !== undefined &&
+        !identUsedOutside(program, index, d.target.name)
+      )
         return entry;
     }
   }
@@ -924,18 +1044,39 @@ function handler(
   framework: Framework,
   fn: Ref<Expr>,
   middleware: boolean,
+  appName: string = "",
+  typedMiddleware: boolean = false,
 ): string | undefined {
   let names: string[] = [];
   let after = fn.start;
+  let reqBodyType = "";
   if (fn.kind === "arrow") {
     if (!paramNames(fn.params, names)) return undefined;
     after = signatureEnd(fn.start, fn.params, fn.returnType);
+    if (fn.params.length > 0)
+      reqBodyType = expressReqBodyType(a, fn.params[0]!.type) ?? "";
   } else if (fn.kind === "function") {
     if (fn.generator || !paramNames(fn.params, names)) return undefined;
     after = signatureEnd(fn.start, fn.params, fn.returnType);
+    if (fn.params.length > 0)
+      reqBodyType = expressReqBodyType(a, fn.params[0]!.type) ?? "";
   } else return undefined;
   const written = a.src.slice(fn.start as i64, fn.end as i64);
-  let h: Handler = { framework, ctx: "", req: "", res: "", next: "" };
+  let h: Handler = {
+    framework,
+    ctx: "",
+    req: "",
+    res: "",
+    next: "",
+    err: "",
+    appError:
+      framework === "express" && appName !== ""
+        ? (a.appErrorHandler.get(appName) ?? "")
+        : "",
+    bodyVar: "",
+    bodyType: "",
+    middleware,
+  };
   if (framework === "hono" || framework === "koa") {
     const maxParams: usize = framework === "koa" ? 2 : 1;
     if (names.length > maxParams) return undefined;
@@ -957,6 +1098,11 @@ function handler(
           ? "req"
           : "request";
     h.res = names.length > 1 ? names[1]! : "";
+    if (framework === "express" && names.length > 2) h.next = names[2]!;
+  }
+  if (framework === "express") {
+    h.bodyType = reqBodyType;
+    return expressHandlerBody(a, h, fn, after, typedMiddleware);
   }
   let body = "";
   if (fn.kind === "arrow" && !Array.isArray(fn.body)) {
@@ -1175,8 +1321,10 @@ function walkKoaBlock(
       walk(a, h, { of: "expr", node: st.cond }, out);
       walkKoaBlock(a, h, st.body, out, undefined);
     } else if (st.kind === "for") {
-      if (st.init !== undefined) walk(a, h, { of: "stmt", node: st.init! }, out);
-      if (st.test !== undefined) walk(a, h, { of: "expr", node: st.test! }, out);
+      if (st.init !== undefined)
+        walk(a, h, { of: "stmt", node: st.init! }, out);
+      if (st.test !== undefined)
+        walk(a, h, { of: "expr", node: st.test! }, out);
       if (st.update !== undefined)
         walk(a, h, { of: "expr", node: st.update! }, out);
       walkKoaBlock(a, h, st.body, out, undefined);
@@ -1467,7 +1615,11 @@ function request(
     const callee: Ref<Expr> = e.callee;
     if (callee.kind !== "member" || !isContextReq(callee.object, h))
       return undefined;
-    if (callee.name === "json" && e.args.length === 0 && e.typeArgs.length === 0)
+    if (
+      callee.name === "json" &&
+      e.args.length === 0 &&
+      e.typeArgs.length === 0
+    )
       return `${h.req}.json<Json>()`;
     if (e.args.length !== 1) return undefined;
     const arg = sub(a, h, e.args[0]!);
@@ -1477,6 +1629,7 @@ function request(
     return undefined;
   }
   if (h.framework === "koa") return koaRequest(a, h, e);
+  if (h.framework === "express") return expressRequest(a, h, e);
   if (e.kind === "member") {
     const o: Ref<Expr> = e.object;
     if (o.kind !== "member" || !isIdent(o.object, h.req)) return undefined;
@@ -1487,16 +1640,7 @@ function request(
     if (o.name === "headers") return `${h.req}.headers.get(${key})`;
     return undefined;
   }
-  if (h.framework !== "express" || e.kind !== "call" || e.args.length !== 1)
-    return undefined;
-  const callee: Ref<Expr> = e.callee;
-  if (
-    callee.kind !== "member" ||
-    (callee.name !== "get" && callee.name !== "header") ||
-    !isIdent(callee.object, h.req)
-  )
-    return undefined;
-  return `${h.req}.headers.get(${sub(a, h, e.args[0]!)})`;
+  return undefined;
 }
 
 function koaRequest(
@@ -1512,7 +1656,10 @@ function koaRequest(
       if (e.name === "method") return `${h.req}.method`;
       if (e.name === "url") return `${h.req}.url`;
     }
-    if (o.kind === "member" && (isIdent(o.object, h.ctx) || isKoaRequest(o.object, h))) {
+    if (
+      o.kind === "member" &&
+      (isIdent(o.object, h.ctx) || isKoaRequest(o.object, h))
+    ) {
       const key = JSON.stringify(e.name);
       if (o.name === "params") return `${h.req}.param(${key})`;
       if (o.name === "query")
@@ -1524,7 +1671,10 @@ function koaRequest(
   }
   if (e.kind === "index") {
     const o: Ref<Expr> = e.object;
-    if (o.kind === "member" && (isIdent(o.object, h.ctx) || isKoaRequest(o.object, h))) {
+    if (
+      o.kind === "member" &&
+      (isIdent(o.object, h.ctx) || isKoaRequest(o.object, h))
+    ) {
       const key = sub(a, h, e.index);
       if (o.name === "params") return `${h.req}.param(${key})`;
       if (o.name === "query")
@@ -1543,7 +1693,12 @@ function koaRequest(
     )
       return `${h.req}.headers.get(${sub(a, h, e.args[0]!)})`;
   }
-  if (e.kind === "call" && e.args.length === 0 && h.next !== "" && isIdent(e.callee, h.next))
+  if (
+    e.kind === "call" &&
+    e.args.length === 0 &&
+    h.next !== "" &&
+    isIdent(e.callee, h.next)
+  )
     return `${h.next}(${h.req})`;
   return undefined;
 }
@@ -1630,4 +1785,1520 @@ export function applied(
     at = e.end;
   }
   return text + src.slice(at as i64, end as i64);
+}
+
+// Standard properties of Fish's Request (plus Express's built-in params/query/body/headers) that
+// are not custom middleware-attached request properties.
+const EXPRESS_STD_REQ_PROPS = new Set([
+  "method",
+  "url",
+  "path",
+  "headers",
+  "params",
+  "query",
+  "body",
+  "cookies",
+  "signal",
+  "remoteAddr",
+  "redirect",
+  "session",
+  "originalUrl",
+  "baseUrl",
+  "hostname",
+  "ip",
+  "ips",
+  "protocol",
+  "secure",
+  "xhr",
+  "fresh",
+  "stale",
+  "subdomains",
+]);
+
+function indentBlock(text: string, prefix: string): string {
+  return text
+    .split("\n")
+    .map((line) => (line.length === 0 ? "" : `${prefix}${line}`))
+    .join("\n");
+}
+
+function reqPropHeader(prop: string): string {
+  let out = "x-req-";
+  for (let i: usize = 0; i < prop.length; i++) {
+    const ch = prop.slice(i as i64, (i + 1) as i64);
+    const lower = ch.toLowerCase();
+    if (ch !== lower && i > 0) out += "-";
+    out += lower;
+  }
+  return out;
+}
+
+function cleanExpressType(src: string, t: Ref<TypeNode>): string {
+  const raw = src.slice(t.start as i64, t.end as i64).trim();
+  if (raw === "any" || raw === "unknown" || raw === "") return "Json";
+  return raw;
+}
+
+function isRequestTypeRef(t: Ref<TypeNode>): boolean {
+  return (
+    t.kind === "ref" && (t.name === "Request" || t.name === "Express.Request")
+  );
+}
+
+// Extracts property types from an Express Request extension (`interface X extends Request { ... }`,
+// `type X = Request & { ... }`, or `declare global { namespace Express { interface Request } }`).
+function collectExpressReqTypes(a: Mut<Apps>, program: Ref<Stmt[]>): void {
+  for (const st of program) {
+    const decl: Ref<Stmt> = st.kind === "export" ? st.body : st;
+    if (decl.kind === "interface") {
+      if (decl.extends.some((ext) => isRequestTypeRef(ext))) {
+        a.reqTypes.add(decl.name);
+        for (const m of decl.members) {
+          if (
+            m.kind === "property" &&
+            typeof m.name === "string" &&
+            m.type !== undefined
+          )
+            a.reqProps.set(m.name, cleanExpressType(a.src, m.type!));
+        }
+      }
+    } else if (decl.kind === "typeAlias") {
+      if (decl.type.kind === "intersection") {
+        const hasReq = decl.type.types.some((t) => isRequestTypeRef(t));
+        if (hasReq) {
+          a.reqTypes.add(decl.name);
+          for (const part of decl.type.types) {
+            if (part.kind !== "object") continue;
+            for (const m of part.members) {
+              if (
+                m.kind === "property" &&
+                typeof m.name === "string" &&
+                m.type !== undefined
+              )
+                a.reqProps.set(m.name, cleanExpressType(a.src, m.type!));
+            }
+          }
+        }
+      }
+    } else if (
+      decl.kind === "declare" &&
+      decl.body.kind === "namespace" &&
+      decl.body.global &&
+      decl.body.body !== undefined
+    ) {
+      for (const inner of decl.body.body!) {
+        if (
+          inner.kind === "namespace" &&
+          inner.name === "Express" &&
+          inner.body !== undefined
+        ) {
+          for (const member of inner.body!) {
+            if (member.kind === "interface" && member.name === "Request") {
+              for (const m of member.members) {
+                if (
+                  m.kind === "property" &&
+                  typeof m.name === "string" &&
+                  m.type !== undefined
+                )
+                  a.reqProps.set(m.name, cleanExpressType(a.src, m.type!));
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+function isExpressGlobalAugment(st: Ref<Stmt>): boolean {
+  if (
+    st.kind !== "declare" ||
+    st.body.kind !== "namespace" ||
+    !st.body.global ||
+    st.body.body === undefined
+  )
+    return false;
+  for (const inner of st.body.body!) {
+    if (inner.kind === "namespace" && inner.name === "Express") return true;
+  }
+  return false;
+}
+
+function expressReqTypeDecl(a: Ref<Apps>, st: Ref<Stmt>): string | undefined {
+  const decl: Ref<Stmt> = st.kind === "export" ? st.body : st;
+  const prefix = st.kind === "export" ? "export " : "";
+  if (decl.kind === "interface" && a.reqTypes.has(decl.name))
+    return `${prefix}type ${decl.name} = Request;`;
+  if (decl.kind === "typeAlias" && a.reqTypes.has(decl.name))
+    return `${prefix}type ${decl.name} = Request;`;
+  return undefined;
+}
+
+function fnParamCount(e: Ref<Expr>): i64 {
+  if (e.kind === "arrow") {
+    let names: string[] = [];
+    return paramNames(e.params, names) ? (names.length as i64) : -1;
+  }
+  if (e.kind === "function" && !e.generator) {
+    let names: string[] = [];
+    return paramNames(e.params, names) ? (names.length as i64) : -1;
+  }
+  return -1;
+}
+
+// Collects Express request extensions, named middleware/handlers/error handlers, inline error
+// handlers, and middleware-attached request property types.
+function collectExpressInfo(a: Mut<Apps>, program: Ref<Stmt[]>): void {
+  let hasExpress = false;
+  for (const [, fw] of a.apps) {
+    if (fw === "express") {
+      hasExpress = true;
+      break;
+    }
+  }
+  if (!hasExpress) return;
+  collectExpressReqTypes(a, program);
+
+  // Map named functions / arrow declarators to their arity and body.
+  let namedArity = new Map<string, i64>();
+  let namedBodies = new Map<string, { reqName: string; stmtIndex: usize }>();
+  for (let i: usize = 0; i < program.length; i++) {
+    const st: Ref<Stmt> = program[i]!;
+    const decl: Ref<Stmt> = st.kind === "export" ? st.body : st;
+    if (
+      decl.kind === "function" &&
+      !decl.generator &&
+      decl.body !== undefined
+    ) {
+      let names: string[] = [];
+      if (paramNames(decl.params, names)) {
+        namedArity.set(decl.name, names.length as i64);
+        if (names.length >= 1)
+          namedBodies.set(decl.name, { reqName: names[0]!, stmtIndex: i });
+      }
+    } else if (decl.kind === "let" && decl.declarations.length === 1) {
+      const d: Ref<Declarator> = decl.declarations[0]!;
+      if (d.target.kind === "ident" && d.init !== undefined) {
+        const arity = fnParamCount(d.init!);
+        if (arity >= 0) {
+          namedArity.set(d.target.name, arity);
+          const init: Ref<Expr> = d.init!;
+          let names: string[] = [];
+          if (init.kind === "arrow") paramNames(init.params, names);
+          else if (init.kind === "function") paramNames(init.params, names);
+          if (names.length >= 1)
+            namedBodies.set(d.target.name, {
+              reqName: names[0]!,
+              stmtIndex: i,
+            });
+        }
+      }
+    }
+  }
+
+  let inlineErrors: { appName: string; expr: Expr }[] = [];
+  let inlineMiddlewareNodes: { reqName: string; expr: Expr }[] = [];
+
+  for (const st of program) {
+    scanExpressCalls(
+      a,
+      { of: "stmt", node: st },
+      namedArity,
+      inlineErrors,
+      inlineMiddlewareNodes,
+    );
+  }
+
+  // Infer request-attached property types from middleware bodies.
+  for (const mw of inlineMiddlewareNodes) {
+    inferReqPropsFromExpr(a, mw.reqName, mw.expr);
+  }
+  let mwNames: string[] = [];
+  for (const mwName of a.expressMiddleware) mwNames.push(mwName);
+  for (const mwName of mwNames) {
+    const info = namedBodies.get(mwName);
+    if (info === undefined) continue;
+    const st: Ref<Stmt> = program[info!.stmtIndex]!;
+    const decl: Ref<Stmt> = st.kind === "export" ? st.body : st;
+    if (decl.kind === "function" && decl.body !== undefined) {
+      inferReqPropsFromBlock(a, info!.reqName, decl.body!);
+    } else if (
+      decl.kind === "let" &&
+      decl.declarations.length === 1 &&
+      decl.declarations[0]!.init !== undefined
+    ) {
+      inferReqPropsFromExpr(a, info!.reqName, decl.declarations[0]!.init!);
+    }
+  }
+
+  // Emit inline 4-arg error handler definitions (after reqProps are known).
+  for (const item of inlineErrors) {
+    const errName = a.appErrorHandler.get(item.appName) ?? "__onError";
+    const def = formatExpressErrorHandler(a, errName, item.expr, false);
+    if (def !== undefined) a.appErrorDefs.set(item.appName, def!);
+  }
+}
+
+function scanExpressCalls(
+  a: Mut<Apps>,
+  n: AnyNode,
+  namedArity: Ref<Map<string, i64>>,
+  inlineErrors: Mut<{ appName: string; expr: Expr }[]>,
+  inlineMw: Mut<{ reqName: string; expr: Expr }[]>,
+): void {
+  if (n.of === "expr") {
+    const e: Ref<Expr> = n.node;
+    if (e.kind === "call") {
+      const callee: Ref<Expr> = e.callee;
+      if (callee.kind === "member" && callee.object.kind === "ident") {
+        const appName = callee.object.name;
+        if (a.apps.get(appName) === "express") {
+          if (callee.name === "use" && e.args.length >= 1) {
+            if (e.args.length === 1) {
+              const arg: Ref<Expr> = e.args[0]!;
+              const arity = fnParamCount(arg);
+              if (arity === 4) {
+                const errName =
+                  a.appErrorHandler.size === 0 ||
+                  a.appErrorHandler.get(appName) === "__onError"
+                    ? "__onError"
+                    : `__onError_${appName}`;
+                a.appErrorHandler.set(appName, errName);
+                inlineErrors.push({ appName, expr: arg.clone() });
+              } else if (arity >= 1 && arity <= 3) {
+                const reqName = firstParamName(arg);
+                if (reqName !== "")
+                  inlineMw.push({ reqName, expr: arg.clone() });
+              } else if (arg.kind === "ident" && a.apps.has(arg.name)) {
+                a.mountedExpressApps.add(arg.name);
+              } else if (arg.kind === "ident" && !a.apps.has(arg.name)) {
+                const fnAr = namedArity.get(arg.name);
+                if (fnAr === 4) {
+                  a.expressErrorHandlers.add(arg.name);
+                  a.appErrorHandler.set(appName, arg.name);
+                } else if (fnAr !== undefined && fnAr! >= 1 && fnAr! <= 3) {
+                  a.expressMiddleware.add(arg.name);
+                }
+              }
+            } else {
+              // `app.use("/prefix", mw1, ...)`
+              for (let i: usize = 1; i < e.args.length; i++) {
+                const arg: Ref<Expr> = e.args[i]!;
+                const arity = fnParamCount(arg);
+                if (arity >= 1 && arity <= 3) {
+                  const reqName = firstParamName(arg);
+                  if (reqName !== "")
+                    inlineMw.push({ reqName, expr: arg.clone() });
+                } else if (arg.kind === "ident" && a.apps.has(arg.name)) {
+                  a.mountedExpressApps.add(arg.name);
+                } else if (arg.kind === "ident" && !a.apps.has(arg.name)) {
+                  const fnAr = namedArity.get(arg.name);
+                  if (fnAr !== undefined && fnAr! >= 1 && fnAr! <= 3)
+                    a.expressMiddleware.add(arg.name);
+                }
+              }
+            }
+          } else if (ROUTE_METHODS.has(callee.name) && e.args.length >= 2) {
+            for (let i: usize = 1; i + 1 < e.args.length; i++) {
+              const arg: Ref<Expr> = e.args[i]!;
+              const arity = fnParamCount(arg);
+              if (arity >= 1 && arity <= 3) {
+                const reqName = firstParamName(arg);
+                if (reqName !== "")
+                  inlineMw.push({ reqName, expr: arg.clone() });
+              } else if (arg.kind === "ident") {
+                const fnAr = namedArity.get(arg.name);
+                if (fnAr !== undefined && fnAr! >= 1 && fnAr! <= 3)
+                  a.expressMiddleware.add(arg.name);
+              }
+            }
+            const last: Ref<Expr> = e.args[e.args.length - 1]!;
+            if (last.kind === "ident") {
+              const fnAr = namedArity.get(last.name);
+              if (
+                fnAr !== undefined &&
+                fnAr! >= 1 &&
+                fnAr! <= 3 &&
+                !a.expressMiddleware.has(last.name)
+              )
+                a.expressHandlers.add(last.name);
+            }
+          }
+        }
+      }
+    }
+  }
+  forEachChild(n, (c) =>
+    scanExpressCalls(a, c, namedArity, inlineErrors, inlineMw),
+  );
+}
+
+function firstParamName(fn: Ref<Expr>): string {
+  if (fn.kind === "arrow" && fn.params.length > 0) {
+    const p: Ref<Pattern> = fn.params[0]!.pattern;
+    return p.kind === "ident" ? p.name : "";
+  }
+  if (fn.kind === "function" && fn.params.length > 0) {
+    const p: Ref<Pattern> = fn.params[0]!.pattern;
+    return p.kind === "ident" ? p.name : "";
+  }
+  return "";
+}
+
+function inferReqPropsFromExpr(
+  a: Mut<Apps>,
+  reqName: string,
+  fn: Ref<Expr>,
+): void {
+  if (fn.kind === "arrow" && Array.isArray(fn.body))
+    inferReqPropsFromBlock(a, reqName, fn.body);
+  else if (fn.kind === "function") inferReqPropsFromBlock(a, reqName, fn.body);
+}
+
+function inferReqPropsFromBlock(
+  a: Mut<Apps>,
+  reqName: string,
+  stmts: Ref<Stmt[]>,
+): void {
+  let locals = new Map<string, string>();
+  collectLocalTypes(a, stmts, locals);
+  for (const st of stmts)
+    scanReqPropAssigns(a, reqName, { of: "stmt", node: st }, locals);
+}
+
+function collectLocalTypes(
+  a: Ref<Apps>,
+  stmts: Ref<Stmt[]>,
+  locals: Mut<Map<string, string>>,
+): void {
+  for (const st of stmts) {
+    if (st.kind === "let") {
+      for (const d of st.declarations) {
+        if (d.target.kind !== "ident") continue;
+        if (d.type !== undefined) {
+          locals.set(d.target.name, cleanExpressType(a.src, d.type!));
+        } else if (d.init !== undefined) {
+          const inferred = inferExprType(a.src, d.init!, locals);
+          if (inferred !== undefined) locals.set(d.target.name, inferred!);
+        }
+      }
+    }
+  }
+}
+
+function scanReqPropAssigns(
+  a: Mut<Apps>,
+  reqName: string,
+  n: AnyNode,
+  locals: Ref<Map<string, string>>,
+): void {
+  if (n.of === "expr" && n.node.kind === "assign" && n.node.op === "=") {
+    const prop = reqPropTarget(a, n.node.target, reqName);
+    if (prop !== undefined && !a.reqProps.has(prop!)) {
+      const inferred = inferExprType(a.src, n.node.value, locals) ?? "Json";
+      a.reqProps.set(prop!, inferred);
+    }
+  }
+  forEachChild(n, (c) => scanReqPropAssigns(a, reqName, c, locals));
+}
+
+function inferExprType(
+  src: string,
+  e: Ref<Expr>,
+  locals: Ref<Map<string, string>>,
+): string | undefined {
+  if (e.kind === "as") return cleanExpressType(src, e.type);
+  if (e.kind === "string" || e.kind === "template") return "string";
+  if (e.kind === "int") return "i64";
+  if (e.kind === "float") return "f64";
+  if (e.kind === "bool") return "boolean";
+  if (e.kind === "ident") return locals.get(e.name);
+  if (e.kind === "object") {
+    let fields: string[] = [];
+    for (const p of e.props) {
+      if (p.kind === "property" && typeof p.key === "string") {
+        const ft = inferExprType(src, p.value, locals) ?? "Json";
+        fields.push(`${p.key}: ${ft}`);
+      } else if (p.kind === "shorthand") {
+        const ft = locals.get(p.name) ?? "Json";
+        fields.push(`${p.name}: ${ft}`);
+      } else {
+        return undefined;
+      }
+    }
+    if (fields.length > 0) return `{ ${fields.join("; ")} }`;
+  }
+  return undefined;
+}
+
+// Whether `e` is `app.use(express.json(...))`, `app.use(express.urlencoded(...))`,
+// `app.use(bodyParser.json(...))`, or `app.use(json(...))`.
+function isDroppedExpressCall(a: Ref<Apps>, e: Ref<Expr>): boolean {
+  if (e.kind !== "call" || e.args.length !== 1) return false;
+  const callee: Ref<Expr> = e.callee;
+  if (callee.kind !== "member" || callee.name !== "use") return false;
+  const target: Ref<Expr> = callee.object;
+  if (target.kind !== "ident" || a.apps.get(target.name) !== "express")
+    return false;
+  return isExpressBodyParser(a, e.args[0]!);
+}
+
+function isExpressBodyParser(a: Ref<Apps>, arg: Ref<Expr>): boolean {
+  if (arg.kind !== "call") return false;
+  const c: Ref<Expr> = arg.callee;
+  if (c.kind === "ident" && a.jsonParsers.has(c.name)) return true;
+  if (
+    c.kind === "member" &&
+    (c.name === "json" || c.name === "urlencoded") &&
+    c.object.kind === "ident" &&
+    (a.factories.get(c.object.name) === "express" ||
+      a.jsonParsers.has(c.object.name))
+  )
+    return true;
+  return false;
+}
+
+// Whether `e` is `app.use((err, req, res, next) => ...)` or `app.use(errorHandler)`.
+function isExpressErrorCall(a: Ref<Apps>, e: Ref<Expr>): boolean {
+  if (e.kind !== "call" || e.args.length !== 1) return false;
+  const callee: Ref<Expr> = e.callee;
+  if (callee.kind !== "member" || callee.name !== "use") return false;
+  const target: Ref<Expr> = callee.object;
+  if (target.kind !== "ident" || a.apps.get(target.name) !== "express")
+    return false;
+  const arg: Ref<Expr> = e.args[0]!;
+  if (fnParamCount(arg) === 4) return true;
+  return arg.kind === "ident" && a.expressErrorHandlers.has(arg.name);
+}
+
+// Express registrations: `app.use(...)`, `app.get/post/put/patch/delete/all(path, ...mws, handler)`.
+function expressRegistration(
+  a: Ref<Apps>,
+  appName: string,
+  method: string,
+  args: Ref<Expr[]>,
+): string | undefined {
+  if (method === "use") return expressUse(a, appName, args);
+  if (!ROUTE_METHODS.has(method) || args.length < 2) return undefined;
+  const path: Ref<Expr> = args[0]!;
+  if (path.kind === "spread") return undefined;
+  const pathText = a.src.slice(path.start as i64, path.end as i64);
+  if (args.length === 2) {
+    const h = expressRouteTarget(a, appName, args[1]!);
+    return h === undefined
+      ? undefined
+      : `${appName}.${method}(${pathText}, ${h!})`;
+  }
+  // Per-route middleware: `app.get("/path", mw1, mw2, handler)`.
+  const last = expressRouteTarget(a, appName, args[args.length - 1]!);
+  if (last === undefined) return undefined;
+  let inner = last!;
+  for (let i: i64 = (args.length as i64) - 2; i >= 1; i--) {
+    const mwArg: Ref<Expr> = args[i as usize]!;
+    if (mwArg.kind === "ident") {
+      inner = `async (req) => await ${mwArg.name}(req, ${inner})`;
+    } else {
+      const mwText = handler(a, "express", mwArg, true, appName, true);
+      if (mwText === undefined) return undefined;
+      inner = `async (req) => await (${mwText!})(req, ${inner})`;
+    }
+  }
+  return `${appName}.${method}(${pathText}, ${inner})`;
+}
+
+function expressRouteTarget(
+  a: Ref<Apps>,
+  appName: string,
+  arg: Ref<Expr>,
+): string | undefined {
+  if (arg.kind === "ident" && a.expressHandlers.has(arg.name)) return arg.name;
+  return handler(a, "express", arg, false, appName);
+}
+
+// Express `app.use(...)`: sub-router mounts, global middleware, and path-prefixed middleware.
+function expressUse(
+  a: Ref<Apps>,
+  appName: string,
+  args: Ref<Expr[]>,
+): string | undefined {
+  if (args.length === 0) return undefined;
+  if (args.length === 1) {
+    const arg: Ref<Expr> = args[0]!;
+    if (isExpressBodyParser(a, arg)) return undefined;
+    if (fnParamCount(arg) === 4) return undefined;
+    if (arg.kind === "ident" && a.expressErrorHandlers.has(arg.name))
+      return undefined;
+    if (arg.kind === "ident" && a.apps.has(arg.name))
+      return `${appName}.route("/", ${appRefOf(a, arg.name)})`;
+    if (arg.kind === "ident") return `${appName}.use(${arg.name})`;
+    const mw = handler(a, "express", arg, true, appName);
+    return mw === undefined ? undefined : `${appName}.use(${mw!})`;
+  }
+  const first: Ref<Expr> = args[0]!;
+  if (first.kind === "spread") return undefined;
+  const pathText = a.src.slice(first.start as i64, first.end as i64);
+  if (args.length === 2) {
+    const second: Ref<Expr> = args[1]!;
+    if (second.kind === "ident" && a.apps.has(second.name))
+      return `${appName}.route(${pathText}, ${appRefOf(a, second.name)})`;
+  }
+  // Path-prefixed middleware: `app.use("/admin", mw)` or `app.use("/api", authMw, apiRouter)`.
+  const guard = expressPrefixGuard(first, pathText);
+  const lastArg: Ref<Expr> = args[args.length - 1]!;
+  const trailingRouter =
+    args.length >= 3 && lastArg.kind === "ident" && a.apps.has(lastArg.name);
+  const mwEnd: usize = trailingRouter ? args.length - 1 : args.length;
+  let chain = "await next(req)";
+  for (let i: i64 = (mwEnd as i64) - 1; i >= 1; i--) {
+    const mwArg: Ref<Expr> = args[i as usize]!;
+    const nextArg =
+      i === (mwEnd as i64) - 1 ? "next" : `async (req) => ${chain}`;
+    if (mwArg.kind === "ident") {
+      chain = `await ${mwArg.name}(req, ${nextArg})`;
+    } else {
+      const mwText = handler(a, "express", mwArg, true, appName, true);
+      if (mwText === undefined) return undefined;
+      chain = `await (${mwText!})(req, ${nextArg})`;
+    }
+  }
+  const useCall =
+    guard === ""
+      ? `${appName}.use(async (req, next) => ${chain})`
+      : `${appName}.use(async (req, next) => {\n  ${guard}\n  return ${chain};\n})`;
+  if (trailingRouter && lastArg.kind === "ident")
+    return `${useCall};\n  ${appName}.route(${pathText}, ${appRefOf(a, lastArg.name)})`;
+  return useCall;
+}
+
+function expressPrefixGuard(prefix: Ref<Expr>, pathText: string): string {
+  if (prefix.kind === "string") {
+    const base = prefix.value.replace(/\/+$/, "");
+    if (base === "" || base === "/") return "";
+    return `if (req.path !== ${JSON.stringify(base)} && !req.path.startsWith(${JSON.stringify(`${base}/`)})) return await next(req);`;
+  }
+  return `if (!req.path.startsWith(${pathText})) return await next(req);`;
+}
+
+// Rewrites top-level named Express middleware, route handlers, and 4-arg error handlers in place.
+function rewriteNamedExpressFn(
+  a: Ref<Apps>,
+  st: Ref<Stmt>,
+): string | undefined {
+  const exported = st.kind === "export";
+  const decl: Ref<Stmt> = st.kind === "export" ? st.body : st;
+  const exp = exported ? "export " : "";
+  if (decl.kind === "function" && !decl.generator && decl.body !== undefined) {
+    if (a.expressErrorHandlers.has(decl.name)) {
+      const fnExpr: Expr = {
+        id: decl.id,
+        kind: "function",
+        name: decl.name,
+        async: decl.async,
+        generator: false,
+        typeParams: [],
+        params: decl.params.map((p) => p.clone()),
+        returnType:
+          decl.returnType === undefined ? undefined : decl.returnType!.clone(),
+        body: decl.body!.map((s) => s.clone()),
+        start: decl.start,
+        end: decl.end,
+      };
+      return formatExpressErrorHandler(a, decl.name, fnExpr, exported);
+    }
+    if (
+      a.expressMiddleware.has(decl.name) ||
+      a.expressHandlers.has(decl.name)
+    ) {
+      const isMw = a.expressMiddleware.has(decl.name);
+      const fnExpr: Expr = {
+        id: decl.id,
+        kind: "function",
+        name: decl.name,
+        async: decl.async,
+        generator: false,
+        typeParams: [],
+        params: decl.params.map((p) => p.clone()),
+        returnType:
+          decl.returnType === undefined ? undefined : decl.returnType!.clone(),
+        body: decl.body!.map((s) => s.clone()),
+        start: decl.start,
+        end: decl.end,
+      };
+      return formatNamedExpressFn(a, decl.name, fnExpr, isMw, exp);
+    }
+    return undefined;
+  }
+  if (decl.kind === "let" && decl.declarations.length === 1) {
+    const d: Ref<Declarator> = decl.declarations[0]!;
+    if (d.target.kind !== "ident" || d.init === undefined) return undefined;
+    const name = d.target.name;
+    if (a.expressErrorHandlers.has(name))
+      return formatExpressErrorHandler(a, name, d.init!, exported);
+    if (a.expressMiddleware.has(name) || a.expressHandlers.has(name)) {
+      const isMw = a.expressMiddleware.has(name);
+      return formatNamedExpressFn(a, name, d.init!, isMw, exp);
+    }
+  }
+  return undefined;
+}
+
+function formatNamedExpressFn(
+  a: Ref<Apps>,
+  name: string,
+  fn: Ref<Expr>,
+  middleware: boolean,
+  expPrefix: string,
+): string | undefined {
+  let names: string[] = [];
+  let after = fn.start;
+  let bodyType = "";
+  if (fn.kind === "arrow") {
+    if (!paramNames(fn.params, names)) return undefined;
+    after = signatureEnd(fn.start, fn.params, fn.returnType);
+    if (fn.params.length > 0)
+      bodyType = expressReqBodyType(a, fn.params[0]!.type) ?? "";
+  } else if (fn.kind === "function") {
+    if (fn.generator || !paramNames(fn.params, names)) return undefined;
+    after = signatureEnd(fn.start, fn.params, fn.returnType);
+    if (fn.params.length > 0)
+      bodyType = expressReqBodyType(a, fn.params[0]!.type) ?? "";
+  } else return undefined;
+  let defaultErr = "";
+  if (a.appErrorHandler.size === 1) {
+    for (const [, en] of a.appErrorHandler) defaultErr = en;
+  }
+  let h: Handler = {
+    framework: "express",
+    ctx: "",
+    req: names.length > 0 ? names[0]! : "req",
+    res: names.length > 1 ? names[1]! : "",
+    next: names.length > 2 ? names[2]! : "",
+    err: "",
+    appError: defaultErr,
+    bodyVar: "",
+    bodyType,
+    middleware,
+  };
+  const built = buildExpressBody(a, h, fn, after);
+  if (built === undefined) return undefined;
+  const b = built!;
+  if (middleware) {
+    const reqParam = b.mutatesReq
+      ? `__${h.req}: Request`
+      : mentions(b.body, h.req)
+        ? `${h.req}: Request`
+        : `_${h.req}: Request`;
+    const nextName = h.next === "" ? "next" : h.next;
+    const nextParam = mentions(b.body, nextName)
+      ? `${nextName}: (req: Request) => Promise<Response>`
+      : `_${nextName}: (req: Request) => Promise<Response>`;
+    return `${expPrefix}async function ${name}(${reqParam}, ${nextParam}): Promise<Response> ${b.body}`;
+  }
+  const reqParam = b.mutatesReq
+    ? `__${h.req}: Request`
+    : mentions(b.body, h.req)
+      ? `${h.req}: Request`
+      : `_${h.req}: Request`;
+  return `${expPrefix}async function ${name}(${reqParam}): Promise<Response> ${b.body}`;
+}
+
+// Formats a 4-argument Express error-handling middleware `(err, req, res, next) => ...` as a
+// typed async error handler function.
+function formatExpressErrorHandler(
+  a: Ref<Apps>,
+  name: string,
+  fn: Ref<Expr>,
+  exported: boolean,
+): string | undefined {
+  let names: string[] = [];
+  let after = fn.start;
+  let rawErrType = "";
+  if (fn.kind === "arrow") {
+    if (!paramNames(fn.params, names) || names.length !== 4) return undefined;
+    after = signatureEnd(fn.start, fn.params, fn.returnType);
+    const et: Ref<TypeNode | undefined> = fn.params[0]!.type;
+    if (et !== undefined)
+      rawErrType = a.src.slice(et!.start as i64, et!.end as i64).trim();
+  } else if (fn.kind === "function") {
+    if (fn.generator || !paramNames(fn.params, names) || names.length !== 4)
+      return undefined;
+    after = signatureEnd(fn.start, fn.params, fn.returnType);
+    const et: Ref<TypeNode | undefined> = fn.params[0]!.type;
+    if (et !== undefined)
+      rawErrType = a.src.slice(et!.start as i64, et!.end as i64).trim();
+  } else return undefined;
+  let h: Handler = {
+    framework: "express",
+    ctx: "",
+    req: names[1]!,
+    res: names[2]!,
+    next: names[3]!,
+    err: names[0]!,
+    appError: "",
+    bodyVar: "",
+    bodyType: "",
+    middleware: false,
+  };
+  const built = buildExpressBody(a, h, fn, after);
+  if (built === undefined) return undefined;
+  const b = built!;
+  const errName = mentions(b.body, h.err) ? h.err : `_${h.err}`;
+  const reqName = mentions(b.body, h.req) ? h.req : `_${h.req}`;
+  const exp = exported ? "export " : "";
+  const explicitErrType =
+    rawErrType !== "" &&
+    rawErrType !== "Error" &&
+    rawErrType !== "any" &&
+    rawErrType !== "unknown"
+      ? rawErrType
+      : "";
+  if (explicitErrType !== "")
+    return `${exp}async function ${name}(${errName}: ${explicitErrType}, ${reqName}: Request): Promise<Response> ${b.body}`;
+  return `${exp}async function ${name}<E extends { message: string }>(${errName}: E, ${reqName}: Request): Promise<Response> ${b.body}`;
+}
+
+// Extracts `ReqBody` from `req: Request<Params, ResBody, ReqBody>`.
+function expressReqBodyType(
+  a: Ref<Apps>,
+  t: Ref<TypeNode | undefined>,
+): string | undefined {
+  if (t === undefined) return undefined;
+  const tn: Ref<TypeNode> = t!;
+  if (tn.kind === "ref" && tn.name === "Request" && tn.args.length >= 3) {
+    const cleaned = cleanExpressType(a.src, tn.args[2]!);
+    if (cleaned !== "Json") return cleaned;
+  }
+  return undefined;
+}
+
+type ExpressBodyInfo = {
+  body: string;
+  mutatesReq: boolean;
+  canThrow: boolean;
+};
+
+function expressHandlerBody(
+  a: Ref<Apps>,
+  h: Mut<Handler>,
+  fn: Ref<Expr>,
+  after: usize,
+  typedMiddleware: boolean,
+): string | undefined {
+  const built = buildExpressBody(a, h, fn, after);
+  if (built === undefined) return undefined;
+  const b = built!;
+  const reqName = b.mutatesReq
+    ? `__${h.req}`
+    : mentions(b.body, h.req)
+      ? h.req
+      : `_${h.req}`;
+  if (h.middleware) {
+    const nextName = h.next === "" ? "next" : h.next;
+    const nextParam = mentions(b.body, nextName) ? nextName : `_${nextName}`;
+    if (typedMiddleware)
+      return `async (${reqName}: Request, ${nextParam}: (req: Request) => Promise<Response>): Promise<Response> => ${b.body}`;
+    return `async (${reqName}, ${nextParam}) => ${b.body}`;
+  }
+  return `async (${reqName}) => ${b.body}`;
+}
+
+function buildExpressBody(
+  a: Ref<Apps>,
+  h: Mut<Handler>,
+  fn: Ref<Expr>,
+  after: usize,
+): ExpressBodyInfo | undefined {
+  let state: ExpressWalkState = {
+    mutatesReq: false,
+    canThrow: false,
+    inlineBodyDecl: undefined,
+    inlineBodyType: "",
+  };
+  if (fn.kind === "arrow" && !Array.isArray(fn.body)) {
+    const e: Ref<Expr> = fn.body;
+    const arrow = a.src.indexOf("=>", after as i64);
+    if (arrow < 0) return undefined;
+    let edits: Edit[] = [];
+    const r = response(a, h, e);
+    let body = "";
+    if (r !== undefined) {
+      body = r!;
+    } else {
+      walkExpressExpr(a, h, { of: "expr", node: e }, edits, state);
+      body = applied(a.src, (arrow as usize) + 2, fn.end, edits).trim();
+    }
+    return { body, mutatesReq: state.mutatesReq, canThrow: state.canThrow };
+  }
+  const open = a.src.indexOf("{", after as i64);
+  if (open < 0) return undefined;
+  const close = fn.end > 0 ? fn.end - 1 : fn.end;
+  const emptyStmts: Stmt[] = [];
+  const stmts: Ref<Stmt[]> =
+    fn.kind === "arrow" && Array.isArray(fn.body)
+      ? fn.body
+      : fn.kind === "function"
+        ? fn.body
+        : emptyStmts;
+  const bodyPlan = planExpressBody(a, h, stmts);
+  if (bodyPlan.hoist) {
+    h.bodyVar = "__body";
+    h.bodyType = bodyPlan.typeText;
+    state.canThrow = true;
+  } else if (bodyPlan.inlineDeclStart !== undefined) {
+    state.inlineBodyDecl = bodyPlan.inlineDeclStart;
+    state.inlineBodyType = bodyPlan.typeText;
+    state.canThrow = true;
+  }
+  let edits: Edit[] = [];
+  const noHeaders: HeaderSet[] = [];
+  walkExpressBlock(a, h, stmts, edits, close, state, noHeaders);
+  let inner = applied(a.src, (open as usize) + 1, close, edits);
+  const lineStart = a.src.lastIndexOf("\n", close as i64);
+  const baseIndent =
+    lineStart >= 0
+      ? a.src.slice(lineStart + 1, close as i64).replace(/\S.*$/, "")
+      : "";
+  const bodyIndent = `${baseIndent}  `;
+  const reqDecl = state.mutatesReq
+    ? `\n${bodyIndent}let ${h.req} = __${h.req};`
+    : "";
+  const bodyPreamble = bodyPlan.hoist
+    ? `\n${bodyIndent}const __body = await ${h.req}.json<${bodyPlan.typeText}>();`
+    : "";
+  if (!h.middleware && h.appError !== "" && state.canThrow) {
+    const trimmed = `${bodyPreamble}${inner}`.trim();
+    const wrapped = `{${reqDecl}\n${bodyIndent}try {\n${indentBlock(trimmed, `${bodyIndent}  `)}\n${bodyIndent}} catch (__err) {\n${bodyIndent}  return await ${h.appError}(__err, ${h.req});\n${bodyIndent}}\n${baseIndent}}`;
+    return { body: wrapped, mutatesReq: state.mutatesReq, canThrow: true };
+  }
+  return {
+    body: `{${reqDecl}${bodyPreamble}${inner}}`,
+    mutatesReq: state.mutatesReq,
+    canThrow: state.canThrow,
+  };
+}
+
+type BodyPlan = {
+  hoist: boolean;
+  inlineDeclStart: usize | undefined;
+  typeText: string;
+};
+
+type BodyScan = {
+  uses: usize;
+  fields: string[];
+  castType: string;
+  declCount: usize;
+  singleDeclStart: usize | undefined;
+  singleDeclType: string;
+};
+
+// Scans a handler's statements for `req.body` accesses to decide between an inline
+// `const x = await req.json<T>()` and a hoisted `const __body = await req.json<T>()`.
+function planExpressBody(
+  a: Ref<Apps>,
+  h: Ref<Handler>,
+  stmts: Ref<Stmt[]>,
+): BodyPlan {
+  let scan: BodyScan = {
+    uses: 0,
+    fields: [],
+    castType: "",
+    declCount: 0,
+    singleDeclStart: undefined,
+    singleDeclType: "",
+  };
+  for (const st of stmts)
+    scanBodyUses(a, h.req, { of: "stmt", node: st }, scan);
+  if (scan.uses === 0)
+    return { hoist: false, inlineDeclStart: undefined, typeText: "" };
+  const inferred =
+    scan.castType !== ""
+      ? scan.castType
+      : scan.singleDeclType !== ""
+        ? scan.singleDeclType
+        : h.bodyType !== ""
+          ? h.bodyType
+          : scan.fields.length > 0
+            ? `{ ${scan.fields.map((f) => `${f}: Json`).join("; ")} }`
+            : "Json";
+  if (
+    scan.uses === 1 &&
+    scan.declCount === 1 &&
+    scan.singleDeclStart !== undefined
+  )
+    return {
+      hoist: false,
+      inlineDeclStart: scan.singleDeclStart,
+      typeText: inferred,
+    };
+  return { hoist: true, inlineDeclStart: undefined, typeText: inferred };
+}
+
+function isReqBodyExpr(a: Ref<Apps>, e: Ref<Expr>, reqName: string): boolean {
+  if (e.kind === "as") return isReqBodyExpr(a, e.expr, reqName);
+  return (
+    e.kind === "member" &&
+    e.name === "body" &&
+    isReqObject(a, e.object, reqName)
+  );
+}
+
+function scanBodyUses(
+  a: Ref<Apps>,
+  reqName: string,
+  n: AnyNode,
+  scan: Mut<BodyScan>,
+): void {
+  if (n.of === "declarator") {
+    const d = n.node;
+    if (d.init !== undefined && isReqBodyExpr(a, d.init!, reqName)) {
+      const init: Ref<Expr> = d.init!;
+      let t = "";
+      if (init.kind === "as") t = cleanExpressType(a.src, init.type);
+      else if (d.type !== undefined) t = cleanExpressType(a.src, d.type!);
+      else if (d.target.kind === "object") {
+        let fields: string[] = [];
+        for (const p of d.target.props) {
+          if (typeof p.key === "string") fields.push(`${p.key}: Json`);
+        }
+        if (fields.length > 0) t = `{ ${fields.join("; ")} }`;
+      }
+      scan.declCount++;
+      scan.singleDeclStart = d.start;
+      scan.singleDeclType = t;
+      scan.uses++;
+      return;
+    }
+  } else if (n.of === "expr") {
+    const e: Ref<Expr> = n.node;
+    if (e.kind === "member" && isReqBodyExpr(a, e.object, reqName)) {
+      if (!scan.fields.includes(e.name)) scan.fields.push(e.name);
+      if (e.object.kind === "as" && scan.castType === "")
+        scan.castType = cleanExpressType(a.src, e.object.type);
+      scan.uses++;
+      return;
+    }
+    if (e.kind === "as" && isReqBodyExpr(a, e.expr, reqName)) {
+      if (scan.castType === "") scan.castType = cleanExpressType(a.src, e.type);
+      scan.uses++;
+      return;
+    }
+    if (
+      e.kind === "member" &&
+      e.name === "body" &&
+      isReqObject(a, e.object, reqName)
+    ) {
+      scan.uses++;
+      return;
+    }
+  }
+  forEachChild(n, (c) => scanBodyUses(a, reqName, c, scan));
+}
+
+type ExpressWalkState = {
+  mutatesReq: boolean;
+  canThrow: boolean;
+  inlineBodyDecl: usize | undefined;
+  inlineBodyType: string;
+};
+
+type HeaderSet = {
+  key: string;
+  value: string;
+};
+
+// Rewrites an Express handler or middleware block: `req.body` -> `await req.json<T>()`,
+// `next(err)` -> `throw err` (or error handler call in middleware), `next()` -> `await next(req)`,
+// `res.setHeader` before `next()`, `req.user = ...` -> `req.setUser(...)`, and `res.json/send/...`
+// into returns while dropping redundant trailing `return;`.
+function walkExpressBlock(
+  a: Ref<Apps>,
+  h: Ref<Handler>,
+  stmts: Ref<Stmt[]>,
+  out: Mut<Edit[]>,
+  closeBrace: usize | undefined,
+  state: Mut<ExpressWalkState>,
+  inheritedHeaders: Ref<HeaderSet[]>,
+): void {
+  let justReturned = false;
+  let savedNext = false;
+  let returnedAtEnd = false;
+  let pendingHeaders: HeaderSet[] = inheritedHeaders.map((ph) => ({
+    key: ph.key,
+    value: ph.value,
+  }));
+  for (let i: usize = 0; i < stmts.length; i++) {
+    const st: Ref<Stmt> = stmts[i]!;
+    if (st.kind === "return" && st.value === undefined) {
+      if (justReturned) {
+        out.push({
+          start: stmtRemovalStart(a.src, st.start),
+          end: stmtRemovalEnd(a.src, st.end),
+          text: "",
+        });
+        justReturned = false;
+        continue;
+      }
+    }
+    justReturned = false;
+    if (st.kind === "throw") {
+      state.canThrow = true;
+      walkExpressExpr(a, h, { of: "stmt", node: st }, out, state);
+      returnedAtEnd = true;
+      continue;
+    }
+    if (st.kind === "return" && st.value !== undefined) {
+      const v: Ref<Expr> = st.value!;
+      const nextErr = expressNextErrArg(v, h.next);
+      if (nextErr !== undefined) {
+        out.push({
+          start: st.start,
+          end: st.end,
+          text: expressNextErrorStmt(a, h, nextErr!, state),
+        });
+        returnedAtEnd = true;
+        continue;
+      }
+      if (h.middleware && h.next !== "" && isNextCall(v, h.next)) {
+        out.push({
+          start: st.start,
+          end: st.end,
+          text: formatExpressNextReturn(h, pendingHeaders),
+        });
+        pendingHeaders = [];
+        returnedAtEnd = true;
+        continue;
+      }
+      const r = response(a, h, v);
+      if (r !== undefined) {
+        out.push({
+          start: st.start,
+          end: st.end,
+          text: formatExpressResponseReturn(r!, pendingHeaders),
+        });
+        pendingHeaders = [];
+        returnedAtEnd = true;
+        continue;
+      }
+      walkExpressExpr(a, h, { of: "stmt", node: st }, out, state);
+      returnedAtEnd = true;
+      continue;
+    }
+    if (st.kind === "expr") {
+      const e: Ref<Expr> = st.expr;
+      const hdr = expressResHeaderSet(a, h, e);
+      if (hdr !== undefined) {
+        pendingHeaders.push(hdr!);
+        out.push({
+          start: stmtRemovalStart(a.src, st.start),
+          end: stmtRemovalEnd(a.src, st.end),
+          text: "",
+        });
+        continue;
+      }
+      const nextErr = expressNextErrArg(e, h.next);
+      if (nextErr !== undefined) {
+        out.push({
+          start: e.start,
+          end: e.end,
+          text: expressNextErrorStmt(a, h, nextErr!, state),
+        });
+        justReturned = true;
+        returnedAtEnd = true;
+        continue;
+      }
+      const r = response(a, h, e);
+      if (r !== undefined) {
+        out.push({
+          start: e.start,
+          end: e.end,
+          text: formatExpressResponseReturn(r!, pendingHeaders),
+        });
+        pendingHeaders = [];
+        justReturned = true;
+        returnedAtEnd = true;
+        continue;
+      }
+      if (h.middleware && h.next !== "" && isNextCall(e, h.next)) {
+        let trailingBareReturn = false;
+        if (i + 1 === stmts.length - 1) {
+          const nextSt: Ref<Stmt> = stmts[i + 1]!;
+          if (nextSt.kind === "return" && nextSt.value === undefined)
+            trailingBareReturn = true;
+        }
+        if (
+          (i === stmts.length - 1 || trailingBareReturn) &&
+          pendingHeaders.length === 0
+        ) {
+          out.push({
+            start: e.start,
+            end: e.end,
+            text: `return await ${h.next}(${h.req})`,
+          });
+          justReturned = true;
+          returnedAtEnd = true;
+        } else if (i === stmts.length - 1 || trailingBareReturn) {
+          out.push({
+            start: e.start,
+            end: e.end,
+            text: formatExpressNextReturn(h, pendingHeaders),
+          });
+          pendingHeaders = [];
+          justReturned = true;
+          returnedAtEnd = true;
+        } else {
+          let text = `let __res = await ${h.next}(${h.req})`;
+          for (const ph of pendingHeaders)
+            text += `; __res.headers.set(${ph.key}, ${ph.value})`;
+          pendingHeaders = [];
+          out.push({ start: e.start, end: e.end, text });
+          savedNext = true;
+        }
+        continue;
+      }
+      walkExpressExpr(a, h, { of: "stmt", node: st }, out, state);
+      continue;
+    }
+    if (st.kind === "if") {
+      walkExpressExpr(a, h, { of: "expr", node: st.cond }, out, state);
+      walkExpressBlock(a, h, st.then, out, undefined, state, pendingHeaders);
+      if (st.else !== undefined)
+        walkExpressBlock(a, h, st.else!, out, undefined, state, pendingHeaders);
+    } else if (st.kind === "block") {
+      walkExpressBlock(a, h, st.body, out, undefined, state, pendingHeaders);
+    } else if (st.kind === "try") {
+      walkExpressBlock(a, h, st.block, out, undefined, state, pendingHeaders);
+      if (st.handler !== undefined)
+        walkExpressBlock(
+          a,
+          h,
+          st.handler!,
+          out,
+          undefined,
+          state,
+          pendingHeaders,
+        );
+      if (st.finalizer !== undefined)
+        walkExpressBlock(
+          a,
+          h,
+          st.finalizer!,
+          out,
+          undefined,
+          state,
+          pendingHeaders,
+        );
+    } else if (st.kind === "while" || st.kind === "doWhile") {
+      walkExpressExpr(a, h, { of: "expr", node: st.cond }, out, state);
+      walkExpressBlock(a, h, st.body, out, undefined, state, pendingHeaders);
+    } else if (st.kind === "for") {
+      if (st.init !== undefined)
+        walkExpressExpr(a, h, { of: "stmt", node: st.init! }, out, state);
+      if (st.test !== undefined)
+        walkExpressExpr(a, h, { of: "expr", node: st.test! }, out, state);
+      if (st.update !== undefined)
+        walkExpressExpr(a, h, { of: "expr", node: st.update! }, out, state);
+      walkExpressBlock(a, h, st.body, out, undefined, state, pendingHeaders);
+    } else if (st.kind === "forIn" || st.kind === "forOf") {
+      walkExpressExpr(a, h, { of: "expr", node: st.right }, out, state);
+      walkExpressBlock(a, h, st.body, out, undefined, state, pendingHeaders);
+    } else {
+      walkExpressExpr(a, h, { of: "stmt", node: st }, out, state);
+    }
+  }
+  if (savedNext && !returnedAtEnd && closeBrace !== undefined) {
+    const lineStart = a.src.lastIndexOf("\n", closeBrace! as i64);
+    const indent =
+      lineStart >= 0
+        ? a.src.slice(lineStart + 1, closeBrace! as i64).replace(/\S.*$/, "")
+        : "";
+    out.push({
+      start: closeBrace!,
+      end: closeBrace!,
+      text: `  return __res;\n${indent}`,
+    });
+  }
+}
+
+function formatExpressResponseReturn(
+  r: string,
+  headers: Ref<HeaderSet[]>,
+): string {
+  if (headers.length === 0) return `return ${r}`;
+  let parts: string[] = [`let __res = ${r};`];
+  for (const ph of headers)
+    parts.push(`__res.headers.set(${ph.key}, ${ph.value});`);
+  parts.push("return __res");
+  return parts.join(" ");
+}
+
+// Leading middleware for a root Express app that strips any incoming `x-req-*` headers backing
+// custom middleware-attached request properties, preventing client spoofing.
+function expressStripHeaderMiddleware(
+  a: Ref<Apps>,
+  appName: string,
+): string | undefined {
+  if (a.apps.get(appName) !== "express" || a.mountedExpressApps.has(appName))
+    return undefined;
+  let headers: string[] = [];
+  for (const [prop] of a.reqProps) {
+    if (prop === "user") continue;
+    headers.push(reqPropHeader(prop));
+  }
+  if (headers.length === 0) return undefined;
+  headers.sort((x, y) => (x < y ? -1 : x > y ? 1 : 0));
+  let lines = [`${appName}.use(async (__req, next) => {`, "  let req = __req;"];
+  for (const h of headers)
+    lines.push(`  req.headers.delete(${JSON.stringify(h)});`);
+  lines.push("  return await next(req);");
+  lines.push("})");
+  return lines.join("\n");
+}
+
+function formatExpressNextReturn(
+  h: Ref<Handler>,
+  headers: Ref<HeaderSet[]>,
+): string {
+  if (headers.length === 0) return `return await ${h.next}(${h.req})`;
+  let parts: string[] = [`let __res = await ${h.next}(${h.req});`];
+  for (const ph of headers)
+    parts.push(`__res.headers.set(${ph.key}, ${ph.value});`);
+  parts.push("return __res");
+  return parts.join(" ");
+}
+
+function expressResHeaderSet(
+  a: Ref<Apps>,
+  h: Ref<Handler>,
+  e: Ref<Expr>,
+): HeaderSet | undefined {
+  if (h.res === "" || e.kind !== "call" || e.args.length !== 2)
+    return undefined;
+  const callee: Ref<Expr> = e.callee;
+  if (
+    callee.kind !== "member" ||
+    (callee.name !== "setHeader" &&
+      callee.name !== "set" &&
+      callee.name !== "header") ||
+    !isIdent(callee.object, h.res)
+  )
+    return undefined;
+  return {
+    key: sub(a, h, e.args[0]!),
+    value: sub(a, h, e.args[1]!),
+  };
+}
+
+function expressNextErrArg(
+  e: Ref<Expr>,
+  nextName: string,
+): Ref<Expr> | undefined {
+  if (nextName === "") return undefined;
+  const inner: Ref<Expr> =
+    e.kind === "unary" && e.op === "await" ? e.operand : e;
+  if (
+    inner.kind === "call" &&
+    inner.args.length === 1 &&
+    isIdent(inner.callee, nextName) &&
+    inner.args[0]!.kind !== "spread"
+  )
+    return inner.args[0]!;
+  return undefined;
+}
+
+function expressNextErrorStmt(
+  a: Ref<Apps>,
+  h: Ref<Handler>,
+  errArg: Ref<Expr>,
+  state: Mut<ExpressWalkState>,
+): string {
+  const errText = sub(a, h, errArg);
+  if (!h.middleware) {
+    state.canThrow = true;
+    return `throw ${errText}`;
+  }
+  if (h.appError !== "")
+    return `return await ${h.appError}(${errText}, ${h.req})`;
+  if (errArg.kind === "string" || errArg.kind === "template")
+    return `return new Response(${errText}, { status: 500 })`;
+  return `return Response.json({ error: (${errText}).message }, { status: 500 })`;
+}
+
+// Walks statements and expressions inside an Express handler/middleware, handling `req.body`,
+// `req.user = ...` / `req.<prop> = ...`, `req.user.x` dereferences, and `res` calls.
+function walkExpressExpr(
+  a: Ref<Apps>,
+  h: Ref<Handler>,
+  n: AnyNode,
+  out: Mut<Edit[]>,
+  state: Mut<ExpressWalkState>,
+): void {
+  if (n.of === "declarator") {
+    const d = n.node;
+    if (
+      state.inlineBodyDecl !== undefined &&
+      d.start === state.inlineBodyDecl! &&
+      d.init !== undefined
+    ) {
+      if (d.type !== undefined) {
+        const raw = a.src
+          .slice(d.type!.start as i64, d.type!.end as i64)
+          .trim();
+        if (raw === "any" || raw === "unknown")
+          out.push({ start: d.target.end, end: d.type!.end, text: "" });
+      }
+      out.push({
+        start: d.init!.start,
+        end: d.init!.end,
+        text: `await ${h.req}.json<${state.inlineBodyType}>()`,
+      });
+      return;
+    }
+  } else if (n.of === "expr") {
+    const e: Ref<Expr> = n.node;
+    if (e.kind === "throw") state.canThrow = true;
+    if (e.kind === "assign" && e.op === "=") {
+      const prop = reqPropTarget(a, e.target, h.req);
+      if (prop !== undefined) {
+        state.mutatesReq = true;
+        const val = sub(a, h, e.value);
+        if (prop! === "user") {
+          out.push({
+            start: e.start,
+            end: e.end,
+            text: `${h.req}.setUser(${val})`,
+          });
+        } else {
+          const header = JSON.stringify(reqPropHeader(prop!));
+          const propType = a.reqProps.get(prop!) ?? "Json";
+          const encoded =
+            propType === "string" ? val : `JSON.stringify(${val})`;
+          out.push({
+            start: e.start,
+            end: e.end,
+            text: `${h.req}.headers.set(${header}, ${encoded})`,
+          });
+        }
+        return;
+      }
+    }
+    if (
+      e.kind === "as" &&
+      isReqBodyExpr(a, e.expr, h.req) &&
+      h.bodyVar !== ""
+    ) {
+      out.push({ start: e.start, end: e.end, text: h.bodyVar });
+      return;
+    }
+    // Non-optional member access on `req.user` (e.g. `req.user.id`): unwrap with `!` since
+    // `Request.user<T>()` returns `T | null`.
+    if (
+      e.kind === "member" &&
+      !e.optional &&
+      isReqUserExpr(a, e.object, h.req)
+    ) {
+      const userType = a.reqProps.get("user") ?? "Json";
+      out.push({
+        start: e.object.start,
+        end: e.object.end,
+        text: `${h.req}.user<${userType}>()!`,
+      });
+      return;
+    }
+    const r = response(a, h, e) ?? expressRequest(a, h, e);
+    if (r !== undefined) {
+      out.push({ start: e.start, end: e.end, text: r! });
+      return;
+    }
+  }
+  forEachChild(n, (c) => walkExpressExpr(a, h, c, out, state));
+}
+
+function isReqObject(a: Ref<Apps>, e: Ref<Expr>, reqName: string): boolean {
+  if (isIdent(e, reqName)) return true;
+  if (e.kind === "as" && isIdent(e.expr, reqName)) {
+    if (
+      e.type.kind === "ref" &&
+      (a.reqTypes.has(e.type.name) || e.type.name === "any")
+    )
+      return true;
+  }
+  return false;
+}
+
+function reqPropTarget(
+  a: Ref<Apps>,
+  target: Ref<Expr>,
+  reqName: string,
+): string | undefined {
+  if (target.kind !== "member" || !isReqObject(a, target.object, reqName))
+    return undefined;
+  if (EXPRESS_STD_REQ_PROPS.has(target.name)) return undefined;
+  return target.name;
+}
+
+function isReqUserExpr(a: Ref<Apps>, e: Ref<Expr>, reqName: string): boolean {
+  return (
+    e.kind === "member" &&
+    e.name === "user" &&
+    isReqObject(a, e.object, reqName)
+  );
+}
+
+// Express request reads: `req.params.x`, `req.query.x`, `req.headers.x`, `req.get(n)` /
+// `req.header(n)`, `req.body`, `req.user`, and custom middleware-attached `req.<prop>`.
+function expressRequest(
+  a: Ref<Apps>,
+  h: Ref<Handler>,
+  e: Ref<Expr>,
+): string | undefined {
+  if (e.kind === "as" && isReqBodyExpr(a, e.expr, h.req)) {
+    if (h.bodyVar !== "") return h.bodyVar;
+    const bt = cleanExpressType(a.src, e.type);
+    return `await ${h.req}.json<${bt}>()`;
+  }
+  if (e.kind === "member") {
+    const o: Ref<Expr> = e.object;
+    if (isReqObject(a, o, h.req)) {
+      if (e.name === "body") {
+        if (h.bodyVar !== "") return h.bodyVar;
+        const bt = h.bodyType !== "" ? h.bodyType : "Json";
+        return `await ${h.req}.json<${bt}>()`;
+      }
+      if (e.name === "user") {
+        const ut = a.reqProps.get("user") ?? "Json";
+        return `${h.req}.user<${ut}>()`;
+      }
+      if (a.reqProps.has(e.name)) {
+        const header = JSON.stringify(reqPropHeader(e.name));
+        const pt = a.reqProps.get(e.name)!;
+        if (pt === "string") return `${h.req}.headers.get(${header})`;
+        return `JSON.parse<${pt}>(${h.req}.headers.get(${header})!)`;
+      }
+      return undefined;
+    }
+    if (o.kind === "member" && isReqObject(a, o.object, h.req)) {
+      const key = JSON.stringify(e.name);
+      if (o.name === "params") return `${h.req}.param(${key})`;
+      if (o.name === "query")
+        return `new URL(${h.req}.url).searchParams.get(${key})`;
+      if (o.name === "headers") return `${h.req}.headers.get(${key})`;
+      if (o.name === "user" && !e.optional) {
+        const ut = a.reqProps.get("user") ?? "Json";
+        return `${h.req}.user<${ut}>()!.${e.name}`;
+      }
+      return undefined;
+    }
+    return undefined;
+  }
+  if (e.kind === "call" && e.args.length === 1) {
+    const callee: Ref<Expr> = e.callee;
+    if (
+      callee.kind === "member" &&
+      (callee.name === "get" || callee.name === "header") &&
+      isReqObject(a, callee.object, h.req)
+    )
+      return `${h.req}.headers.get(${sub(a, h, e.args[0]!)})`;
+  }
+  return undefined;
 }

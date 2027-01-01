@@ -142,8 +142,11 @@ export class Registry<H extends RegistryHost> {
   bodiesOf(c: ClassId): BodyId[] {
     const info = this.host.tables.arenas.classOf(c);
     let out: BodyId[] = [info.constructor];
+    let seen = new Set<BodyId>([info.constructor]);
     const add = (id: BodyId) => {
-      if (!out.includes(id)) out.push(id);
+      if (seen.has(id)) return;
+      seen.add(id);
+      out.push(id);
     };
     for (const b of info.methods.values()) add(b);
     for (const b of info.statics.values()) add(b);

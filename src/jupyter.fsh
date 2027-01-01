@@ -544,15 +544,20 @@ export function inspection(shown: string | undefined): string {
 
 // A cell's value as Jupyter's display data: the text `console.log` prints it as, and the richer
 // form its program printed, `rich`, when its type has one: its form's name on a line, then markup
-// for `html`, base64 for `image`, shown only when the bytes are a PNG, JPEG or GIF, or for `table`
-// a JSON array of the columns' names and one per row.
+// for `html`, SVG markup for `svg`, base64 for `image`, shown only when the bytes are a PNG, JPEG
+// or GIF, or for `table` a JSON array of the columns' names and one per row.
 export function displayed(plain: string, rich: string): string {
   let data = `{"text/plain":${JSON.stringify(plain)}`;
   const nl = rich.indexOf("\n");
   const kind = nl < 0 ? rich : rich.slice(0, nl);
   const body = nl < 0 ? "" : rich.slice(nl + 1);
-  if (kind === "html") data += `,"text/html":${JSON.stringify(body)}`;
-  else if (kind === "image") {
+  if (kind === "html") {
+    if (body.trimStart().startsWith("<svg"))
+      data += `,"image/svg+xml":${JSON.stringify(body)}`;
+    data += `,"text/html":${JSON.stringify(body)}`;
+  } else if (kind === "svg") {
+    data += `,"image/svg+xml":${JSON.stringify(body)},"text/html":${JSON.stringify(body)}`;
+  } else if (kind === "image") {
     const mime = imageType(body.trim());
     if (mime !== undefined)
       data += `,${JSON.stringify(mime)}:${JSON.stringify(body.trim())}`;

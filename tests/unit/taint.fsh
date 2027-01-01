@@ -16,25 +16,29 @@ const PLAIN = new Map<string, string[]>([
     "postgres",
     [
       "channel",
+      "cron",
       "error",
       "lsn",
       "name",
       "payload",
       "queue",
+      "repeatKey",
       "slot",
       "table",
       "url",
     ],
   ],
-  ["mysql", ["name", "url"]],
+  ["mysql", ["cron", "error", "name", "payload", "queue", "repeatKey", "url"]],
   [
     "sqlite",
     [
+      "cron",
       "error",
       "name",
       "path",
       "payload",
       "queue",
+      "repeatKey",
       "rows",
       "source",
       "spec",
@@ -59,6 +63,7 @@ const PLAIN = new Map<string, string[]>([
     ],
   ],
   ["services", ["image"]],
+  ["git", ["dir", "fromRef", "message", "path", "paths", "ref", "toRef"]],
   [
     "Bun",
     [

@@ -400,9 +400,7 @@ export function rewriteRelativeImport(
   }
   if (sqAt >= 0) {
     return (
-      text.slice(0, sqAt) +
-      `'${rel}'` +
-      text.slice(sqAt + (sq.length as i64))
+      text.slice(0, sqAt) + `'${rel}'` + text.slice(sqAt + (sq.length as i64))
     );
   }
   return text;
@@ -623,14 +621,22 @@ export function richCode(checked: Mut<Checked>, t: Type, mark: string): string {
   if (typeof t === "string") return "";
   const kind = checked.tables.typing.kindOf(t);
   if (kind === "class") {
+    const shown = checked.tables.typing.show(t);
     if (
-      checked.tables.typing.show(t) !== "Html" ||
-      !membersOf(checked, t, 0).some(
+      shown === "Html" &&
+      membersOf(checked, t, 0).some(
         (m) => m.kind === "method" && m.name === "toString",
       )
     )
-      return "";
-    return head("html") + `console.log(${REPL_VALUE}.toString());`;
+      return head("html") + `console.log(${REPL_VALUE}.toString());`;
+    if (
+      shown === "Chart" &&
+      membersOf(checked, t, 0).some(
+        (m) => m.kind === "method" && m.name === "toSvg",
+      )
+    )
+      return head("svg") + `console.log(${REPL_VALUE}.toSvg());`;
+    return "";
   }
   const r = checked.tables.typing.rec(t);
   if (r.kind !== "array") return "";

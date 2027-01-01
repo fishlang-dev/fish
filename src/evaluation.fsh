@@ -6,6 +6,7 @@ import { catalogued, CompileError } from "./diag.fsh";
 import {
   comptimeBody,
   comptimeFold,
+  ComptimeHost,
   comptimeValue,
   toFloat,
 } from "./comptime.fsh";
@@ -263,7 +264,8 @@ export class Evaluation<H extends CodegenHost> {
         const part2 = this.host.current;
         try {
           this.host.ranComptime.add(this.host.current);
-          const comptimeValue2 = comptimeValue(this.host, part2, e);
+          let host = new ComptimeHost(this.host.tables);
+          const comptimeValue2 = comptimeValue(host, part2, e);
           const get4 = this.host.typeAt(e)!;
           return this.constants().bake(comptimeValue2, get4);
         } catch (err) {
@@ -526,7 +528,8 @@ export class Evaluation<H extends CodegenHost> {
             return held;
           }
           try {
-            const baked = comptimeBody(this.host, read);
+            let host = new ComptimeHost(this.host.tables);
+            const baked = comptimeBody(host, read);
             const get7 = this.host.typeAt(e)!;
             return this.constants().bake(baked, get7);
           } catch (err) {
@@ -539,7 +542,15 @@ export class Evaluation<H extends CodegenHost> {
         if (built !== undefined) {
           const froms: (LocalId | "this")[] = [...built.env];
           const inner = this.host.tables.arenas.instanceOf(built.of).id;
-          return this.invocation().environment(inner, froms);
+          const bodyId = this.host.tables.arenas.instanceOf(built.of).body;
+          const fnId = this.host.temp();
+          if (froms.length === 0) {
+            const sym = this.host.fnIdentityGlobal(bodyId);
+            this.host.emit(`${fnId} = ptrtoint ptr ${sym} to i64`);
+          } else {
+            this.host.emit(`${fnId} = call i64 @fsh_rt_fn_next_id()`);
+          }
+          return this.invocation().environment(inner, froms, fnId);
         }
         if (this.host.tables.cGlobalUses.has(e)) {
           const loaded = this.host.temp();
@@ -548,6 +559,13 @@ export class Evaluation<H extends CodegenHost> {
             this.host.valueType(e),
           );
           const line = `${loaded} = load volatile ${this.host.llvm(this.host.valueType(e))}, ptr ${global}`;
+          this.host.emit(line);
+          return loaded;
+        }
+        if (this.host.tables.threadLocalUses.has(e)) {
+          const loaded = this.host.temp();
+          const global = this.host.threadLocalGlobal(e.name);
+          const line = `${loaded} = load ${this.host.llvm(this.host.valueType(e))}, ptr ${global}`;
           this.host.emit(line);
           return loaded;
         }
@@ -675,7 +693,15 @@ export class Evaluation<H extends CodegenHost> {
       case "arrow": {
         const inner = this.host.callOf(e)!;
         const list = [...this.host.inst(inner).captures!.values()];
-        return this.invocation().environment(inner, list);
+        const fnBody = this.host.tables.fnValueBodies.get(e.id);
+        const fnId = this.host.temp();
+        if (fnBody !== undefined) {
+          const sym = this.host.fnIdentityGlobal(fnBody);
+          this.host.emit(`${fnId} = ptrtoint ptr ${sym} to i64`);
+        } else {
+          this.host.emit(`${fnId} = call i64 @fsh_rt_fn_next_id()`);
+        }
+        return this.invocation().environment(inner, list, fnId);
       }
       case "object": {
         const type = this.host.typeAt(e) as ObjectType;
@@ -705,7 +731,7 @@ export class Evaluation<H extends CodegenHost> {
           iAt4++;
           const next = this.host.temp();
           this.host.emit(
-            `${next} = insertvalue ${this.host.llvm(type)} ${result}, ${this.host.llvm(f.type)} ${values.get(f.name)!}, ${i}`,
+            `${next} = insertvalue ${this.host.llvm(type)} ${result}, ${this.host.llvm(f.type)} ${values.get(f.name)!}, ${this.host.tables.typing.fieldSlot(type, i)}`,
           );
           result = next;
         }
@@ -1040,6 +1066,15 @@ export class Evaluation<H extends CodegenHost> {
         if (typeof newTarget === "boolean") return newTarget ? "1" : "0";
         if (this.host.tables.presenceTests.has(e))
           return this.dynamic().presence(e);
+        const weakTest = this.host.tables.weakTests.get(e.id);
+        if (weakTest !== undefined) {
+          const out = this.host.temp();
+          const sym = this.host.symbol(weakTest.instance);
+          this.host.emit(
+            `${out} = icmp ${weakTest.when ? "ne" : "eq"} ptr ${sym}, null`,
+          );
+          return out;
+        }
         if (e.op === "&&" || e.op === "||") {
           const operand6 = this.host.value(e.left, false);
           if (this.host.cur().unrun?.has(e.right) === true) return operand6;
@@ -1221,8 +1256,7 @@ export class Evaluation<H extends CodegenHost> {
         whole = read;
       }
       for (const f of this.spreadFields(source)) {
-        const dead =
-          lastRequired.has(f.name) && lastRequired.get(f.name)! > pi;
+        const dead = lastRequired.has(f.name) && lastRequired.get(f.name)! > pi;
         if (!taken && dead) continue;
         const v = this.host.temp();
         this.host.emit(
@@ -1255,9 +1289,7 @@ export class Evaluation<H extends CodegenHost> {
             const isNull = new Conversions(this.host).holds(v, option, [
               "null",
             ]);
-            this.host.emit(
-              `br i1 ${isNull}, label %${none}, label %${some}`,
-            );
+            this.host.emit(`br i1 ${isNull}, label %${none}, label %${some}`);
             this.host.startBlock(some);
             this.host.dispose(old.v, old.type);
             const inner = this.host.convert(v, option, present);
@@ -1297,7 +1329,7 @@ export class Evaluation<H extends CodegenHost> {
       iAt++;
       const part = got.get(f.name)!;
       const next = this.host.temp();
-      const line = `${next} = insertvalue ${this.host.llvm(type)} ${result}, ${this.host.llvm(f.type)} ${this.host.convert(part.v, part.type, f.type)}, ${i}`;
+      const line = `${next} = insertvalue ${this.host.llvm(type)} ${result}, ${this.host.llvm(f.type)} ${this.host.convert(part.v, part.type, f.type)}, ${this.host.tables.typing.fieldSlot(type, i)}`;
       this.host.emit(line);
       result = next;
     }
@@ -1421,6 +1453,16 @@ export class Evaluation<H extends CodegenHost> {
       const type = this.host.typeAt(target)!;
       const global = this.stdCalls().cGlobal(target.name, type);
       const line = `store volatile ${this.host.llvm(type)} ${result}, ptr ${global}`;
+      this.host.emit(line);
+      return result;
+    }
+    if (
+      target.kind === "ident" &&
+      this.host.tables.threadLocalUses.has(target)
+    ) {
+      const type = this.host.typeAt(target)!;
+      const global = this.host.threadLocalGlobal(target.name);
+      const line = `store ${this.host.llvm(type)} ${result}, ptr ${global}`;
       this.host.emit(line);
       return result;
     }
@@ -1692,7 +1734,8 @@ export class Evaluation<H extends CodegenHost> {
     // What the call gives now depends on the callee's body, as a comptime expression's does.
     const here = this.host.current;
     this.host.ranComptime.add(here);
-    const v = comptimeFold(this.host, here, e, FOLD_STEPS);
+    let host = new ComptimeHost(this.host.tables);
+    const v = comptimeFold(host, here, e, FOLD_STEPS);
     return v === undefined ? undefined : this.constants().bake(v, type);
   }
 
@@ -1702,7 +1745,9 @@ export class Evaluation<H extends CodegenHost> {
     if (this.host.indexes(object)) {
       const held = this.host.referent(object) as ArrayType | FixedType;
       const element = this.host.tables.typing.rec(held).element;
-      const at = this.arrays().element(e);
+      const typeRec = type !== undefined ? this.host.recOf(type) : undefined;
+      const write = typeRec?.kind === "ref" && typeRec.mutable;
+      const at = this.arrays().element(e, write);
       if (this.arrays().isHalf(held)) {
         const v = this.arrays().loadHalf(at);
         const copy = this.transfers().readRebuilt(e, v, element, type!);
@@ -1739,9 +1784,7 @@ export class Evaluation<H extends CodegenHost> {
         const copy =
           this.transfers().readRebuilt(e, result, field, type!) ??
           this.host.lookedAt(e, result, field, type!);
-        return (
-          copy ?? new Conversions(this.host).readAs(result, field, type!)
-        );
+        return copy ?? new Conversions(this.host).readAs(result, field, type!);
       }
     }
     const keyType = this.host.referent(this.host.valueType(e.index));
@@ -1797,9 +1840,12 @@ export class Evaluation<H extends CodegenHost> {
     }
     const members = new Conversions(this.host).membersOf(keyUnion);
     const tag = this.host.temp();
-    this.host.emit(`${tag} = extractvalue ${this.host.llvm(keyUnion)} ${keyVal}, 0`);
+    this.host.emit(
+      `${tag} = extractvalue ${this.host.llvm(keyUnion)} ${keyVal}, 0`,
+    );
     let labels: string[] = [];
-    for (let i: usize = 0; i < members.length; i++) labels.push(this.host.label());
+    for (let i: usize = 0; i < members.length; i++)
+      labels.push(this.host.label());
     const done = this.host.label();
     const last = members.length - 1;
     let cases = "";
@@ -1839,10 +1885,14 @@ export class Evaluation<H extends CodegenHost> {
     if (kind === "union") {
       const union = unwrapped as UnionType;
       const objVal = this.host.temp();
-      this.host.emit(`${objVal} = load ${this.host.llvm(union)}, ptr ${objPtr}`);
+      this.host.emit(
+        `${objVal} = load ${this.host.llvm(union)}, ptr ${objPtr}`,
+      );
       const members = new Conversions(this.host).membersOf(union);
       const tag = this.host.temp();
-      this.host.emit(`${tag} = extractvalue ${this.host.llvm(union)} ${objVal}, 0`);
+      this.host.emit(
+        `${tag} = extractvalue ${this.host.llvm(union)} ${objVal}, 0`,
+      );
       let labels: string[] = [];
       for (let i: usize = 0; i < members.length; i++)
         labels.push(this.host.label());
@@ -1887,12 +1937,18 @@ export class Evaluation<H extends CodegenHost> {
       this.host.emit(`${val} = load ptr, ptr ${fieldPtr}`);
       return this.host.convert(val, fieldType, resultType);
     }
-    if (this.host.tables.typing.isCopy(fieldType)) {
+    if (
+      this.host.tables.typing.isCopy(fieldType) ||
+      !this.host.tables.typing.holdsRef(resultType)
+    ) {
       let val = this.host.temp();
       this.host.emit(
         `${val} = load ${this.host.llvm(fieldType)}, ptr ${fieldPtr}`,
       );
-      if (this.host.needsDrop(fieldType))
+      if (
+        this.host.tables.typing.isCopy(fieldType) &&
+        this.host.needsDrop(fieldType)
+      )
         val = this.host.copied(val, fieldType);
       return this.host.convert(val, fieldType, resultType);
     }
@@ -2063,13 +2119,105 @@ export class Evaluation<H extends CodegenHost> {
     return place;
   }
 
+  // Address of a field on an object or class indexed by a finite union of literal keys:
+  // switches on the key union's tag and yields the matching field's pointer.
+  private keyUnionAddress(
+    this: Mut<this>,
+    target: Ref<Extract<Expr, { kind: "index" }>>,
+    objType: ObjectType | ClassType,
+    keyUnion: UnionType,
+    write = true,
+  ): string {
+    const holder = this.stored(target.object);
+    let base = this.host.isRef(holder)
+      ? this.host.evaluate(target.object)
+      : this.address(target.object, write);
+    if (this.host.kindOf(this.host.referent(holder)) === "recursive") {
+      const block = this.host.temp();
+      this.host.emit(`${block} = load ptr, ptr ${base}`);
+      base = block;
+    }
+    let keyVal = this.host.value(target.index, false);
+    if (this.host.isRef(this.host.valueType(target.index))) {
+      const loaded = this.host.temp();
+      this.host.emit(
+        `${loaded} = load ${this.host.llvm(keyUnion)}, ptr ${keyVal}`,
+      );
+      keyVal = loaded;
+    }
+    const members = new Conversions(this.host).membersOf(keyUnion);
+    const tag = this.host.temp();
+    this.host.emit(
+      `${tag} = extractvalue ${this.host.llvm(keyUnion)} ${keyVal}, 0`,
+    );
+    let labels: string[] = [];
+    for (let i: usize = 0; i < members.length; i++)
+      labels.push(this.host.label());
+    const done = this.host.label();
+    const last = members.length - 1;
+    let cases = "";
+    for (let i: usize = 0; i < last; i++) {
+      cases += ` i32 ${i}, label %${labels[i]!}`;
+    }
+    this.host.emit(`switch i32 ${tag}, label %${labels[last]!} [${cases} ]`);
+    let incoming: string[] = [];
+    const unfolded = this.host.tables.typing.unfold(objType) as
+      ObjectType | ClassType;
+    for (let i: usize = 0; i < members.length; i++) {
+      this.host.startBlock(labels[i]!);
+      const mr = this.host.tables.typing.rec(members[i]! as LiteralType);
+      const name = literalKey(mr.value);
+      const path = this.host.tables.typing
+        .fieldPath(unfolded, name)
+        .map((j) => `i32 ${j}`)
+        .join(", ");
+      const fieldPtr = this.host.temp();
+      this.host.emit(
+        `${fieldPtr} = getelementptr ${this.host.llvm(unfolded)}, ptr ${base}, i32 0, ${path}`,
+      );
+      const armEnd = this.host.block;
+      this.host.emit(`br label %${done}`);
+      incoming.push(`[ ${fieldPtr}, %${armEnd} ]`);
+    }
+    this.host.startBlock(done);
+    const result = this.host.temp();
+    this.host.emit(`${result} = phi ptr ${incoming.join(", ")}`);
+    return result;
+  }
+
   // Where an assignment target lives: a variable's slot, or a field inside one.
-  address(this: Mut<this>, targetGiven: Ref<Expr>): string {
+  address(this: Mut<this>, targetGiven: Ref<Expr>, write = true): string {
     const target = this.host.places().seenThrough(targetGiven);
     if (target.kind === "this") return "%this";
     if (this.unwrapsInPlace(target)) return this.unwrappedPlace(target);
-    if (target.kind === "index") return this.arrays().element(target);
+    if (target.kind === "index") {
+      const heldObj = this.host.tables.typing.unfold(
+        this.host.referent(this.host.valueType(target.object)),
+      );
+      const keyType = this.host.referent(this.host.valueType(target.index));
+      const keyRec = this.host.recOf(keyType);
+      const heldKind = this.host.kindOf(heldObj);
+      if (
+        (heldKind === "object" || heldKind === "class") &&
+        keyRec?.kind === "union" &&
+        keyRec.members.length >= 2 &&
+        keyRec.members.every((m) => this.host.kindOf(m) === "literal")
+      ) {
+        return this.keyUnionAddress(
+          target,
+          heldObj as ObjectType | ClassType,
+          keyType as UnionType,
+          write,
+        );
+      }
+      return this.arrays().element(target, write);
+    }
     if (target.kind !== "member") {
+      if (
+        target.kind === "ident" &&
+        this.host.tables.threadLocalUses.has(target)
+      )
+        return this.host.threadLocalGlobal(target.name);
       const local = this.host.resolved(target);
       const slot2 = this.host.slot(local);
       if (this.host.places().unknownNumber(target)) return slot2;
@@ -2096,7 +2244,7 @@ export class Evaluation<H extends CodegenHost> {
       const at =
         opened.kind === "ident"
           ? this.host.slot(this.host.resolved(opened))
-          : this.address(opened);
+          : this.address(opened, write);
       const read = this.host.tables.typing.unfold(this.host.typeAt(opened)!);
       return this.statements().sharedAddress(at, whole, read, target.name);
     }
@@ -2153,7 +2301,7 @@ export class Evaluation<H extends CodegenHost> {
     // points at the place holding the block, not at the block.
     let base = this.host.isRef(holder)
       ? this.host.evaluate(target.object)
-      : this.address(target.object);
+      : this.address(target.object, write);
     if (this.host.kindOf(this.host.referent(holder)) === "recursive") {
       const block = this.host.temp();
       this.host.emit(`${block} = load ptr, ptr ${base}`);
@@ -2196,6 +2344,8 @@ export class Evaluation<H extends CodegenHost> {
     unwrapping: boolean = false,
   ): boolean {
     const root = this.host.places().root(eGiven, unwrapping);
+    if (root.kind === "ident" && this.host.tables.threadLocalUses.has(root))
+      return true;
     const unwraps = unwrapping && this.unwrapsInPlace(root);
     return this.host.places().lendable(eGiven, unwrapping, unwraps);
   }

@@ -8,6 +8,7 @@ import { numbersOf, withNumbers } from "./narrow.fsh";
 import { STD_BASE } from "./std.fsh";
 import { docsPage } from "./apidocs.fsh";
 import {
+  fakeSchemaOf,
   infoOf,
   openapiOf,
   panicTestsPlace,
@@ -34,7 +35,15 @@ import {
   type Type,
   shortened,
 } from "./typing.fsh";
-import { isArray, isDyn } from "./context.fsh";
+import {
+  RAW_ATOMIC_FETCH,
+  RAW_ATOMIC_NAMES,
+  atomicOrderAt,
+  defaultFailureOrder,
+  isArray,
+  isDyn,
+  llvmOrdering,
+} from "./context.fsh";
 import {
   type CodegenHost,
   Emitted,
@@ -640,7 +649,7 @@ export class StdCalls<H extends CodegenHost> {
       );
     }
     const target = this.host.callOf(e);
-    // std:mcp's and std:llm's schemas: the JSON Schema of the type argument, written while compiling.
+    // std:mcp's, std:llm's, and std:test's schemas: the JSON Schema of the type argument, written while compiling.
     const calledAt =
       target !== undefined ? this.host.bodyAt(target).start : undefined;
     if (
@@ -654,6 +663,17 @@ export class StdCalls<H extends CodegenHost> {
     )
       return this.host.text(
         toolSchemaOf(
+          this.host.tables.typing,
+          this.host.inst(target!).bindings.get("T")!,
+        ),
+      );
+    if (
+      calledAt !== undefined &&
+      stdModuleAt(this.host.tables.files, calledAt) === "std:test" &&
+      this.host.bodyAt(target!).name.replace(/-fsh\d+$/, "") === "__fakeSchema"
+    )
+      return this.host.text(
+        fakeSchemaOf(
           this.host.tables.typing,
           this.host.inst(target!).bindings.get("T")!,
         ),
@@ -728,7 +748,7 @@ export class StdCalls<H extends CodegenHost> {
           iAt++;
           const next = this.host.temp();
           const get8 = this.host.typeAt(e.callee) as VariantType;
-          const line25 = `${next} = insertvalue ${this.host.llvm(get8)} ${result === "zeroinitializer" ? "undef" : result}, ${this.host.llvm(built.fields[i]!.type)} ${v}, ${i}`;
+          const line25 = `${next} = insertvalue ${this.host.llvm(get8)} ${result === "zeroinitializer" ? "undef" : result}, ${this.host.llvm(built.fields[i]!.type)} ${v}, ${this.host.tables.typing.fieldSlot(get8, i)}`;
           this.host.emit(line25);
           result = next;
         }
@@ -747,8 +767,159 @@ export class StdCalls<H extends CodegenHost> {
           (e.callee.name === "__blackBoxAddress" && e.start >= STD_BASE))
       )
         return this.host.value(e.args[0]!, false);
+      // `dataPtr(arr)` and `mutDataPtr(arr)`: backing buffer pointer of an array.
+      if (
+        e.callee.kind === "ident" &&
+        (e.callee.name === "dataPtr" || e.callee.name === "mutDataPtr") &&
+        this.host.callOf(e) === undefined &&
+        !this.host.typed(e.callee)
+      ) {
+        const at = this.host.value(e.args[0]!, false);
+        if (e.callee.name === "mutDataPtr") {
+          const arrType = this.host.tables.typing.unfold(
+            this.host.referent(this.host.valueType(e.args[0]!)),
+          ) as ArrayType;
+          this.arrays().detach(at, arrType);
+        }
+        const [dataAt, data] = [this.host.temp(), this.host.temp()];
+        this.host.emit(
+          `${dataAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 0`,
+        );
+        this.host.emit(`${data} = load ptr, ptr ${dataAt}`);
+        return data;
+      }
+      // std's `__fnId(f)`: the u64 identity of a closure or stored callable.
+      if (
+        e.callee.kind === "ident" &&
+        e.callee.name === "__fnId" &&
+        (e.start >= STD_BASE ||
+          stdModuleAt(this.host.tables.files, e.start) !== undefined) &&
+        e.args.length === 1
+      ) {
+        const ptr = this.host.value(e.args[0]!, false);
+        const key = this.host.referent(this.host.valueType(e.args[0]!));
+        const r =
+          typeof key === "string"
+            ? undefined
+            : this.host.tables.typing.rec(key);
+        if (r?.kind === "closure") {
+          const [at, id] = [this.host.temp(), this.host.temp()];
+          this.host.emit(
+            `${at} = getelementptr ${this.host.llvm(key)}, ptr ${ptr}, i32 0, i32 ${r.fields.length}`,
+          );
+          this.host.emit(`${id} = load i64, ptr ${at}`);
+          return id;
+        }
+        if (r?.kind === "dyn" && this.host.tables.typing.callableOf.has(r.of)) {
+          const [dyn, data, table, id] = [
+            this.host.temp(),
+            this.host.temp(),
+            this.host.temp(),
+            this.host.temp(),
+          ];
+          this.host.emit(`${dyn} = load ${DYN}, ptr ${ptr}`);
+          this.host.emit(`${data} = extractvalue ${DYN} ${dyn}, 0`);
+          this.host.emit(`${table} = extractvalue ${DYN} ${dyn}, 1`);
+          const fn = this.dynamic().vslot(table, 2);
+          this.host.emit(`${id} = call i64 ${fn}(ptr ${data})`);
+          return id;
+        }
+        assert(
+          false,
+          `internal error: __fnId on non-callable type '${this.host.tables.typing.show(key)}'`,
+        );
+      }
       if (e.callee.kind === "ident" && e.callee.name === "nullPtr")
         return "null";
+      if (
+        e.callee.kind === "ident" &&
+        e.callee.name === "uninitialized" &&
+        this.host.callOf(e) === undefined &&
+        !this.host.typed(e.callee)
+      )
+        return "undef";
+      if (
+        e.callee.kind === "ident" &&
+        e.callee.name === "uninitializedArray" &&
+        this.host.callOf(e) === undefined &&
+        !this.host.typed(e.callee)
+      ) {
+        const array = this.host.tables.typing.unfold(
+          this.host.valueType(e),
+        ) as ArrayType;
+        const cap = this.host.value(e.args[0]!, false);
+        this.host.intrinsics.add(
+          "declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)",
+        );
+        const elemSize = this.arrays().storageBytes(array, "1");
+        const [neg, mulPair, bytes, ovf, bad, fail, ok] = [
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+          this.host.label(),
+          this.host.label(),
+        ];
+        this.host.emit(`${neg} = icmp slt i64 ${cap}, 0`);
+        this.host.emit(
+          `${mulPair} = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 ${cap}, i64 ${elemSize})`,
+        );
+        this.host.emit(`${bytes} = extractvalue { i64, i1 } ${mulPair}, 0`);
+        this.host.emit(`${ovf} = extractvalue { i64, i1 } ${mulPair}, 1`);
+        this.host.emit(`${bad} = or i1 ${neg}, ${ovf}`);
+        this.host.emit(`br i1 ${bad}, label %${fail}, label %${ok}`);
+        this.host.startBlock(fail);
+        const panicPlace = this.host.where({ start: e.start, end: e.end });
+        const line = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${panicPlace}:\ninvalid uninitializedArray capacity\n`)})`;
+        this.transfers().unwinding(line);
+        this.host.emit("unreachable");
+        this.host.startBlock(ok);
+        const data = this.host.temp();
+        this.host.emit(`${data} = call ptr @fsh_rt_array_alloc(i64 ${bytes})`);
+        const made = this.arrays().built(data, "0", cap);
+        if (!this.host.typed(e))
+          this.host.pending.push({ v: made, type: array });
+        return made;
+      }
+      if (
+        e.callee.kind === "ident" &&
+        e.callee.name === "assumeInitialized" &&
+        this.host.callOf(e) === undefined &&
+        !this.host.typed(e.callee)
+      ) {
+        const at = this.host.value(e.args[0]!, false);
+        const count = this.host.value(e.args[1]!, false);
+        const [capAt, cap, neg, over, bad, fail, ok, lenAt] = [
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+          this.host.label(),
+          this.host.label(),
+          this.host.temp(),
+        ];
+        this.host.emit(
+          `${capAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 2`,
+        );
+        this.host.emit(`${cap} = load i64, ptr ${capAt}`);
+        this.host.emit(`${neg} = icmp slt i64 ${count}, 0`);
+        this.host.emit(`${over} = icmp sgt i64 ${count}, ${cap}`);
+        this.host.emit(`${bad} = or i1 ${neg}, ${over}`);
+        this.host.emit(`br i1 ${bad}, label %${fail}, label %${ok}`);
+        this.host.startBlock(fail);
+        const panicPlace = this.host.where({ start: e.start, end: e.end });
+        const line = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${panicPlace}:\nassumeInitialized length out of capacity bounds\n`)})`;
+        this.transfers().unwinding(line);
+        this.host.emit("unreachable");
+        this.host.startBlock(ok);
+        this.host.emit(
+          `${lenAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 1`,
+        );
+        this.host.emit(`store i64 ${count}, ptr ${lenAt}`);
+        return undefined;
+      }
       if (
         e.callee.kind === "ident" &&
         (e.callee.name === "volatileRead" ||
@@ -769,6 +940,94 @@ export class StdCalls<H extends CodegenHost> {
         const val = this.host.value(e.args[1]!, false);
         this.host.emit(`store volatile ${llvmTy} ${val}, ptr ${at}`);
         return undefined;
+      }
+      if (
+        e.callee.kind === "ident" &&
+        e.callee.name === "atomicFence" &&
+        this.host.callOf(e) === undefined &&
+        !this.host.typed(e.callee)
+      ) {
+        const ord = llvmOrdering(atomicOrderAt(e.args, 0, "seq_cst"));
+        this.host.emit(`fence ${ord}`);
+        return undefined;
+      }
+      if (
+        e.callee.kind === "ident" &&
+        RAW_ATOMIC_NAMES.has(e.callee.name) &&
+        this.host.callOf(e) === undefined &&
+        !this.host.typed(e.callee)
+      ) {
+        const name = e.callee.name;
+        const p = this.host.tables.typing.unfold(
+          this.host.valueType(e.args[0]!),
+        ) as PointerType;
+        const at = this.host.value(e.args[0]!, false);
+        const pointee = this.host.tables.typing.rec(p).to;
+        const lowered = this.host.tables.typing.lower(pointee);
+        const isBool = lowered === "boolean";
+        const ty = isBool ? "i8" : this.host.llvm(pointee);
+        const align = `align ${ty === "i8" ? 1 : ty === "i16" ? 2 : ty === "i32" ? 4 : 8}`;
+        const result = this.host.temp();
+        if (name === "atomicLoad") {
+          const ord = llvmOrdering(atomicOrderAt(e.args, 1, "seq_cst"));
+          this.host.emit(
+            `${result} = load atomic ${ty}, ptr ${at} ${ord}, ${align}`,
+          );
+        } else if (name === "atomicStore") {
+          let val = this.host.value(e.args[1]!, false);
+          if (isBool) {
+            const wide = this.host.temp();
+            this.host.emit(`${wide} = zext i1 ${val} to i8`);
+            val = wide;
+          }
+          const ord = llvmOrdering(atomicOrderAt(e.args, 2, "seq_cst"));
+          this.host.emit(
+            `store atomic ${ty} ${val}, ptr ${at} ${ord}, ${align}`,
+          );
+          return undefined;
+        } else if (name === "atomicCompareExchange") {
+          let exp = this.host.value(e.args[1]!, false);
+          if (isBool) {
+            const wide = this.host.temp();
+            this.host.emit(`${wide} = zext i1 ${exp} to i8`);
+            exp = wide;
+          }
+          let des = this.host.value(e.args[2]!, false);
+          if (isBool) {
+            const wide = this.host.temp();
+            this.host.emit(`${wide} = zext i1 ${des} to i8`);
+            des = wide;
+          }
+          const succRaw = atomicOrderAt(e.args, 3, "seq_cst");
+          const failRaw = atomicOrderAt(
+            e.args,
+            4,
+            defaultFailureOrder(succRaw),
+          );
+          const succ = llvmOrdering(succRaw);
+          const fail = llvmOrdering(failRaw);
+          const pair = this.host.temp();
+          this.host.emit(
+            `${pair} = cmpxchg ptr ${at}, ${ty} ${exp}, ${ty} ${des} ${succ} ${fail}, ${align}`,
+          );
+          this.host.emit(`${result} = extractvalue { ${ty}, i1 } ${pair}, 0`);
+        } else {
+          let val = this.host.value(e.args[1]!, false);
+          if (isBool) {
+            const wide = this.host.temp();
+            this.host.emit(`${wide} = zext i1 ${val} to i8`);
+            val = wide;
+          }
+          const ord = llvmOrdering(atomicOrderAt(e.args, 2, "seq_cst"));
+          const rmwOp = RAW_ATOMIC_FETCH.get(name) ?? "xchg";
+          this.host.emit(
+            `${result} = atomicrmw ${rmwOp} ptr ${at}, ${ty} ${val} ${ord}, ${align}`,
+          );
+        }
+        if (!isBool) return result;
+        const narrow = this.host.temp();
+        this.host.emit(`${narrow} = trunc i8 ${result} to i1`);
+        return narrow;
       }
       if (
         e.callee.kind === "ident" &&
@@ -1518,7 +1777,9 @@ export class StdCalls<H extends CodegenHost> {
         if (e.callee.name === "valueOf")
           return this.transfers().chained(e, sym, "symbol");
         const made = this.host.temp();
-        this.host.emit(`${made} = call ptr @fsh_rt_symbol_to_string(i64 ${sym})`);
+        this.host.emit(
+          `${made} = call ptr @fsh_rt_symbol_to_string(i64 ${sym})`,
+        );
         if (!this.host.typed(e))
           this.host.pending.push({ v: made, type: "string" });
         return this.transfers().chained(e, made, "string");
@@ -2519,7 +2780,7 @@ export class StdCalls<H extends CodegenHost> {
       this.host.cur().narrowedFields?.has(arg) === true &&
       this.host.lendable(arg.object, true)
     ) {
-      const at = this.host.address(arg);
+      const at = this.host.address(arg, true);
       [v, whole] = [this.host.temp(), this.host.stored(arg)];
       this.host.emit(`${v} = load ${this.host.llvm(whole)}, ptr ${at}`);
     } else if (arg.kind === "member")

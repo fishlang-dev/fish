@@ -318,6 +318,7 @@ export class Ir {
   symTls: boolean[] = [];
   symLocal: boolean[] = [];
   symPrivate: boolean[] = [];
+  symWeak: boolean[] = [];
   // Symbols the backend names itself, such as `memcpy`, once looked up.
   backendNames: Map<string, i64> = new Map<string, i64>();
   // The current function's names.
@@ -688,6 +689,7 @@ export class Ir {
     this.symTls.push(false);
     this.symLocal.push(false);
     this.symPrivate.push(false);
+    this.symWeak.push(false);
     return id;
   }
 
@@ -709,6 +711,7 @@ export class Ir {
     this.symTls.push(false);
     this.symLocal.push(false);
     this.symPrivate.push(false);
+    this.symWeak.push(false);
     return (this.symName.length - 1) as i64;
   }
 
@@ -739,18 +742,21 @@ export class Ir {
         let external = false;
         while (true) {
           if (this.eat("external")) external = true;
-          else if (this.eat("internal")) this.symLocal[s as usize] = true;
+          else if (this.eat("extern_weak")) {
+            external = true;
+            this.symWeak[s as usize] = true;
+          } else if (this.eat("internal")) this.symLocal[s as usize] = true;
           else if (this.eat("private")) {
             this.symLocal[s as usize] = true;
             this.symPrivate[s as usize] = true;
           } else if (this.eat("thread_local")) this.symTls[s as usize] = true;
+          else if (this.eat("weak")) this.symWeak[s as usize] = true;
           else if (
             this.eat("unnamed_addr") ||
             this.eat("local_unnamed_addr") ||
             this.eat("appending") ||
             this.eat("dso_local") ||
             this.eat("hidden") ||
-            this.eat("weak") ||
             this.eat("linkonce_odr")
           )
             continue;
@@ -768,6 +774,33 @@ export class Ir {
           if (this.at() === 125) break;
         }
         this.skipLine();
+      } else if (c === 100 && this.eat("declare")) {
+        let weak = false;
+        while (true) {
+          if (this.eat("extern_weak")) weak = true;
+          else if (
+            this.eat("dso_local") ||
+            this.eat("hidden") ||
+            this.eat("noundef") ||
+            this.eat("zeroext") ||
+            this.eat("signext") ||
+            this.eat("noalias") ||
+            this.eat("nonnull")
+          )
+            continue;
+          else break;
+        }
+        if (weak) {
+          this.type();
+          this.spaces();
+          if (this.at() === AT) {
+            this.pos++;
+            const at = this.name();
+            const s = this.symbolAt(at, this.pos - at);
+            this.symWeak[s as usize] = true;
+          }
+        }
+        this.skipLine();
       } else {
         this.skipLine();
       }
@@ -778,8 +811,10 @@ export class Ir {
   // The symbol a `define` line names, read from after `define`, marking it local when internal.
   private defineSymbol(this: Mut<this>): i64 {
     let local = false;
+    let weak = false;
     while (true) {
       if (this.eat("internal") || this.eat("private")) local = true;
+      else if (this.eat("weak")) weak = true;
       else if (
         this.eat("dso_local") ||
         this.eat("hidden") ||
@@ -799,6 +834,7 @@ export class Ir {
     const at = this.name();
     const s = this.symbolAt(at, this.pos - at);
     if (local) this.symLocal[s as usize] = true;
+    if (weak) this.symWeak[s as usize] = true;
     return s;
   }
 
@@ -1060,6 +1096,7 @@ export class Ir {
       if (
         this.eat("internal") ||
         this.eat("private") ||
+        this.eat("weak") ||
         this.eat("dso_local") ||
         this.eat("hidden") ||
         this.eat("noundef") ||
@@ -1549,6 +1586,7 @@ export class Ir {
       const v = this.typed();
       ty = this.f.ot[v as usize]!;
       this.ordering();
+      this.tail();
     } else if (this.eat("cmpxchg")) {
       op = I_CMPXCHG;
       this.eat("weak");
@@ -1560,6 +1598,7 @@ export class Ir {
       this.typed();
       this.ordering();
       this.ordering();
+      this.tail();
       const t = this.f.ot[v as usize]!;
       ty = this.layout([t, T_I1], false);
     } else if (this.eat("fence")) {

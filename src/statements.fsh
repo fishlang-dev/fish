@@ -233,7 +233,7 @@ export class Statements<H extends CodegenHost> {
     const held = this.loopSlot(s, 0, lent ? "ptr" : this.host.llvm(type));
     if (lent) {
       const get3 = this.host.typeAt(s.right)!;
-      const line = `store ptr ${this.host.isRef(get3) ? this.host.evaluate(s.right) : (this.loopChosen(s, s.right) ?? this.host.address(s.right))}, ptr ${held}`;
+      const line = `store ptr ${this.host.isRef(get3) ? this.host.evaluate(s.right) : (this.loopChosen(s, s.right) ?? this.host.address(s.right, true))}, ptr ${held}`;
       this.host.emit(line);
     } else {
       this.transfers().own(held, type);
@@ -445,7 +445,7 @@ export class Statements<H extends CodegenHost> {
         this.host.temp(),
       ];
       this.host.emit(
-        `${gave} = extractvalue ${this.host.llvm(finished)} ${shapedDone}, 1`,
+        `${gave} = extractvalue ${this.host.llvm(finished)} ${shapedDone}, ${this.host.tables.typing.fieldPath(finished, "value").join(", ")}`,
       );
       this.transfers().freeBlocks(result, nextResult2, finished);
       this.dispose(gave, returns!);
@@ -487,7 +487,9 @@ export class Statements<H extends CodegenHost> {
       this.host.convert(result, nextResult3, more),
       this.host.temp(),
     ];
-    this.host.emit(`${v} = extractvalue ${this.host.llvm(more)} ${shaped}, 1`);
+    this.host.emit(
+      `${v} = extractvalue ${this.host.llvm(more)} ${shaped}, ${this.host.tables.typing.fieldPath(more, "value").join(", ")}`,
+    );
     this.transfers().freeBlocks(result, nextResult3, more);
     const part2 = this.host.loc(local).type;
     const line4 = `store ${this.host.llvm(part2)} ${v}, ptr ${this.slot(local)}`;
@@ -683,7 +685,9 @@ export class Statements<H extends CodegenHost> {
     let closedEnd = "";
     if (close !== undefined) {
       const closing = this.taken(close, "boolean");
-      this.host.emit(`br i1 ${closing}, label %${doClose}, label %${afterClose}`);
+      this.host.emit(
+        `br i1 ${closing}, label %${doClose}, label %${afterClose}`,
+      );
       this.host.startBlock(doClose);
       const outer = this.host.cur().generator!;
       const outerReturns = this.host.tables.typing.rec(outer).returns;
@@ -699,7 +703,9 @@ export class Statements<H extends CodegenHost> {
       const doneArr: Type[] = [finished];
       const done = new Conversions(this.host).holds(closedVal, type, doneArr);
       const [doneBlock, yieldedBlock] = [this.host.label(), this.host.label()];
-      this.host.emit(`br i1 ${done}, label %${doneBlock}, label %${yieldedBlock}`);
+      this.host.emit(
+        `br i1 ${done}, label %${doneBlock}, label %${yieldedBlock}`,
+      );
       this.host.startBlock(doneBlock);
       this.host.pending.length = savedPending as i64;
       if (this.host.needsDrop(type)) this.host.dispose(closedVal, type);
@@ -839,7 +845,7 @@ export class Statements<H extends CodegenHost> {
       this.host.emit(line8);
       this.host.startBlock(loop);
       v = this.host.temp();
-      const line9 = `${v} = extractvalue ${this.host.llvm(more)} ${this.host.convert(result, gives, more)}, 1`;
+      const line9 = `${v} = extractvalue ${this.host.llvm(more)} ${this.host.convert(result, gives, more)}, ${this.host.tables.typing.fieldPath(more, "value").join(", ")}`;
       this.host.emit(line9);
       this.transfers().freeBlocks(result, gives, more);
     }
@@ -1030,13 +1036,13 @@ export class Statements<H extends CodegenHost> {
         return this.host.convert("zeroinitializer", finished, nextResult2);
       const gave = this.host.temp();
       this.host.emit(
-        `${gave} = insertvalue ${this.host.llvm(finished)} zeroinitializer, ${this.host.llvm(returns!)} ${returned}, 1`,
+        `${gave} = insertvalue ${this.host.llvm(finished)} zeroinitializer, ${this.host.llvm(returns!)} ${returned}, ${this.host.tables.typing.fieldPath(finished, "value").join(", ")}`,
       );
       return this.host.convert(gave, finished, nextResult2);
     }
     const made = this.host.temp();
     this.host.emit(
-      `${made} = insertvalue ${this.host.llvm(more)} zeroinitializer, ${this.host.llvm(yields)} ${v}, 1`,
+      `${made} = insertvalue ${this.host.llvm(more)} zeroinitializer, ${this.host.llvm(yields)} ${v}, ${this.host.tables.typing.fieldPath(more, "value").join(", ")}`,
     );
     return this.host.convert(made, more, nextResult2);
   }
@@ -2116,7 +2122,14 @@ export class Statements<H extends CodegenHost> {
       // A `finally` runs however the two are left, then carries on the way they were left.
       case "try": {
         const finishes = s.finalizer !== undefined;
-        if (finishes) this.futures().enter();
+        const pausing =
+          finishes && this.host.resuming !== undefined
+            ? this.host.cur().frame!.finallies.get(s)
+            : undefined;
+        if (pausing !== undefined) {
+          const slots = this.leftSlots(pausing)!.clone();
+          this.futures().enter(`%loop${pausing}`, slots);
+        } else if (finishes) this.futures().enter();
         const after = this.host.label();
         const done = (cg: Mut<H>) => {
           if (finishes)
@@ -2180,7 +2193,25 @@ export class Statements<H extends CodegenHost> {
           this.host.scopes.push({ transient: false, held: [] });
           for (const { slot, type } of region.slots.values())
             this.transfers().own(slot, type);
-          this.transfers().scoped(s.finalizer!);
+          if (pausing !== undefined && this.futures().closesAtAwaits()) {
+            // Rule for a future dropped or cancelled while suspended: dropping an unpolled or
+            // suspended future drops its frame synchronously and cannot await async `finally`
+            // blocks (just as Rust cannot run async drop on drop). The async `finally` runs on
+            // all polled completion paths (normal fallthrough, return, break/continue, throw),
+            // while synchronous `finally` blocks and `Symbol.dispose` destructors still run on
+            // cancel/drop.
+            const runFinally = this.host.label();
+            const skipFinally = this.host.label();
+            this.host.emit(
+              `br i1 %closing, label %${skipFinally}, label %${runFinally}`,
+            );
+            this.host.startBlock(runFinally);
+            this.transfers().scoped(s.finalizer!);
+            this.host.emit(`br label %${skipFinally}`);
+            this.host.startBlock(skipFinally);
+          } else {
+            this.transfers().scoped(s.finalizer!);
+          }
           this.leftBy(region);
           this.host.scopes.pop();
         }
@@ -2204,11 +2235,7 @@ export class Statements<H extends CodegenHost> {
         const given =
           init !== undefined ? this.transfers().owned(init) : "zeroinitializer";
         const boxed = this.host.boxed.clone();
-        if (
-          s.keyword === "const" &&
-          boxed !== undefined &&
-          boxed.dyn === given
-        )
+        if (s.keyword === "const" && boxed !== undefined && boxed.dyn === given)
           this.host.knownTables.set(local, boxed.vtable);
         const line6 = `store ${this.host.llvm(part8)} ${given}, ptr ${this.slot(local)}`;
         this.host.emit(line6);
@@ -2602,7 +2629,7 @@ export class Statements<H extends CodegenHost> {
         const kept = this.host.stored(e);
         if (!this.host.isRef(kept) || !this.host.lendable(e.object, true))
           return { v, at: undefined, whole: undefined };
-        const field = this.host.address(e);
+        const field = this.host.address(e, true);
         const at = this.host.temp();
         this.host.emit(`${at} = load ptr, ptr ${field}`);
         return this.placed(v, at, this.host.referent(kept), type);
@@ -2617,7 +2644,7 @@ export class Statements<H extends CodegenHost> {
     ) {
       const stored = this.host.stored(e);
       if (this.transfers().remakes(stored, type)) {
-        const place = this.host.address(e);
+        const place = this.host.address(e, true);
         const v = this.host.temp();
         this.host.emit(`${v} = load ${this.host.llvm(stored)}, ptr ${place}`);
         const lent = this.anyLent(names);
@@ -2627,7 +2654,7 @@ export class Statements<H extends CodegenHost> {
         this.host.looksAt(e, false);
     }
     if (this.host.lendable(e, true) && this.host.stored(e) === type) {
-      const at = this.host.address(e);
+      const at = this.host.address(e, true);
       const v = this.host.temp();
       this.host.emit(`${v} = load ${this.host.llvm(type)}, ptr ${at}`);
       return { v, at, whole: undefined };
@@ -2640,7 +2667,7 @@ export class Statements<H extends CodegenHost> {
         !this.host.isRef(stored) &&
         this.host.tables.typing.unfolded(stored) !== stored
       ) {
-        const place = this.host.address(e);
+        const place = this.host.address(e, true);
         const at = this.transfers().blockOf(place, stored);
         const held = this.host.tables.typing.unfold(stored);
         const loaded = this.host.temp();
@@ -2680,7 +2707,7 @@ export class Statements<H extends CodegenHost> {
       ) {
         const at = through
           ? this.host.evaluate(e.expr)
-          : this.host.address(e.expr);
+          : this.host.address(e.expr, true);
         let held = at;
         if (!through) {
           held = this.host.temp();
@@ -2708,7 +2735,7 @@ export class Statements<H extends CodegenHost> {
         !this.host.isRef(stored) &&
         this.holdsAll(stored, type)
       ) {
-        const at = this.host.address(e);
+        const at = this.host.address(e, true);
         const loaded = this.host.temp();
         this.host.emit(`${loaded} = load ${this.host.llvm(stored)}, ptr ${at}`);
         const v = this.host.convert(loaded, stored, type);
@@ -3065,7 +3092,7 @@ export class Statements<H extends CodegenHost> {
           iAt++;
           const field = this.host.temp();
           this.host.emit(
-            `${field} = extractvalue ${this.host.llvm(info.variant)} ${payload}, ${i}`,
+            `${field} = extractvalue ${this.host.llvm(info.variant)} ${payload}, ${this.host.tables.typing.fieldSlot(info.variant, i)}`,
           );
           this.tested(arg, field, no);
         }
@@ -3325,13 +3352,14 @@ export class Statements<H extends CodegenHost> {
       for (const arg of info.args) {
         const i = iAt;
         iAt++;
+        const slot = this.host.tables.typing.fieldSlot(info.variant, i);
         const field = this.host.temp();
         this.host.emit(
-          `${field} = extractvalue ${this.host.llvm(info.variant)} ${payload}, ${i}`,
+          `${field} = extractvalue ${this.host.llvm(info.variant)} ${payload}, ${slot}`,
         );
         const chosen =
           payloadAt !== undefined
-            ? this.partAt(this.host.llvm(info.variant), payloadAt, i as usize)
+            ? this.partAt(this.host.llvm(info.variant), payloadAt, slot)
             : undefined;
         this.bindAll(arg, field, chosen, move, again);
       }

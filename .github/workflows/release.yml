@@ -103,14 +103,6 @@ jobs:
       - name: Libraries fishc links
         if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libssl-dev zlib1g-dev
-      # fishc calls no brotli, but stage 0 links it into anything importing std:zlib where it finds
-      # it, as on the macOS images, and that fishc wouldn't start on a Mac without it. The Intel
-      # image's curl is Homebrew's, which needs brotli, so the system's goes first on PATH.
-      - name: Keep brotli out of fishc
-        if: runner.os == 'macOS'
-        run: |
-          if brew list brotli >/dev/null 2>&1; then brew uninstall --ignore-dependencies brotli; fi
-          echo /usr/bin >> "$GITHUB_PATH"
       - uses: actions/cache@v4
         with:
           path: ~/.cache/fish/stage0
@@ -134,6 +126,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/fish/stage0
+          key: stage0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('stage0.toml') }}
       - uses: actions/download-artifact@v4
         with:
           pattern: tarball-*
@@ -146,7 +142,8 @@ jobs:
         env:
           VERSION: ${{ needs.cut.outputs.version }}
         run: |
-          sh scripts/formula.sh "$VERSION" dist
+          fishc=$(sh scripts/bootstrap.sh --stage0 | tail -n 1)
+          "$fishc" run scripts/formula.fsh -- "$VERSION" dist
           if ! git diff --quiet Formula/fishc.rb; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -177,14 +174,6 @@ jobs:
       - name: Libraries fishc links
         if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libssl-dev zlib1g-dev
-      # fishc calls no brotli, but stage 0 links it into anything importing std:zlib where it finds
-      # it, as on the macOS images, and that fishc wouldn't start on a Mac without it. The Intel
-      # image's curl is Homebrew's, which needs brotli, so the system's goes first on PATH.
-      - name: Keep brotli out of fishc
-        if: runner.os == 'macOS'
-        run: |
-          if brew list brotli >/dev/null 2>&1; then brew uninstall --ignore-dependencies brotli; fi
-          echo /usr/bin >> "$GITHUB_PATH"
       - uses: actions/cache@v4
         with:
           path: ~/.cache/fish/stage0
@@ -210,6 +199,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/fish/stage0
+          key: stage0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('stage0.toml') }}
       - uses: actions/download-artifact@v4
         with:
           pattern: pin-*
@@ -218,7 +211,8 @@ jobs:
         env:
           VERSION: ${{ needs.cut.outputs.version }}
         run: |
-          sh scripts/pins.sh pins/*/stage0.toml > stage0.toml
+          fishc=$(sh scripts/bootstrap.sh --stage0 | tail -n 1)
+          "$fishc" run scripts/pins.fsh -- pins/*/stage0.toml > stage0.toml
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add stage0.toml

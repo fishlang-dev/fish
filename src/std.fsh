@@ -26,7 +26,7 @@ import {
   type TypeNode,
 } from "./parser.fsh";
 import { SIMD_MASKS, SIMD_TYPES, TYPED_ARRAY_NAMES } from "./typing.fsh";
-import { readText } from "std:comptime";
+import { readBytes, readText } from "std:comptime";
 
 // Fish's std library, as Fish source checked with each program. Its text is in src/std, read into
 // fishc as it is compiled, and std:'s modules in src/std/modules. The prelude goes into every
@@ -76,6 +76,13 @@ const DIAG_CHANNEL = readText("src/std/diag-channel.fsh");
 
 // The hooks serve and fetch call from DIAG_CHANNEL, as stubs, in a program without diagnostics_channel.
 const DIAG_CHANNEL_NONE = readText("src/std/diag-channel-none.fsh");
+
+// Automatic HTTPS certificates over ACME v2 (RFC 8555 / RFC 8737), in a program that configures
+// serve({ tls: { acme: ... } }) or imports std:acme.
+const ACME = readText("src/std/acme.fsh");
+
+// The hooks serve calls from ACME, as stubs, in a program without ACME.
+const ACME_NONE = readText("src/std/acme-none.fsh");
 
 // fetch, whose URLs the URL library's parser reads, and the WebSocket and EventSource clients,
 // which read their URLs as fetch does.
@@ -158,6 +165,10 @@ const HTTP_NAMES = [
   "HttpServer",
   "Router",
   "StateRouter",
+  "RouterOptions",
+  "ValidationIssue",
+  "ProblemDetails",
+  "ValidationErrorHandler",
   "RouteParams",
   "IntoResponse",
   "FromRequest",
@@ -574,10 +585,24 @@ const PUNYCODE_MOD =
       )
     : PUNYCODE_MOD_RAW;
 
+// The RFC 7932 static dictionary embedded at comptime for the pure-Fish Brotli decoder.
+export const BROTLI_DICT = readBytes("src/std/brotli-dict.bin");
+
+const ZLIB_FISH = readText("src/std/modules/zlib_fish.fsh").replaceAll(
+  "export ",
+  "",
+);
+
+const BROTLI_DECODE = readText("src/std/modules/brotli_decode.fsh").replaceAll(
+  "export ",
+  "",
+);
+
 const BUN_PASSWORD_RAW = readText("src/std/modules/bun-password.fsh");
 const LLM = readText("src/std/modules/llm.fsh");
 const FLAGS = readText("src/std/modules/flags.fsh");
 const QR = readText("src/std/modules/qr.fsh");
+const CHART = readText("src/std/modules/chart.fsh");
 const BUN_PASSWORD_MARKER = 'from "std:crypto";';
 const BUN_PASSWORD_AT = BUN_PASSWORD_RAW.indexOf(BUN_PASSWORD_MARKER);
 const BUN_PASSWORD =
@@ -644,9 +669,15 @@ export const STD_MODULES: Record<string, string> = {
   // as node:dns and node:dns/promises. A lookup call naming all: true is linked to lookupAll.
   dns: readText("src/std/modules/dns.fsh"),
   "dns/promises": readText("src/std/modules/dns-promises.fsh"),
-  // Whole-buffer compression and decompression over the system zlib, which links into a program
-  // only when it calls these. The async forms run the sync ones on the blocking pool.
-  zlib: readText("src/std/modules/zlib.fsh"),
+  // Whole-buffer compression and decompression: DEFLATE/zlib/gzip and Brotli decoding run in
+  // pure Fish, while zstd and Brotli compression call the system libraries, which link into a
+  // program only when it calls them.
+  zlib:
+    ZLIB_FISH +
+    "\n" +
+    BROTLI_DECODE +
+    "\n" +
+    readText("src/std/modules/zlib.fsh"),
   // Response compression for a Router, imported as std:compress: br, gzip or deflate as a
   // request's Accept-Encoding prefers, over the system zlib and libbrotli.
   compress: readText("src/std/modules/compress.fsh"),
@@ -749,6 +780,8 @@ export const STD_MODULES: Record<string, string> = {
   // XML 1.0, imported as std:xml: a streaming parser giving events, DTDs refused unless allowed
   // and never expanded, and a builder escaping text and attribute values.
   xml: readText("src/std/modules/xml.fsh"),
+  // Excel workbooks (.xlsx) over std:zip and std:xml, imported as std:xlsx.
+  xlsx: readText("src/std/modules/xlsx.fsh"),
   // CommonMark rendered to HTML, imported as std:markdown: raw HTML in the input escaped unless
   // allowed.
   markdown:
@@ -778,6 +811,8 @@ export const STD_MODULES: Record<string, string> = {
     readText("src/std/modules/child_process.fsh") +
     "\n" +
     readText("src/std/modules/child_process-exec.fsh"),
+  // Pseudo-terminals on macOS and Linux, imported as std:pty.
+  pty: readText("src/std/modules/pty.fsh"),
   // Node's AsyncLocalStorage and AsyncResource, over the runtime's per-task contexts.
   async_hooks: readText("src/std/modules/async_hooks.fsh"),
   // Node's perf_hooks: performance, PerformanceObserver, createHistogram and monitorEventLoopDelay.
@@ -791,6 +826,8 @@ export const STD_MODULES: Record<string, string> = {
   // TLS client streams as a global module: tls.connect gives a TcpStream whose bytes are
   // encrypted, once the handshake has verified the server's certificate.
   tls: readText("src/std/modules/tls.fsh"),
+  // Automatic HTTPS certificates via ACME v2 (RFC 8555 / RFC 8737), imported as std:acme.
+  acme: readText("src/std/modules/acme.fsh"),
   // Postgres over its wire protocol: a pool of connections, statements with parameters sent apart from
   // their text, and rows read by column name into a type.
   postgres: readText("src/std/modules/postgres.fsh"),
@@ -887,6 +924,9 @@ export const STD_MODULES: Record<string, string> = {
   llm: LLM,
   // An OAuth 2.0 authorization code client with PKCE, and OpenID Connect, imported as std:oauth.
   oauth: readText("src/std/modules/oauth.fsh"),
+  // A GitHub App client with RS256 App JWTs, cached installation tokens, typed requests, rate-limit
+  // handling and Link-header pagination, imported as std:github.
+  github: readText("src/std/modules/github.fsh"),
   // WebAuthn passkeys verified on the server, with 'none' attestation, imported as std:webauthn.
   webauthn: readText("src/std/modules/webauthn.fsh"),
   // Files mapped into memory read-only, imported as std:mmap.
@@ -918,6 +958,9 @@ export const STD_MODULES: Record<string, string> = {
   // QR Code Model 2 encoder rendering to SVG, PNG (via std:image) or terminal half-block lines,
   // imported as std:qr.
   qr: QR,
+  // Simple line, bar, area, and scatter charts rendered to accessible SVG, Html, or PNG, imported
+  // as std:chart.
+  chart: CHART,
   // WebAssembly plugins, imported as std:wasm: core modules loaded into the vendored WAMR
   // interpreter, their exports called with i32, i64, f32 and f64 values under a memory cap and a
   // per-call fuel bound.
@@ -928,6 +971,8 @@ export const STD_MODULES: Record<string, string> = {
   // Throwaway Postgres, Redis and other containers started for a test's scope, torn down when
   // dropped or when the process is gone, imported as std:services.
   services: readText("src/std/modules/services.fsh"),
+  // Thin, typed wrapper over the local git CLI using NUL-delimited machine formats, imported as std:git.
+  git: readText("src/std/modules/git.fsh"),
   // proxyTo(target, options), a handler forwarding requests to one or more services, and
   // shadowTo(router, url, report), imported as std:proxy.
   proxy:
@@ -969,11 +1014,7 @@ export const STD_MODULES: Record<string, string> = {
   // bcrypt), each as Bun 1.4.3 gives it for the shapes here. Bun.build isn't here. spawnSync's
   // stdout and stderr are u8[], empty when not piped, where Bun gives a Buffer, or undefined.
   Bun:
-    readText("src/std/modules/bun.fsh") +
-    "\n" +
-    BUN_GLOB +
-    "\n" +
-    BUN_PASSWORD,
+    readText("src/std/modules/bun.fsh") + "\n" + BUN_GLOB + "\n" + BUN_PASSWORD,
   // Bun's synchronous SQLite API over std:sqlite's binding, reached only as bun:sqlite.
   "bun:sqlite": readText("src/std/modules/bun-sqlite.fsh"),
 };
@@ -1051,6 +1092,7 @@ export const STD_ONLY = new Set<string>([
   "toml",
   "yaml",
   "xml",
+  "xlsx",
   "markdown",
   "sanitize",
   "query",
@@ -1074,6 +1116,7 @@ export const STD_ONLY = new Set<string>([
   "mcp",
   "llm",
   "oauth",
+  "github",
   "cli",
   "webauthn",
   "math",
@@ -1093,6 +1136,7 @@ export const STD_ONLY = new Set<string>([
   "mysql",
   "db",
   "services",
+  "git",
   "peg",
   "ffi",
   "email",
@@ -1106,6 +1150,7 @@ export const STD_ONLY = new Set<string>([
   "load",
   "image",
   "qr",
+  "chart",
   "search",
   "intl",
   "i18n",
@@ -1114,6 +1159,7 @@ export const STD_ONLY = new Set<string>([
   "worker",
   "updater",
   "admin",
+  "acme",
 ]);
 
 // Exports of a std module that Node's module of the same name lacks, as `<module>.<name>`: only
@@ -1315,6 +1361,8 @@ export const STD_SOURCE =
   ERRORS_NONE +
   DIAG_CHANNEL +
   DIAG_CHANNEL_NONE +
+  ACME +
+  ACME_NONE +
   FETCH +
   SERVED +
   URL_CORE +
@@ -1413,6 +1461,8 @@ export function stdFor(
     ERRORS_NONE,
     DIAG_CHANNEL,
     DIAG_CHANNEL_NONE,
+    ACME,
+    ACME_NONE,
     FETCH,
     SERVED,
     URL_CORE,
@@ -1496,6 +1546,8 @@ export function stdFor(
   let noReporting = sections.shift()!;
   let diagChannel = sections.shift()!;
   let noDiagChannel = sections.shift()!;
+  let acme = sections.shift()!;
+  let noAcme = sections.shift()!;
   let fetching = sections.shift()!;
   let served = sections.shift()!;
   let core = sections.shift()!;
@@ -1583,8 +1635,25 @@ export function stdFor(
   // path rules.
   // The std:trace module's code names __traceOn, and what it wraps is sent through Http1.
   const devHostUsed = uses(compilation, seen, devHost, ["__devHost"]);
+  const acmeUsed =
+    seen.acme ||
+    uses(compilation, seen, acme, [
+      "__acmeUsed",
+      "AcmeError",
+      "__AcmeClient",
+      "__AcmeManager",
+      "__MemoryAcmeStore",
+      "__FileAcmeStore",
+      "__acmeJwkThumbprint",
+      "__acmeTlsAlpn01Digest",
+      "__acmeBuildCsrDer",
+      "__acmeBuildSelfSignedCertPem",
+      "__acmeBuildTlsAlpn01CertPem",
+      "__acmeParseCertExpiryMs",
+    ]);
   const httpUsed =
     devHostUsed ||
+    acmeUsed ||
     uses(compilation, seen, http, [
       ...HTTP_NAMES,
       "__traceOn",
@@ -1623,6 +1692,7 @@ export function stdFor(
     (lambdaBuild ||
       reported ||
       forwarded ||
+      acmeUsed ||
       uses(compilation, seen, fetching, [
         "fetch",
         "WebSocket",
@@ -1668,6 +1738,7 @@ export function stdFor(
     fuzzed ||
     forwarded ||
     diagUsed ||
+    acmeUsed ||
     uses(compilation, seen, json, ["Json", "JSON"]);
   const jsonNameUsed = uses(compilation, seen, jsonName, ["Json"]);
   const astUsed = uses(compilation, seen, ast, [
@@ -1727,7 +1798,10 @@ export function stdFor(
     ].map((m) => memberPath("Intl", m)),
   );
   const dated =
-    httpUsed || scheduled || intlUsed || uses(compilation, seen, dates, ["Date"]);
+    httpUsed ||
+    scheduled ||
+    intlUsed ||
+    uses(compilation, seen, dates, ["Date"]);
   // serve takes a TlsListener.
   const secure =
     fetchUsed ||
@@ -1773,6 +1847,8 @@ export function stdFor(
   else if (httpUsed || spansNeeded) take(compilation, chosen, noReporting);
   if (diagUsed) take(compilation, chosen, diagChannel);
   else if (httpUsed) take(compilation, chosen, noDiagChannel);
+  if (acmeUsed) take(compilation, chosen, acme);
+  else if (httpUsed) take(compilation, chosen, noAcme);
   if (devHostUsed) take(compilation, chosen, devHost);
   if (fetchUsed) take(compilation, chosen, fetching);
   // std:postgres, std:mysql, std:sqlite, std:mongodb, std:redis and std:kafka call trace span hooks.
@@ -1943,6 +2019,7 @@ function renameOf(
       ? `std ${name}`
       : undefined;
   const helper =
+    kind === "class" ||
     kind === "function" ||
     kind === "ident" ||
     kind === "typeAlias" ||
@@ -2041,6 +2118,7 @@ type Seen = {
   zoned: boolean;
   sockets: boolean;
   timing: boolean;
+  acme: boolean;
   declared: Set<string>;
   foreign: Map<string, string>;
 };
@@ -2052,6 +2130,7 @@ function seenIn(written: Ref<Stmt[]>): Seen {
   let pattern = false;
   let zoned = false;
   let sockets = false;
+  let acme = false;
   // performance's names against its now() calls, which the checker reads as the clock without std.
   let performances = 0;
   let clocks = 0;
@@ -2059,8 +2138,9 @@ function seenIn(written: Ref<Stmt[]>): Seen {
     const name = nameOf(n);
     if (name !== undefined) names.add(name);
     if (name === "performance") performances++;
-    if (propertyOf(n) === "timeZone" || propertyOf(n) === "timezone")
-      zoned = true;
+    const prop = propertyOf(n);
+    if (prop === "timeZone" || prop === "timezone") zoned = true;
+    if (prop === "acme") acme = true;
     if (n.of === "expr" && n.node.kind === "matches") pattern = true;
     if (n.of === "expr" && n.node.kind === "member") {
       const m = n.node;
@@ -2094,6 +2174,7 @@ function seenIn(written: Ref<Stmt[]>): Seen {
     zoned,
     sockets,
     timing: performances > clocks,
+    acme,
     declared,
     foreign: foreignShapes(written),
   };
@@ -2113,7 +2194,8 @@ export function needsOtherStd(
     (has.pattern && !had.pattern) ||
     (has.zoned && !had.zoned) ||
     (has.sockets && !had.sockets) ||
-    (has.timing && !had.timing)
+    (has.timing && !had.timing) ||
+    (has.acme && !had.acme)
   )
     return true;
   for (const n of has.names)

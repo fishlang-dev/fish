@@ -1,9 +1,4 @@
-import {
-  spawn,
-  spawnSync,
-  which,
-  type ChildProcess,
-} from "std:child_process";
+import { spawn, spawnSync, which, type ChildProcess } from "std:child_process";
 import {
   closeSync,
   existsSync,
@@ -225,22 +220,32 @@ import {
   IMAGE_NATIVE,
   imageStub,
   NATIVE,
+  nativeCoreSource,
   PIXELS_NATIVE,
   SQLITE_NATIVE,
   TLS_NATIVE,
   tlsStub,
   UNICODE_NATIVE,
+  usesCRuntimeUnit,
   WASM_NATIVE,
   ZLIB_NATIVE,
   ZONES_NATIVE,
   ZSTD_NATIVE,
   zstdStub,
 } from "./native.fsh";
+import {
+  copyRuntimeUnitOverrides,
+  fishRuntimeUnits,
+  parseRuntimeUnitFlags,
+  runtimeUnitCacheKey,
+  type RuntimeUnitOverride,
+} from "./runtime_units.fsh";
 import { objectOf } from "./macho.fsh";
 import { evaluate } from "./eval.fsh";
 import {
   cachedObjects,
   files,
+  FISH_RUNTIME_UNIT,
   MATH_RUNTIME,
   NATIVE_UNIT,
   mathObjects,
@@ -344,6 +349,14 @@ import {
   resolveEnvFormat,
 } from "./envref.fsh";
 import {
+  emitDeployTarget,
+  extractDeployPlan,
+  formatDeployStdout,
+  parseDeployTarget,
+  writeDeployFiles,
+  type DeployOptions,
+} from "./deploy.fsh";
+import {
   commandNamed,
   completionScript,
   flagSuggestion,
@@ -360,7 +373,7 @@ import {
   pageName,
   type Documented,
 } from "./docs.fsh";
-import { displayFixPath, fixClones, fixProgram } from "./fix.fsh";
+import { displayFixPath, fixClones, fixHint, fixProgram } from "./fix.fsh";
 import { benchHarnessMain, liftBenches, type Bench } from "./benches.fsh";
 import {
   checkEnvironmentMatch,
@@ -414,8 +427,11 @@ import { tsOptions } from "./tsconfig.fsh";
 import { RULES } from "./suppress.fsh";
 import { explainRule, ruleList } from "./lintrules.fsh";
 import { needlessIn, withEdits } from "./needless.fsh";
+import { rewriteTruthinessInText, truthinessHits } from "./port_truthiness.fsh";
 import {
+  keepCompiler,
   keepFailed,
+  keepShardTimes,
   keepTimes,
   parseShard,
   parseSimSeed,
@@ -425,6 +441,11 @@ import {
   slowestFirst,
   type TestKey,
 } from "./testcache.fsh";
+import {
+  selectTestsSince,
+  validateSinceCommit,
+  type SinceSelection,
+} from "./testsince.fsh";
 import {
   dependencies,
   expectedErrorsIn,
@@ -452,7 +473,12 @@ import {
   testReport,
   writeGithubStepSummary,
 } from "./testreport.fsh";
-import { savedLine, saveSnapshots, stageSnapshots } from "./snapshots.fsh";
+import {
+  savedLine,
+  saveSnapshots,
+  skippedInlineLines,
+  stageSnapshots,
+} from "./snapshots.fsh";
 import {
   checkRules,
   formatRanking,
@@ -583,7 +609,14 @@ import {
   type Message,
 } from "./jupyter.fsh";
 import { LineReader } from "./lineedit.fsh";
-import { comptimeBody, comptimeTest } from "./comptime.fsh";
+import {
+  comptimeBody,
+  ComptimeHost,
+  comptimeTest,
+  display,
+  runProgram,
+  type OutputLine,
+} from "./comptime.fsh";
 import type { InstanceId } from "./arenas.fsh";
 import type { Checked } from "./check.fsh";
 import {
@@ -628,10 +661,17 @@ import {
 import { bloatWhyOf } from "./bloatwhy.fsh";
 import { LLDB_RULES, withDebugInfo } from "./debuginfo.fsh";
 import {
-  coverageReport,
-  parseMinCoverage,
-  withCoverage,
-} from "./coverage.fsh";
+  buildLldbArgs,
+  diagnoseAttachError,
+  findSplitDebugInfo,
+  parseDebugMode,
+  preflightAttach,
+  processBinaryPath,
+  readYamaPtraceScope,
+  validateDebugTarget,
+  type DebugInfoResult,
+} from "./debug.fsh";
+import { coverageReport, parseMinCoverage, withCoverage } from "./coverage.fsh";
 import { mutantsIn, mutated } from "./mutate.fsh";
 import { jsModule, type JsModule } from "./jsgen.fsh";
 import {
@@ -757,10 +797,12 @@ function painted(
   path: string,
   program: string,
   kind = "error",
+  showFixHint = true,
 ): string {
   if (GITHUB.load()) return githubAnnotations(e, path, program, kind);
+  const fix = kind === "error" && showFixHint ? fixHint(e) : "";
   if (kind === "error" && EXPLAIN.load())
-    return `${formatError(e, path, program, kind, colourOn(), ALL_ERRORS.load(), explanationsOf(e))}${liftHints(e)}`;
+    return `${formatError(e, path, program, kind, colourOn(), ALL_ERRORS.load(), explanationsOf(e))}${liftHints(e)}${fix}`;
   const shown = formatError(
     e,
     path,
@@ -771,8 +813,8 @@ function painted(
   );
   if (kind !== "error") return shown;
   return HINTED.exchange(true)
-    ? `${shown}${liftHints(e)}`
-    : `${shown}${liftHints(e)}${explainHint(e)}`;
+    ? `${shown}${liftHints(e)}${fix}`
+    : `${shown}${liftHints(e)}${explainHint(e)}${fix}`;
 }
 
 // A help line per form an error refuses as not supported yet: the feature that lifts it and what
@@ -876,6 +918,7 @@ function daemonBuild(r: Ref<DaemonRequest>, kept: Kept | undefined): Served {
         formatError(e, r.file, textOf(r.file), "error", r.colour) +
         liftHints(e) +
         explainHint(e) +
+        fixHint(e) +
         "\n";
     else shown += `${(e as { message: string }).message}\n`;
     return { reply: { code: 1, stderr: shown, stale: false }, kept: undefined };
@@ -933,6 +976,8 @@ function apart(session: BuildSession): { core: Session; caches: Caches } {
       build: session.build,
       comptimeSteps: session.comptimeSteps,
       comptimeDepth: session.comptimeDepth,
+      layoutSeed: session.layoutSeed,
+      runtimeUnits: session.runtimeUnits,
       buildScripts: session.buildScripts,
     },
     caches: {
@@ -957,6 +1002,8 @@ function together(core: Session, caches: Caches): BuildSession {
     build: core.build,
     comptimeSteps: core.comptimeSteps,
     comptimeDepth: core.comptimeDepth,
+    layoutSeed: core.layoutSeed,
+    runtimeUnits: core.runtimeUnits,
     buildScripts: core.buildScripts,
     clang: caches.clang,
     clangCc: caches.clangCc,
@@ -1154,6 +1201,7 @@ function compiledIn(
   looked: Mut<string[]>,
   profile: Profiling = false,
   keep: boolean = false,
+  allowRuntimeExports: boolean = false,
 ): Compiled {
   let program = compilation;
   program.session.build = buildFor(program.session.build, undefined, release);
@@ -1164,7 +1212,11 @@ function compiledIn(
     program,
     file,
     src,
-    library ? runtimeNames() : false,
+    library
+      ? allowRuntimeExports
+        ? new Set<string>()
+        : runtimeNames()
+      : false,
     looked,
   );
   const sources = [...made.loaded.sources];
@@ -1436,6 +1488,10 @@ export function buildLibrary(
 ): { warnings: CompileError[]; looked: string[] } {
   const src = readFileSync(file, "utf8");
   let { core, caches } = apart(session);
+  const libRuntimeUnits =
+    core.runtimeUnits === undefined
+      ? undefined
+      : copyRuntimeUnitOverrides(core.runtimeUnits!);
   core.build = buildFor(core.build, target.triple, release);
   let looked: string[] = [];
   const made = compiledIn(
@@ -1469,14 +1525,23 @@ export function buildLibrary(
   const none: string[] = [];
   const g = debug ? ["-g"] : [...none];
   // A library is never timed, so its objects are built within a session holding only the caches.
-  let building = together(newSession(), caches);
+  let libSession = newSession();
+  libSession.runtimeUnits = libRuntimeUnits;
+  let building = together(libSession, caches);
   try {
     let objects: string[] = [];
-    for (const o of cachedObjects(
-      building,
-      runtimeUnits(pieces, release, true, copyTarget(target)),
-    ))
-      objects.push(o);
+    const rtUnits = runtimeUnits(
+      pieces,
+      release,
+      true,
+      copyTarget(target),
+      false,
+      false,
+      building.runtimeUnits === undefined
+        ? undefined
+        : copyRuntimeUnitOverrides(building.runtimeUnits!),
+    );
+    for (const o of cachedObjects(building, rtUnits)) objects.push(o);
     for (const o of mathObjects(building, [...target.compile])) objects.push(o);
     if (kind === "shared") {
       const darwin =
@@ -1681,7 +1746,7 @@ export function buildDev(
   let objects: string[] = [];
   for (const o of cachedObjects(
     building,
-    runtimeUnits(pieces, false, handlers, copyTarget(target)),
+    runtimeUnits(pieces, false, handlers, copyTarget(target), false, false, []),
   ))
     objects.push(o);
   for (const o of mathObjects(building, [...target.compile])) objects.push(o);
@@ -2233,8 +2298,16 @@ function readied(
   if (keeping)
     writeOutput(key, split.cached, split.program, marks, names, made.warnings);
   const building = together(session, caches);
+  const natives = nativesOf(
+    chosenBy(marks, split),
+    release,
+    target,
+    leaks,
+    profile,
+    building.runtimeUnits ?? [],
+  );
   return {
-    natives: nativesOf(chosenBy(marks, split), release, target, leaks, profile),
+    natives,
     split,
     shim,
     warnings: made.warnings,
@@ -2282,6 +2355,7 @@ function linkedFrom(
       target,
       leaks,
       profile,
+      session.runtimeUnits ?? [],
     ),
     split,
     shim: undefined,
@@ -2443,15 +2517,17 @@ export function builtKept(
   tables.session = scriptedSession();
   let known = new Map<string, string[]>();
   if (units !== undefined) known = units;
+  const natives = nativesOf(
+    chosenBy(runtimeMarks(ir), split),
+    release,
+    target,
+    leaks,
+    profile,
+    building.runtimeUnits ?? [],
+  );
   linked(
     building,
-    nativesOf(
-      chosenBy(runtimeMarks(ir), split),
-      release,
-      target,
-      leaks,
-      profile,
-    ),
+    natives,
     split,
     out,
     release,
@@ -2713,7 +2789,10 @@ function reachablePieces(pieces: Ref<string[]>): string[] {
   let roots: string[] = [];
   for (const piece of pieces) {
     const name = itemName(piece);
-    if (name !== undefined && (piece.startsWith("define ") || piece.startsWith("@")))
+    if (
+      name !== undefined &&
+      (piece.startsWith("define ") || piece.startsWith("@"))
+    )
       byName.set(name, piece);
     if (piece.startsWith("define ") && !piece.startsWith("define internal "))
       roots.push(piece);
@@ -2742,7 +2821,11 @@ function reachablePieces(pieces: Ref<string[]>): string[] {
   let kept: string[] = [];
   for (const piece of pieces) {
     const name = itemName(piece);
-    if (name !== undefined && piece.startsWith("define internal ") && !live.has(name))
+    if (
+      name !== undefined &&
+      piece.startsWith("define internal ") &&
+      !live.has(name)
+    )
       continue;
     if (
       name !== undefined &&
@@ -2860,6 +2943,8 @@ function refuseForeignRust(target: Ref<Target>) {
 const EMIT_FLAGS = [
   "emit-asm",
   "emit-obj",
+  "lib",
+  "runtime-unit-obj",
   "out",
   "release",
   "debug",
@@ -2869,6 +2954,7 @@ const EMIT_FLAGS = [
   "locked",
   "offline",
   "flag",
+  "layout-seed",
 ];
 
 // `fishc build --emit-asm` or `--emit-obj`: the program's IR compiled by clang for `triple`, or
@@ -2884,6 +2970,8 @@ function emitFile(
   panic: Panic,
   triple: string | undefined,
   sysroot: string | undefined,
+  library: boolean = false,
+  allowRuntimeExports: boolean = false,
 ): i64 {
   try {
     const platform = resolveTarget(triple, sysroot);
@@ -2894,10 +2982,13 @@ function emitFile(
       file,
       release,
       panic,
-      false,
+      library,
       false,
       debug,
       looked,
+      false,
+      false,
+      allowRuntimeExports,
     );
     const g: string[] = debug ? ["-g"] : [];
     clang(
@@ -3122,10 +3213,19 @@ function nativesOf(
   release: boolean,
   target: Ref<Target>,
   leaks: boolean,
-  profile: Profiling = false,
+  profile: Profiling,
+  overrides: Ref<RuntimeUnitOverride[]>,
 ): Natives {
   return {
-    units: runtimeUnits(ir, release, false, copyTarget(target), leaks, profile),
+    units: runtimeUnits(
+      ir,
+      release,
+      false,
+      copyTarget(target),
+      leaks,
+      profile,
+      copyRuntimeUnitOverrides(overrides),
+    ),
     links: runtimeLinks(ir, target),
     tls: callsTls(ir),
   };
@@ -3466,7 +3566,17 @@ export async function buildAsync(
   // ponytail: each object in turn, as Fish can't map to promises yet; Promise.all over them once it can.
   let objects: string[] = [];
   const cc = building.cc ?? "clang";
-  for (const u of runtimeUnits(made.ir, release)) {
+  for (const u of runtimeUnits(
+    made.ir,
+    release,
+    false,
+    hostTarget(),
+    false,
+    false,
+    building.runtimeUnits === undefined
+      ? undefined
+      : copyRuntimeUnitOverrides(building.runtimeUnits!),
+  )) {
     const object = await objectAsync(u, objectPath(building, u), cc);
     objects.push(object);
   }
@@ -3584,7 +3694,7 @@ export function buildTests(
     loaded.sources,
   ).checked;
   if (interpret) {
-    let host = new ReplHost(checked.tables);
+    let host = new ComptimeHost(checked.tables);
     ran = interpreted(
       host,
       checked.instances,
@@ -3599,9 +3709,6 @@ export function buildTests(
       },
       checkUnsafe,
     );
-    const instances = checked.instances;
-    const warnings = checked.warnings;
-    checked = { instances, tables: host.tables, warnings };
     if (
       tests.every(
         (t) =>
@@ -3640,9 +3747,17 @@ export function buildTests(
   let building = together(made.checked.tables.session, caches);
   if (target.cc !== undefined) building.cc = target.cc;
   let known = new Map<string, string[]>();
+  const natives = nativesOf(
+    made.ir,
+    release,
+    target,
+    false,
+    false,
+    building.runtimeUnits ?? [],
+  );
   linked(
     building,
-    nativesOf(made.ir, release, target, false),
+    natives,
     halves,
     out,
     release,
@@ -3842,7 +3957,7 @@ type Rendering = {
 // I/O, has no outcome, left for its native build. With `checkUnsafe` its `unsafe` code runs with
 // raw pointers checked, and a test left for its native build is named as not checked, with why.
 function interpreted(
-  host: Mut<ReplHost>,
+  host: Mut<ComptimeHost<Tables>>,
   instances: Ref<InstanceId[]>,
   tests: Ref<Test[]>,
   functions: Ref<string[]>,
@@ -4197,10 +4312,43 @@ async function testsIn(
     console.error(picked);
     return 1;
   }
-  if (options.failed) {
+  let runOptions = options.clone();
+  if (runOptions.since !== undefined) {
+    let selection: SinceSelection = {
+      selected: [],
+      omitted: [],
+      omittedTests: 0,
+    };
+    try {
+      selection = selectTestsSince(
+        dir,
+        picked.files,
+        runOptions.since!,
+        runOptions.docs,
+      );
+    } catch (e) {
+      console.error((e as { message: string }).message);
+      return 1;
+    }
+    if (selection.allReason !== undefined) {
+      testNote(runOptions, `running all tests (${selection.allReason!})`);
+    } else {
+      picked = { files: selection.selected, filter: picked.filter };
+      runOptions.sinceOmitted = selection.omittedTests;
+      if (picked.files.length === 0) {
+        const note =
+          selection.omittedTests > 0
+            ? `0 passed, 0 failed, ${selection.omittedTests} skipped (unchanged since ${runOptions.since!})`
+            : "no tests found";
+        nothingRan(runOptions, note);
+        return 0;
+      }
+    }
+  }
+  if (runOptions.failed) {
     const last = readFailed(dir);
     if (last.length === 0) {
-      nothingRan(options, "no test failed in the last run");
+      nothingRan(runOptions, "no test failed in the last run");
       return 0;
     }
     let named = new Set<string>();
@@ -4216,13 +4364,13 @@ async function testsIn(
         files,
         undefined,
         release,
-        options,
+        runOptions,
       );
     goneFrom(dir, last);
-    nothingRan(options, undefined);
+    nothingRan(runOptions, undefined);
     return 0;
   }
-  if (options.shard === undefined)
+  if (runOptions.shard === undefined)
     return await testFiles(
       fresh,
       dir,
@@ -4230,13 +4378,13 @@ async function testsIn(
       picked.files,
       picked.filter,
       release,
-      options,
+      runOptions,
     );
-  const shard = options.shard!.clone();
+  const shard = runOptions.shard!.clone();
   const sliced = shardFiles(dir, picked.files, shard.index, shard.count);
   if (sliced.length === 0) {
     nothingRan(
-      options,
+      runOptions,
       `shard ${shard.index}/${shard.count} has no test files`,
     );
     return 0;
@@ -4248,7 +4396,7 @@ async function testsIn(
     sliced,
     picked.filter,
     release,
-    options,
+    runOptions,
   );
 }
 
@@ -4332,7 +4480,14 @@ async function testsBuilt(
     );
     const tests = built.tests;
     if (tests.length === 0) {
-      nothingRan(options, expecting ? undefined : "no tests found");
+      const omitted = options.sinceOmitted ?? (0 as usize);
+      const note =
+        options.since !== undefined && omitted > 0
+          ? `0 passed, 0 failed, ${omitted} skipped (unchanged since ${options.since!})`
+          : expecting
+            ? undefined
+            : "no tests found";
+      nothingRan(options, note);
       return 0;
     }
     let chosen =
@@ -4404,10 +4559,17 @@ async function testsBuilt(
       // Interrupted, the tests still running and what they started end.
       stopTests(running);
       if (code < 2) {
-        const saved = savedLine(
-          saveSnapshots(snapshotsOf(out), chosen, failing, options.update),
+        let skipped: string[] = [];
+        const snapResult = saveSnapshots(
+          snapshotsOf(out),
+          chosen,
+          failing,
+          options.update,
+          skipped,
         );
+        const saved = savedLine(snapResult);
         if (saved !== undefined) testNote(options, saved!);
+        for (const line of skippedInlineLines(skipped)) testNote(options, line);
       }
       // A run that bailed knows only of the tests that failed, so the rest of the list is kept.
       if (code < 2)
@@ -4423,18 +4585,24 @@ async function testsBuilt(
               )
             : failedAfter(dir, chosen, failing, failingSeeds, options.failed),
         );
-      // Only a whole native run of each file says how long the file takes. A shard's run keeps none,
-      // so the shards after it in the same cache slice the files as it did.
+      if (code < 2) keepCompiler(dir, compilerDigest());
+      // Only a whole native run of each file says how long the file takes. A shard's run writes its
+      // own sidecar file so sibling shards reading this cache still slice the files identically,
+      // and CI can merge the shard timings into the cache between runs.
       if (
         code < 2 &&
         !(options.bail && code === 1) &&
         wanted === undefined &&
-        options.shard === undefined &&
+        options.since === undefined &&
         !options.interpret &&
         !options.sim &&
         savedSeeds.size === 0
-      )
-        keepTimes(dir, relativeTimes(dir, times));
+      ) {
+        const rel = relativeTimes(dir, times);
+        if (options.shard === undefined) keepTimes(dir, rel);
+        else
+          keepShardTimes(dir, options.shard!.index, options.shard!.count, rel);
+      }
       if (options.coverage === undefined || code > 1) return code;
       try {
         const result = coverageReport(
@@ -4724,8 +4892,7 @@ function watchTestDeps(
   );
   let watched: string[] = [manifest];
   for (const f of kept) watched.push(f);
-  for (const [_root, files] of closures)
-    for (const f of files) watched.push(f);
+  for (const [_root, files] of closures) for (const f of files) watched.push(f);
   return { closures, files: watchedFiles(watched) };
 }
 
@@ -4986,9 +5153,17 @@ function buildFuzzTarget(
     building.cc = cc;
     building.clang = undefined;
     let none = new Map<string, string[]>();
+    const natives = nativesOf(
+      ir,
+      release,
+      platform,
+      false,
+      false,
+      building.runtimeUnits ?? [],
+    );
     linked(
       building,
-      nativesOf(ir, release, platform, false),
+      natives,
       halves,
       out,
       release,
@@ -5413,9 +5588,17 @@ function buildBenches(
     );
     let building = together(made.checked.tables.session, caches);
     let known = new Map<string, string[]>();
+    const natives = nativesOf(
+      made.ir,
+      release,
+      host,
+      false,
+      false,
+      building.runtimeUnits ?? [],
+    );
     linked(
       building,
-      nativesOf(made.ir, release, host, false),
+      natives,
       { cached: split.cached, program: split.program },
       out,
       release,
@@ -5471,7 +5654,14 @@ function runBenches(
     const binary = join(scratch, "benches");
     let benches: Bench[] = [];
     try {
-      benches = buildBenches(session, dir, files, binary, options.list, release);
+      benches = buildBenches(
+        session,
+        dir,
+        files,
+        binary,
+        options.list,
+        release,
+      );
     } catch (e) {
       if (e instanceof CompileError) {
         console.error(
@@ -5695,7 +5885,10 @@ function lintPaths(
       try {
         const text = readFileSync(path, "utf8");
         let ids: Ids = { last: 0 };
-        parsedForScopes.push({ path: resolve(path), program: parse(text, ids, true) });
+        parsedForScopes.push({
+          path: resolve(path),
+          program: parse(text, ids, true),
+        });
       } catch (_e) {}
     }
     lintScopes = projectInterfaceScopes(parsedForScopes);
@@ -5741,36 +5934,85 @@ function lintPaths(
         );
       let found: Hit[] = [];
       if (edition === "native") {
-        found = unsuppressedHits(
-          src,
-          needlessIn(
-            lintSession,
-            path,
-            findManifest(dirname(path)),
-            src,
-            wanted,
-          ),
-          wanted,
-        );
-        // A guided hit, as C1's, has no edit and stays reported.
-        const fixable = found.filter((h) => h.edits !== undefined).length;
-        if (fixing && fixable > 0 && diff) {
-          printed(unifiedDiff(src, withEdits(src, found), shown));
-          patched = true;
-          found = found.filter((h) => h.edits === undefined);
-        } else if (fixing && fixable > 0) {
-          const failed = rewrite(path, withEdits(src, found), Buffer.from(src));
-          if (failed !== undefined) {
-            problem(`fishc lint: can't write '${shown}': ${failed}`);
-            continue;
+        let nativeSrc = src;
+        let nativeTruthFixed: usize = 0;
+        const wantTruthiness = wanted === undefined || wanted.includes("A16");
+        if (fixing && wantTruthiness) {
+          const tr = rewriteTruthinessInText(src, resolve(path));
+          if (tr.fixed > 0 && tr.text !== src) {
+            nativeTruthFixed = tr.fixed;
+            nativeSrc = tr.text;
+            if (!diff) {
+              const failed = rewrite(path, nativeSrc, Buffer.from(src));
+              if (failed !== undefined) {
+                problem(`fishc lint: can't write '${shown}': ${failed}`);
+                continue;
+              }
+            }
           }
-          say(`fixed ${fixable} in ${shown}`);
-          found = found.filter((h) => h.edits === undefined);
+        }
+        if (nativeTruthFixed > 0 && diff) {
+          printed(unifiedDiff(src, nativeSrc, shown));
+          patched = true;
+          found = [];
+        } else {
+          let nativeHits: Hit[] = [];
+          let threwCompile: CompileError | undefined = undefined;
+          try {
+            nativeHits = needlessIn(
+              lintSession,
+              path,
+              findManifest(dirname(path)),
+              nativeSrc,
+              wanted,
+            );
+          } catch (e) {
+            if (e instanceof CompileError) threwCompile = e;
+            else throw e;
+          }
+          if (threwCompile !== undefined) {
+            const trHits: Hit[] = wantTruthiness
+              ? unsuppressedHits(
+                  nativeSrc,
+                  truthinessHits(nativeSrc, resolve(path)),
+                  wanted,
+                )
+              : [];
+            if (trHits.length > 0) {
+              found = trHits;
+            } else if (nativeTruthFixed === 0) {
+              throw threwCompile!;
+            }
+          } else {
+            found = unsuppressedHits(nativeSrc, nativeHits, wanted);
+          }
+          // A guided hit, as C1's, has no edit and stays reported.
+          const fixable = found.filter((h) => h.edits !== undefined).length;
+          if (fixing && fixable > 0 && diff) {
+            printed(unifiedDiff(nativeSrc, withEdits(nativeSrc, found), shown));
+            patched = true;
+            found = found.filter((h) => h.edits === undefined);
+          } else if (fixing && fixable > 0) {
+            const failed = rewrite(
+              path,
+              withEdits(nativeSrc, found),
+              Buffer.from(nativeSrc),
+            );
+            if (failed !== undefined) {
+              problem(`fishc lint: can't write '${shown}': ${failed}`);
+              continue;
+            }
+            say(`fixed ${nativeTruthFixed + fixable} in ${shown}`);
+            found = found.filter((h) => h.edits === undefined);
+          } else if (fixing && nativeTruthFixed > 0) {
+            say(`fixed ${nativeTruthFixed} in ${shown}`);
+          }
         }
       } else {
         let parsing: Ids = { last: 0 };
         parse(src, parsing, true);
         const ts = configOf(path, src);
+        const wantTruthiness = wanted === undefined || wanted.includes("A16");
         if (fixing) {
           const to =
             typescript && renaming ? `${path.slice(0, -3)}.fsh` : undefined;
@@ -5781,7 +6023,7 @@ function lintPaths(
             continue;
           }
           const scope = lintScopes.get(resolve(path));
-          const { text, fixed } = fixedText(
+          const fixedRes = fixedText(
             src,
             shown,
             importsOf(path, settled),
@@ -5789,18 +6031,27 @@ function lintPaths(
             ts,
             scope,
           );
+          let text = fixedRes.text;
+          let fixed = fixedRes.fixed;
           if (text === undefined) {
             unfixable = true;
             continue;
           }
-          if (diff && (text !== src || to !== undefined)) {
+          if (wantTruthiness) {
+            const tr = rewriteTruthinessInText(text!, resolve(to ?? path));
+            if (tr.fixed > 0 && tr.text !== text!) {
+              text = tr.text;
+              fixed += tr.fixed;
+            }
+          }
+          if (diff && (text! !== src || to !== undefined)) {
             const moved = to === undefined ? shown : fromHere(to);
             printed(
-              `${to === undefined ? "" : `diff --git a/${shown} b/${moved}\nrename from ${shown}\nrename to ${moved}\n`}${unifiedDiff(src, text, shown, moved)}`,
+              `${to === undefined ? "" : `diff --git a/${shown} b/${moved}\nrename from ${shown}\nrename to ${moved}\n`}${unifiedDiff(src, text!, shown, moved)}`,
             );
             patched = true;
-          } else if (text !== src || to !== undefined) {
-            const failed = rewrite(path, text, Buffer.from(src), to);
+          } else if (text! !== src || to !== undefined) {
+            const failed = rewrite(path, text!, Buffer.from(src), to);
             if (failed !== undefined) {
               const target = resolve(path);
               settled.delete(target);
@@ -5826,22 +6077,24 @@ function lintPaths(
             shown = fromHere(to);
             if (!diff) say(`renamed ${fromHere(path)} to ${shown}`);
           }
-          src = text;
+          src = text!;
         }
         let numbering: Ids = { last: 0 };
         const scope = lintScopes.get(resolve(path));
-        found = unsuppressedHits(
+        let rawHits = migrations(
+          parseWithComments(src, numbering),
           src,
-          migrations(
-            parseWithComments(src, numbering),
-            src,
-            importsOf(path, settled),
-            ts,
-            scope === undefined ? undefined : scope.clone(),
-            typescript,
-          ).filter((h) => wanted === undefined || wanted.includes(h.rule)),
-          wanted,
-        );
+          importsOf(path, settled),
+          ts,
+          scope === undefined ? undefined : scope.clone(),
+          typescript,
+        ).filter((h) => wanted === undefined || wanted.includes(h.rule));
+        if (wantTruthiness) {
+          let th = truthinessHits(src, resolve(at));
+          th.reverse();
+          while (th.length > 0) rawHits.push(th.pop()!);
+        }
+        found = unsuppressedHits(src, rawHits, wanted);
       }
       found.sort((a, b) =>
         a.start !== b.start
@@ -6624,9 +6877,12 @@ export function runtimeUnits(
   target: Target = hostTarget(),
   leaks = false,
   profile: Profiling = false,
+  overrides?: RuntimeUnitOverride[],
 ): Unit[] {
+  const activeOverrides: RuntimeUnitOverride[] = overrides ?? [];
   const js = callsEngine(ir);
-  const openssl = callsTls(ir) ? findOpenSsl(target) : undefined;
+  const useTlsC = usesCRuntimeUnit("tls", activeOverrides);
+  const openssl = callsTls(ir) && useTlsC ? findOpenSsl(target) : undefined;
   const none: string[] = [];
   if (js && isWasm(target.triple))
     throw new IoError(
@@ -6648,13 +6904,29 @@ export function runtimeUnits(
       : findAllocator(target, target.allocator!);
   if (allocator !== undefined && "missing" in allocator)
     throw new IoError(allocator.missing);
-  const brotlienc = callsBrotli(ir) ? findBrotli(target) : undefined;
-  const zstdenc = callsZstd(ir) ? findZstd(target) : undefined;
-  const codecs = callsImage(ir) ? findImageCodecs(target) : undefined;
+  const brotlienc =
+    callsBrotli(ir) && usesCRuntimeUnit("brotli", activeOverrides)
+      ? findBrotli(target)
+      : undefined;
+  const zstdenc =
+    callsZstd(ir) && usesCRuntimeUnit("zstd", activeOverrides)
+      ? findZstd(target)
+      : undefined;
+  const usePixelsC = usesCRuntimeUnit("pixels", activeOverrides);
+  const useImageC = usesCRuntimeUnit("image", activeOverrides);
+  const codecs =
+    callsImage(ir) && (usePixelsC || useImageC)
+      ? findImageCodecs(target)
+      : undefined;
   if (target.sanitize === "memory") {
     let linked: string[] = [];
     if (openssl !== undefined && "compile" in openssl) linked.push("OpenSSL");
-    if (callsZlib(ir) && !bundlesZlib(target.triple)) linked.push("zlib");
+    if (
+      callsZlib(ir) &&
+      usesCRuntimeUnit("zlib", activeOverrides) &&
+      !bundlesZlib(target.triple)
+    )
+      linked.push("zlib");
     if (brotlienc !== undefined && "compile" in brotlienc)
       linked.push("libbrotlienc");
     if (zstdenc !== undefined && "compile" in zstdenc) linked.push("libzstd");
@@ -6671,14 +6943,19 @@ export function runtimeUnits(
     allocator !== undefined && "compile" in allocator
       ? [...allocator.compile, `-DFSH_ALLOC_${target.allocator!.toUpperCase()}`]
       : [...none];
-  const name = `${js ? "runtime-js" : "runtime"}${tls}${leaks ? "-leaks" : ""}${target.ownership === true ? "-ownership" : ""}${profile === false ? "" : profilingFlag(profile).slice(1)}${target.allocator === undefined ? "" : `-${target.allocator!}`}`;
+  const unitKey = runtimeUnitCacheKey(activeOverrides);
+  const unitTag =
+    unitKey === ""
+      ? ""
+      : `-ru-${createHash("sha256").update(unitKey).digest("hex").slice(0, 8)}`;
+  const name = `${js ? "runtime-js" : "runtime"}${tls}${leaks ? "-leaks" : ""}${target.ownership === true ? "-ownership" : ""}${profile === false ? "" : profilingFlag(profile).slice(1)}${target.allocator === undefined ? "" : `-${target.allocator!}`}${unitTag}`;
   // A debug build's runtime checks the order Locks are taken in.
   // A release build's runtime writes a crash report on a panic, naming the fishc that built it.
   const source = [
     ...(release
       ? ["#define FSH_RELEASE", `#define FSH_FISHC ${JSON.stringify(VERSION)}`]
       : ["#define FSH_LOCK_ORDER"]),
-    NATIVE,
+    nativeCoreSource(activeOverrides),
     ...(js ? [JS_NATIVE] : none),
     ...(openssl === undefined
       ? none
@@ -6708,7 +6985,7 @@ export function runtimeUnits(
               : none),
     ],
     stdin: source,
-    inputs: js ? files(engineDir()) : none,
+    inputs: js ? files(engineDir()) : none.clone(),
   };
   const engine: Unit[] = js
     ? engineSources().map((source): Unit => ({
@@ -6717,10 +6994,11 @@ export function runtimeUnits(
         inputs: files(engineDir()),
       }))
     : [];
-  const vendoredZlib = callsZlib(ir) && bundlesZlib(target.triple);
+  const useZlibC = callsZlib(ir) && usesCRuntimeUnit("zlib", activeOverrides);
+  const vendoredZlib = useZlibC && bundlesZlib(target.triple);
   const zlibFlags: string[] = vendoredZlib ? ["-I", zlibDir()] : [];
   const zlibInputs: string[] = vendoredZlib ? files(zlibDir()) : [];
-  let zlib: Unit[] = callsZlib(ir)
+  let zlib: Unit[] = useZlibC
     ? [
         {
           name: "zlib",
@@ -6778,8 +7056,16 @@ export function runtimeUnits(
         ? [
             {
               name: "image",
-              args: ["-x", "c", "-", ...flags, ...codecs.compile],
-              stdin: PIXELS_NATIVE + IMAGE_NATIVE,
+              args: [
+                "-x",
+                "c",
+                "-",
+                ...flags,
+                ...(useImageC ? codecs.compile : none),
+              ],
+              stdin:
+                (usePixelsC ? PIXELS_NATIVE : "") +
+                (useImageC ? IMAGE_NATIVE : ""),
               inputs: [],
             },
           ]
@@ -6787,41 +7073,79 @@ export function runtimeUnits(
             {
               name: "image-missing",
               args: ["-x", "c", "-", ...flags],
-              stdin: PIXELS_NATIVE + imageStub(codecs.missing),
+              stdin:
+                (usePixelsC ? PIXELS_NATIVE : "") +
+                (useImageC ? imageStub(codecs.missing) : ""),
               inputs: [],
             },
           ];
-  const sqlite: Unit[] = callsSqlite(ir)
-    ? [
-        {
-          name: "sqlite",
-          args: ["-x", "c", "-", ...flags],
-          stdin: SQLITE_NATIVE,
-          inputs: [],
-        },
-      ]
-    : [];
-  const unicode: Unit[] = callsUnicode(ir)
-    ? [
-        {
-          name: "unicode",
-          args: ["-x", "c", "-", ...flags],
-          stdin: UNICODE_NATIVE,
-          inputs: [],
-        },
-      ]
-    : [];
-  const zones: Unit[] = callsZones(ir)
-    ? [
-        {
-          name: "zones",
-          args: ["-x", "c", "-", ...flags],
-          stdin: ZONES_NATIVE,
-          inputs: [],
-        },
-      ]
-    : [];
-  const wasm: Unit[] = callsWasm(ir) ? wasmUnits(target, flags) : [];
+  const sqlite: Unit[] =
+    callsSqlite(ir) && usesCRuntimeUnit("sqlite", activeOverrides)
+      ? [
+          {
+            name: "sqlite",
+            args: ["-x", "c", "-", ...flags],
+            stdin: SQLITE_NATIVE,
+            inputs: [],
+          },
+        ]
+      : [];
+  const unicode: Unit[] =
+    callsUnicode(ir) && usesCRuntimeUnit("unicode", activeOverrides)
+      ? [
+          {
+            name: "unicode",
+            args: ["-x", "c", "-", ...flags],
+            stdin: UNICODE_NATIVE,
+            inputs: [],
+          },
+        ]
+      : [];
+  const zones: Unit[] =
+    callsZones(ir) && usesCRuntimeUnit("zones", activeOverrides)
+      ? [
+          {
+            name: "zones",
+            args: ["-x", "c", "-", ...flags],
+            stdin: ZONES_NATIVE,
+            inputs: [],
+          },
+        ]
+      : [];
+  const wasm: Unit[] =
+    callsWasm(ir) && usesCRuntimeUnit("wasm", activeOverrides)
+      ? wasmUnits(target, flags)
+      : [];
+  let fishPorts: Unit[] = [];
+  for (const spec of fishRuntimeUnits(activeOverrides)) {
+    const needed =
+      spec.group === "core" ||
+      (spec.name === "unicode" && callsUnicode(ir)) ||
+      (spec.name === "zones" && callsZones(ir)) ||
+      (spec.name === "tls" && callsTls(ir)) ||
+      (spec.name === "zlib" && callsZlib(ir)) ||
+      (spec.name === "brotli" && callsBrotli(ir)) ||
+      (spec.name === "zstd" && callsZstd(ir)) ||
+      ((spec.name === "pixels" || spec.name === "image") && callsImage(ir)) ||
+      (spec.name === "sqlite" && callsSqlite(ir)) ||
+      (spec.name === "wasm" && callsWasm(ir));
+    if (!needed) continue;
+    const fishPath = join(sourceRoot(), spec.fishSource);
+    if (!existsSync(fishPath))
+      throw new IoError(
+        `fishc: runtime unit '${spec.name}' has no Fish port at ${fishPath}`,
+      );
+    fishPorts.push({
+      name: `runtime-fish-${spec.name}`,
+      args: [
+        FISH_RUNTIME_UNIT,
+        fishPath,
+        ...(release ? ["--release"] : none),
+        ...(target.triple !== "" ? ["--target", target.triple] : none),
+      ],
+      inputs: [fishPath],
+    });
+  }
   const shim = cShimLines(ir);
   const identity: Unit[] = callsIdentity(ir)
     ? [
@@ -6851,6 +7175,7 @@ export function runtimeUnits(
       : [];
   return [
     runtime,
+    ...fishPorts,
     ...engine,
     ...zlib,
     ...brotli,
@@ -6989,18 +7314,73 @@ function clangArgs(
   ];
 }
 
-// What runs comptime code over a checked program, every function of which is checked: the repl's
-// top-level consts, and the tests of `fishc test --interpret`.
-class ReplHost {
-  tables: Tables;
+// Formats one captured `console.*` line from an interpreted run, sharing `repl.fsh`'s value printer.
+function formatInterpretedLine(
+  typing: Ref<Tables["typing"]>,
+  line: Ref<OutputLine>,
+): string {
+  let parts: string[] = [];
+  for (const [v, t] of line.args)
+    parts.push(shown(typing, v, t, false) ?? display(v, t));
+  return parts.join(" ");
+}
 
-  constructor(tables: Tables) {
-    this.tables = tables;
+// Flushes captured interpreter output lines to stdout and stderr in order.
+function flushInterpretedOutput(
+  typing: Ref<Tables["typing"]>,
+  lines: Ref<OutputLine[]>,
+): void {
+  for (const line of lines) {
+    const text = formatInterpretedLine(typing, line);
+    if (line.stream === "stderr") console.error(text);
+    else console.log(text);
   }
+}
 
-  ensureChecked(this: Mut<this>, _id: InstanceId): boolean {
-    return true;
+// Checks `target` and runs its `main()` directly in the interpreter with no codegen or clang.
+// Returns `{ ran: true, code }` when the program finished or failed in the interpreter, or
+// `{ ran: false }` when it hit an unsupported construct (unsafe, FFI, sockets, threads, etc.)
+// so `fishc run --interpret` can seamlessly fall back to native compilation.
+/** @throws {CompileError | Error | IoError} */
+function runInterpreted(
+  session: Session,
+  target: string,
+  programArgs: Ref<string[]>,
+): { ran: boolean; code: i64 } {
+  const start = performance.now();
+  let looked: string[] = [];
+  let queries = new Queries(target, undefined, new Map<string, string>());
+  const kept = queries.checked(session, looked, undefined);
+  let { checked, loaded } = kept;
+  const src = readFileSync(target, "utf8");
+  let mainId: InstanceId | undefined = undefined;
+  for (const id of checked.instances)
+    if (checked.tables.arenas.instanceOf(id).symbol === "main") mainId = id;
+  const warnings = checked.warnings;
+  if (mainId === undefined) {
+    for (const w of warnings) console.error(painted(w, target, src, "warning"));
+    console.error(`fishc run --interpret: '${target}' has no main() to run`);
+    return { ran: true, code: 1 };
   }
+  const sources = [...loaded.sources];
+  let host = new ComptimeHost(checked.tables);
+  const outcome = runProgram(host, mainId!, {
+    argv: [resolve(target), ...programArgs],
+  });
+  if (outcome.kind === "fallback") return { ran: false, code: 0 };
+  for (const w of warnings) console.error(painted(w, target, src, "warning"));
+  flushInterpretedOutput(host.tables.typing, outcome.output);
+  reportTimings(host.tables.session, [...FRONT_END, "comptime"], start);
+  if (outcome.kind === "exited") return { ran: true, code: outcome.exitCode };
+  console.error(
+    painted(
+      sourced(outcome.error, undefined, sources),
+      target,
+      src,
+      outcome.label,
+    ),
+  );
+  return { ran: true, code: 1 };
 }
 
 // The repl's file checked, and each top-level const in `names` computed as a build computes it,
@@ -7051,7 +7431,7 @@ function replComputed(
     ).returns;
     if (richCode(checked, last, RICH_MARK) !== "") return undefined;
   }
-  let host = new ReplHost(checked.tables);
+  let host = new ComptimeHost(checked.tables);
   const notes = host.tables.comptimeNotes.length;
   let text: string | undefined = undefined;
   for (const id of found) {
@@ -7435,8 +7815,7 @@ function replLoad(
       for (const c of topConsts) combined.push(c.clone());
       let candidate = mergeTop(trial, combined);
       let constNames: string[] = [];
-      for (const c of topConsts)
-        for (const n of c.names) constNames.push(n);
+      for (const c of topConsts) for (const n of c.names) constNames.push(n);
       try {
         writeFileSync(
           repl.file,
@@ -8505,11 +8884,7 @@ function loadOpenapiInput(
         } catch (_io) {}
         return {
           code: 1,
-          err: painted(
-            e,
-            relative(process.cwd(), manifest!),
-            manifestSrc,
-          ),
+          err: painted(e, relative(process.cwd(), manifest!), manifestSrc),
         };
       }
     }
@@ -8566,9 +8941,11 @@ export function runOpenapiDiff(
   json: boolean,
 ): { code: i64; out: string; err: string } {
   const loadedOld = loadOpenapiInput(oldPath);
-  if ("err" in loadedOld) return { code: loadedOld.code, out: "", err: loadedOld.err };
+  if ("err" in loadedOld)
+    return { code: loadedOld.code, out: "", err: loadedOld.err };
   const loadedNew = loadOpenapiInput(newPath);
-  if ("err" in loadedNew) return { code: loadedNew.code, out: "", err: loadedNew.err };
+  if ("err" in loadedNew)
+    return { code: loadedNew.code, out: "", err: loadedNew.err };
   let warnings: string[] = [];
   for (const w of loadedOld.warnings) warnings.push(w);
   for (const w of loadedNew.warnings) warnings.push(w);
@@ -9129,7 +9506,12 @@ function allocsReport(
 
 // `fishc layout`: a type's layout, as `layoutsOf` gives it.
 /** @throws {Error | IoError} */
-function layoutTypes(file: string, named: string, json: boolean): never {
+function layoutTypes(
+  file: string,
+  named: string,
+  json: boolean,
+  layoutSeed?: u64,
+): never {
   if (!file.endsWith(".fsh"))
     fail(
       `fishc layout: '${file}' isn't a .fsh file; a type is laid out as the program that names it compiles it`,
@@ -9142,7 +9524,7 @@ function layoutTypes(file: string, named: string, json: boolean): never {
   let src = "";
   try {
     src = readFileSync(file, "utf8");
-    const layouts = layoutsOf(file, src, named);
+    const layouts = layoutsOf(file, src, named, layoutSeed);
     process.stdout.write(json ? layoutsJson(layouts) : formatLayouts(layouts));
   } catch (e) {
     // An error in the type named is shown under the line the probe gives it.
@@ -9566,6 +9948,96 @@ function evalFile(
   } catch (e) {
     if (e instanceof CompileError) console.error(painted(e, file, src));
     else console.error(`fishc eval: ${(e as { message: string }).message}`);
+    process.exit(1);
+  }
+  return process.exit(0);
+}
+
+// `fishc deploy`: generate Kubernetes YAML or Terraform HCL derived from a program's ports,
+// config types, migrations and routes.
+function deployFile(
+  file: string | undefined,
+  emit: string | undefined,
+  out: string | undefined,
+  name: string | undefined,
+  image: string | undefined,
+  namespace: string | undefined,
+  replicasRaw: string | undefined,
+): never {
+  const targetRes = parseDeployTarget(emit);
+  if (targetRes.error !== undefined) fail(`fishc deploy: ${targetRes.error!}`);
+
+  let replicas: i64 | undefined = undefined;
+  if (replicasRaw !== undefined) {
+    const parsed = wholeNumber(replicasRaw!);
+    if (parsed === undefined)
+      fail(
+        `fishc deploy: --replicas takes a whole number above 0, not '${replicasRaw!}'`,
+      );
+    replicas = parsed! as i64;
+  }
+
+  let entryPath = file;
+  if (entryPath === undefined) {
+    const manifestPath = findManifest(process.cwd());
+    if (manifestPath !== undefined) {
+      try {
+        const m = loadManifest(manifestPath!);
+        const candidate = join(m.dir, m.entry);
+        if (existsSync(candidate)) entryPath = candidate;
+      } catch (e) {
+        fail(`fishc deploy: ${(e as { message: string }).message}`);
+      }
+    }
+    if (entryPath === undefined && existsSync("src/main.fsh"))
+      entryPath = "src/main.fsh";
+    if (entryPath === undefined && existsSync("main.fsh"))
+      entryPath = "main.fsh";
+    if (entryPath === undefined)
+      fail(
+        "fishc deploy: no entry file given and no fish.toml or src/main.fsh found",
+      );
+  }
+  if (!entryPath!.endsWith(".fsh"))
+    fail(`fishc deploy: '${entryPath!}' isn't a .fsh file`);
+  if (!existsSync(entryPath!))
+    fail(`fishc deploy: '${entryPath!}' doesn't exist`);
+
+  let src = "";
+  try {
+    src = readFileSync(entryPath!, "utf8");
+    let looked: string[] = [];
+    const kept = new Queries(
+      entryPath!,
+      undefined,
+      new Map<string, string>(),
+    ).checked(sessionWith(false, false, true), looked, undefined);
+
+    let opts: DeployOptions = {};
+    if (name !== undefined) opts.name = name!;
+    if (image !== undefined) opts.image = image!;
+    if (namespace !== undefined) opts.namespace = namespace!;
+    if (replicas !== undefined) opts.replicas = replicas!;
+
+    const extracted = extractDeployPlan(
+      kept.loaded,
+      kept.checked.tables.routeTable,
+      process.cwd(),
+      opts,
+    );
+    if (extracted.error !== undefined)
+      fail(`fishc deploy: ${extracted.error!}`);
+
+    const files = emitDeployTarget(extracted.plan!, targetRes.target!);
+    if (out === undefined) {
+      process.stdout.write(formatDeployStdout(files, targetRes.target!));
+    } else {
+      const written = writeDeployFiles(out!, files);
+      for (const p of written) console.log(p);
+    }
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, entryPath!, src));
+    else console.error(`fishc deploy: ${(e as { message: string }).message}`);
     process.exit(1);
   }
   return process.exit(0);
@@ -10097,7 +10569,9 @@ function buildNpm(
   }
   const platform = process.platform;
   const arch = process.arch;
-  const outDir = resolve(out ?? join(dirname(file), `${binaryNameOf(name)}-npm`));
+  const outDir = resolve(
+    out ?? join(dirname(file), `${binaryNameOf(name)}-npm`),
+  );
   const addonPath = join(outDir, prebuildRelPath(name, platform, arch));
   const dir = scratchDir("fishc-npm-");
   const entry = join(dir, "addon.fsh");
@@ -10319,7 +10793,7 @@ function linkedReactor(
   let objects: string[] = [];
   for (const o of cachedObjects(
     building,
-    runtimeUnits(pieces, release, false, copyTarget(target)),
+    runtimeUnits(pieces, release, false, copyTarget(target), false, false, []),
   ))
     objects.push(o);
   for (const o of mathObjects(building, [...target.compile])) objects.push(o);
@@ -11182,25 +11656,17 @@ async function main(): Promise<void> {
                 : dbMigrating && a === "--status"
                   ? ["--status="]
                   : !linting && a === "--explain"
-                  ? ["--explain-errors"]
-                  : a === "--sign" &&
-                      (i + 1 >= (argsWithTimings.length as i64) ||
-                        argsWithTimings[(i + 1) as usize]!.startsWith("-"))
-                    ? ["--sign="]
-                    : a === "--attest" &&
+                    ? ["--explain-errors"]
+                    : a === "--sign" &&
                         (i + 1 >= (argsWithTimings.length as i64) ||
                           argsWithTimings[(i + 1) as usize]!.startsWith("-"))
-                      ? ["--attest="]
-                      : benching &&
-                          a === "--save" &&
+                      ? ["--sign="]
+                      : a === "--attest" &&
                           (i + 1 >= (argsWithTimings.length as i64) ||
-                            argsWithTimings[(i + 1) as usize]!.startsWith(
-                              "-",
-                            ) ||
-                            argsWithTimings[(i + 1) as usize]!.endsWith(".fsh"))
-                        ? ["--save="]
+                            argsWithTimings[(i + 1) as usize]!.startsWith("-"))
+                        ? ["--attest="]
                         : benching &&
-                            a === "--compare" &&
+                            a === "--save" &&
                             (i + 1 >= (argsWithTimings.length as i64) ||
                               argsWithTimings[(i + 1) as usize]!.startsWith(
                                 "-",
@@ -11208,24 +11674,34 @@ async function main(): Promise<void> {
                               argsWithTimings[(i + 1) as usize]!.endsWith(
                                 ".fsh",
                               ))
-                          ? ["--compare="]
-                          : envCmd && a.startsWith("--check=")
-                            ? ["--check", a.slice("--check=".length as i64)]
-                            : loading &&
-                                a === "--json" &&
-                                (i + 1 >= (argsWithTimings.length as i64) ||
-                                  argsWithTimings[(i + 1) as usize]!.startsWith(
-                                    "-",
-                                  ))
-                              ? ["--load-json="]
-                              : loading && a === "--json"
-                                ? ["--load-json"]
-                                : loading && a.startsWith("--json=")
-                                  ? [
-                                      "--load-json=" +
-                                        a.slice("--json=".length as i64),
-                                    ]
-                                  : [a],
+                          ? ["--save="]
+                          : benching &&
+                              a === "--compare" &&
+                              (i + 1 >= (argsWithTimings.length as i64) ||
+                                argsWithTimings[(i + 1) as usize]!.startsWith(
+                                  "-",
+                                ) ||
+                                argsWithTimings[(i + 1) as usize]!.endsWith(
+                                  ".fsh",
+                                ))
+                            ? ["--compare="]
+                            : envCmd && a.startsWith("--check=")
+                              ? ["--check", a.slice("--check=".length as i64)]
+                              : loading &&
+                                  a === "--json" &&
+                                  (i + 1 >= (argsWithTimings.length as i64) ||
+                                    argsWithTimings[
+                                      (i + 1) as usize
+                                    ]!.startsWith("-"))
+                                ? ["--load-json="]
+                                : loading && a === "--json"
+                                  ? ["--load-json"]
+                                  : loading && a.startsWith("--json=")
+                                    ? [
+                                        "--load-json=" +
+                                          a.slice("--json=".length as i64),
+                                      ]
+                                    : [a],
         ),
         allowPositionals: true,
         options: {
@@ -11233,8 +11709,13 @@ async function main(): Promise<void> {
           "emit-llvm": { type: "boolean" },
           "emit-asm": { type: "boolean" },
           "emit-obj": { type: "boolean" },
+          "runtime-unit-obj": { type: "boolean" },
           "emit-ast": { type: "boolean" },
           "emit-types": { type: "boolean" },
+          emit: { type: "string" },
+          image: { type: "string" },
+          namespace: { type: "string" },
+          replicas: { type: "string" },
           sbom: { type: "boolean" },
           sign: { type: "string" },
           "sign-out": { type: "string" },
@@ -11327,6 +11808,8 @@ async function main(): Promise<void> {
           "heap-profile": { type: "boolean" },
           "trace-runtime": { type: "boolean" },
           debug: { type: "boolean", short: "g" },
+          attach: { type: "string" },
+          core: { type: "string" },
           timings: { type: "boolean" },
           "timings-functions": { type: "boolean" },
           "timings-json": { type: "string" },
@@ -11339,6 +11822,8 @@ async function main(): Promise<void> {
           "no-check-cache": { type: "boolean" },
           "comptime-steps": { type: "string" },
           "comptime-depth": { type: "string" },
+          "layout-seed": { type: "string" },
+          "runtime-unit": { type: "string", multiple: true },
           "trace-comptime": { type: "boolean" },
           "trace-format": { type: "string" },
           "trace-filter": { type: "string" },
@@ -11483,6 +11968,22 @@ async function main(): Promise<void> {
           fail(
             `fishc: --comptime-depth takes a whole number of calls above 0, not '${depth}'`,
           )) as i64);
+  const rawLayoutSeed = values["layout-seed"];
+  const layoutSeed =
+    rawLayoutSeed === undefined
+      ? undefined
+      : (parseSimSeed(rawLayoutSeed) ??
+        fail(
+          `fishc: --layout-seed takes an unsigned 64-bit integer, not '${rawLayoutSeed}'`,
+        ));
+  const rawRuntimeUnits: string[] =
+    values["runtime-unit"] === undefined ? [] : [...values["runtime-unit"]!];
+  const parsedRuntimeUnits = parseRuntimeUnitFlags(rawRuntimeUnits, {
+    sourceRoot: sourceRoot(),
+  });
+  if (parsedRuntimeUnits.ok === false)
+    fail(`fishc: ${parsedRuntimeUnits.error}`);
+  const runtimeUnitOverrides = parsedRuntimeUnits.overrides;
   const command = positionals.length > 0 ? positionals[0] : undefined;
   const named = positionals.length > 1 ? positionals[1] : undefined;
   if (
@@ -11561,8 +12062,16 @@ async function main(): Promise<void> {
     made.locking.offline = offline;
     made.comptimeSteps = comptimeSteps;
     made.comptimeDepth = comptimeDepth;
-    // A check made under other limits may have ended otherwise, so none is read or kept.
-    if (comptimeSteps !== undefined || comptimeDepth !== undefined)
+    made.layoutSeed = layoutSeed;
+    if (runtimeUnitOverrides.length > 0)
+      made.runtimeUnits = copyRuntimeUnitOverrides(runtimeUnitOverrides);
+    // A check made under other limits, layout seeds, or runtime units may differ, so none is read or kept.
+    if (
+      comptimeSteps !== undefined ||
+      comptimeDepth !== undefined ||
+      layoutSeed !== undefined ||
+      runtimeUnitOverrides.length > 0
+    )
       made.checkCache = false;
     // A check or a build read from the cache runs no comptime code to trace or bodies to time.
     if (tracing || timingsFunctions) made.checkCache = false;
@@ -11633,9 +12142,14 @@ async function main(): Promise<void> {
     GITHUB.store(errorFormat === "github");
   }
   if (values["all-errors"] === true) {
-    if (command !== "build" && command !== "check" && command !== "run")
+    if (
+      command !== "build" &&
+      command !== "check" &&
+      command !== "run" &&
+      command !== "watch"
+    )
       fail(
-        `fishc: '--all-errors' shows every error a build, check or run found; 'fishc ${command ?? ""}' takes no '--all-errors'`,
+        `fishc: '--all-errors' shows every error a build, check, run or watch found; 'fishc ${command ?? ""}' takes no '--all-errors'`,
       );
     ALL_ERRORS.store(true);
   }
@@ -12184,7 +12698,7 @@ async function main(): Promise<void> {
       status: values.status !== undefined,
       dryRun: values["dry-run"] === true,
       yes: values.yes === true,
-      interactive: (process.stdout.isTTY === true),
+      interactive: process.stdout.isTTY === true,
       confirm: confirmMigrate,
     });
     if (res.stdout !== "") process.stdout.write(res.stdout);
@@ -12281,6 +12795,31 @@ async function main(): Promise<void> {
       fail(usageOf("eval"));
     evalFile(named!, values.format ?? "json", values.out, sessionFor());
   }
+  if (command === "deploy") {
+    if (
+      positionals.length > 2 ||
+      flags.some(
+        (k) =>
+          k !== "panic" &&
+          k !== "emit" &&
+          k !== "out" &&
+          k !== "name" &&
+          k !== "image" &&
+          k !== "namespace" &&
+          k !== "replicas",
+      )
+    )
+      fail(usageOf("deploy"));
+    deployFile(
+      named,
+      values.emit,
+      values.out,
+      values.name,
+      values.image,
+      values.namespace,
+      values.replicas,
+    );
+  }
   if (command === "env") {
     if (
       positionals.length < 2 ||
@@ -12330,10 +12869,10 @@ async function main(): Promise<void> {
   if (command === "layout") {
     if (
       positionals.length !== 3 ||
-      flags.some((k) => k !== "panic" && k !== "json")
+      flags.some((k) => k !== "panic" && k !== "json" && k !== "layout-seed")
     )
       fail("usage: fishc layout <file.fsh> <type> [--json]");
-    layoutTypes(named!, positionals[2]!, values.json === true);
+    layoutTypes(named!, positionals[2]!, values.json === true, layoutSeed);
   }
   if (command === "heap") {
     if (
@@ -12456,9 +12995,7 @@ async function main(): Promise<void> {
     try {
       const res = extractI18nCatalogs(target, values["dry-run"] === true);
       console.log(
-        values.json === true
-          ? formatExtractJson(res)
-          : formatExtractText(res),
+        values.json === true ? formatExtractJson(res) : formatExtractText(res),
       );
     } catch (e) {
       fail(`fishc i18n extract: ${e.message}`);
@@ -12948,14 +13485,10 @@ async function main(): Promise<void> {
     if (seedArg !== undefined) {
       const raw = seedArg!;
       if (!/^[0-9]+$/.test(raw))
-        fail(
-          `fishc port: --seed expects a non-negative integer, got '${raw}'`,
-        );
+        fail(`fishc port: --seed expects a non-negative integer, got '${raw}'`);
       const parsed = parseInt(raw, 10);
       if (parsed === null || parsed! < 0)
-        fail(
-          `fishc port: --seed expects a non-negative integer, got '${raw}'`,
-        );
+        fail(`fishc port: --seed expects a non-negative integer, got '${raw}'`);
       seed = parsed! as u64;
     }
     const dir = positionals[1]!;
@@ -13181,6 +13714,11 @@ async function main(): Promise<void> {
         );
         reportedCount++;
       }
+      for (const s of report.skipped) {
+        console.log(
+          `skipped [${s.kind}] ${displayFixPath(s.file, cwd)}:${s.line}: ${s.message}`,
+        );
+      }
       const entryText =
         report.edited.get(realpathSync(resolve(entry!))) ??
         report.originals.get(realpathSync(resolve(entry!))) ??
@@ -13191,6 +13729,8 @@ async function main(): Promise<void> {
             rem,
             displayFixPath(realpathSync(resolve(entry!)), cwd),
             entryText,
+            "error",
+            false,
           ),
         );
       }
@@ -13267,6 +13807,8 @@ async function main(): Promise<void> {
           k !== "update" &&
           k !== "comptime-steps" &&
           k !== "comptime-depth" &&
+          k !== "layout-seed" &&
+          k !== "runtime-unit" &&
           k !== "target" &&
           k !== "sysroot" &&
           k !== "list",
@@ -13341,17 +13883,11 @@ async function main(): Promise<void> {
             `fishc test: --min takes a percentage from 0 to 100, not '${minRaw}'`,
           ));
     const sinceCommit = values.since;
-    if (sinceCommit !== undefined && values.coverage !== true)
-      fail(
-        "fishc test: --since limits --coverage to lines changed since a commit; give --coverage too",
-      );
-    if (
-      sinceCommit !== undefined &&
-      (sinceCommit === "" || sinceCommit.startsWith("-"))
-    )
-      fail(
-        `fishc test: --since takes a git commit or ref, not '${sinceCommit}'`,
-      );
+    if (sinceCommit !== undefined) {
+      const badSince = validateSinceCommit(sinceCommit);
+      if (badSince !== undefined) fail(badSince!);
+      options.since = sinceCommit;
+    }
     if (values.coverage === true && (values.watch === true || interpreting))
       fail(
         "fishc test: --coverage counts a native build's run; it can't be given with --watch or --interpret",
@@ -13380,11 +13916,7 @@ async function main(): Promise<void> {
       );
     if (format !== undefined) {
       options.reporter =
-        format === "junit"
-          ? "junit"
-          : format === "json"
-            ? "json"
-            : "github";
+        format === "junit" ? "junit" : format === "json" ? "json" : "github";
       if (format === "github") GITHUB.store(true);
     }
     // Each mutant is a fresh native build of the same tests, so modes that change which tests run or
@@ -13803,7 +14335,9 @@ async function main(): Promise<void> {
     if (values.runs !== undefined) {
       const parsed = parseInt(values.runs!);
       if (parsed === null || parsed! < 1)
-        fail(`fishc bisect: '--runs ${values.runs!}' must be a positive integer`);
+        fail(
+          `fishc bisect: '--runs ${values.runs!}' must be a positive integer`,
+        );
       rules.runs = parsed! as usize;
       rules.maxRuns = rules.runs * 2 > 10 ? rules.runs * 2 : 10;
     }
@@ -14289,11 +14823,7 @@ async function main(): Promise<void> {
       if (e instanceof CompileError) {
         const mf = findManifest(resolve(dir)) ?? join(resolve(dir), MANIFEST);
         console.error(
-          painted(
-            e,
-            mf,
-            existsSync(mf) ? readFileSync(mf, "utf8") : "",
-          ),
+          painted(e, mf, existsSync(mf) ? readFileSync(mf, "utf8") : ""),
         );
         process.exit(1);
       }
@@ -14820,7 +15350,7 @@ async function main(): Promise<void> {
             );
       if (values.token !== undefined) {
         rawToken = values.token!;
-      } else if ((process.stdout.isTTY === true)) {
+      } else if (process.stdout.isTTY === true) {
         rawToken = (prompt("token: ") ?? "").trim();
       } else {
         rawToken = new TextDecoder().decode(readFileSync(0)).trim();
@@ -15126,6 +15656,87 @@ async function main(): Promise<void> {
     fail(
       `fishc ${command ?? ""}: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread|undefined|memory|ownership', then run the binary it writes`,
     );
+  if (
+    (values.attach !== undefined || values.core !== undefined) &&
+    command !== "debug"
+  )
+    fail(
+      `fishc ${command ?? ""}: '--attach' and '--core' apply only to 'fishc debug'`,
+    );
+  if (
+    command === "debug" &&
+    (values.attach !== undefined || values.core !== undefined)
+  ) {
+    const mode = (() => {
+      try {
+        const parsed = parseDebugMode(
+          values.attach,
+          values.core,
+          values.symbols,
+          positionals.slice(1),
+          flags,
+          values.panic,
+        );
+        validateDebugTarget(parsed);
+        return parsed;
+      } catch (e) {
+        return fail((e as { message: string }).message);
+      }
+    })();
+    const lldb =
+      which("lldb") ??
+      fail(
+        "fishc debug: no lldb on PATH; install LLVM's lldb, or on macOS the Xcode command line tools",
+      );
+    const binaryPath =
+      mode.kind === "core" ? mode.binary : processBinaryPath(mode.pid);
+    if (mode.kind === "attach") {
+      const pre = preflightAttach(mode.pid, binaryPath);
+      if (!pre.ok) {
+        console.error(pre.error!);
+        process.exit(1);
+      }
+      if (pre.warning !== undefined) console.error(pre.warning!);
+    }
+    const fallbackSearchPaths: string[] =
+      mode.symbolsDir !== undefined ? [resolve(mode.symbolsDir!)] : [];
+    const debugInfo: DebugInfoResult =
+      binaryPath !== undefined
+        ? findSplitDebugInfo(binaryPath!, mode.symbolsDir, [])
+        : {
+            buildId: undefined,
+            symbolFile: undefined,
+            searchPaths: fallbackSearchPaths,
+            embedded: false,
+            warning:
+              mode.kind === "attach"
+                ? `fishc debug: could not determine executable path for PID ${mode.pid}; pass '--symbols <dir>' if split debug info is needed`
+                : undefined,
+          };
+    if (debugInfo.warning !== undefined) console.error(debugInfo.warning!);
+    const scratch = scratchDir("fishc-debug-");
+    const rules = join(scratch, "fish_lldb.py");
+    let code = 1;
+    try {
+      writeFileSync(rules, LLDB_RULES);
+      const lldbArgs = buildLldbArgs(mode, rules, debugInfo);
+      code = ranProgram(lldb, lldbArgs);
+      if (code !== 0 && mode.kind === "attach") {
+        const hint = diagnoseAttachError(
+          "attach failed",
+          mode.pid,
+          process.platform,
+          readYamaPtraceScope(),
+        );
+        if (hint !== undefined) console.error(hint!);
+      }
+    } catch (e) {
+      console.error((e as { message: string }).message);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+    process.exit(code);
+  }
   let target = file;
   let out = values.out;
   // With no file, the package around the working directory is built, as cargo builds one.
@@ -15350,6 +15961,7 @@ async function main(): Promise<void> {
       "emit-llvm",
       "emit-asm",
       "emit-obj",
+      "runtime-unit-obj",
       "emit-ast",
       "emit-types",
       "mobile",
@@ -15371,6 +15983,8 @@ async function main(): Promise<void> {
       "flag",
       "comptime-steps",
       "comptime-depth",
+      "layout-seed",
+      "runtime-unit",
       "overflow-checks",
       "trace-comptime",
       "trace-format",
@@ -15409,6 +16023,7 @@ async function main(): Promise<void> {
       (triple !== undefined && triple !== hostTriple() && fromEnv !== ""
         ? fromEnv
         : undefined);
+    const runtimeUnitObj = values["runtime-unit-obj"] === true;
     process.exit(
       emitFile(
         sessionFor,
@@ -15420,6 +16035,8 @@ async function main(): Promise<void> {
         panic,
         triple,
         sysroot,
+        lib !== undefined || runtimeUnitObj,
+        runtimeUnitObj,
       ),
     );
   }
@@ -15528,6 +16145,8 @@ async function main(): Promise<void> {
       "flag",
       "comptime-steps",
       "comptime-depth",
+      "layout-seed",
+      "runtime-unit",
       "overflow-checks",
       "trace-comptime",
       "trace-format",
@@ -15575,6 +16194,7 @@ async function main(): Promise<void> {
   }
   if (command === "run") {
     const runAllowed = new Set([
+      "interpret",
       "panic",
       "release",
       "link",
@@ -15594,6 +16214,8 @@ async function main(): Promise<void> {
       "flag",
       "comptime-steps",
       "comptime-depth",
+      "layout-seed",
+      "runtime-unit",
       "overflow-checks",
       "trace-comptime",
       "trace-format",
@@ -15617,6 +16239,21 @@ async function main(): Promise<void> {
     !fuzzFlag &&
     lib === undefined
   ) {
+    if (values.interpret === true) {
+      let handled = false;
+      let interpretCode: i64 = 1;
+      try {
+        const res = runInterpreted(sessionFor(), target, programArgs);
+        handled = res.ran;
+        interpretCode = res.code;
+      } catch (e) {
+        if (e instanceof CompileError)
+          console.error(painted(e, target, readFileSync(target, "utf8")));
+        else console.error((e as { message: string }).message);
+        process.exit(1);
+      }
+      if (handled) process.exit(interpretCode);
+    }
     // A lone file's program is built where nothing else looks, and removed once it has run.
     const scratch = out === undefined ? scratchDir("fishc-run-") : undefined;
     const binary = out ?? join(scratch!, stem(target));
@@ -15750,6 +16387,8 @@ async function main(): Promise<void> {
       "flag",
       "comptime-steps",
       "comptime-depth",
+      "layout-seed",
+      "runtime-unit",
       "overflow-checks",
       "error-format",
       "all-errors",
@@ -15784,6 +16423,8 @@ async function main(): Promise<void> {
       "flag",
       "comptime-steps",
       "comptime-depth",
+      "layout-seed",
+      "runtime-unit",
       "overflow-checks",
       "clear",
       "debounce",
@@ -16392,15 +17033,17 @@ async function main(): Promise<void> {
           "fishc build: '--sign' needs an Ed25519 private key path, or FISH_SIGNING_KEY set in the environment",
         );
       const signingKey =
-        signingKeyPath !== undefined ? loadSigningKey(signingKeyPath) : undefined;
+        signingKeyPath !== undefined
+          ? loadSigningKey(signingKeyPath)
+          : undefined;
       const attestKeyPath = attestRequested
-        ? values["sign-key"] ??
+        ? (values["sign-key"] ??
           (values.sign !== undefined && values.sign !== ""
             ? values.sign!
             : undefined) ??
           process.env.FISH_SIGN_KEY ??
           process.env.FISH_SIGNING_KEY ??
-          ""
+          "")
         : undefined;
       if (
         attestRequested &&

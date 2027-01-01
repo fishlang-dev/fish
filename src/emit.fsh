@@ -1,6 +1,7 @@
 import {
   bodyOf,
   type Arenas,
+  type BodyId,
   type InstanceId,
   type LocalId,
   type Instance,
@@ -202,6 +203,7 @@ export interface CodegenHost extends PrintHost {
   vtables: Map<string, string>;
   // Each vtable's slots by its name, so a call through a Dyn whose vtable is known calls its slot.
   vtableSlots: Map<string, string[]>;
+  fnIdentityGlobal(this: Mut<this>, bodyId: BodyId): string;
   // The value and vtable of the Dyn last boxed, and the vtable each `const` Dyn was declared with
   // a value boxed in place, in the function being compiled.
   boxed: { dyn: string; vtable: string } | undefined;
@@ -214,6 +216,7 @@ export interface CodegenHost extends PrintHost {
   cShims: Map<string, string[]>;
   cCallers: Set<string>;
   cGlobals: Set<string>;
+  threadLocalGlobal(this: Mut<this>, name: string): string;
   release: boolean;
   declaredRust: Set<string>;
   rustDrops: Set<string>;
@@ -227,8 +230,6 @@ export interface CodegenHost extends PrintHost {
   main: InstanceId;
   start: string[];
   filled: string[];
-  // Comptime runs on the checked program, every function of which is checked already.
-  ensureChecked(_id: InstanceId): boolean;
   // An instance by its id, and the one being emitted.
   inst(id: InstanceId): Ref<Instance>;
   bodyAt(id: InstanceId): Ref<Body>;
@@ -749,7 +750,7 @@ export interface CodegenHost extends PrintHost {
   // Takes a value `holding` kept pending off again, once nothing before its write can panic.
   letGo(this: Mut<this>, v: string, held: boolean): void;
   // Where an assignment target lives: a variable's slot, or a field inside one.
-  address(this: Mut<this>, targetGiven: Ref<Expr>): string;
+  address(this: Mut<this>, targetGiven: Ref<Expr>, write?: boolean): string;
   // A field read a check narrowed to one member, whose place is inside its union's payload,
   // where it is stored as it is read.
   inPayload(this: Mut<this>, e: Ref<Expr>): boolean;
@@ -1185,14 +1186,14 @@ export function jsonFieldsOf(
   c: ClassType,
   read: boolean,
   codec: boolean,
-  defaults: Ref<TypeMap<ClassType, Map<string, InstanceId>>> | undefined = undefined,
+  defaults:
+    Ref<TypeMap<ClassType, Map<string, InstanceId>>> | undefined = undefined,
 ): JsonField[] {
   const base = typing.rec(c).base;
   let out: JsonField[] = [];
   if (base !== undefined)
     for (const f of jsonFieldsOf(typing, base, read, codec, defaults))
       out.push({ ...f, path: [0, ...f.path] });
-  const offset: usize = base !== undefined ? 1 : 0;
   const fields = typing.fieldsAsWritten(c);
   const classDefaults =
     read && codec && defaults !== undefined ? defaults.get(c) : undefined;
@@ -1203,7 +1204,7 @@ export function jsonFieldsOf(
       name: f.name,
       prop: f.name,
       type: f.type,
-      path: [offset + i],
+      path: [typing.fieldSlot(c, i)],
       omit: f.optional !== undefined,
     };
     const a = codec ? jsonAttributes(typing.rec(c), f.name) : undefined;

@@ -846,7 +846,9 @@ export class Glue<H extends CodegenHost> {
       const name = String(i);
       const slot = this.host.temp();
       const x = this.host.temp();
-      this.host.emit(`${slot} = getelementptr ${elemLlvm}, ptr ${data}, i64 ${i}`);
+      this.host.emit(
+        `${slot} = getelementptr ${elemLlvm}, ptr ${data}, i64 ${i}`,
+      );
       this.host.emit(`${x} = load ${elemLlvm}, ptr ${slot}`);
       const [y, u] = this.fieldOrEmpty(tupVal, tupType, name);
       const same = new Conversions(this.host).equals(x, arrElem, y, u);
@@ -1151,14 +1153,7 @@ export class Glue<H extends CodegenHost> {
       return this.transfers().invoke(own, upcast2, list)!;
     }
     // An object, an instance or an enum's member: its fields, a base first.
-    const parts =
-      r.kind === "class" && r.base !== undefined
-        ? [
-            [r.base, 0] as const,
-            ...r.fields.map((f, i) => [f.type, i + 1] as const),
-          ]
-        : r.fields.map((f, i) => [f.type, i] as const);
-    const map2 = parts.map(([t, i]) => {
+    const map2 = this.host.parts(type).map(([t, i]) => {
       const [x, y] = [this.host.temp(), this.host.temp()];
       this.host.emit(`${x} = extractvalue ${this.host.llvm(type)} ${a}, ${i}`);
       this.host.emit(`${y} = extractvalue ${this.host.llvm(type)} ${b}, ${i}`);
@@ -1455,7 +1450,9 @@ export class Glue<H extends CodegenHost> {
         iAt++;
         if (i > 0) this.jsonRaw(w, ",");
         const x = this.host.temp();
-        this.host.emit(`${x} = extractvalue ${this.host.llvm(t)} ${v}, ${i}`);
+        this.host.emit(
+          `${x} = extractvalue ${this.host.llvm(t)} ${v}, ${this.host.tables.typing.fieldSlot(t, i)}`,
+        );
         this.jsonWrite(w, x, f.type);
       }
       this.jsonRaw(w, r.fields.length > 1 ? "]}" : "}");
@@ -1463,13 +1460,17 @@ export class Glue<H extends CodegenHost> {
     }
     if (r.kind === "class" && r.raw === true) {
       const text = this.host.temp();
-      this.host.emit(`${text} = extractvalue ${this.host.llvm(t)} ${v}, 0`);
+      this.host.emit(
+        `${text} = extractvalue ${this.host.llvm(t)} ${v}, ${this.host.tables.typing.fieldSlot(t, 0)}`,
+      );
       this.host.emit(`call void @fsh_rt_json_write_raw(ptr ${w}, ptr ${text})`);
       return;
     }
     if (r.kind === "class" && r.date === true) {
       const ms = this.host.temp();
-      this.host.emit(`${ms} = extractvalue ${this.host.llvm(t)} ${v}, 0`);
+      this.host.emit(
+        `${ms} = extractvalue ${this.host.llvm(t)} ${v}, ${this.host.tables.typing.fieldSlot(t, 0)}`,
+      );
       this.host.emit(`call void @fsh_rt_json_date(ptr ${w}, i64 ${ms})`);
       return;
     }
@@ -1528,7 +1529,9 @@ export class Glue<H extends CodegenHost> {
           : this.invocation().tupleLength(v, object);
       const many = (cg: Mut<H>) => {
         const x = cg.temp();
-        cg.emit(`${x} = extractvalue ${cg.llvm(t)} ${v}, ${rest!.i}`);
+        cg.emit(
+          `${x} = extractvalue ${cg.llvm(t)} ${v}, ${cg.tables.typing.fieldSlot(object, rest!.i)}`,
+        );
         return x;
       };
       const tail = this.host.tupleTailOrder(object);
@@ -1550,7 +1553,9 @@ export class Glue<H extends CodegenHost> {
         this.invocation().present(length, n as usize, (cg) => {
           if (n > 0) new Glue(cg).jsonRaw(w, ",");
           const x = cg.temp();
-          cg.emit(`${x} = extractvalue ${cg.llvm(t)} ${v}, ${i}`);
+          cg.emit(
+            `${x} = extractvalue ${cg.llvm(t)} ${v}, ${cg.tables.typing.fieldSlot(object, i)}`,
+          );
           new Glue(cg).jsonWrite(w, x, as[i]!.type);
         });
       }
@@ -1572,7 +1577,7 @@ export class Glue<H extends CodegenHost> {
           else this.jsonRaw(w, ",");
           const x = this.host.temp();
           this.host.emit(
-            `${x} = extractvalue ${this.host.llvm(t)} ${v}, ${tail[k]!.i}`,
+            `${x} = extractvalue ${this.host.llvm(t)} ${v}, ${this.host.tables.typing.fieldSlot(object, tail[k]!.i)}`,
           );
           this.jsonWrite(w, x, as[tail[k]!.i]!.type);
         }
@@ -1606,11 +1611,10 @@ export class Glue<H extends CodegenHost> {
     c: ClassType,
   ): { path: usize[]; type: MapType } | undefined {
     const r = this.host.tables.typing.rec(c);
-    const offset = r.base !== undefined ? 1 : 0;
     const i = r.fields.findIndex((f) => f.name === EMBEDDED);
     if (i >= 0)
       return {
-        path: [(offset + i) as usize],
+        path: [this.host.tables.typing.fieldSlot(c, i as usize)],
         type: this.host.tables.typing.lower(
           r.fields[i as usize]!.type,
         ) as MapType,

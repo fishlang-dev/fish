@@ -216,6 +216,7 @@ export type Stmt =
             kind: "let";
             keyword: "let" | "const" | "var" | "using" | "await using";
             declarations: Declarator[];
+            threadLocal?: true;
             doc?: string;
           }
         | { kind: "return"; value: Expr | undefined }
@@ -692,6 +693,10 @@ export type Func = Span &
     hints?: string[];
     // `@probe` on a `declare function`: a call fires the USDT tracepoint of its name.
     probe?: true;
+    // `@weak` on a `declare function` or top-level `function`: weak symbol linkage.
+    weak?: true;
+    // `@init` on a top-level `function`: runs before `main` in import-graph then source order.
+    init?: true;
     doc?: string;
     // Decorators the checker reads rather than run as macros, as `@mustUse`, taken off `decorators`
     // when compiling; formatting keeps them where they are written.
@@ -1093,11 +1098,7 @@ export function allowingIn<T>(
 // A program is a list of statements; which of them may appear at the top level is the
 // checker's call. Its nodes' ids come from `ids`.
 /** @throws {CompileError} */
-export function parse(
-  src: string,
-  ids: Mut<Ids>,
-  tsCompat = false,
-): Stmt[] {
+export function parse(src: string, ids: Mut<Ids>, tsCompat = false): Stmt[] {
   return parseWithComments(src, ids, true, tsCompat).program;
 }
 
@@ -1658,7 +1659,9 @@ export function budgetMark(marks: Ref<Expr[] | undefined>): bigint | undefined {
 }
 
 // The first `@budget` mark in `marks`, for error spans.
-export function budgetExpr(marks: Ref<Expr[] | undefined>): Ref<Expr> | undefined {
+export function budgetExpr(
+  marks: Ref<Expr[] | undefined>,
+): Ref<Expr> | undefined {
   if (marks === undefined) return undefined;
   for (const d of marks) if (markName(d) === "budget") return d;
   return undefined;
@@ -1732,6 +1735,29 @@ function isHintMark(d: Ref<Expr>): boolean {
   );
 }
 
+export function isWeakMark(d: Ref<Expr>): boolean {
+  if (d.kind === "ident") return d.name === "weak";
+  return (
+    d.kind === "call" && d.callee.kind === "ident" && d.callee.name === "weak"
+  );
+}
+
+export function isInitMark(d: Ref<Expr>): boolean {
+  if (d.kind === "ident") return d.name === "init";
+  return (
+    d.kind === "call" && d.callee.kind === "ident" && d.callee.name === "init"
+  );
+}
+
+export function isThreadLocalMark(d: Ref<Expr>): boolean {
+  if (d.kind === "ident") return d.name === "threadLocal";
+  return (
+    d.kind === "call" &&
+    d.callee.kind === "ident" &&
+    d.callee.name === "threadLocal"
+  );
+}
+
 // The LLVM attribute a decorator asks for when it is `@inline`, `@inline("always")`,
 // `@inline("never")` or `@cold`, which the compiler reads as `@blocking` is read, not as macros.
 /** @throws {CompileError} */
@@ -1761,11 +1787,32 @@ function hintOf(d: Ref<Expr>): string | undefined {
 /** @throws {CompileError} */
 export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
   const next = c.token(1);
-  // `@blocking`, `@noPanic` and `@probe` are no macros: the checker reads them, so they cost no
-  // macro round.
+  // `@blocking`, `@noPanic`, `@probe`, `@weak`, `@init` and `@threadLocal` are no macros:
+  // the compiler reads them, so they cost no macro round.
   const blocking = given.some((d) => isMark(d, "blocking"));
   const noPanic = given.some((d) => isMark(d, "noPanic"));
   const probe = given.some((d) => isMark(d, "probe"));
+  let weak = false;
+  for (const d of given) {
+    if (!isWeakMark(d)) continue;
+    if (d.kind === "call")
+      throw catalogued("E1104", "parser.weakArg", [], d.start, d.end);
+    weak = true;
+  }
+  let init = false;
+  for (const d of given) {
+    if (!isInitMark(d)) continue;
+    if (d.kind === "call")
+      throw catalogued("E1104", "parser.initArg", [], d.start, d.end);
+    init = true;
+  }
+  let threadLocal = false;
+  for (const d of given) {
+    if (!isThreadLocalMark(d)) continue;
+    if (d.kind === "call")
+      throw catalogued("E1104", "parser.threadLocalArg", [], d.start, d.end);
+    threadLocal = true;
+  }
   let hints: string[] = [];
   for (const d of given) {
     const hint = hintOf(d);
@@ -1784,6 +1831,9 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
         !isMark(d, "blocking") &&
         !isMark(d, "noPanic") &&
         !isMark(d, "probe") &&
+        !isWeakMark(d) &&
+        !isInitMark(d) &&
+        !isThreadLocalMark(d) &&
         !isHintMark(d),
     ),
   );
@@ -1797,18 +1847,34 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     c.at("interface") ||
     c.at("enum") ||
     (c.at("const") && isToken(next, "enum")) ||
+    (threadLocal && c.at("let")) ||
     foreign ||
     ambient;
-  if (!at) throw c.error("parser.afterDecorators", []);
+  if (!at) {
+    if (weak) throw catalogued("E1104", "parser.weak", [], start, c.peek().end);
+    if (init) throw catalogued("E1104", "parser.init", [], start, c.peek().end);
+    if (threadLocal)
+      throw catalogued("E1104", "parser.threadLocal", [], start, c.peek().end);
+    throw c.error("parser.afterDecorators", []);
+  }
   let s = statement(c);
   // `@component.import declare interface`: the decorators are the interface's.
   if (s.kind === "declare" && s.body.kind === "interface") {
+    if (weak) throw catalogued("E1104", "parser.weak", [], start, s.end);
+    if (init) throw catalogued("E1104", "parser.init", [], start, s.end);
+    if (threadLocal)
+      throw catalogued("E1104", "parser.threadLocal", [], start, s.end);
     s.start = start;
     s.body.decorators = decorators;
     return s;
   }
   if (s.kind === "declare" && s.body.kind === "function") {
+    if (init) throw catalogued("E1104", "parser.init", [], start, s.end);
+    if (threadLocal)
+      throw catalogued("E1104", "parser.threadLocal", [], start, s.end);
     if (noPanic) throw catalogued("E1104", "parser.noPanic", [], start, s.end);
+    if (weak && probe)
+      throw catalogued("E1104", "parser.weakProbe", [], start, s.end);
     if (hints.length > 0)
       throw catalogued("E1104", "parser.hintsBody", [], start, s.end);
     const badBudget = budgetExpr(marks);
@@ -1824,11 +1890,18 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     if (marks !== undefined) s.body.marks = marks;
     if (blocking) s.body.blocking = true;
     if (probe) s.body.probe = true;
+    if (weak) s.body.weak = true;
     // A C declaration's decorators are macros on it, as on a function: std:ffi's ownership ones.
     if (decorators.length > 0) s.body.decorators = decorators;
     return s;
   }
   if (probe) throw catalogued("E1104", "parser.probe", [], start, s.end);
+  if (weak && (s.kind !== "function" || s.body === undefined))
+    throw catalogued("E1104", "parser.weak", [], start, s.end);
+  if (init && (s.kind !== "function" || s.body === undefined || s.macro))
+    throw catalogued("E1104", "parser.init", [], start, s.end);
+  if (threadLocal && (s.kind !== "let" || s.keyword !== "let"))
+    throw catalogued("E1104", "parser.threadLocal", [], start, s.end);
   if (blocking && s.kind !== "function")
     throw catalogued("E1104", "parser.blocking", [], start, s.end);
   if (noPanic && s.kind !== "function")
@@ -1857,11 +1930,25 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     throw catalogued("E1104", "parser.hintsBody", [], start, s.end);
   const id = nextId(c.ids);
   // Each kind is written to on its own, which Fish needs to write a field of a union.
-  if (s.kind === "function") {
+  if (s.kind === "let") {
+    if (decorators.length > 0)
+      throw catalogued(
+        "E1104",
+        "parser.afterDecorators",
+        [],
+        decorators[0]!.start,
+        decorators[0]!.end,
+      );
+    s.id = id;
+    s.start = start;
+    if (threadLocal) s.threadLocal = true;
+  } else if (s.kind === "function") {
     s.id = id;
     s.start = start;
     if (blocking) s.blocking = true;
     if (noPanic) s.noPanic = true;
+    if (weak) s.weak = true;
+    if (init) s.init = true;
     if (hints.length > 0) s.hints = hints;
     s.decorators = decorators.length > 0 ? decorators : undefined;
     if (marks !== undefined) s.marks = marks;

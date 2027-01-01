@@ -17,12 +17,7 @@ import type {
   TypeParam,
 } from "./parser.fsh";
 import { made } from "./match.fsh";
-import {
-  fields,
-  counted,
-  shareable,
-  unsentPart,
-} from "./resolve.fsh";
+import { fields, counted, shareable, unsentPart } from "./resolve.fsh";
 import { substituted } from "./generics.fsh";
 import {
   TypeMap,
@@ -427,7 +422,7 @@ export class Interop<C extends Context> {
       start: e.start,
       end: e.end,
     };
-    return this.callingArrow(
+    const made = this.callingArrow(
       e.id,
       { start: e.start, end: e.end },
       written,
@@ -437,6 +432,8 @@ export class Interop<C extends Context> {
       false,
       undefined,
     );
+    if (made !== undefined) this.ctx.tables().fnValueBodies.set(made.id, fId);
+    return made;
   }
 
   // A class named as a value, `Dog`, becomes `(name) => new Dog(name)`, its parameters and their
@@ -2735,7 +2732,16 @@ export class Interop<C extends Context> {
       : first.kind === "string"
         ? first.value.toLowerCase()
         : undefined;
-    if (record)
+    if (record) {
+      const handlerBody =
+        handler.kind === "ident"
+          ? this.ctx.byName().get(handler.name)
+          : undefined;
+      const handlerLocal =
+        handler.kind === "ident" && handlerBody === undefined
+          ? this.ctx.lookup(handler.name, undefined)
+          : undefined;
+      const handlerId = handler.kind === "arrow" ? handler.id : undefined;
       this.ctx.tables().routes.set(cloneExpr(e), {
         mount: false,
         method: verb === undefined ? undefined : verb.toUpperCase(),
@@ -2743,7 +2749,13 @@ export class Interop<C extends Context> {
         router,
         body: typed?.reads,
         response: into ? undefined : typed?.gives,
+        handlerBody,
+        handlerLocal,
+        handlerId,
+        handlerStart: handler.kind === "arrow" ? handler.start : undefined,
+        handlerEnd: handler.kind === "arrow" ? handler.end : undefined,
       });
+    }
     if (typed === undefined) {
       if (!rewrote && patterns === undefined) return undefined;
       let plain: Expr[] = [];
@@ -2823,7 +2835,7 @@ export class Interop<C extends Context> {
     const read =
       typed.reads === undefined
         ? ""
-        : `let body: fsh_body; const fsh_kind = fsh_media(req, ${shape !== undefined}); if (fsh_kind === 415) return fsh_unsupported(req, ${shape !== undefined}); try { if (fsh_kind === 0) body = await req.json<fsh_body>(); else body = await fsh_form<fsh_body>(req, ${JSON.stringify(shape ?? "")}); } catch (e) { return fsh_refused(e.message); } `;
+        : `let body: fsh_body; const fsh_kind = fsh_media(req, ${shape !== undefined}); if (fsh_kind === 415) return fsh_unsupported(req, ${shape !== undefined}); try { if (fsh_kind === 0) body = await fsh_read<fsh_body>(req); else body = await fsh_form<fsh_body>(req, ${JSON.stringify(shape ?? "")}); } catch (e) { return fsh_refused(req, e); } `;
     const answer =
       made +
       (typed.gives === undefined
@@ -3497,7 +3509,9 @@ export class Interop<C extends Context> {
     if (usesReq) passed.push("req");
     if (usesState) passed.push("state");
     const call = `${awaits ? "await " : ""}%(${passed.join(", ")})`;
-    const body = returnsVoid ? `${call}; return fsh_empty();` : `return ${call};`;
+    const body = returnsVoid
+      ? `${call}; return fsh_empty();`
+      : `return ${call};`;
     const text = `fsh_handler |> (async (${head}) => { try { ${body} } catch (fsh_error) { return fsh_caught(fsh_error); } })`;
     const tb = this.ctx.tables();
     const parsed = respanExpr(parseExpression(text, tb.ids), at);
@@ -4141,7 +4155,10 @@ export class Interop<C extends Context> {
       stmts.push({
         id: nextId(this.ctx.tables().ids),
         kind: "return",
-        value: this.promiseSettleCall(callFulfilled, { start: onFulfilled.start, end: onFulfilled.end }),
+        value: this.promiseSettleCall(callFulfilled, {
+          start: onFulfilled.start,
+          end: onFulfilled.end,
+        }),
         start: onFulfilled.start,
         end: onFulfilled.end,
       });
@@ -4245,7 +4262,10 @@ export class Interop<C extends Context> {
       stmts.push({
         id: nextId(this.ctx.tables().ids),
         kind: "return",
-        value: this.promiseSettleCall(callFulfilled, { start: onFulfilled.start, end: onFulfilled.end }),
+        value: this.promiseSettleCall(callFulfilled, {
+          start: onFulfilled.start,
+          end: onFulfilled.end,
+        }),
         start: onFulfilled.start,
         end: onFulfilled.end,
       });
@@ -4341,7 +4361,10 @@ export class Interop<C extends Context> {
           stmts.push({
             id: nextId(this.ctx.tables().ids),
             kind: "expr",
-            expr: this.promiseSettleCall(callFinally, { start: onFinally.start, end: onFinally.end }),
+            expr: this.promiseSettleCall(callFinally, {
+              start: onFinally.start,
+              end: onFinally.end,
+            }),
             start: onFinally.start,
             end: onFinally.end,
           });
@@ -4372,7 +4395,10 @@ export class Interop<C extends Context> {
           stmts.push({
             id: nextId(this.ctx.tables().ids),
             kind: "expr",
-            expr: this.promiseSettleCall(callFinally, { start: onFinally.start, end: onFinally.end }),
+            expr: this.promiseSettleCall(callFinally, {
+              start: onFinally.start,
+              end: onFinally.end,
+            }),
             start: onFinally.start,
             end: onFinally.end,
           });
@@ -5868,14 +5894,12 @@ export class Interop<C extends Context> {
     for (let i: usize = 0; i < e.args.length; i++) {
       const t = i < types.length - 1 ? i : types.length - 1;
       if (!this.passes(e.args[i]!, given[i], types[t]!)) {
-        if (
-          !(
-            routerRoute &&
-            i === 2 &&
-            given[i] !== undefined &&
-            this.syncRouterHandlerFits(given[i]!)
-          )
-        )
+        if (!(
+          routerRoute &&
+          i === 2 &&
+          given[i] !== undefined &&
+          this.syncRouterHandlerFits(given[i]!)
+        ))
           return false;
       }
     }
@@ -7837,7 +7861,24 @@ export class Interop<C extends Context> {
     const each = lent
       ? this.ctx.tables().typing.refType(yields, false)
       : yields;
+    const demandedAcc =
+      reducing && e.args.length > 1
+        ? this.ctx.reduceDemand(e.args[1]!)
+        : undefined;
+    if (demandedAcc !== undefined) this.ctx.expect(e.args[1]!, demandedAcc);
     const init = e.args.length > 1 ? this.ctx.value(e.args[1]!) : undefined;
+    const reduceInitId =
+      reducing &&
+      e.args.length > 1 &&
+      demandedAcc === undefined &&
+      init === "i64" &&
+      isFloat(yields) &&
+      this.ctx.literalOnly(e.args[1]!, true) &&
+      (callback.kind !== "arrow" ||
+        callback.params.length === 0 ||
+        callback.params[0]!.type === undefined)
+        ? e.args[1]!.id
+        : undefined;
     const acc = !reducing
       ? undefined
       : init !== undefined
@@ -7890,9 +7931,25 @@ export class Interop<C extends Context> {
       const widened = this.ctx
         .tables()
         .rewrites.replace(callback, { ...callback, params: all });
-      return this.helperWith(e, callee, yields, widened, params, acc);
+      return this.helperWith(
+        e,
+        callee,
+        yields,
+        widened,
+        params,
+        acc,
+        reduceInitId,
+      );
     }
-    return this.helperWith(e, callee, yields, callback, params, acc);
+    return this.helperWith(
+      e,
+      callee,
+      yields,
+      callback,
+      params,
+      acc,
+      reduceInitId,
+    );
   }
 
   /** @throws {CompileError} */
@@ -7904,6 +7961,7 @@ export class Interop<C extends Context> {
     callback: Ref<Expr>,
     params: Ref<Type[]>,
     acc: Type | undefined,
+    reduceInitId: usize | undefined,
   ): { type: Type; what: string } {
     const name = callee.name;
     const reducing = name === "reduce";
@@ -7925,7 +7983,22 @@ export class Interop<C extends Context> {
       .tables()
       .typing.functionType(names, params.slice(), "void");
     this.ctx.expect(callback, signature);
-    const called = this.ctx.value(callback);
+    const prevReduce =
+      reduceInitId !== undefined
+        ? this.ctx.tables().typing.reduceCallbacks.get(signature)
+        : undefined;
+    if (reduceInitId !== undefined)
+      this.ctx.tables().typing.reduceCallbacks.set(signature, reduceInitId);
+    let called: Type = "void";
+    try {
+      called = this.ctx.value(callback);
+    } finally {
+      if (reduceInitId !== undefined) {
+        if (prevReduce !== undefined)
+          this.ctx.tables().typing.reduceCallbacks.set(signature, prevReduce);
+        else this.ctx.tables().typing.reduceCallbacks.delete(signature);
+      }
+    }
     const c = recOf(this.typing(), called);
     this.ctx.exprsState.once.add(callback.id);
     if (c?.kind !== "closure")
@@ -7970,7 +8043,13 @@ export class Interop<C extends Context> {
         callback.end,
       );
     }
-    if (acc !== undefined && !this.ctx.tables().typing.fits(gives, acc))
+    if (acc !== undefined && !this.ctx.tables().typing.fits(gives, acc)) {
+      if (
+        reduceInitId !== undefined &&
+        isFloat(gives) &&
+        this.ctx.demandReduce(reduceInitId, gives)
+      )
+        return { type: gives, what: `'${name}'` };
       throw catalogued(
         "E0506",
         "expr.helperAccumulator",
@@ -7978,6 +8057,7 @@ export class Interop<C extends Context> {
         callback.start,
         callback.end,
       );
+    }
     if (
       name === "map" &&
       ((gives === "void" && !voidStands(this.ctx)) ||

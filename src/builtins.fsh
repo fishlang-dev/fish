@@ -78,6 +78,8 @@ import {
   withArgs,
   TCP_OPTIONS,
   ATOMIC_UPDATES,
+  validateAtomicOrder,
+  validateAtomicFailureOrder,
 } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
@@ -376,19 +378,13 @@ export class Builtins<C extends Context> {
             ? this.typing().rec(lt).to
             : lt;
           const unfolded = this.ctx.tables().typing.unfolded(held);
-        const r = recOf(this.typing(), unfolded);
+          const r = recOf(this.typing(), unfolded);
           if (r?.kind === "class")
             return `${r.name.replace(/(?<=[\w$])-fsh\d+\b/g, "")}.${fn.name}`;
         }
       }
     }
-    throw catalogued(
-      "E0504",
-      "expr.errorCaptureStackFn",
-      [],
-      fn.start,
-      fn.end,
-    );
+    throw catalogued("E0504", "expr.errorCaptureStackFn", [], fn.start, fn.end);
   }
 
   // `Iterator.from(xs)`: a generator over what `for...of` reads from xs. A named array is lent, as
@@ -827,8 +823,7 @@ export class Builtins<C extends Context> {
       end: e.end,
     });
     const wanted = this.ctx.exprsState.wanted.get(e);
-    if (wanted !== undefined)
-      this.ctx.exprsState.wanted.setId(made.id, wanted);
+    if (wanted !== undefined) this.ctx.exprsState.wanted.setId(made.id, wanted);
     return this.receivers().callMade(made);
   }
 
@@ -1352,8 +1347,7 @@ export class Builtins<C extends Context> {
       );
     const made = this.ctx.tables().rewrites.replace(e, cloneExpr(e.args[0]!));
     const wanted = this.ctx.exprsState.wanted.get(e);
-    if (wanted !== undefined)
-      this.ctx.exprsState.wanted.setId(made.id, wanted);
+    if (wanted !== undefined) this.ctx.exprsState.wanted.setId(made.id, wanted);
     const given = this.ctx.value(made);
     const frozen = this.ctx.tables().typing.deepReadonly(given);
     if (frozen !== given)
@@ -1786,8 +1780,35 @@ export class Builtins<C extends Context> {
     const which: "keys" | "values" | "entries" =
       name === "keys" ? "keys" : name === "values" ? "values" : "entries";
     const fields = this.objectRead(which, o).fields;
+    const forIn = which === "keys" && this.ctx.tables().forInKeys.has(e);
+    let targetKeyArray: ArrayType | undefined = undefined;
+    if (which === "keys") {
+      if (forIn && fields.length > 0) {
+        let keyTypes: Type[] = [];
+        for (const f of fields)
+          keyTypes.push(this.ctx.tables().typing.literalType(f.name));
+        const keyUnion = this.ctx.tables().typing.unionType(keyTypes);
+        targetKeyArray = this.ctx.tables().typing.arrayType(keyUnion);
+      } else {
+        const wanted = this.ctx.exprsState.wanted.get(e);
+        const wr =
+          wanted !== undefined ? recOf(this.typing(), wanted) : undefined;
+        if (wr?.kind === "array") {
+          let allFit = true;
+          for (const f of fields) {
+            const lit = this.ctx.tables().typing.literalType(f.name);
+            if (!this.ctx.tables().typing.fits(lit, wr.element)) {
+              allFit = false;
+              break;
+            }
+          }
+          if (allFit) targetKeyArray = wanted as ArrayType;
+        }
+      }
+    }
     const at = { start: e.start, end: e.end };
     let elements: Elements = [];
+    let spreadConditionals: Expr[] = [];
     for (const f of fields) {
       let item: Expr;
       if (name === "keys") item = this.fieldKey(f, at);
@@ -1836,6 +1857,8 @@ export class Builtins<C extends Context> {
           },
           ...at,
         };
+        if (targetKeyArray !== undefined)
+          spreadConditionals.push(cloneExpr(chosen));
         elements.push({
           id: nextId(this.ctx.tables().ids),
           kind: "spread",
@@ -1849,9 +1872,15 @@ export class Builtins<C extends Context> {
     const array = this.ctx
       .tables()
       .rewrites.replace(e, { id: 0, kind: "array", elements, ...at });
-    this.ctx
-      .tables()
-      .objectReads.setId(array.id, { name: which, object: cloneExpr(o) });
+    this.ctx.tables().objectReads.setId(array.id, {
+      name: which,
+      object: cloneExpr(o),
+      forIn,
+    });
+    if (targetKeyArray !== undefined) {
+      this.ctx.expect(array, targetKeyArray);
+      for (const sc of spreadConditionals) this.ctx.expect(sc, targetKeyArray);
+    }
     return { type: this.ctx.value(array), what: `'Object.${name}'` };
   }
 
@@ -2471,7 +2500,10 @@ export class Builtins<C extends Context> {
     this.ctx.exprsState.once.add(source.id);
     const held = this.expecting().heldBy(t)!;
     const r = recOf(this.typing(), held);
-    if (r?.kind === "param" && (r.concrete === undefined || r.within === true)) {
+    if (
+      r?.kind === "param" &&
+      (r.concrete === undefined || r.within === true)
+    ) {
       throw catalogued(
         "E0114",
         "typefns.typeParamNotYet",
@@ -3005,11 +3037,14 @@ export class Builtins<C extends Context> {
         callee.start,
         callee.end,
       );
-    if (e.args.length !== takes)
+    const maxArgs: usize = callee.name === "compareExchange" ? 4 : takes + 1;
+    if (e.args.length < takes || e.args.length > maxArgs)
       throw catalogued(
         "E0504",
-        takes === 1 ? "expr.oneArg" : "expr.takesArgs",
-        [callee.name, `${takes}`],
+        callee.name === "compareExchange"
+          ? "expr.takesRange"
+          : "expr.takesArgsOr",
+        [callee.name, `${takes}`, `${maxArgs}`],
         e.start,
         e.end,
       );
@@ -3031,10 +3066,34 @@ export class Builtins<C extends Context> {
         callee.start,
         callee.end,
       );
-    for (const a of e.args) {
+    for (let i: usize = 0; i < takes; i++) {
+      const a: Ref<Expr> = e.args[i]!;
       this.ctx.expect(a, of);
       const given = this.ctx.value(a);
       this.ctx.coerceAs(a, given, of, "expr.argumentNotAssignable", []);
+    }
+    if (callee.name === "compareExchange") {
+      let succ = "seq_cst";
+      if (e.args.length >= 3) {
+        const succArg: Ref<Expr> = e.args[2]!;
+        this.ctx.value(succArg);
+        succ = validateAtomicOrder(succArg, callee.name, "rmw");
+      }
+      if (e.args.length === 4) {
+        const failArg: Ref<Expr> = e.args[3]!;
+        this.ctx.value(failArg);
+        validateAtomicFailureOrder(failArg, callee.name, succ);
+      }
+    } else if (e.args.length > takes) {
+      const orderArg: Ref<Expr> = e.args[takes]!;
+      this.ctx.value(orderArg);
+      const mode: "load" | "store" | "rmw" =
+        callee.name === "load"
+          ? "load"
+          : callee.name === "store"
+            ? "store"
+            : "rmw";
+      validateAtomicOrder(orderArg, callee.name, mode);
     }
     return {
       type: callee.name === "store" ? "void" : of,
@@ -3760,11 +3819,7 @@ export class Builtins<C extends Context> {
   // Propagates an expected `[K, V][]` type into a pair-list expression, stepping through
   // chain-preserving array methods so `.map(...)` callbacks receive the element tuple type.
   /** @throws {CompileError} */
-  private expectPairList(
-    this: Mut<this>,
-    e: Ref<Expr>,
-    wanted: Type,
-  ): void {
+  private expectPairList(this: Mut<this>, e: Ref<Expr>, wanted: Type): void {
     this.ctx.expect(e, wanted);
     if (e.kind === "conditional") {
       this.expectPairList(e.then, wanted);
@@ -3942,8 +3997,7 @@ export class Builtins<C extends Context> {
     } else if (s.kind === "try") {
       this.markPairReturns(s.block, asList);
       if (s.handler !== undefined) this.markPairReturns(s.handler, asList);
-      if (s.finalizer !== undefined)
-        this.markPairReturns(s.finalizer, asList);
+      if (s.finalizer !== undefined) this.markPairReturns(s.finalizer, asList);
     }
   }
 

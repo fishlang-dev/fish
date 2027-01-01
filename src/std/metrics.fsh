@@ -1,3 +1,12 @@
+declare function fsh_rt_metrics_resident_memory_bytes(): i64;
+declare function fsh_rt_metrics_cpu_seconds(): f64;
+declare function fsh_rt_metrics_open_fds(): i64;
+declare function fsh_rt_metrics_max_fds(): i64;
+declare function fsh_rt_metrics_start_time_seconds(): f64;
+declare function fsh_rt_metrics_live_tasks(): i64;
+declare function fsh_rt_metrics_busy_workers(): i64;
+declare function fsh_rt_metrics_total_workers(): i64;
+
 // One series of a family: its label values in the family's label order, "" for one not given, a
 // counter's or gauge's value, and a histogram's count per bucket, the last past every bound, with
 // the sum of what it observed.
@@ -173,12 +182,99 @@ function __metricsLabels(
   return parts.length === 0 ? "" : "{" + parts.join(",") + "}";
 }
 
+function __metricsRuntimeLine(
+  name: string,
+  help: string,
+  kind: string,
+  value: f64,
+): string {
+  return (
+    "# HELP " +
+    name +
+    " " +
+    help +
+    "\n# TYPE " +
+    name +
+    " " +
+    kind +
+    "\n" +
+    name +
+    " " +
+    __metricsNumber(value) +
+    "\n"
+  );
+}
+
+// On-demand process and scheduler health metrics, queried outside the metrics lock.
+function __metricsRuntimeRender(): string {
+  const rss = unsafe { fsh_rt_metrics_resident_memory_bytes() };
+  const cpu = unsafe { fsh_rt_metrics_cpu_seconds() };
+  const openFds = unsafe { fsh_rt_metrics_open_fds() };
+  const maxFds = unsafe { fsh_rt_metrics_max_fds() };
+  const startTime = unsafe { fsh_rt_metrics_start_time_seconds() };
+  const liveTasks = unsafe { fsh_rt_metrics_live_tasks() };
+  const busyWorkers = unsafe { fsh_rt_metrics_busy_workers() };
+  const totalWorkers = unsafe { fsh_rt_metrics_total_workers() };
+  let out = "";
+  out += __metricsRuntimeLine(
+    "process_resident_memory_bytes",
+    "Resident memory size in bytes.",
+    "gauge",
+    rss as f64,
+  );
+  out += __metricsRuntimeLine(
+    "process_cpu_seconds_total",
+    "Total user and system CPU time spent in seconds.",
+    "counter",
+    cpu,
+  );
+  if (openFds >= 0) {
+    out += __metricsRuntimeLine(
+      "process_open_fds",
+      "Number of open file descriptors.",
+      "gauge",
+      openFds as f64,
+    );
+  }
+  out += __metricsRuntimeLine(
+    "process_max_fds",
+    "Maximum number of open file descriptors.",
+    "gauge",
+    maxFds as f64,
+  );
+  out += __metricsRuntimeLine(
+    "process_start_time_seconds",
+    "Start time of the process since unix epoch in seconds.",
+    "gauge",
+    startTime,
+  );
+  out += __metricsRuntimeLine(
+    "fish_runtime_tasks_live",
+    "Number of live tasks in the Fish runtime.",
+    "gauge",
+    liveTasks as f64,
+  );
+  out += __metricsRuntimeLine(
+    "fish_runtime_workers_busy",
+    "Number of worker threads currently polling a task.",
+    "gauge",
+    busyWorkers as f64,
+  );
+  out += __metricsRuntimeLine(
+    "fish_runtime_workers_total",
+    "Total number of worker threads in the Fish runtime.",
+    "gauge",
+    totalWorkers as f64,
+  );
+  return out;
+}
+
 // Every family in the text exposition format, version 0.0.4.
-function __metricsRender(): string {
-  return __metricsHeld.update((fs): string => {
-    let out = "";
+function __metricsRender(includeRuntime: boolean): string {
+  let out = __metricsHeld.update((fs): string => {
+    let text = "";
     for (const f of fs) {
-      out +=
+      text +=
         "# HELP " +
         f.name +
         " " +
@@ -190,7 +286,7 @@ function __metricsRender(): string {
         "\n";
       for (const s of f.series) {
         if (f.kind !== "histogram") {
-          out +=
+          text +=
             f.name +
             __metricsLabels(f.labelNames, s.labels, "") +
             " " +
@@ -203,7 +299,7 @@ function __metricsRender(): string {
           total += s.counts[b];
           const le =
             b < f.buckets.length ? __metricsNumber(f.buckets[b]) : "+Inf";
-          out +=
+          text +=
             f.name +
             "_bucket" +
             __metricsLabels(f.labelNames, s.labels, le) +
@@ -211,14 +307,14 @@ function __metricsRender(): string {
             String(total) +
             "\n";
         }
-        out +=
+        text +=
           f.name +
           "_sum" +
           __metricsLabels(f.labelNames, s.labels, "") +
           " " +
           __metricsNumber(s.sum) +
           "\n";
-        out +=
+        text +=
           f.name +
           "_count" +
           __metricsLabels(f.labelNames, s.labels, "") +
@@ -227,16 +323,145 @@ function __metricsRender(): string {
           "\n";
       }
     }
-    return out;
+    return text;
   });
+  if (includeRuntime) out += __metricsRuntimeRender();
+  return out;
+}
+
+function __metricsRuntimeOtlpItem(
+  name: string,
+  help: string,
+  kind: string,
+  value: f64,
+  start: i64,
+  now: i64,
+): string {
+  const point =
+    '{"attributes":[],"startTimeUnixNano":"' +
+    String(start) +
+    '","timeUnixNano":"' +
+    String(now) +
+    '","asDouble":' +
+    JSON.stringify(value) +
+    "}";
+  const data = '"dataPoints":[' + point + "]";
+  const shape =
+    kind === "counter"
+      ? '"sum":{"aggregationTemporality":2,"isMonotonic":true,' + data + "}"
+      : '"gauge":{' + data + "}";
+  return (
+    '{"name":' +
+    JSON.stringify(name) +
+    ',"description":' +
+    JSON.stringify(help) +
+    "," +
+    shape +
+    "}"
+  );
+}
+
+function __metricsRuntimeOtlp(start: i64, now: i64): string[] {
+  const rss = unsafe { fsh_rt_metrics_resident_memory_bytes() };
+  const cpu = unsafe { fsh_rt_metrics_cpu_seconds() };
+  const openFds = unsafe { fsh_rt_metrics_open_fds() };
+  const maxFds = unsafe { fsh_rt_metrics_max_fds() };
+  const startTime = unsafe { fsh_rt_metrics_start_time_seconds() };
+  const liveTasks = unsafe { fsh_rt_metrics_live_tasks() };
+  const busyWorkers = unsafe { fsh_rt_metrics_busy_workers() };
+  const totalWorkers = unsafe { fsh_rt_metrics_total_workers() };
+  let out: string[] = [];
+  out.push(
+    __metricsRuntimeOtlpItem(
+      "process_resident_memory_bytes",
+      "Resident memory size in bytes.",
+      "gauge",
+      rss as f64,
+      start,
+      now,
+    ),
+  );
+  out.push(
+    __metricsRuntimeOtlpItem(
+      "process_cpu_seconds_total",
+      "Total user and system CPU time spent in seconds.",
+      "counter",
+      cpu,
+      start,
+      now,
+    ),
+  );
+  if (openFds >= 0) {
+    out.push(
+      __metricsRuntimeOtlpItem(
+        "process_open_fds",
+        "Number of open file descriptors.",
+        "gauge",
+        openFds as f64,
+        start,
+        now,
+      ),
+    );
+  }
+  out.push(
+    __metricsRuntimeOtlpItem(
+      "process_max_fds",
+      "Maximum number of open file descriptors.",
+      "gauge",
+      maxFds as f64,
+      start,
+      now,
+    ),
+  );
+  out.push(
+    __metricsRuntimeOtlpItem(
+      "process_start_time_seconds",
+      "Start time of the process since unix epoch in seconds.",
+      "gauge",
+      startTime,
+      start,
+      now,
+    ),
+  );
+  out.push(
+    __metricsRuntimeOtlpItem(
+      "fish_runtime_tasks_live",
+      "Number of live tasks in the Fish runtime.",
+      "gauge",
+      liveTasks as f64,
+      start,
+      now,
+    ),
+  );
+  out.push(
+    __metricsRuntimeOtlpItem(
+      "fish_runtime_workers_busy",
+      "Number of worker threads currently polling a task.",
+      "gauge",
+      busyWorkers as f64,
+      start,
+      now,
+    ),
+  );
+  out.push(
+    __metricsRuntimeOtlpItem(
+      "fish_runtime_workers_total",
+      "Total number of worker threads in the Fish runtime.",
+      "gauge",
+      totalWorkers as f64,
+      start,
+      now,
+    ),
+  );
+  return out;
 }
 
 // Every family as OTLP's JSON metrics, joined by commas: counters as monotonic cumulative sums,
 // gauges as gauges and histograms with their buckets' own counts. start and now are Unix
 // nanoseconds, the cumulative series' start and this export's time.
 function __metricsOtlp(start: i64, now: i64): string {
-  return __metricsHeld.update((fs): string => {
-    let out: string[] = [];
+  let out = __metricsHeld.update((fs): string[] => {
+    let items: string[] = [];
     for (const f of fs) {
       let points: string[] = [];
       for (const s of f.series) {
@@ -287,7 +512,7 @@ function __metricsOtlp(start: i64, now: i64): string {
           : f.kind === "gauge"
             ? '"gauge":{' + data + "}"
             : '"histogram":{"aggregationTemporality":2,' + data + "}";
-      out.push(
+      items.push(
         '{"name":' +
           JSON.stringify(f.name) +
           ',"description":' +
@@ -297,8 +522,10 @@ function __metricsOtlp(start: i64, now: i64): string {
           "}",
       );
     }
-    return out.join(",");
+    return items;
   });
+  for (const item of __metricsRuntimeOtlp(start, now)) out.push(item);
+  return out.join(",");
 }
 
 // When serve began a request, in milliseconds.

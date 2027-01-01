@@ -162,6 +162,7 @@ const LOWERED = new Set([
   "__comparedText",
   "__finished",
   "__formatSubset",
+  "__inlineSnapshot",
   "__inspect",
   "__lines",
   "__looped",
@@ -1184,8 +1185,7 @@ export class Expecting<C extends Context> {
         const numbers = membersOf(this.typing(), lent).filter((m) =>
           isNumeric(m),
         );
-        if (numbers.length === 1)
-          this.choicesCast(e, numbers[0]! as Numeric);
+        if (numbers.length === 1) this.choicesCast(e, numbers[0]! as Numeric);
       }
     }
     if (e.kind === "conditional") {
@@ -3404,11 +3404,7 @@ export class Expecting<C extends Context> {
     };
   }
 
-  private replaceMockExpr(
-    this: Mut<this>,
-    id: usize,
-    into: Expr,
-  ): Expr {
+  private replaceMockExpr(this: Mut<this>, id: usize, into: Expr): Expr {
     return this.ctx.tables().rewrites.replaceAt(id, into);
   }
 
@@ -3600,6 +3596,9 @@ export class Expecting<C extends Context> {
     });
     this.ctx.tables().madeArrows.addId(arrow.id);
     this.ctx.tables().arrowNames.setId(arrow.id, e.name);
+    const declaredId = this.ctx.byName().get(name!);
+    if (declaredId !== undefined)
+      this.ctx.tables().fnValueBodies.set(arrow.id, declaredId);
     return arrow;
   }
 
@@ -3859,6 +3858,7 @@ export class Expecting<C extends Context> {
       throw catalogued("E0801", "expr.awaitHere", [], e.start, e.end);
     this.ctx.tables().awaitedNow.addId(e.operand.id);
     let t = this.ctx.value(e.operand);
+    if (this.typing().isPoison(t)) return t;
     if (isClassType(this.typing(), t) && this.cls(t).methods.has("__awaited")) {
       const through = this.awaitedThrough(e);
       if (through.kind === "unary") return this.awaited(through);

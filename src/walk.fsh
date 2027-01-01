@@ -8699,6 +8699,9 @@ function fieldsOfStmt_let(n: Ref<Extract<Stmt, { kind: "let" }>>): QuoteField[] 
     items37.push({ kind: "node", of: "declarator", fields: fieldsOfDeclarator(x37) });
   }
   out.push({ name: "declarations", value: { kind: "list", items: items37 } });
+  if (n.threadLocal !== undefined) {
+    out.push({ name: "threadLocal", value: { kind: "boolean", value: n.threadLocal } });
+  }
   if (n.doc !== undefined) {
     out.push({ name: "doc", value: { kind: "text", value: n.doc } });
   }
@@ -9346,6 +9349,12 @@ function fieldsOfFunc_function(n: Ref<Extract<Func, { kind: "function" }>>): Quo
   }
   if (n.probe !== undefined) {
     out.push({ name: "probe", value: { kind: "boolean", value: n.probe } });
+  }
+  if (n.weak !== undefined) {
+    out.push({ name: "weak", value: { kind: "boolean", value: n.weak } });
+  }
+  if (n.init !== undefined) {
+    out.push({ name: "init", value: { kind: "boolean", value: n.init } });
   }
   if (n.doc !== undefined) {
     out.push({ name: "doc", value: { kind: "text", value: n.doc } });

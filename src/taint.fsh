@@ -79,6 +79,10 @@ const QUERIES = new Set([
   "std:postgres|Pool.executeQuery",
   "std:postgres|Conn.run",
   "std:postgres|Conn.simple",
+  "std:mysql|Pool.executeQuery",
+  "std:mysql|Pool.runQuery",
+  "std:mysql|Transaction.executeQuery",
+  "std:mysql|Transaction.runQuery",
 ]);
 
 // Whether a call of `callee` is a round trip to a database: std:sqlite's or std:postgres's.
@@ -647,8 +651,10 @@ function call(
       if (module === "" && name === "Html.static raw" && args.length > 0)
         reach(st, "html", at(e.args[0]!), args[0]!);
       if (
-        (module === "std:sqlite" || module === "std:postgres") &&
-        name.endsWith(".executeQuery") &&
+        (module === "std:sqlite" ||
+          module === "std:postgres" ||
+          module === "std:mysql") &&
+        (name.endsWith(".executeQuery") || name.endsWith(".runQuery")) &&
         args.length > 0
       ) {
         const first: Ref<Expr> = e.args[0]!;
@@ -1022,7 +1028,9 @@ function refusal(
   if (kind === "date") {
     let w = catalogued("W0026", "warnings.externalDate", [], at.start, at.end);
     if (from !== undefined)
-      w.notes.push(noted("warnings.externalDateFrom", [], from.start, from.end));
+      w.notes.push(
+        noted("warnings.externalDateFrom", [], from.start, from.end),
+      );
     return w;
   }
   let e = catalogued(

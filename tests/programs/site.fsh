@@ -24,10 +24,10 @@ function main() {
 
 // case: site_build
 // expect: 2 pages
-// expect: <!DOCTYPE html><html><head><title>Home</title></head><body><h1>Welcome</h1>
+// expect: <!DOCTYPE html><html><head><title>Home</title></head><body><h1 id="welcome">Welcome</h1>
 // expect: <p>Hi <em>there</em> <b>raw</b></p>
 // expect: <footer>/ Ann</footer></body></html>
-// expect: <!DOCTYPE html><html><head><title>First</title></head><body><h1>First</h1>
+// expect: <!DOCTYPE html><html><head><title>First</title></head><body><h1 id="first">First</h1>
 // expect: <footer>/blog/first/ anon</footer><script>
 // expect: true
 // expect: body{}

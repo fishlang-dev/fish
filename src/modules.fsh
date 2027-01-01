@@ -154,6 +154,7 @@ import { quoteTree, type QuoteValue } from "./walk.fsh";
 import { FILE_SPAN } from "./program.fsh";
 import {
   callsMain,
+  evaluationOrder,
   makings,
   runsAtStartUp,
   startUp,
@@ -391,6 +392,7 @@ export function load(
     compilation.files.push({
       base: m.base,
       file: m.base === 0 ? basename(entry) : m.file,
+      path: named ? undefined : m.path,
       src: m.src,
       std,
       pkg: m.pkg,
@@ -3146,6 +3148,7 @@ export function flatten(
   // A library has no start-up, so its top-level code stays where the checker refuses it; a macro
   // round's copy of the program leaves it where it was.
   let runs: Stmt[][] = [];
+  let initsByFile: string[][] = [];
   let imports: usize[][] = [];
   for (let li: usize = 0; li < all.length; li++) {
     const to = renamesIn(all, li, taken);
@@ -3156,6 +3159,7 @@ export function flatten(
     const starts = !library && !lenient;
     const consts = starts && !modules[li]!.path.startsWith("std:");
     let ran: Stmt[] = [];
+    let fileInits: string[] = [];
     body.reverse();
     while (body.length > 0) {
       const s = body.pop()!;
@@ -3168,14 +3172,23 @@ export function flatten(
         made.reverse();
         while (made.length > 0) ran.push(made.pop()!);
       }
+      const d: Ref<Stmt> = s.kind === "export" ? s.body : s;
+      if (d.kind === "function" && d.init === true) fileInits.push(d.name);
       if (firstForeign(s, foreign, file !== "" ? file : "the entry file"))
         program.push(s);
     }
     runs.push(ran);
+    initsByFile.push(fileInits);
     imports.push([...all[li]!.deps]);
   }
   const started = startUp(compilation.ids, program, runs, imports);
   if (started !== undefined) loaded.startUp = started;
+  if (!lenient) {
+    let initOrder: string[] = [];
+    for (const i of evaluationOrder(imports))
+      for (const name of initsByFile[i]!) initOrder.push(name);
+    compilation.initOrder = initOrder.length > 0 ? initOrder : undefined;
+  }
   if (!lenient) compilation.fileNames = names;
   if (!lenient) compilation.published = publishedNames(all, loaded.modules);
   // Kept for a file read again into the same program, as `fishc watch` does; their bodies are
@@ -3961,7 +3974,12 @@ function linkOf(
     } else if (s.kind === "export") {
       const names = exportedNames(s);
       const at: Span = { start: s.start, end: s.end };
-      if (entry && s.body.kind === "function") declareIn(l, s, entry, library);
+      if (
+        entry &&
+        (s.body.kind === "function" ||
+          (s.body.kind === "let" && s.body.threadLocal === true))
+      )
+        declareIn(l, s, entry, library);
       else declareIn(l, s.body, entry, library);
       for (const name of names) {
         l.exports.set(name, { local: name });
@@ -4869,9 +4887,7 @@ class Encodings implements Scoping {
     const given: Ref<Expr> = n.args[at]!;
     const options = typeof role === "number";
     const readWithOptions =
-      role === "read" &&
-      given.kind === "object" &&
-      target.name === "readFile";
+      role === "read" && given.kind === "object" && target.name === "readFile";
     if (
       (options || readWithOptions) &&
       (given.kind !== "object" || !given.props.some((p) => isEncoding(p)))

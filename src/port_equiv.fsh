@@ -160,6 +160,7 @@ const IO_MODULES = new Set<string>([
   "fs",
   "fs/promises",
   "child_process",
+  "pty",
   "http",
   "https",
   "http2",
@@ -179,6 +180,7 @@ const IO_MODULES = new Set<string>([
   "updater",
   "site",
   "services",
+  "git",
   "worker",
   "s3",
   "postgres",
@@ -200,6 +202,7 @@ const IO_MODULES = new Set<string>([
   "express",
   "mcp",
   "oauth",
+  "github",
   "jsonrpc",
   "cli",
   "stdin",
@@ -250,10 +253,7 @@ function collectPatternNames(p: Ref<Pattern>, out: Mut<Set<string>>): void {
   }
 }
 
-function summarizeModule(
-  src: string,
-  program: Ref<Stmt[]>,
-): ModuleSummary {
+function summarizeModule(src: string, program: Ref<Stmt[]>): ModuleSummary {
   let funcs = new Map<string, FuncInfo>();
   let funcOrder: string[] = [];
   let types = new Map<string, TypeDecl>();
@@ -269,8 +269,7 @@ function summarizeModule(
         if (st.default !== undefined) ioImports.add(st.default!);
         if (st.namespace !== undefined) ioImports.add(st.namespace!);
         if (st.named !== undefined)
-          for (const spec of st.named!)
-            ioImports.add(spec.alias ?? spec.name);
+          for (const spec of st.named!) ioImports.add(spec.alias ?? spec.name);
       }
       continue;
     }
@@ -287,10 +286,17 @@ function summarizeModule(
       inner.typeParams.length === 0 &&
       inner.extends.length === 0
     ) {
-      types.set(inner.name, { kind: "interface", members: inner.members.clone() });
+      types.set(inner.name, {
+        kind: "interface",
+        members: inner.members.clone(),
+      });
       continue;
     }
-    if (inner.kind === "function" && inner.name !== "" && inner.body !== undefined) {
+    if (
+      inner.kind === "function" &&
+      inner.name !== "" &&
+      inner.body !== undefined
+    ) {
       const bodyText = src.slice(inner.start as i64, inner.end as i64);
       funcs.set(inner.name, {
         name: inner.name,
@@ -300,7 +306,9 @@ function summarizeModule(
         hasTypeParams: inner.typeParams.length > 0,
         params: inner.params.clone(),
         returnType:
-          inner.returnType !== undefined ? inner.returnType!.clone() : undefined,
+          inner.returnType !== undefined
+            ? inner.returnType!.clone()
+            : undefined,
         throws: inner.throws !== undefined,
         bodyText,
         stmtIndex: i,
@@ -432,7 +440,8 @@ function analyzeFuncBody(
     inner.kind === "function" &&
     inner.body !== undefined
   ) {
-    for (const s of inner.body!) collectLocalsInBody({ of: "stmt", node: s }, locals);
+    for (const s of inner.body!)
+      collectLocalsInBody({ of: "stmt", node: s }, locals);
     for (const s of inner.body!)
       scanNodeEffects({ of: "stmt", node: s }, locals, summary, scan);
     return;
@@ -451,7 +460,12 @@ function analyzeFuncBody(
               scanNodeEffects({ of: "stmt", node: s }, locals, summary, scan);
           } else {
             collectLocalsInBody({ of: "expr", node: init.body }, locals);
-            scanNodeEffects({ of: "expr", node: init.body }, locals, summary, scan);
+            scanNodeEffects(
+              { of: "expr", node: init.body },
+              locals,
+              summary,
+              scan,
+            );
           }
         } else if (init.kind === "function") {
           for (const s of init.body)
@@ -645,7 +659,10 @@ function resolveEquivType(
     if (t.name === "string") return { kind: "string" };
     if (t.name === "boolean") return { kind: "boolean" };
     if (t.name === "null") return { kind: "null" };
-    if ((t.name === "Array" || t.name === "ReadonlyArray") && t.args.length === 1) {
+    if (
+      (t.name === "Array" || t.name === "ReadonlyArray") &&
+      t.args.length === 1
+    ) {
       const el = resolveEquivType(
         t.args[0]!,
         fshTypes,
@@ -663,20 +680,9 @@ function resolveEquivType(
         visiting.add(t.name);
         let res: EquivType | undefined = undefined;
         if (d.kind === "alias") {
-          res = resolveEquivType(
-            d.type,
-            fshTypes,
-            tsTypes,
-            false,
-            visiting,
-          );
+          res = resolveEquivType(d.type, fshTypes, tsTypes, false, visiting);
         } else {
-          res = resolveObjectMembers(
-            d.members,
-            fshTypes,
-            tsTypes,
-            visiting,
-          );
+          res = resolveObjectMembers(d.members, fshTypes, tsTypes, visiting);
         }
         visiting.delete(t.name);
         return res;
@@ -700,11 +706,15 @@ function resolveEquivType(
     const b: Ref<TypeNode> = t.types[1]!;
     if (a.kind === "ref" && a.name === "null") {
       const inner = resolveEquivType(b, fshTypes, tsTypes, false, visiting);
-      return inner === undefined ? undefined : { kind: "nullable", inner: inner! };
+      return inner === undefined
+        ? undefined
+        : { kind: "nullable", inner: inner! };
     }
     if (b.kind === "ref" && b.name === "null") {
       const inner = resolveEquivType(a, fshTypes, tsTypes, false, visiting);
-      return inner === undefined ? undefined : { kind: "nullable", inner: inner! };
+      return inner === undefined
+        ? undefined
+        : { kind: "nullable", inner: inner! };
     }
   }
   return undefined;
@@ -718,7 +728,11 @@ function resolveObjectMembers(
 ): EquivType | undefined {
   let fields: EquivField[] = [];
   for (const m of members) {
-    if (m.kind !== "property" || typeof m.name !== "string" || m.type === undefined)
+    if (
+      m.kind !== "property" ||
+      typeof m.name !== "string" ||
+      m.type === undefined
+    )
       return undefined;
     const ft = resolveEquivType(m.type!, fshTypes, tsTypes, false, visiting);
     if (ft === undefined) return undefined;
@@ -747,7 +761,9 @@ function equivTypeToFish(t: Ref<EquivType>): string {
       let parts: string[] = [];
       for (const f of t.fields) {
         const opt = f.optional ? "?" : "";
-        parts.push(`${JSON.stringify(f.name)}${opt}: ${equivTypeToFish(f.type)}`);
+        parts.push(
+          `${JSON.stringify(f.name)}${opt}: ${equivTypeToFish(f.type)}`,
+        );
       }
       return `{ ${parts.join("; ")} }`;
     }
@@ -792,7 +808,8 @@ const EDGE_STRINGS: string[] = [
   "a\nb",
 ];
 
-const ALPHABET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-";
+const ALPHABET =
+  "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-";
 
 function generateValue(
   t: Ref<EquivType>,
@@ -815,14 +832,12 @@ function generateValue(
           : t.bits === 16
             ? -1000
             : -1000;
-      const maxVal: i64 =
-        t.bits === 8 ? (t.signed ? 127 : 255) : 1000;
+      const maxVal: i64 = t.bits === 8 ? (t.signed ? 127 : 255) : 1000;
       if (caseIdx === 0) return { kind: "int", value: 0 };
       if (caseIdx === 1) return { kind: "int", value: t.signed ? -1 : 1 };
       if (caseIdx === 2) return { kind: "int", value: 1 };
       if (caseIdx === 3) return { kind: "int", value: 42 };
-      if (caseIdx === 4)
-        return { kind: "int", value: t.signed ? -100 : 100 };
+      if (caseIdx === 4) return { kind: "int", value: t.signed ? -100 : 100 };
       const span = (maxVal - minVal + 1) as u64;
       const v = minVal + (nextRange(rng, span) as i64);
       return { kind: "int", value: v };
@@ -1249,7 +1264,8 @@ function buildFishHarness(
       lines.push(`type __In_${i} = { ${fields.join("; ")} };`);
     }
     let callArgs: string[] = [];
-    for (let j: usize = 0; j < fn.params.length; j++) callArgs.push(`__c.a${j}`);
+    for (let j: usize = 0; j < fn.params.length; j++)
+      callArgs.push(`__c.a${j}`);
     const callExpr = `${fn.name}(${callArgs.join(", ")})`;
     const inFile = join(dir, `in_${i}.jsonl`);
     const outFile = join(dir, `fish_${i}.jsonl`);
@@ -1288,7 +1304,9 @@ function buildFishHarness(
       lines.push(`      const __r = ${callExpr};`);
       lines.push(`      __out.push("ok:" + JSON.stringify(__r));`);
       lines.push(`    } catch (e) {`);
-      lines.push(`      const __msg = e instanceof Error ? e.message : "threw";`);
+      lines.push(
+        `      const __msg = e instanceof Error ? e.message : "threw";`,
+      );
       lines.push(
         `      __out.push("err:" + __msg.replace(/[\\r\\n]+/g, " "));`,
       );
@@ -1303,7 +1321,9 @@ function buildFishHarness(
   }
 
   lines.push(`function main() {`);
-  lines.push(`  const which = process.argv.length > 2 ? process.argv[2]! : "";`);
+  lines.push(
+    `  const which = process.argv.length > 2 ? process.argv[2]! : "";`,
+  );
   lines.push(`  try {`);
   for (let i: usize = 0; i < testable.length; i++) {
     lines.push(`    if (which === "" || which === "${i}") __run_${i}();`);
@@ -1532,7 +1552,12 @@ function testFilePair(
       continue;
     }
 
-    const cases = generateCases(paramTypes, options.samples, options.seed, name);
+    const cases = generateCases(
+      paramTypes,
+      options.samples,
+      options.seed,
+      name,
+    );
     testableResultIdx.push(result.functions.length);
     result.functions.push({
       name,
@@ -1753,9 +1778,7 @@ export function formatEquiv(r: Ref<EquivReport>): string {
           `${shown}: pass ${fn.name} (${plural(fn.tested, "input", "inputs")})`,
         );
       } else if (fn.status === "skip") {
-        out.push(
-          `${shown}: skip ${fn.name}: ${fn.reason ?? "passed over"}`,
-        );
+        out.push(`${shown}: skip ${fn.name}: ${fn.reason ?? "passed over"}`);
       } else if (fn.status === "fail") {
         out.push(
           `${shown}: FAIL ${fn.name} (first disagreeing input #${fn.tested}):`,

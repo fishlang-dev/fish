@@ -43,9 +43,25 @@ const FISH_GLOBALS = new Set<string>([
   "alignOf",
   "ptrOf",
   "mutPtrOf",
+  "dataPtr",
+  "mutDataPtr",
   "nullPtr",
+  "uninitialized",
+  "uninitializedArray",
+  "assumeInitialized",
   "volatileRead",
   "volatileWrite",
+  "atomicLoad",
+  "atomicStore",
+  "atomicSwap",
+  "atomicExchange",
+  "atomicCompareExchange",
+  "atomicFetchAdd",
+  "atomicFetchSub",
+  "atomicFetchAnd",
+  "atomicFetchOr",
+  "atomicFetchXor",
+  "atomicFence",
   "cString",
   "fromCString",
   "quote",
@@ -345,6 +361,10 @@ function statement(s: Ref<Stmt>, found: Mut<Found>): void {
       if (s.mutable === true)
         refuse(found, "portable.mutOf", [], s.start, s.end);
       break;
+    case "let":
+      if (s.threadLocal === true)
+        refuse(found, "portable.decoratorPlace", [], s.start, s.start + 1);
+      break;
     case "function":
       if (s.macro)
         refuse(
@@ -363,7 +383,13 @@ function statement(s: Ref<Stmt>, found: Mut<Found>): void {
         for (const d of s.marks!)
           refuse(found, "portable.decoratorPlace", [], d.start, d.end);
       // The parser keeps these as flags, not decorators, so the first '@' stands for them.
-      if (s.blocking === true || s.noPanic === true || s.hints !== undefined)
+      if (
+        s.blocking === true ||
+        s.noPanic === true ||
+        s.weak === true ||
+        s.init === true ||
+        s.hints !== undefined
+      )
         refuse(found, "portable.decoratorPlace", [], s.start, s.start + 1);
       break;
     case "class":

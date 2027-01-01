@@ -27,6 +27,7 @@ import { regexStringType } from "./context.fsh";
 import {
   type CodegenHost,
   Hooks,
+  escaped,
   exprKey,
   floatConstant,
   plain,
@@ -144,6 +145,15 @@ export class Constants<H extends CodegenHost> {
     const v = plain(tagged);
     const scalar = this.scalar(v, type);
     if (scalar !== undefined) return scalar;
+    if (
+      typeof v === "object" &&
+      v.kind === "pointer" &&
+      r?.kind === "pointer" &&
+      v.at.length === 1 &&
+      v.at[0]!.to === undefined &&
+      v.at[0]!.index === 0n
+    )
+      return "null";
     // An Atomic is its value; an atomic boolean a byte. A lock is its word, free, then its value.
     if (
       typeof v === "object" &&
@@ -176,6 +186,11 @@ export class Constants<H extends CodegenHost> {
       const arrType = type as ArrayType;
       const half = this.arrays().isHalf(arrType);
       const n = String(v.items.length);
+      if (!half && r.element === "u8") {
+        if (v.items.length === 0) return "zeroinitializer";
+        const table = this.byteTable(v.items);
+        return `{ ptr ${table}, i64 ${n}, i64 -1 }`;
+      }
       const [data, t] = [this.host.temp(), this.arrays().storageType(arrType)];
       const line2 = `${data} = call ptr @fsh_rt_array_alloc(i64 ${this.arrays().storageBytes(arrType, n)})`;
       this.host.emit(line2);
@@ -235,13 +250,11 @@ export class Constants<H extends CodegenHost> {
       (r.kind === "object" || r.kind === "class" || r.kind === "variant")
     ) {
       let made = "zeroinitializer";
-      let slot: usize = 0;
       if (r.kind === "class" && r.base !== undefined) {
         const next = this.host.temp();
-        const line5 = `${next} = insertvalue ${this.host.llvm(type)} ${made}, ${this.host.llvm(r.base)} ${this.bake(v, r.base)}, ${slot}`;
+        const line5 = `${next} = insertvalue ${this.host.llvm(type)} ${made}, ${this.host.llvm(r.base)} ${this.bake(v, r.base)}, 0`;
         this.host.emit(line5);
         made = next;
-        slot++;
       }
       let i: usize = 0;
       for (const f of r.fields) {
@@ -254,10 +267,9 @@ export class Constants<H extends CodegenHost> {
               : undefined,
           f.type,
         );
-        const line6 = `${next} = insertvalue ${this.host.llvm(type)} ${made}, ${this.host.llvm(f.type)} ${baked}, ${slot}`;
+        const line6 = `${next} = insertvalue ${this.host.llvm(type)} ${made}, ${this.host.llvm(f.type)} ${baked}, ${this.host.tables.typing.fieldSlot(type as Exclude<Type, string>, i)}`;
         this.host.emit(line6);
         made = next;
-        slot++;
         i++;
       }
       return made;
@@ -292,6 +304,15 @@ export class Constants<H extends CodegenHost> {
     if (scalar !== undefined) return scalar;
     if (
       typeof v === "object" &&
+      v.kind === "pointer" &&
+      r?.kind === "pointer" &&
+      v.at.length === 1 &&
+      v.at[0]!.to === undefined &&
+      v.at[0]!.index === 0n
+    )
+      return "null";
+    if (
+      typeof v === "object" &&
       v.kind === "interior" &&
       r?.kind === "interior"
     ) {
@@ -308,6 +329,11 @@ export class Constants<H extends CodegenHost> {
       (r.kind === "array" ||
         (r.kind === "fixed" && r.simd !== true && r.size === v.items.length))
     ) {
+      if (r.kind === "array" && r.element === "u8") {
+        if (v.items.length === 0) return "zeroinitializer";
+        const table = this.byteTable(v.items);
+        return `{ ptr ${table}, i64 ${v.items.length}, i64 -1 }`;
+      }
       const t = this.host.llvm(r.element);
       let items: string[] = [];
       for (const item of v.items) {
@@ -335,7 +361,9 @@ export class Constants<H extends CodegenHost> {
       parts.push(`${this.host.llvm(r.base)} ${base}`);
     }
     let i: usize = 0;
-    for (const f of r.fields) {
+    for (const f of this.host.tables.typing.storedFields(
+      type as Exclude<Type, string>,
+    )) {
       const d =
         v.kind === "variant"
           ? this.data(v.args[i], f.type, inArray)
@@ -347,6 +375,29 @@ export class Constants<H extends CodegenHost> {
       parts.push(`${this.host.llvm(f.type)} ${d}`);
     }
     return parts.length === 0 ? "zeroinitializer" : `{ ${parts.join(", ")} }`;
+  }
+
+  // A u8[]'s bytes as a read-only LLVM byte-string constant (`c"..."`), deduplicated across
+  // top-level constants and comptime expressions.
+  private byteTable(this: Mut<this>, items: Ref<Value[]>): string {
+    let bytes: u8[] = [];
+    for (const item of items) {
+      const raw = plain(item);
+      assert(
+        typeof raw === "bigint",
+        "internal error: a comptime u8[] element isn't an integer",
+      );
+      bytes.push(Number(raw.toString())! as u8);
+    }
+    const lit = escaped(bytes);
+    const contents = `[${bytes.length} x i8] c"${lit}"`;
+    const table = `@.data.${this.host.stableId("data", contents, contents)}`;
+    if (!this.host.emittedTables.has(table))
+      this.host.globals.push(
+        `${table} = private unnamed_addr constant ${contents}`,
+      );
+    this.host.emittedTables.add(table);
+    return table;
   }
 
   // A literal's string block: a count below zero, so it is never freed, its length, a pointer
@@ -443,11 +494,12 @@ export class Constants<H extends CodegenHost> {
       const end = at(cg, i * 2 + 1);
       if (part !== "string") {
         const [first, pair] = [cg.temp(), cg.temp()];
+        const pairType = part as ObjectType;
         cg.emit(
-          `${first} = insertvalue ${cg.llvm(part)} undef, i64 ${start}, 0`,
+          `${first} = insertvalue ${cg.llvm(part)} undef, i64 ${start}, ${cg.tables.typing.fieldPath(pairType, "0").join(", ")}`,
         );
         cg.emit(
-          `${pair} = insertvalue ${cg.llvm(part)} ${first}, i64 ${end}, 1`,
+          `${pair} = insertvalue ${cg.llvm(part)} ${first}, i64 ${end}, ${cg.tables.typing.fieldPath(pairType, "1").join(", ")}`,
         );
         return pair;
       }
@@ -515,7 +567,7 @@ export class Constants<H extends CodegenHost> {
           for (let k: usize = 0; k < captures.length; k++)
             if (captures[k]!.name === g.name) indexes.push(k + 1);
           const next = this.host.temp();
-          const line3 = `${next} = insertvalue ${this.host.llvm(named)} ${inner}, ${this.host.llvm(g.type)} ${capture(this.host, indexes, g.type)}, ${j}`;
+          const line3 = `${next} = insertvalue ${this.host.llvm(named)} ${inner}, ${this.host.llvm(g.type)} ${capture(this.host, indexes, g.type)}, ${this.host.tables.typing.fieldSlot(named, j)}`;
           this.host.emit(line3);
           inner = next;
         }
@@ -523,7 +575,7 @@ export class Constants<H extends CodegenHost> {
       }
       const next = this.host.temp();
       this.host.emit(
-        `${next} = insertvalue ${this.host.llvm(match)} ${built}, ${this.host.llvm(f.type)} ${v}, ${i}`,
+        `${next} = insertvalue ${this.host.llvm(match)} ${built}, ${this.host.llvm(f.type)} ${v}, ${this.host.tables.typing.fieldSlot(match, i)}`,
       );
       built = next;
     }
@@ -691,7 +743,7 @@ export class Constants<H extends CodegenHost> {
           if ((i as usize) < parts.length) {
             const part = this.host.temp();
             this.host.emit(
-              `${part} = extractvalue ${this.host.llvm(match)} ${whole}, ${this.host.tables.typing.rec(match).fields.findIndex((f) => f.name === String(i))}`,
+              `${part} = extractvalue ${this.host.llvm(match)} ${whole}, ${this.host.tables.typing.fieldPath(match, String(i)).join(", ")}`,
             );
             const copied2 = this.host.copied(part, parts[i as usize]!);
             return `${this.host.llvm(p)} ${this.host.convert(copied2, parts[i as usize]!, p)}`;
@@ -699,7 +751,7 @@ export class Constants<H extends CodegenHost> {
           if ((i as usize) === parts.length) {
             const index = this.host.temp();
             this.host.emit(
-              `${index} = extractvalue ${this.host.llvm(match)} ${whole}, ${this.host.tables.typing.rec(match).fields.findIndex((f) => f.name === "index")}`,
+              `${index} = extractvalue ${this.host.llvm(match)} ${whole}, ${this.host.tables.typing.fieldPath(match, "index").join(", ")}`,
             );
             return `i64 ${index}`;
           }
@@ -707,7 +759,7 @@ export class Constants<H extends CodegenHost> {
             return `ptr ${this.host.copied(s, "string")}`;
           const g = this.host.temp();
           this.host.emit(
-            `${g} = extractvalue ${this.host.llvm(match)} ${whole}, ${this.host.tables.typing.rec(match).fields.findIndex((f) => f.name === "groups")}`,
+            `${g} = extractvalue ${this.host.llvm(match)} ${whole}, ${this.host.tables.typing.fieldPath(match, "groups").join(", ")}`,
           );
           this.host.emit(
             `store ${this.host.llvm(groups!.type)} ${g}, ptr ${kept!}`,

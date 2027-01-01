@@ -59,9 +59,15 @@ export class Invocation<H extends CodegenHost> {
   }
 
   // Whether `e`'s target is a dictionary entry (`r[k]` or `r.k`).
-  isDictAssign(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): boolean {
+  isDictAssign(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "assign" }>>,
+  ): boolean {
     const target = bare(e.target);
-    if ((target.kind !== "index" && target.kind !== "member") || target.optional)
+    if (
+      (target.kind !== "index" && target.kind !== "member") ||
+      target.optional
+    )
       return false;
     const objType = this.host.typeAt(target.object);
     if (objType === undefined) return false;
@@ -91,7 +97,12 @@ export class Invocation<H extends CodegenHost> {
           this.host.kindOf(held) === "map" &&
           this.host.tables.typing.rec(held as MapType).dict !== undefined
         )
-          return this.cells().dictNullishAssign(e, target, held as MapType, wantPtr);
+          return this.cells().dictNullishAssign(
+            e,
+            target,
+            held as MapType,
+            wantPtr,
+          );
       }
     }
     const exprType = this.host.typeAt(e)!;
@@ -451,6 +462,7 @@ export class Invocation<H extends CodegenHost> {
     if (target.kind === "ident") {
       return (
         !this.host.tables.cGlobalUses.has(target) &&
+        !this.host.tables.threadLocalUses.has(target) &&
         this.host.loc(this.host.resolved(target)).type === "string"
       );
     }
@@ -483,7 +495,7 @@ export class Invocation<H extends CodegenHost> {
     }
     const operand = this.host.value(value, false);
     const text = this.host.written(operand, this.host.valueType(value));
-    const address = this.host.address(target);
+    const address = this.host.address(target, true);
     if (read !== "null") this.host.letGo(read, true);
     this.host.emit(
       `call void @fsh_rt_str_append(ptr ${address}, ptr ${read}, ptr ${text})`,
@@ -520,8 +532,9 @@ export class Invocation<H extends CodegenHost> {
     if (getter !== undefined) {
       const thisPointer2 = this.thisPointer(getter, e.object);
       // One giving nothing gives what a type parameter standing for `void` does.
+      const noArgs: string[] = [];
       const invoke2 =
-        this.transfers().invoke(getter, thisPointer2, [], exprKey(e)) ??
+        this.transfers().invoke(getter, thisPointer2, noArgs, exprKey(e)) ??
         "zeroinitializer";
       const part = this.host.inst(getter).returns;
       const get3 = this.host.typeAt(e)!;
@@ -536,15 +549,14 @@ export class Invocation<H extends CodegenHost> {
     if (this.inBlock(e)) {
       const read = this.host.temp();
       const stored2 = this.host.stored(e);
-      const line = `${read} = load ${this.host.llvm(stored2)}, ptr ${this.host.address(e)}`;
+      const line = `${read} = load ${this.host.llvm(stored2)}, ptr ${this.host.address(e, false)}`;
       this.host.emit(line);
       const stored3 = this.host.stored(e);
       const get4 = this.host.typeAt(e)!;
       return this.host.convert(read, stored3, get4);
     }
     // Through a reference, the value it points to.
-    let shared =
-      this.host.coercionAt(e.object) ?? this.host.typeAt(e.object)!;
+    let shared = this.host.coercionAt(e.object) ?? this.host.typeAt(e.object)!;
     while (typeof shared !== "string") {
       const r = this.host.tables.typing.rec(shared);
       if (r.kind !== "brand") break;
@@ -555,7 +567,7 @@ export class Invocation<H extends CodegenHost> {
         return cg.value(e.object, false);
       const read = cg.temp();
       const stored4 = cg.stored(e.object);
-      const line2 = `${read} = load ${cg.llvm(stored4)}, ptr ${cg.address(e.object)}`;
+      const line2 = `${read} = load ${cg.llvm(stored4)}, ptr ${cg.address(e.object, false)}`;
       cg.emit(line2);
       return read;
     };
@@ -594,8 +606,25 @@ export class Invocation<H extends CodegenHost> {
       return this.host.convert(size, "usize", get7);
     }
     if (sharedRec?.kind === "array") {
+      const arr = whole(this.host);
+      if (e.name === "capacity") {
+        const [cap, len, isStatic, effective] = [
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+        ];
+        this.host.emit(`${cap} = extractvalue ${ARRAY} ${arr}, 2`);
+        this.host.emit(`${len} = extractvalue ${ARRAY} ${arr}, 1`);
+        this.host.emit(`${isStatic} = icmp slt i64 ${cap}, 0`);
+        this.host.emit(
+          `${effective} = select i1 ${isStatic}, i64 ${len}, i64 ${cap}`,
+        );
+        const get8 = this.host.typeAt(e)!;
+        return this.host.convert(effective, "usize", get8);
+      }
       const length = this.host.temp();
-      const line5 = `${length} = extractvalue ${ARRAY} ${whole(this.host)}, ${e.name === "capacity" ? 2 : 1}`;
+      const line5 = `${length} = extractvalue ${ARRAY} ${arr}, 1`;
       this.host.emit(line5);
       const get8 = this.host.typeAt(e)!;
       return this.host.convert(length, "usize", get8);
@@ -662,7 +691,7 @@ export class Invocation<H extends CodegenHost> {
       this.host.tables.typing.lower(this.host.tables.typing.unfold(holder)) ===
         this.host.tables.typing.lower(object)
     ) {
-      const place = this.host.address(e);
+      const place = this.host.address(e, true);
       const held = this.host.stored(e);
       this.host.emit(`${result} = load ${this.host.llvm(held)}, ptr ${place}`);
       if (this.host.inPayload(e)) {
@@ -700,7 +729,7 @@ export class Invocation<H extends CodegenHost> {
   // move out of the field empties that place, and what it keeps outlives the copy.
   private partInPlace(this: Mut<this>, e: Ref<Expr>): string {
     const result = this.host.temp();
-    const place = this.host.address(e);
+    const place = this.host.address(e, true);
     const held = this.host.stored(e);
     this.host.emit(`${result} = load ${this.host.llvm(held)}, ptr ${place}`);
     const type = this.host.typeAt(e)!;
@@ -770,18 +799,20 @@ export class Invocation<H extends CodegenHost> {
   }
 
   // A closure's environment, from the bindings standing here for what it captures, in order:
-  // where each lives, or a copy, or the value moved in.
+  // where each lives, or a copy, or the value moved in, followed by its identity word.
   environment(
     this: Mut<this>,
     inner: InstanceId,
     froms: Ref<(LocalId | "this")[]>,
+    fnId: string = "0",
   ): string {
+    const closure = this.host.inst(inner).closure!;
+    const ll = this.host.llvm(closure);
     let result = "undef";
     let iAt: usize = 0;
     for (const id of froms) {
       const i = iAt;
       iAt++;
-      const closure = this.host.inst(inner).closure!;
       const type =
         this.host.tables.typing.rec(closure).fields[i as usize]!.type;
       let part = id === "this" ? "%this" : this.host.slot(id);
@@ -798,12 +829,15 @@ export class Invocation<H extends CodegenHost> {
         }
       }
       const next = this.host.temp();
-      const part2 = this.host.inst(inner).closure!;
-      const line3 = `${next} = insertvalue ${this.host.llvm(part2)} ${result}, ${this.host.llvm(type)} ${part}, ${i}`;
+      const line3 = `${next} = insertvalue ${ll} ${result}, ${this.host.llvm(type)} ${part}, ${this.host.tables.typing.fieldSlot(closure, i as usize)}`;
       this.host.emit(line3);
       result = next;
     }
-    return froms.length === 0 ? "zeroinitializer" : result;
+    const withId = this.host.temp();
+    this.host.emit(
+      `${withId} = insertvalue ${ll} ${result}, i64 ${fnId}, ${froms.length}`,
+    );
+    return withId;
   }
 
   // `write`, before a tuple's first element after its rest, only when an element came before it:

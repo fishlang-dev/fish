@@ -12,6 +12,7 @@ import {
 import {
   bodyOf,
   statementsOf,
+  type BodyId,
   type InstanceId,
   type LocalId,
   emptyTables,
@@ -36,8 +37,8 @@ import { stdModuleAt } from "./program.fsh";
 import {
   comptimeBlock,
   comptimeBody,
+  ComptimeHost,
   comptimeParameter,
-  type ComptimeHost,
 } from "./comptime.fsh";
 import { Printer, RUNTIME, type PrintHost } from "./runtime.fsh";
 import type { Expr, ObjectProp, Param, Span, Stmt } from "./parser.fsh";
@@ -265,7 +266,7 @@ const HOLDS_NOTHING =
 // Lowers a checked program to LLVM IR text. The module names no target triple, so clang uses the host's.
 // User functions live under `fsh.` so the C entry point `main` can wrap Fish's `main()`.
 // Release builds wrap on overflow; debug builds panic.
-class Codegen implements PrintHost, ComptimeHost, CodegenHost {
+class Codegen implements PrintHost, CodegenHost {
   src: string;
   file: string;
   release: boolean;
@@ -475,6 +476,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   jsDeclared: string | undefined;
   vtables: Map<string, string>;
   vtableSlots: Map<string, string[]>;
+  fnIdGlobals: Map<BodyId, string>;
   boxed: { dyn: string; vtable: string } | undefined;
   knownTables: Map<LocalId, string>;
   orders: Map<string, string>;
@@ -485,6 +487,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   cCallers: Set<string>;
   // The C globals the program reads or writes, declared once each.
   cGlobals: Set<string>;
+  // The `@threadLocal` globals emitted so far, by variable name to LLVM symbol.
+  threadLocalGlobals: Map<string, string>;
   // The C a `@c` struct crosses to C through, which a build compiles beside the runtime: each
   // struct's definition by its type, then each C function's shim by its name.
   cStructs: TypeMap<Type, string>;
@@ -748,6 +752,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
     this.vtables = new Map<string, string>();
     this.vtableSlots = new Map<string, string[]>();
+    this.fnIdGlobals = new Map<BodyId, string>();
     this.boxed = undefined;
     this.knownTables = new Map<LocalId, string>();
 
@@ -764,6 +769,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.foreign = new Set<string>();
     this.cCallers = new Set<string>();
     this.cGlobals = new Set<string>();
+    this.threadLocalGlobals = new Map<string, string>();
     this.cStructs = new TypeMap<Type, string>();
     this.cLines = [];
     this.cShims = new Map<string, string[]>();
@@ -801,11 +807,6 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.jsDeclared = undefined;
   }
 
-  // Comptime runs on the checked program, every function of which is checked already.
-  ensureChecked(_id: InstanceId): boolean {
-    return true;
-  }
-
   // An instance by its id, and the one being emitted.
   inst(id: InstanceId): Ref<Instance> {
     return this.tables.arenas.instanceOf(id)!;
@@ -825,7 +826,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     instance: InstanceId,
     s: Ref<Extract<Stmt, { kind: "comptime" }>>,
   ): void throws CompileError {
-    comptimeBlock(this, instance, s);
+    let host = new ComptimeHost(this.tables);
+    comptimeBlock(host, instance, s);
   }
 
   // A state a generator or future resumes at, when the function is one.
@@ -861,6 +863,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     for (const instance of [...wholes, ...parts]) {
       if (
         this.bodyAt(instance).comptime === undefined ||
+        this.bodyAt(instance).name.startsWith("tls ") ||
         !this.inst(instance).concrete
       )
         continue;
@@ -900,7 +903,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       }
       this.ranComptime.add(instance);
       try {
-        comptimeBody(this, instance);
+        let host = new ComptimeHost(this.tables);
+        comptimeBody(host, instance);
         const gives = this.inst(instance).returns;
         if (this.dropRuns(gives)) this.computedDrops.set(name, instance);
       } catch (e) {
@@ -913,6 +917,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       }
     }
     this.madeInOrder();
+    for (const name of [...this.tables.threadLocals.keys()])
+      this.threadLocalGlobal(name);
 
     partEnd(this.tables.session, "codegen comptime", timer);
     timer = partStart(this.tables.session);
@@ -1028,7 +1034,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
             continue;
           }
           if (!DECLARED.has(this.bodyAt(instance).name)) {
-            const line2 = `declare ${crossed(this.tables.typing, this.inst(instance).returns)} ${this.symbol(instance)}(${this.stdCalls().cParams(instance)})`;
+            const linkage =
+              this.bodyAt(instance).weak === true ? "extern_weak " : "";
+            const line2 = `declare ${linkage}${crossed(this.tables.typing, this.inst(instance).returns)} ${this.symbol(instance)}(${this.stdCalls().cParams(instance)})`;
             this.out.push(line2);
             this.out.push("");
           }
@@ -1287,7 +1295,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           const at = this.temp();
           // In a future the entry block is the only one every poll passes through.
           const part8 = this.inst(instance).closure!;
-          const line = `${at} = getelementptr ${this.llvm(part8)}, ptr %env, i32 0, i32 ${i}`;
+          const line = `${at} = getelementptr ${this.llvm(part8)}, ptr %env, i32 0, i32 ${this.tables.typing.fieldSlot(part8, i)}`;
           if (this.resuming !== undefined) this.allocas.push(`  ${line}`);
           else this.emit(line);
           const part9 = this.tables.typing.rec(this.inst(instance).closure!)
@@ -1431,7 +1439,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
                 ? `ptr %frame, ${this.llvm(sends)} %sent, i1 %sent.has`
                 : "ptr %frame";
           const pollType = this.futures().resultType(instance);
-          const line6 = `define internal ${pollType} ${this.symbol(instance)}(${takes}) ${this.hinted(instance)}${this.unwinds} {`;
+          const linkage =
+            this.bodyAt(instance).weak === true ? "weak" : "internal";
+          const line6 = `define ${linkage} ${pollType} ${this.symbol(instance)}(${takes}) ${this.hinted(instance)}${this.unwinds} {`;
           this.out.push(line6);
           this.out.push("entry:");
           for (const pushed of this.allocas) this.out.push(pushed);
@@ -1451,7 +1461,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           pointers.result !== undefined
             ? "void"
             : this.futures().resultType(instance);
-        const line7 = `define internal ${gives} ${named}(${params.join(", ")}) ${this.hinted(instance)}${this.unwinds} {`;
+        const linkage =
+          this.bodyAt(instance).weak === true ? "weak" : "internal";
+        const line7 = `define ${linkage} ${gives} ${named}(${params.join(", ")}) ${this.hinted(instance)}${this.unwinds} {`;
         const frame = this.pushFrame(instance);
         const budget = this.pushBudget(instance);
         this.out.push(line7);
@@ -1547,12 +1559,26 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         : [
             `@fsh_panic_abort = constant i32 ${this.panic === "abort" || this.fuzz ? 1 : 0}`,
           ];
+    // Omit runtime `declare` lines for symbols this module itself exports, so a Fish runtime unit
+    // object defining `@fsh_uni_*` or `@fsh_rt_*` does not duplicate its own declaration.
+    let definedByStart = new Set<string>();
+    for (const line of this.start) {
+      const m = /^define [^@]*@"?([\w.]+)"?\(/.exec(line);
+      if (m !== null) definedByStart.add(m[1]!);
+    }
+    const runtimeDecls =
+      definedByStart.size === 0
+        ? RUNTIME
+        : RUNTIME.filter((line) => {
+            const m = /^declare [^@]*@"?([\w.]+)"?\(/.exec(line);
+            return m === null || !definedByStart.has(m[1]!);
+          });
     const module = [
       ...this.globals.toSorted(),
       ...abort,
       ...cShimText(this.cLines, this.cShims),
       "",
-      ...RUNTIME,
+      ...runtimeDecls,
       ...[...this.intrinsics]
         .filter((line) => !this.foreign.has(/@([\w.]+)\(/.exec(line)![1]!))
         .toSorted(),
@@ -1708,8 +1734,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     const call = `${pointerSymbol(this.symbol(i))}(${given.join(", ")})`;
     const symbol = this.symbol(i);
     const hinted = this.hinted(i);
+    const linkage = this.bodyAt(i).weak === true ? "weak" : "internal";
     this.out.push(
-      `define internal ${result} ${symbol}(${taken.join(", ")}) ${hinted}${this.unwinds} {`,
+      `define ${linkage} ${result} ${symbol}(${taken.join(", ")}) ${hinted}${this.unwinds} {`,
     );
     this.out.push("entry:");
     for (const line of lines) this.out.push(line);
@@ -2706,7 +2733,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // run again.
   refused(this: Mut<this>, c: InstanceId): boolean {
     try {
-      comptimeBody(this, c);
+      let host = new ComptimeHost(this.tables);
+      comptimeBody(host, c);
       return false;
     } catch (err) {
       return (
@@ -2844,6 +2872,32 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return name;
   }
 
+  // A `@threadLocal let` global, emitted once as `thread_local global` with its static initializer.
+  threadLocalGlobal(this: Mut<this>, name: string): string {
+    const existing = this.threadLocalGlobals.get(name);
+    if (existing !== undefined) return existing;
+    const info = this.tables.threadLocals.get(name)!;
+    const symbol = info.exported
+      ? `@"${quoted(name)}"`
+      : `@"fsh.tls.${quoted(name)}"`;
+    this.threadLocalGlobals.set(name, symbol);
+    const inst = info.instance!;
+    const type = info.type!;
+    let data: string | undefined = undefined;
+    try {
+      let host = new ComptimeHost(this.tables);
+      const value = comptimeBody(host, inst);
+      data = this.constants().data(value, type);
+    } catch (_e) {
+      data = undefined;
+    }
+    const linkage = info.exported ? "" : "internal ";
+    this.globals.push(
+      `${symbol} = ${linkage}thread_local global ${this.llvm(type)} ${data ?? "zeroinitializer"}`,
+    );
+    return symbol;
+  }
+
   // Whether a const comptime stopped is made on its first read instead, as a `lazy` const is: only
   // when what stopped it is something only the run can do, or comptime doesn't do yet, and its body
   // raises no error, which the read would have nowhere to send. A panic or a throw would fail every
@@ -2919,7 +2973,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // gives the value comptime kept, and a failure is reported where the filler computes it.
   private constantData(this: Mut<this>, c: InstanceId): string | undefined {
     try {
-      const value = comptimeBody(this, c);
+      let host = new ComptimeHost(this.tables);
+      const value = comptimeBody(host, c);
       const returns = this.inst(c).returns;
       return this.constants().data(value, returns);
     } catch (_e) {
@@ -3186,7 +3241,15 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // The globals are filled before main; the runtime drops them at exit, before its leak check.
   /** @throws {CompileError} */
   fillConstants(this: Mut<this>): string[] {
-    if (this.constantGlobals.size === 0) return [];
+    if (this.constantGlobals.size === 0) {
+      const initDefs = this.initLines();
+      if (this.library && initDefs.length > 0)
+        return [
+          ...initDefs,
+          '@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @"fsh.init", ptr null }]',
+        ];
+      return initDefs;
+    }
     // Each constant's value, computed while compiling, before the filler that stores it.
     // In the order of their globals' names, whichever function asked for each first.
     const sorted = [...this.constantGlobals].toSorted((a, b) =>
@@ -3207,7 +3270,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         this.filledConsts.has(c),
     );
     let computed: Value[] = [];
-    for (const [c, _name] of globals) computed.push(comptimeBody(this, c));
+    for (const [c, _name] of globals) {
+      let host = new ComptimeHost(this.tables);
+      computed.push(comptimeBody(host, c));
+    }
     // The helpers are written out in turn, as each closes the function before it.
     // Those whose drop runs code go first, as that code may read any: the runtime drops them, the
     // last made first.
@@ -3240,16 +3306,41 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     }
     if (this.body.length === 0 && !owns) {
       this.helperLines('@"fsh.constants"', saved, "");
-      return inTurn;
+      const initDefs = this.initLines();
+      if (this.library && initDefs.length > 0)
+        return [
+          ...inTurn,
+          ...initDefs,
+          '@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @"fsh.init", ptr null }]',
+        ];
+      return [...inTurn, ...initDefs];
     }
     this.emit('call void @fsh_rt_constants(ptr @"fsh.constants.drop")');
     const filler = this.helperLines('@"fsh.constants"', saved, "");
-    return [
-      ...inTurn,
-      ...filler,
-      ...dropper,
-      '@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @"fsh.constants", ptr null }]',
+    const initDefs = this.initLines();
+    const ctors =
+      this.library && initDefs.length > 0
+        ? '@llvm.global_ctors = appending global [2 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65534, ptr @"fsh.constants", ptr null }, { i32, ptr, ptr } { i32 65535, ptr @"fsh.init", ptr null }]'
+        : '@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @"fsh.constants", ptr null }]';
+    return [...inTurn, ...filler, ...dropper, ...initDefs, ctors];
+  }
+
+  // Emits `@"fsh.init"` calling every `@init` function in import-graph then source order.
+  private initLines(this: Mut<this>): string[] {
+    const inits = [...this.tables.inits];
+    if (inits.length === 0) return [];
+    let lines: string[] = [
+      `define internal void @"fsh.init"() ${this.unwinds} {`,
+      "entry:",
     ];
+    for (const i of inits) {
+      const sym = this.symbol(i);
+      lines.push(`  call void ${sym}()`);
+    }
+    lines.push("  ret void");
+    lines.push("}");
+    lines.push("");
+    return lines;
   }
 
   // The helper emitted since `saved` was set aside, as the lines defining `name`, with the function
@@ -3556,6 +3647,20 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       : { start: this.site.start, end: this.site.end };
   }
 
+  // Unique, non-mergeable identity global for a top-level function body.
+  // Omits `unnamed_addr` so neither LLVM nor linker ICF can merge two distinct functions.
+  fnIdentityGlobal(this: Mut<this>, bodyId: BodyId): string {
+    const made = this.fnIdGlobals.get(bodyId);
+    if (made !== undefined) return made;
+    const body = this.tables.arenas.bodyOf(bodyId);
+    const key = `fnid:${body.name}@${body.start}`;
+    const n = this.stableId("fnid", key, key);
+    const name = `@fsh.fnid.${n}`;
+    this.fnIdGlobals.set(bodyId, name);
+    this.globals.push(`${name} = internal constant i8 0, align 2`);
+    return name;
+  }
+
   // A stored callable, which crosses into JS as a function.
   isCallback(t: Type): boolean {
     if (typeof t === "string") return false;
@@ -3679,7 +3784,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       out.push({
         name: fields[i]!.name,
         type: as[i]!.type,
-        path: [i],
+        path: [this.tables.typing.fieldSlot(object, i)],
         omit: as[i]!.optional !== undefined,
       });
     return out;
@@ -3872,9 +3977,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
             "  %code = call i32 @fsh_rt_exiting(i32 0, i32 0)",
             "  ret i32 %code",
           ];
+      const initCall: string[] =
+        this.tables.inits.length > 0 ? ['  call void @"fsh.init"()'] : [];
       return [
         this.mainHead(),
         "  call void @fsh_rt_args(i32 %argc, ptr %argv)",
+        ...initCall,
         ...call,
         "}",
       ];
@@ -3896,6 +4004,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.temp(),
     ];
     this.emit("call void @fsh_rt_args(i32 %argc, ptr %argv)");
+    if (this.tables.inits.length > 0) this.emit('call void @"fsh.init"()');
     const main = this.valueSymbol(this.main);
     this.emit(`${result} = call ${type} ${main}()`);
     this.emit(`${failed} = extractvalue ${type} ${result}, 0`);
@@ -3927,11 +4036,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   // Prints an uncaught error that ended main. An IoError prints its message as one line instead of
   // an inspected object dump.
-  private printMainError(
-    this: Mut<this>,
-    error: string,
-    thrownBy: Type,
-  ): void {
+  private printMainError(this: Mut<this>, error: string, thrownBy: Type): void {
     const t = this.tables.typing.lower(thrownBy);
     if (this.isIoError(t)) {
       const io = t as ClassType;
@@ -4024,6 +4129,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     );
     this.allocas.push(`  ${out} = alloca ${type}`);
     this.emit("call void @fsh_rt_args(i32 %argc, ptr %argv)");
+    if (this.tables.inits.length > 0) this.emit('call void @"fsh.init"()');
     const mainName = this.taskName(future);
     if (this.tables.typing.rec(future).gives === "i32")
       this.emit(
@@ -4421,11 +4527,11 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         if (
           this.tables.typing.lower(stored) === this.tables.typing.lower(held)
         ) {
-          const at = this.evaluation().address(object);
+          const at = this.evaluation().address(object, mutable);
           return this.transfers().blockOf(at, stored);
         }
         if (this.evaluation().holdsMember(stored, held)) {
-          const at = this.evaluation().address(object);
+          const at = this.evaluation().address(object, mutable);
           return this.evaluation().narrowedPlace(at, stored, held);
         }
       }
@@ -4438,7 +4544,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       ) {
         const field = this.evaluation().stored(object);
         if (this.evaluation().holdsMember(field, held)) {
-          const at = this.evaluation().address(object);
+          const at = this.evaluation().address(object, mutable);
           return this.evaluation().narrowedPlace(at, field, held);
         }
       }
@@ -4486,7 +4592,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       return this.ownCopy(read, get4);
     }
     if (this.evaluation().lendable(object, true)) {
-      const address2 = this.evaluation().address(object);
+      const address2 = this.evaluation().address(object, mutable);
       const stored2 = this.evaluation().stored(object);
       return this.transfers().blockOf(address2, stored2);
     }
@@ -5216,7 +5322,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     )
       return undefined;
     if (this.evaluation().lendable(e, true)) {
-      const at = this.evaluation().address(e);
+      const at = this.evaluation().address(e, mutable);
       const stored = this.evaluation().stored(e);
       return this.conversions().lend(at, stored, type);
     }
@@ -5496,7 +5602,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         this.tables.typing.lower(held) === this.tables.typing.lower(to);
     }
     if (direct) {
-      const address2 = this.evaluation().address(e);
+      const address2 = this.evaluation().address(e, mutable);
       const stored2 = this.evaluation().stored(e);
       this.placedNow();
       return this.transfers().blockOf(address2, stored2);
@@ -5563,7 +5669,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.evaluation().stored(e) === get2
     ) {
       if (this.conversions().boxHolding(to as UnionType, get2) !== undefined) {
-        const place = this.evaluation().address(e);
+        const place = this.evaluation().address(e, mutable);
         this.placedNow();
         return this.conversions().lend(place, get2, to);
       }
@@ -5575,7 +5681,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     if (this.evaluation().lendable(e, true)) {
       const stored = this.evaluation().stored(e);
       if (this.transfers().remakes(stored, get2)) {
-        const place = this.evaluation().address(e);
+        const place = this.evaluation().address(e, mutable);
         const v = this.temp();
         this.emit(`${v} = load ${this.llvm(stored)}, ptr ${place}`);
         const copy = this.lentCopy(v, stored, to, slot);
@@ -6338,8 +6444,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.evaluation().letGo(v, held);
   }
 
-  address(this: Mut<this>, targetGiven: Ref<Expr>): string {
-    return this.evaluation().address(targetGiven);
+  address(this: Mut<this>, targetGiven: Ref<Expr>, write?: boolean): string {
+    return this.evaluation().address(targetGiven, write ?? true);
   }
 
   inPayload(this: Mut<this>, e: Ref<Expr>): boolean {

@@ -13,6 +13,7 @@ import {
   type Numeric,
   isNumeric,
   type BrandType,
+  type ObjectType,
   type Type,
 } from "./typing.fsh";
 import { integerMethod, integerNamed, MATH_FLOAT } from "./context.fsh";
@@ -272,8 +273,7 @@ export class Numbers<H extends CodegenHost> {
       const narrow = op(this.host, `fptrunc double ${args[0]!} to float`);
       return op(this.host, `fpext float ${narrow} to double`);
     }
-    if (name === "f16round")
-      return call(this.host, "@fsh_rt_f16round", args);
+    if (name === "f16round") return call(this.host, "@fsh_rt_f16round", args);
     if (name in MATH_FLOAT && name !== "round")
       return call(this.host, `@fsh_math_${name}`, args);
     const x = args[0]!;
@@ -937,9 +937,14 @@ export class Numbers<H extends CodegenHost> {
     }
     if (family !== "overflowing") return v;
     const pair = this.host.temp();
-    const tuple = this.host.llvm(this.host.valueType(e));
-    this.host.emit(`${pair} = insertvalue ${tuple} undef, ${t} ${v}, 0`);
-    this.host.emit(`${result} = insertvalue ${tuple} ${pair}, i1 ${over!}, 1`);
+    const pairType = this.host.valueType(e) as ObjectType;
+    const tuple = this.host.llvm(pairType);
+    this.host.emit(
+      `${pair} = insertvalue ${tuple} undef, ${t} ${v}, ${this.host.tables.typing.fieldPath(pairType, "0").join(", ")}`,
+    );
+    this.host.emit(
+      `${result} = insertvalue ${tuple} ${pair}, i1 ${over!}, ${this.host.tables.typing.fieldPath(pairType, "1").join(", ")}`,
+    );
     return result;
   }
 

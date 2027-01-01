@@ -572,8 +572,8 @@ async function main(): Promise<void> {
 // case: router_typed_body
 // expect: 200 application/json [{"id":4,"name":"ann POST"}]
 // expect: 200 application/json [{"id":4,"name":"bob POST"}]
-// expect: 400 text/plain;charset=UTF-8 [Unexpected end of JSON input]
-// expect: 400 text/plain;charset=UTF-8 [missing field 'name' at $]
+// expect: 400 application/problem+json [{"type":"about:blank","title":"Bad Request","status":400,"detail":"Unexpected end of JSON input","errors":[{"path":"","expected":"valid JSON","message":"Unexpected end of JSON input"}]}]
+// expect: 400 application/problem+json [{"type":"about:blank","title":"Bad Request","status":400,"detail":"missing field 'name' at $","errors":[{"path":"name","expected":"string","message":"missing field 'name' at $"}]}]
 // expect: 200 text/plain;charset=UTF-8 [plain POST]
 // A handler taking its body as a type has it read from JSON and answers with what it gives as
 // JSON, an optional field left out while empty; a body that isn't that type is answered 400 with
@@ -599,11 +599,11 @@ async function main(): Promise<void> {
 // case: router_typed_form
 // expect: 200 application/json [{"name":"ann","age":7,"admin":true,"tags":["a","b"]}]
 // expect: 200 application/json [{"name":"bo","age":30,"tags":[]}]
-// expect: 400 text/plain;charset=UTF-8 [field 'age' isn't a number: "x"]
-// expect: 400 text/plain;charset=UTF-8 [missing field 'name' at $]
+// expect: 400 application/problem+json [{"type":"about:blank","title":"Bad Request","status":400,"detail":"field 'age' isn't a number: \"x\"","errors":[{"path":"age","expected":"number","message":"field 'age' isn't a number: \"x\""}]}]
+// expect: 400 application/problem+json [{"type":"about:blank","title":"Bad Request","status":400,"detail":"missing field 'name' at $","errors":[{"path":"name","expected":"string","message":"missing field 'name' at $"}]}]
 // expect: 200 application/json [{"name":"cy","age":2,"tags":["z"]}]
-// expect: 415 text/plain;charset=UTF-8 [the body is read from application/json, application/x-www-form-urlencoded or multipart/form-data, not 'text/plain']
-// expect: 415 text/plain;charset=UTF-8 [the body is read from application/json, not 'application/x-www-form-urlencoded;charset=UTF-8']
+// expect: 415 application/problem+json [{"type":"about:blank","title":"Unsupported Media Type","status":415,"detail":"the body is read from application/json, application/x-www-form-urlencoded or multipart/form-data, not 'text/plain'"}]
+// expect: 415 application/problem+json [{"type":"about:blank","title":"Unsupported Media Type","status":415,"detail":"the body is read from application/json, not 'application/x-www-form-urlencoded;charset=UTF-8'"}]
 // A typed body is read from a URL-encoded or multipart form as well as JSON: strings as given,
 // numbers and booleans parsed, a repeated key into an array, a file part left out. A body of any
 // other content type, or a form for a type no form gives, is answered 415.
@@ -673,7 +673,7 @@ async function main(): Promise<void> {
 }
 // case: router_typed_named
 // expect: 200 application/json [{"id":7,"name":"cy"}]
-// expect: 400 text/plain;charset=UTF-8 [missing field 'name' at $]
+// expect: 400 application/problem+json [{"type":"about:blank","title":"Bad Request","status":400,"detail":"missing field 'name' at $","errors":[{"path":"name","expected":"string","message":"missing field 'name' at $"}]}]
 // expect: 200 application/json [{"id":3,"name":"PUT"}]
 // expect: 200 application/json [{"id":1,"name":"di"}]
 // expect: 200 application/json [{"id":7,"name":"ed"}]
@@ -1090,7 +1090,7 @@ async function main(): Promise<void> {
 }
 // case: router_openapi
 // expect: 200 application/json 3.1.0
-// expect: {"/users":{"post":{"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},"application/x-www-form-urlencoded":{"schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},"multipart/form-data":{"schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}},"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"}},"required":["id","name"]}}}},"400":{"description":"Bad Request","content":{"text/plain":{"schema":{"type":"string"}}}},"415":{"description":"Unsupported Media Type","content":{"text/plain":{"schema":{"type":"string"}}}}}}},"/items/{id}":{"get":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"array","items":{"type":"integer"}}}}}}}}}
+// expect: {"/users":{"post":{"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},"application/x-www-form-urlencoded":{"schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},"multipart/form-data":{"schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}},"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"}},"required":["id","name"]}}}},"400":{"description":"Bad Request","content":{"application/problem+json":{"schema":{"$ref":"#/components/schemas/ProblemDetails"}}}},"415":{"description":"Unsupported Media Type","content":{"application/problem+json":{"schema":{"$ref":"#/components/schemas/ProblemDetails"}}}}}}},"/items/{id}":{"get":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"array","items":{"type":"integer"}}}}}}}}}
 // expect: 200 application/json
 // The document is made from the program's routes while compiling and served as written; the
 // route serving it isn't one of them.

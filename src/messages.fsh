@@ -79,6 +79,13 @@ export const ENGLISH: Record<string, string> = {
   "parser.inlineCold": "a function takes one '@inline' and one '@cold'",
   "parser.probe":
     "'@probe' marks a 'declare function', the tracepoint its calls fire, as in '@probe declare function requestDone(path: string, status: i64): void;'",
+  "parser.weak": "'@weak' marks a top-level function or a 'declare function'",
+  "parser.weakArg": "'@weak' takes no arguments",
+  "parser.weakProbe": "'@weak' and '@probe' can't mark the same declaration",
+  "parser.init": "'@init' marks a top-level function with a body",
+  "parser.initArg": "'@init' takes no arguments",
+  "parser.threadLocal": "'@threadLocal' marks a top-level 'let' declaration",
+  "parser.threadLocalArg": "'@threadLocal' takes no arguments",
   "parser.markFunction": "'@{0}' marks a function, a method or a class",
   "parser.hintsBody": "'@inline' and '@cold' mark a function with a body",
   "parser.mustUseNote":
@@ -193,6 +200,12 @@ export const ENGLISH: Record<string, string> = {
     "can't assign to '{0}' through '{1}'; narrow it to one member first{2}",
   "expr.assignUsing":
     "cannot assign to '{0}': it is declared with 'using', which keeps its value until its scope ends; declare another 'using' for another value",
+  "expr.assumeInitializedNeedsArray":
+    "'assumeInitialized' needs an array, not '{0}'",
+  "expr.assumeInitializedNeedsMut":
+    "'assumeInitialized' needs a 'Mut' array reference or a mutable array",
+  "expr.assumeInitializedTypeArgs":
+    "'assumeInitialized' takes at most one type argument",
   "expr.asyncCapturesPinned":
     "this async function captures '{0}', which holds an Atomic, a Lock, a Semaphore or a JoinHandle; each call works on its own copy of what it captures, which would split that state, so capture a shared value holding it instead, like 'shared({ count: new Atomic(0) })'",
   "expr.asyncDisposeByHand":
@@ -210,11 +223,33 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' isn't Copy, so it can't be bound by '@' and by names inside the pattern both; match a reference to it, or bind only one",
   "expr.atLeastArgs": "expected at least {0} arguments, but got {1}",
   "expr.atLeastOneArg": "expected at least {0} argument, but got {1}",
+  "expr.atomicFenceTypeArgs": "'atomicFence' takes no type arguments",
   "expr.atomicInteger": "'{0}' needs an integer 'Atomic', not '{1}'",
   "expr.atomicIntegerOrBoolean":
     "'{0}' needs an integer or boolean 'Atomic', not '{1}'",
   "expr.atomicNoMethod":
     "'Atomic' has no method '{0}'; it has 'load', 'store', 'add', 'sub', 'max', 'min', 'and', 'or', 'xor', 'exchange' and 'compareExchange'",
+  "expr.atomicOrderFailure":
+    "'{0}' cannot use '{1}' as its failure ordering; failure orderings allow 'relaxed', 'acquire' or 'seq_cst'",
+  "expr.atomicOrderFailureStronger":
+    "'{0}' failure ordering '{1}' cannot be stronger than success ordering '{2}'",
+  "expr.atomicOrderFence":
+    "'{0}' cannot use '{1}' ordering; fences allow 'acquire', 'release', 'acq_rel' or 'seq_cst'",
+  "expr.atomicOrderLiteral":
+    "'{0}' needs a string literal memory ordering ('relaxed', 'acquire', 'release', 'acq_rel' or 'seq_cst')",
+  "expr.atomicOrderLoad":
+    "'{0}' cannot use '{1}' ordering; atomic loads allow 'relaxed', 'acquire' or 'seq_cst'",
+  "expr.atomicOrderStore":
+    "'{0}' cannot use '{1}' ordering; atomic stores allow 'relaxed', 'release' or 'seq_cst'",
+  "expr.atomicOrderUnknown":
+    "unknown memory ordering '{0}'; expected 'relaxed', 'acquire', 'release', 'acq_rel' or 'seq_cst'",
+  "expr.atomicRawInteger": "'{0}' needs an integer pointer target, not '{1}'",
+  "expr.atomicRawIntegerOrBoolean":
+    "'{0}' needs an integer or boolean pointer target, not '{1}'",
+  "expr.atomicRawKind":
+    "'{0}' needs an integer, boolean or pointer target, not '{1}'",
+  "expr.atomicRawNeedsPtr": "'{0}' takes a raw pointer, not '{1}'",
+  "expr.atomicRawWide": "'{0}' does not support 128-bit integer '{1}'",
   "expr.awaitHere":
     "'await' isn't supported here yet: past a '&&', '||', '??', '?:' or '?.', in a loop's condition or a match, or after a call or an assignment in the same statement; give its value a name first, as in 'const x = await ...;'",
   "expr.awaitNothing":
@@ -349,8 +384,7 @@ export const ENGLISH: Record<string, string> = {
   "expr.changeRc":
     "cannot {0} '{1}' because '{2}' is an 'Rc', whose value every clone of it reads; change it inside '{2}.update(...)'",
   "expr.changeReadOnly": "cannot {0} '{1}' because it is a read-only property",
-  "expr.changeReadOnlyValue":
-    "cannot {0} '{1}' because '{2}' is read-only",
+  "expr.changeReadOnlyValue": "cannot {0} '{1}' because '{2}' is read-only",
   "expr.changeShared":
     "cannot {0} '{1}' because '{2}' is shared between threads; change it inside '{2}.update(...)'",
   "expr.changeHeldAs":
@@ -533,6 +567,12 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' isn't a class the stylesheet '{1}' that fish.toml names under [jsx] defines",
   "expr.cssUnknownClassNear":
     "'{0}' isn't a class the stylesheet '{1}' that fish.toml names under [jsx] defines; did you mean '{2}'?",
+  "expr.dataPtrFloat16":
+    "'{0}' does not support 'Float16Array' because its elements are stored as 16-bit half floats",
+  "expr.dataPtrNeedsArray": "'{0}' needs an array, not '{1}'",
+  "expr.dataPtrNeedsMut":
+    "'mutDataPtr' needs a 'Mut' array reference or a mutable array",
+  "expr.dataPtrPlace": "'{0}' needs an array reference or an array variable",
   "expr.dbgArgs": "'dbg' takes the one value to show, as in 'dbg(x + 1)'",
   "expr.defaultArgs": "'default()' takes no arguments and is always there",
   "expr.defaultNotAssignable":
@@ -1045,8 +1085,10 @@ export const ENGLISH: Record<string, string> = {
     "'new Map()' needs its key and value types, as in 'new Map<string, i64>()'",
   "expr.newNotClass": "only a class can be constructed with 'new'{0}",
   "expr.newTargetNotClass": "'new.target' can only be compared with a class",
-  "expr.newTargetOutside": "'new.target' can only be used inside a class constructor",
-  "expr.newTargetUse": "'new.target' can only be compared with a class or read for its 'name'",
+  "expr.newTargetOutside":
+    "'new.target' can only be used inside a class constructor",
+  "expr.newTargetUse":
+    "'new.target' can only be compared with a class or read for its 'name'",
   "expr.newSetArgs":
     "'new Set' takes an array of members, as in 'new Set([\"a\", \"b\"])', or nothing",
   "expr.newSetFrom":
@@ -1628,6 +1670,7 @@ export const ENGLISH: Record<string, string> = {
   "expr.takesArgOr": "'{0}' takes {1} or {2} argument",
   "expr.takesArgs": "'{0}' takes {1} arguments",
   "expr.takesArgsOr": "'{0}' takes {1} or {2} arguments",
+  "expr.takesRange": "'{0}' takes {1} to {2} arguments",
   "expr.takesPath": "'{0}' takes a path",
   "expr.takesPathAndBytes": "'{0}' takes a path and the bytes",
   "expr.takesStrings": "'{2}' takes strings, not '{0}'",
@@ -1763,6 +1806,12 @@ export const ENGLISH: Record<string, string> = {
     "'Uint8Array.fromHex' takes one string of hex digits",
   "expr.unaryOperand": "operator '{0}' cannot be applied to '{1}'",
   "expr.uncomparable": "values of type '{0}' can't be compared with '{1}': {2}",
+  "expr.uninitializedArgs":
+    "'uninitialized' takes one type argument and no arguments, like 'uninitialized<u8>()'",
+  "expr.uninitializedArrayArgs":
+    "'uninitializedArray' takes one type argument and a capacity, like 'uninitializedArray<u8>(64)'",
+  "expr.uninitializedNotPod":
+    "'{0}' only allows plain data types (numbers, booleans, raw pointers, FixedArray of plain data, or '@c' classes of plain data), not '{1}'",
   "expr.unionMemberChoice":
     "can't choose which member of '{0}' this object goes into: a member holding references is chosen by its literal fields, like 'of: \"a\"', so give each member one and write its value here as a literal",
   "expr.unixListenerNoMethod":
@@ -1811,8 +1860,7 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' takes a raw pointer like 'Ptr<u8>' first, not '{1}'",
   "expr.volatileNeedsPtr":
     "'{0}' needs a raw pointer ('Ptr<T>' or 'MutPtr<T>'), not '{1}'",
-  "expr.volatileTypeArgs":
-    "'{0}' takes at most 1 type argument",
+  "expr.volatileTypeArgs": "'{0}' takes at most 1 type argument",
   "expr.volatileTypeMismatch":
     "'{0}<{1}>' expects a pointer to '{1}', not '{2}'",
   "expr.weakNewArgs":
@@ -2151,6 +2199,19 @@ export const ENGLISH: Record<string, string> = {
   "check.macroTypeParams":
     "a macro takes no type parameters, as in 'macro function {0}(input: Ast): Ast'",
   "check.mainParams": "main() takes no parameters",
+  "check.initParams": "'@init' function takes no parameters",
+  "check.initGeneric": "'@init' function can't be generic",
+  "check.initAsync": "'@init' function can't be async",
+  "check.initGenerator": "'@init' function can't be a generator",
+  "check.initThrows": "'@init' function can't throw",
+  "check.initReturns": "'@init' function must return 'void'",
+  "check.initMain": "'@init' can't mark 'main'",
+  "check.threadLocalName":
+    "a '@threadLocal' variable is declared by its name, as in '@threadLocal let x: i64 = 0;'",
+  "check.threadLocalValue":
+    "the '@threadLocal' variable '{0}' needs a compile-time constant initializer",
+  "check.threadLocalConst":
+    "the '@threadLocal' variable '{0}' needs a compile-time constant initializer of primitives, null pointers, fixed arrays, or plain structs",
   "check.linkNoRoute":
     "the link to '{0}' reaches no route the program adds; link to a path one of its routes serves",
   "check.linkMethod":
@@ -4386,8 +4447,7 @@ export const ENGLISH: Record<string, string> = {
   "tomlwrite.holdsItself": "'toToml(value)' writes no type that holds itself",
   "tomlwrite.mapKeys":
     "'toToml(value)' writes Maps keyed by string, as a table's keys are",
-  "tomlwrite.unsupported":
-    "'toToml(value)' cannot write a value of type '{0}'",
+  "tomlwrite.unsupported": "'toToml(value)' cannot write a value of type '{0}'",
   "loadenv.fieldForm":
     "{0} reads fields with their types written, like 'PORT: u16'",
   "loadenv.fieldTypes":
@@ -4853,6 +4913,8 @@ export const ENGLISH: Record<string, string> = {
     "a benchmark is written as 'bench(\"name\", () => { ... })' at the top level of a file, its name a string literal and its body taking no parameters",
   "matchers.closeToDigits":
     "'toBeCloseTo' takes its digits as a whole number literal from 0 to 15",
+  "matchers.inlineSnapshotNot":
+    "'toMatchInlineSnapshot' can't follow '.not': a snapshot is the value as it is",
   "matchers.snapshotNot":
     "'toMatchSnapshot' can't follow '.not': a snapshot is the value as it is",
   "matchers.spread": "'{0}' takes its arguments written out, not spread",
@@ -4860,6 +4922,8 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' takes the number to be close to and, optionally, how many digits after the point must match",
   "matchers.takesCount": "'{0}' takes the number of calls to expect",
   "matchers.takesElement": "'{0}' takes the element or the text to find",
+  "matchers.takesInlineSnapshot":
+    "'{0}' takes nothing, or an expected snapshot string",
   "matchers.takesLength": "'{0}' takes the length to have",
   "matchers.takesNothing": "'{0}' takes nothing",
   "matchers.takesPattern": "'{0}' takes a regex literal or the text to find",
@@ -5196,6 +5260,14 @@ export const ENGLISH: Record<string, string> = {
     "new Date() panics in Fish on invalid text where JavaScript gives an Invalid Date; parse with Date.parse() and check for null",
   "migrate.dateParseGuided":
     "new Date() panics in Fish on invalid text where JavaScript gives an Invalid Date; use Date.parse() and check for null before constructing Date",
+  "migrate.toInt32":
+    "'{0}' truncates to a signed 32-bit integer in JavaScript, whereas Fish runs bitwise operators at 64 bits; use 'toInt32(...)' from 'std:math'",
+  "migrate.toUint32":
+    "'{0}' truncates to an unsigned 32-bit integer in JavaScript, whereas Fish runs bitwise operators at 64 bits; use 'toUint32(...)' from 'std:math'",
+  "migrate.shl32":
+    "JavaScript '<<' wraps at 32 bits, whereas Fish shifts at 64 bits; use 'shl32(x, n)' from 'std:math' when 32-bit wrapping is intended",
+  "migrate.truthiness":
+    "Fish has no truthiness; rewrite as an explicit comparison '{0}'",
   "migrate.directive":
     "an edition directive is written '// @fish-edition native', '// @fish-edition rc' or '// @fish-edition ts-compat'",
   "migrate.fileRenamed":
