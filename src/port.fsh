@@ -31,6 +31,7 @@ import {
   type TypeNode,
   type TypeParam,
 } from "./parser.fsh";
+import { migrateCli } from "./port_cli.fsh";
 import { migratePackages } from "./port_std.fsh";
 import {
   rewriteTruthinessInText,
@@ -171,14 +172,15 @@ export function skeletonText(
 ): { text: string; fixed: usize; guided: usize } {
   let ids: { last: usize } = { last: 0 };
   const routes = migrateRoutes(written, parse(written, ids));
-  const pkgs = migratePackages(routes.text, parse(routes.text, ids));
+  const cli = migrateCli(routes.text, parse(routes.text, ids));
+  const pkgs = migratePackages(cli.text, parse(cli.text, ids));
   const src = pkgs.text;
   const program = parse(src, ids);
   let edits: Edit[] = [];
   for (const at of changedConsts(path, program))
     if (src.slice(at as i64, (at + 5) as i64) === "const")
       edits.push({ start: at, end: at + 5, text: "let" });
-  let fixed: usize = edits.length + routes.count + pkgs.count;
+  let fixed: usize = edits.length + routes.count + cli.count + pkgs.count;
   for (const t of typedModes(src, program)) {
     edits.push({ start: t.start, end: t.start, text: `${t.mode}<` });
     edits.push({ start: t.end, end: t.end, text: `> ${MARKER}` });
@@ -193,7 +195,7 @@ export function skeletonText(
   return {
     text: linted.text,
     fixed: fixed + linted.fixed,
-    guided: pkgs.guided,
+    guided: cli.guided + pkgs.guided,
   };
 }
 
