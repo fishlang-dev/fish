@@ -297,7 +297,12 @@ export type UnionType = Brand<usize, "union">;
 // with it but narrow it; once every body is checked, `closeUnknown` makes it a union over every
 // type that went in, marked `unknown`, so narrowing it is a check of its tag. It moves, whatever
 // it holds, since what it holds isn't known where it is checked.
-export type UnknownRecord = { kind: "unknown"; name: string; fields: Field[] };
+export type UnknownRecord = {
+  kind: "unknown";
+  name: string;
+  fields: Field[];
+  poison?: true;
+};
 export type UnknownType = Brand<usize, "unknown">;
 
 // A borrow of a value that lives elsewhere: `Ref<T>` shared, `Mut<T>` mutable. It is a pointer
@@ -5528,6 +5533,8 @@ export class Typing {
   // and a literal whose base type is also a member adds nothing. A single member is itself.
   // An enum's union carries the enum's name, for messages.
   unionType(this: Mut<this>, parts: Type[], name?: string): Type {
+    const poison = parts.find((p) => this.isPoison(p));
+    if (poison !== undefined) return poison;
     // An `unknown` holds every other member already.
     const unknown = parts.find((p) => this.isUnknown(p));
     if (unknown !== undefined) return unknown;
@@ -5577,7 +5584,10 @@ export class Typing {
         continue;
       }
       const r = this.recRef(t);
-      if ((r.kind === "brand" && r.refine !== undefined) || r.kind === "array") {
+      if (
+        (r.kind === "brand" && r.refine !== undefined) ||
+        r.kind === "array"
+      ) {
         subsumable = true;
       } else {
         fixedCount++;
@@ -5877,6 +5887,24 @@ export class Typing {
     return this.unknownId!;
   }
 
+  // The sentinel type given to a binding whose type could not be determined after an error,
+  // compatible with every later use so cascading errors are not emitted.
+  poisonType(this: Mut<this>): UnknownType {
+    if (this.poisonId === undefined) {
+      this.poisonId = this.made<UnknownType>(
+        { kind: "unknown", name: "unknown", fields: [], poison: true },
+        "poison",
+      );
+    }
+    return this.poisonId!;
+  }
+
+  isPoison(t: Type | undefined): boolean {
+    return (
+      t !== undefined && this.poisonId !== undefined && t === this.poisonId
+    );
+  }
+
   // Whether a place declared `t` read as `read` is read as a number it may hold as another kind, as
   // an `unknown` or a union of numbers may: what is read, and lent, is then a converted copy.
   readsNumber(
@@ -5895,7 +5923,8 @@ export class Typing {
   }
 
   isUnknown(t: Type | undefined): boolean {
-    if (t === undefined || typeof t === "string") return false;
+    if (t === undefined || typeof t === "string" || this.isPoison(t))
+      return false;
     const r = this.recRef(t);
     return r.kind === "unknown" || (r.kind === "union" && r.unknown === true);
   }
@@ -6061,6 +6090,7 @@ export class Typing {
   }
 
   private unknownId?: UnknownType;
+  private poisonId?: UnknownType;
   private holding: Type[] = [];
 
   typeParameter(
@@ -7985,7 +8015,11 @@ export class Typing {
       const returns = this.replaced(r.returns, swap);
       const throws =
         r.throws !== undefined ? this.replaced(r.throws, swap) : undefined;
-      const expanded = this.expandFunctionRest(r.names, params, r.rest === true);
+      const expanded = this.expandFunctionRest(
+        r.names,
+        params,
+        r.rest === true,
+      );
       if (
         expanded.params.length === r.params.length &&
         !expanded.params.some((p, i) => p !== r.params[i as usize]) &&
@@ -8546,11 +8580,7 @@ export class Typing {
 
   // An object type carrying a `@version` identity distinct from unversioned objects of the same
   // shape, preserving its declared field order and readonly flag while lowering to the plain shape.
-  versionedObject(
-    this: Mut<this>,
-    t: ObjectType,
-    version: string,
-  ): ObjectType {
+  versionedObject(this: Mut<this>, t: ObjectType, version: string): ObjectType {
     const r = this.rec(t);
     const ordered = this.inDeclaredOrder(
       t,
@@ -8741,7 +8771,8 @@ export class Typing {
     return (
       this.lower(from) === this.lower(to) &&
       this.fits(from, to) &&
-      (!mutable || (this.fits(to, from) && this.unlocks(from, to) === undefined))
+      (!mutable ||
+        (this.fits(to, from) && this.unlocks(from, to) === undefined))
     );
   }
 
@@ -8819,20 +8850,19 @@ export class Typing {
         sawLength = true;
         continue;
       }
-      if (
-        !(
-          this.isOption(f.type) ||
-          (f.optional !== undefined &&
-            f.optional !== "undefined" &&
-            (this.isUnknown(f.type) || this.lower(f.type) === "null"))
-        )
-      )
+      if (!(
+        this.isOption(f.type) ||
+        (f.optional !== undefined &&
+          f.optional !== "undefined" &&
+          (this.isUnknown(f.type) || this.lower(f.type) === "null"))
+      ))
         return false;
     }
     return sawLength;
   }
 
   fits(this: Mut<this>, from: Type, to: Type): boolean {
+    if (this.isPoison(from) || this.isPoison(to)) return true;
     if (from === to && this.kindOf(to) !== "param") return true;
     // A string literal fits a pattern it matches; a pattern is a string. Both are strings once
     // lowered, so this comes first.

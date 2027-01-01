@@ -54,8 +54,8 @@ export const COMMANDS: Command[] = [
     name: "watch",
     summary: "rebuild and rerun a program whenever its files change",
     usage: [
-      "fishc watch [<file.fsh>] [--release] [-g] [--leaks] [--profile] [--heap-profile] [--trace-runtime] [--timings[=functions]] [--clear] [--debounce <ms>] [--verify] [--watch <path>]... [--flag <name>[=<value>]]... [-- <args>...]",
-      "fishc watch [<file.fsh>] --check [--timings[=functions]]",
+      "fishc watch [<file.fsh>] [--release] [-g] [--leaks] [--profile] [--heap-profile] [--trace-runtime] [--timings[=functions]] [--clear] [--debounce <ms>] [--verify] [--all-errors] [--watch <path>]... [--flag <name>[=<value>]]... [-- <args>...]",
+      "fishc watch [<file.fsh>] --check [--timings[=functions]] [--all-errors]",
     ],
   },
   {

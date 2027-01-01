@@ -1118,6 +1118,17 @@ export class Expressions<C extends Context> implements Union<C> {
       callee.kind === "member"
         ? this.receivers().receiverType(callee)
         : undefined;
+    if (
+      callee.kind === "member" &&
+      receiver !== undefined &&
+      this.typing().isPoison(receiver)
+    ) {
+      for (const a of e.args) {
+        if (a.kind === "spread") this.value(a.value);
+        else this.value(a);
+      }
+      return { type: receiver, what: `'${callee.name}'` };
+    }
     // A method a class extending Map or Set doesn't declare is the embedded collection's.
     if (
       callee.kind === "member" &&
@@ -2428,8 +2439,7 @@ export class Expressions<C extends Context> implements Union<C> {
           pArg.end,
         );
       const ptr = pType as PointerType;
-      if (isRefType(this.typing(), pHeld))
-        this.ctx.coercions().set(pArg, ptr);
+      if (isRefType(this.typing(), pHeld)) this.ctx.coercions().set(pArg, ptr);
       if (!reads && !pRec.mutable)
         throw catalogued(
           "E1006",
@@ -3185,6 +3195,7 @@ export class Expressions<C extends Context> implements Union<C> {
         if (e.narrows !== undefined)
           return this.interop().narrowedReturn(e.expr, e.narrows);
         let given = this.value(e.expr);
+        if (this.typing().isPoison(given)) return given;
         const wanted = this.ctx.exprsState.wanted.get(e);
         if (wanted !== undefined) {
           const other = this.readOther(e.expr, given, wanted);
@@ -3240,6 +3251,10 @@ export class Expressions<C extends Context> implements Union<C> {
         const object = isRefType(this.typing(), through)
           ? this.typing().rec(through).to
           : through;
+        if (this.typing().isPoison(object)) {
+          this.value(e.index);
+          return object;
+        }
         // A fixed array's element, checked against its known length when the program runs.
         if (isFixed(this.typing(), object)) {
           if (linked)
@@ -3576,6 +3591,8 @@ export class Expressions<C extends Context> implements Union<C> {
           );
         }
         // As `binaryType` says of an operand of no type.
+        if (this.typing().isPoison(type))
+          return e.op === "!" ? "boolean" : type;
         if (type === "never") return e.op === "!" ? "boolean" : "never";
         if (
           e.op === "!"
@@ -3623,6 +3640,7 @@ export class Expressions<C extends Context> implements Union<C> {
         const entry = this.receivers().dictEntry(e.operand);
         if (entry !== undefined) throw this.receivers().dictWrite(entry.place);
         const target = this.coercion().assignable(e.operand, true);
+        if (this.typing().isPoison(target)) return target;
         this.coercion().setterRaises(e, e.operand);
         // A loose brand takes back the base `++` gives; a strict one or a unit only through `as`.
         const brand = recOf(this.typing(), target);
@@ -4014,7 +4032,8 @@ export class Expressions<C extends Context> implements Union<C> {
         this.typing().rec(otherwise as RefType).mutable
       ) {
         if (
-          this.ctx.tables().typing.lower(a) === this.ctx.tables().typing.lower(b)
+          this.ctx.tables().typing.lower(a) ===
+          this.ctx.tables().typing.lower(b)
         )
           return then;
         if (!this.ctx.instance().concrete) {
@@ -4286,6 +4305,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (e.op === "in") {
       if (e.right.kind === "ident") this.ctx.exprsState.objects.add(e.right.id);
       const tested = this.value(e.right);
+      if (this.typing().isPoison(tested)) return "boolean";
       this.ctx.exprsState.once.add(e.right.id);
       if (this.expecting().dictOf(tested) !== undefined) {
         const key = this.expecting().dictKey(e.left);
@@ -4860,6 +4880,7 @@ export class Expressions<C extends Context> implements Union<C> {
     to: Type,
     message: string,
   ): void {
+    if (this.typing().isPoison(type) || this.typing().isPoison(to)) return;
     const now = this.ctx.tables().rewrites.rewritten(given);
     if (now !== undefined) this.coerceNow(now, type, to, message);
     else this.coerceNow(given, type, to, message);
@@ -4920,6 +4941,7 @@ export class Expressions<C extends Context> implements Union<C> {
     to: Type,
     message: string,
   ): void {
+    if (this.typing().isPoison(given) || this.typing().isPoison(to)) return;
     let type = given;
     const other = this.readOther(e, type, to);
     if (other !== undefined) {
@@ -4943,8 +4965,7 @@ export class Expressions<C extends Context> implements Union<C> {
         held !== type &&
         (wants === undefined || low === "f64" || low === "f32")
       ) {
-        if (e.kind === "member")
-          this.ctx.instance().narrowedFields?.delete(e);
+        if (e.kind === "member") this.ctx.instance().narrowedFields?.delete(e);
         this.ctx.types().set(e, held);
         type = held;
       }
@@ -5289,10 +5310,7 @@ export class Expressions<C extends Context> implements Union<C> {
       !this.ctx.tables().typing.fits(type, lent) &&
       this.ctx
         .tables()
-        .typing.fits(
-          this.typing().rec(type).to,
-          this.typing().rec(lent).to,
-        )
+        .typing.fits(this.typing().rec(type).to, this.typing().rec(lent).to)
     ) {
       this.ctx.coercions().set(e, to);
       return;
@@ -5941,7 +5959,7 @@ export class Expressions<C extends Context> implements Union<C> {
   condition(this: Mut<this>, e: Ref<Expr>): void {
     const type = this.operand(e);
     // A value of no type is in code an instance never reaches, where anything goes.
-    if (type === "never") return;
+    if (type === "never" || this.typing().isPoison(type)) return;
     if (this.typing().isOption(type))
       throw catalogued(
         "E0102",

@@ -11766,9 +11766,14 @@ async function main(): Promise<void> {
     GITHUB.store(errorFormat === "github");
   }
   if (values["all-errors"] === true) {
-    if (command !== "build" && command !== "check" && command !== "run")
+    if (
+      command !== "build" &&
+      command !== "check" &&
+      command !== "run" &&
+      command !== "watch"
+    )
       fail(
-        `fishc: '--all-errors' shows every error a build, check or run found; 'fishc ${command ?? ""}' takes no '--all-errors'`,
+        `fishc: '--all-errors' shows every error a build, check, run or watch found; 'fishc ${command ?? ""}' takes no '--all-errors'`,
       );
     ALL_ERRORS.store(true);
   }
