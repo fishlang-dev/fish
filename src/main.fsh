@@ -628,6 +628,17 @@ import {
 } from "./bloat.fsh";
 import { bloatWhyOf } from "./bloatwhy.fsh";
 import { LLDB_RULES, withDebugInfo } from "./debuginfo.fsh";
+import {
+  buildLldbArgs,
+  diagnoseAttachError,
+  findSplitDebugInfo,
+  parseDebugMode,
+  preflightAttach,
+  processBinaryPath,
+  readYamaPtraceScope,
+  validateDebugTarget,
+  type DebugInfoResult,
+} from "./debug.fsh";
 import { coverageReport, parseMinCoverage, withCoverage } from "./coverage.fsh";
 import { mutantsIn, mutated } from "./mutate.fsh";
 import { jsModule, type JsModule } from "./jsgen.fsh";
@@ -11386,6 +11397,8 @@ async function main(): Promise<void> {
           "heap-profile": { type: "boolean" },
           "trace-runtime": { type: "boolean" },
           debug: { type: "boolean", short: "g" },
+          attach: { type: "string" },
+          core: { type: "string" },
           timings: { type: "boolean" },
           "timings-functions": { type: "boolean" },
           "timings-json": { type: "string" },
@@ -15174,6 +15187,86 @@ async function main(): Promise<void> {
     fail(
       `fishc ${command ?? ""}: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread|undefined|memory|ownership', then run the binary it writes`,
     );
+  if (
+    (values.attach !== undefined || values.core !== undefined) &&
+    command !== "debug"
+  )
+    fail(
+      `fishc ${command ?? ""}: '--attach' and '--core' apply only to 'fishc debug'`,
+    );
+  if (
+    command === "debug" &&
+    (values.attach !== undefined || values.core !== undefined)
+  ) {
+    const mode = (() => {
+      try {
+        const parsed = parseDebugMode(
+          values.attach,
+          values.core,
+          values.symbols,
+          positionals.slice(1),
+          flags,
+          values.panic,
+        );
+        validateDebugTarget(parsed);
+        return parsed;
+      } catch (e) {
+        return fail((e as { message: string }).message);
+      }
+    })();
+    const lldb =
+      which("lldb") ??
+      fail(
+        "fishc debug: no lldb on PATH; install LLVM's lldb, or on macOS the Xcode command line tools",
+      );
+    const binaryPath =
+      mode.kind === "core" ? mode.binary : processBinaryPath(mode.pid);
+    if (mode.kind === "attach") {
+      const pre = preflightAttach(mode.pid, binaryPath);
+      if (!pre.ok) {
+        console.error(pre.error!);
+        process.exit(1);
+      }
+      if (pre.warning !== undefined) console.error(pre.warning!);
+    }
+    const debugInfo: DebugInfoResult =
+      binaryPath !== undefined
+        ? findSplitDebugInfo(binaryPath!, mode.symbolsDir, [])
+        : {
+            buildId: undefined,
+            symbolFile: undefined,
+            searchPaths:
+              mode.symbolsDir !== undefined ? [resolve(mode.symbolsDir!)] : [],
+            embedded: false,
+            warning:
+              mode.kind === "attach"
+                ? `fishc debug: could not determine executable path for PID ${mode.pid}; pass '--symbols <dir>' if split debug info is needed`
+                : undefined,
+          };
+    if (debugInfo.warning !== undefined) console.error(debugInfo.warning!);
+    const scratch = scratchDir("fishc-debug-");
+    const rules = join(scratch, "fish_lldb.py");
+    let code = 1;
+    try {
+      writeFileSync(rules, LLDB_RULES);
+      const lldbArgs = buildLldbArgs(mode, rules, debugInfo);
+      code = ranProgram(lldb, lldbArgs);
+      if (code !== 0 && mode.kind === "attach") {
+        const hint = diagnoseAttachError(
+          "attach failed",
+          mode.pid,
+          process.platform,
+          readYamaPtraceScope(),
+        );
+        if (hint !== undefined) console.error(hint!);
+      }
+    } catch (e) {
+      console.error((e as { message: string }).message);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+    process.exit(code);
+  }
   let target = file;
   let out = values.out;
   // With no file, the package around the working directory is built, as cargo builds one.
