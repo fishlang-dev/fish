@@ -2322,7 +2322,8 @@ function load(compilation: Mut<Compilation>, part: Mut<Part>): void {
     compilation.session.std.times.push(0);
     compilation.session.std.kept.push([]);
   }
-  if (compilation.session.std.times[i]! > 1) {
+  const threshold: usize = compilation.session.std.eager === true ? 0 : 1;
+  if (compilation.session.std.times[i]! > threshold) {
     part.statements = compilation.session.std.kept[i]!.clone();
     return;
   }
@@ -2335,7 +2336,7 @@ function load(compilation: Mut<Compilation>, part: Mut<Part>): void {
   part.statements = parseRange(STD_SOURCE, ids, part.start, end);
   lowerNamespaces(ids, part.statements);
   compilation.session.std.last = ids.last;
-  if (compilation.session.std.times[i]! > 1)
+  if (compilation.session.std.times[i]! > threshold)
     compilation.session.std.kept[i] = part.statements.clone();
 }
 

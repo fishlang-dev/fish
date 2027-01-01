@@ -589,6 +589,12 @@ export const COMMANDS: Command[] = [
     usage: ["fishc daemon"],
   },
   {
+    name: "worker",
+    summary:
+      "serve sequential build, check and parse requests over JSON lines on stdio",
+    usage: ["fishc worker", "fishc build --batch"],
+  },
+  {
     name: "cache",
     summary: "show the object cache's size, or clean its objects",
     usage: ["fishc cache [clean]"],
