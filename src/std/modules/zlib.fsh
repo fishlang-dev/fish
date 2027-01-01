@@ -1,17 +1,3 @@
-declare function fsh_rt_zlib_run(
-  inflating: i64,
-  bits: i64,
-  level: i64,
-  memLevel: i64,
-  strategy: i64,
-  dictionary: Ptr<u8>,
-  words: i64,
-  data: Ptr<u8>,
-  length: i64,
-  limit: i64,
-  result: MutPtr<i64>,
-): Ptr<u8>;
-declare function fsh_rt_zlib_take(run: Ptr<u8>, out: MutPtr<u8>): void;
 declare function fsh_rt_brotli_run(
   decoding: i64,
   params: Ptr<i64>,
@@ -32,7 +18,6 @@ declare function fsh_rt_zstd_run(
   result: MutPtr<i64>,
 ): Ptr<u8>;
 declare function fsh_rt_zstd_take(run: Ptr<u8>, out: MutPtr<u8>): void;
-declare function fsh_rt_crc32(crc: i64, data: Ptr<u8>, length: i64): i64;
 
 // Node's zlib.crc32: the CRC-32 gzip and zip use, of a string's UTF-8 bytes or the bytes given,
 // continuing from value, the CRC-32 of what came before them. A value outside 32 bits panics, as
@@ -46,7 +31,7 @@ export function crc32(data: string | u8[], value: i64 = 0): i64 {
   const input =
     typeof data === "string" ? new TextEncoder().encode(data) : data;
   if (input.length === 0) return value;
-  return unsafe { fsh_rt_crc32(value, ptrOf(input[0]), input.length as i64) };
+  return zlibCrc32(value, input);
 }
 
 // What a compression or decompression throws, carrying zlib's: the message, zlib's
@@ -333,37 +318,20 @@ function checked(
   dictionary: Ref<u8[]>,
 ): u8[] throws ZlibError {
   const limit = tuning.limit;
-  // A pointer is taken to an element, so an empty array is passed as one byte of length 0.
-  const none: u8[] = [0 as u8];
-  let result: i64[] = [0, 0, 0];
-  const done = unsafe {
-    fsh_rt_zlib_run(
-      inflating ? 1 : 0,
-      tuning.bits,
-      tuning.level,
-      tuning.memLevel,
-      tuning.strategy,
-      dictionary.length === 0 ? ptrOf(none[0]) : ptrOf(dictionary[0]),
-      dictionary.length as i64,
-      input.length === 0 ? ptrOf(none[0]) : ptrOf(input[0]),
-      input.length as i64,
-      limit,
-      mutPtrOf(result[0]),
-    )
-  };
-  let out: u8[] = new Array(result[2] === 0 ? 1 : result[2]).fill(0 as u8);
-  unsafe {
-    fsh_rt_zlib_take(done, mutPtrOf(out[0]));
-  }
-  if (result[2] === 0) out = [];
-  if (result[0] === 2) throw tooLarge(limit);
-  if (result[0] !== 0)
-    throw new ZlibError(
-      new TextDecoder().decode(out),
-      result[1],
-      codeOf(result[1]),
-    );
-  return out;
+  const res = zlibRun(
+    inflating,
+    tuning.bits,
+    tuning.level,
+    tuning.memLevel,
+    tuning.strategy,
+    dictionary,
+    input,
+    limit,
+  );
+  if (res.status === 2) throw tooLarge(limit);
+  if (res.status !== 0)
+    throw new ZlibError(res.message, res.errno, codeOf(res.errno));
+  return res.out;
 }
 
 @blocking
