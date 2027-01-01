@@ -1705,7 +1705,8 @@ export class Places<I extends Instance> {
       const held = this.typing.unfold(this.referent(object));
       const heldKind = this.typing.kindOf(held);
       if (heldKind === "object" || heldKind === "class") {
-        const key = this.referent(this.valueType(e.index));
+        const idx = this.valueType(e.index);
+        const key = this.referent(idx);
         const keyRec = this.typing.recOf(key);
         if (
           keyRec?.kind === "union" &&
