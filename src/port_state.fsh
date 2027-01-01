@@ -1391,7 +1391,7 @@ function rewriteExpr(
           return;
         }
         if (sv.kind === "lock") {
-          const param = freshParam(e, name);
+          const param = freshParam(e, name, ctx.heldLocks);
           const body = e.prefix ? `${e.op}${param}` : `${param}${e.op}`;
           const replacement = asStmt
             ? `${name}.update((${param}) => { ${body}; })`
@@ -1429,7 +1429,7 @@ function rewriteExpr(
             markLockAcrossAwait(ctx, stmtStart);
             return;
           }
-          const param = freshParam(e, root!);
+          const param = freshParam(e, root!, ctx.heldLocks);
           const prev = ctx.heldLocks.get(root!);
           ctx.heldLocks.set(root!, param);
           let hoisted: string[] = [];
@@ -1500,7 +1500,7 @@ function rewriteExpr(
             markLockAcrossAwait(ctx, stmtStart);
             return;
           }
-          const param = freshParam(e, name);
+          const param = freshParam(e, name, ctx.heldLocks);
           const prev = ctx.heldLocks.get(name);
           ctx.heldLocks.set(name, param);
           const rhs = rewriteSubExpr(ctx, e.value, shadowed, stmtStart);
@@ -1552,7 +1552,7 @@ function rewriteExpr(
             markLockAcrossAwait(ctx, stmtStart);
             return;
           }
-          const param = freshParam(e, root!);
+          const param = freshParam(e, root!, ctx.heldLocks);
           const prev = ctx.heldLocks.get(root!);
           ctx.heldLocks.set(root!, param);
           let hoisted: string[] = [];
@@ -1619,7 +1619,7 @@ function rewriteExpr(
           markLockAcrossAwait(ctx, stmtStart);
           return;
         }
-        const param = freshParam(e, root!);
+        const param = freshParam(e, root!, ctx.heldLocks);
         const prev = ctx.heldLocks.get(root!);
         ctx.heldLocks.set(root!, param);
         let hoisted: string[] = [];
@@ -2039,9 +2039,14 @@ function containsDirectAwait(n: AnyNode): boolean {
   return found;
 }
 
-function freshParam(e: Ref<Expr>, rootName: string): string {
+function freshParam(
+  e: Ref<Expr>,
+  rootName: string,
+  heldLocks: Ref<Map<string, string>>,
+): string {
   let used = new Set<string>();
   used.add(rootName);
+  for (const [, p] of heldLocks) used.add(p);
   collectIdents({ of: "expr", node: e }, used);
   if (!used.has("s")) return "s";
   if (!used.has("v")) return "v";
