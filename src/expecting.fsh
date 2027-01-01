@@ -1184,8 +1184,7 @@ export class Expecting<C extends Context> {
         const numbers = membersOf(this.typing(), lent).filter((m) =>
           isNumeric(m),
         );
-        if (numbers.length === 1)
-          this.choicesCast(e, numbers[0]! as Numeric);
+        if (numbers.length === 1) this.choicesCast(e, numbers[0]! as Numeric);
       }
     }
     if (e.kind === "conditional") {
@@ -3404,11 +3403,7 @@ export class Expecting<C extends Context> {
     };
   }
 
-  private replaceMockExpr(
-    this: Mut<this>,
-    id: usize,
-    into: Expr,
-  ): Expr {
+  private replaceMockExpr(this: Mut<this>, id: usize, into: Expr): Expr {
     return this.ctx.tables().rewrites.replaceAt(id, into);
   }
 
@@ -3600,6 +3595,9 @@ export class Expecting<C extends Context> {
     });
     this.ctx.tables().madeArrows.addId(arrow.id);
     this.ctx.tables().arrowNames.setId(arrow.id, e.name);
+    const declaredId = this.ctx.byName().get(name!);
+    if (declaredId !== undefined)
+      this.ctx.tables().fnValueBodies.setId(arrow.id, declaredId);
     return arrow;
   }
 

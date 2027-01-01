@@ -313,6 +313,7 @@ export const RUNTIME = [
   "declare ptr @fsh_rt_dyn_retain(ptr)",
   "declare i1 @fsh_rt_dyn_release(ptr)",
   "declare void @fsh_rt_dyn_free(ptr)",
+  "declare i64 @fsh_rt_fn_next_id()",
   "declare i32 @fsh_rt_tcp_write(ptr, ptr, ptr, ptr, ptr, ptr)",
   "declare i32 @fsh_rt_tcp_connect(ptr, ptr, i64, ptr, ptr, ptr)",
   "declare i32 @fsh_rt_signal_enter(ptr, ptr, ptr)",

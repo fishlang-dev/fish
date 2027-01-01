@@ -1690,6 +1690,25 @@ export class Expressions<C extends Context> implements Union<C> {
         what: "'blackBox'",
       };
     }
+    // std's `__fnId(f)`: the u64 identity of a closure or stored callable, readable only by std.
+    if (
+      callee.kind === "ident" &&
+      callee.name === "__fnId" &&
+      (e.start >= STD_BASE ||
+        stdModuleAt(this.ctx.tables().files, e.start) !== undefined) &&
+      e.args.length === 1
+    ) {
+      const a: Ref<Expr> = e.args[0]!;
+      const t = this.value(a);
+      if (!isRefType(this.typing(), t)) {
+        const lent = this.ctx.tables().typing.refType(t, false);
+        this.coerce(a, t, lent, "");
+      }
+      return {
+        type: "u64",
+        what: "'__fnId'",
+      };
+    }
     // The literal classes a program's JSX writes, checked against the stylesheet fish.toml names.
     if (
       callee.kind === "ident" &&
@@ -2428,8 +2447,7 @@ export class Expressions<C extends Context> implements Union<C> {
           pArg.end,
         );
       const ptr = pType as PointerType;
-      if (isRefType(this.typing(), pHeld))
-        this.ctx.coercions().set(pArg, ptr);
+      if (isRefType(this.typing(), pHeld)) this.ctx.coercions().set(pArg, ptr);
       if (!reads && !pRec.mutable)
         throw catalogued(
           "E1006",
@@ -4014,7 +4032,8 @@ export class Expressions<C extends Context> implements Union<C> {
         this.typing().rec(otherwise as RefType).mutable
       ) {
         if (
-          this.ctx.tables().typing.lower(a) === this.ctx.tables().typing.lower(b)
+          this.ctx.tables().typing.lower(a) ===
+          this.ctx.tables().typing.lower(b)
         )
           return then;
         if (!this.ctx.instance().concrete) {
@@ -4943,8 +4962,7 @@ export class Expressions<C extends Context> implements Union<C> {
         held !== type &&
         (wants === undefined || low === "f64" || low === "f32")
       ) {
-        if (e.kind === "member")
-          this.ctx.instance().narrowedFields?.delete(e);
+        if (e.kind === "member") this.ctx.instance().narrowedFields?.delete(e);
         this.ctx.types().set(e, held);
         type = held;
       }
@@ -5289,10 +5307,7 @@ export class Expressions<C extends Context> implements Union<C> {
       !this.ctx.tables().typing.fits(type, lent) &&
       this.ctx
         .tables()
-        .typing.fits(
-          this.typing().rec(type).to,
-          this.typing().rec(lent).to,
-        )
+        .typing.fits(this.typing().rec(type).to, this.typing().rec(lent).to)
     ) {
       this.ctx.coercions().set(e, to);
       return;

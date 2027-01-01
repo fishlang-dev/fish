@@ -675,7 +675,15 @@ export class Evaluation<H extends CodegenHost> {
       case "arrow": {
         const inner = this.host.callOf(e)!;
         const list = [...this.host.inst(inner).captures!.values()];
-        return this.invocation().environment(inner, list);
+        const fnBody = this.host.tables.fnValueBodies.get(e);
+        const fnId = this.host.temp();
+        if (fnBody !== undefined) {
+          const sym = this.host.fnIdentityGlobal(fnBody);
+          this.host.emit(`${fnId} = ptrtoint ptr ${sym} to i64`);
+        } else {
+          this.host.emit(`${fnId} = call i64 @fsh_rt_fn_next_id()`);
+        }
+        return this.invocation().environment(inner, list, fnId);
       }
       case "object": {
         const type = this.host.typeAt(e) as ObjectType;

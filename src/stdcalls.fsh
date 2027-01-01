@@ -759,6 +759,47 @@ export class StdCalls<H extends CodegenHost> {
           (e.callee.name === "__blackBoxAddress" && e.start >= STD_BASE))
       )
         return this.host.value(e.args[0]!, false);
+      // std's `__fnId(f)`: the u64 identity of a closure or stored callable.
+      if (
+        e.callee.kind === "ident" &&
+        e.callee.name === "__fnId" &&
+        (e.start >= STD_BASE ||
+          stdModuleAt(this.host.tables.files, e.start) !== undefined) &&
+        e.args.length === 1
+      ) {
+        const ptr = this.host.value(e.args[0]!, false);
+        const key = this.host.referent(this.host.valueType(e.args[0]!));
+        const r =
+          typeof key === "string"
+            ? undefined
+            : this.host.tables.typing.rec(key);
+        if (r?.kind === "closure") {
+          const [at, id] = [this.host.temp(), this.host.temp()];
+          this.host.emit(
+            `${at} = getelementptr ${this.host.llvm(key)}, ptr ${ptr}, i32 0, i32 ${r.fields.length}`,
+          );
+          this.host.emit(`${id} = load i64, ptr ${at}`);
+          return id;
+        }
+        if (r?.kind === "dyn" && this.host.tables.typing.callableOf.has(r.of)) {
+          const [dyn, data, table, id] = [
+            this.host.temp(),
+            this.host.temp(),
+            this.host.temp(),
+            this.host.temp(),
+          ];
+          this.host.emit(`${dyn} = load ${DYN}, ptr ${ptr}`);
+          this.host.emit(`${data} = extractvalue ${DYN} ${dyn}, 0`);
+          this.host.emit(`${table} = extractvalue ${DYN} ${dyn}, 1`);
+          const fn = this.dynamic().vslot(table, 2);
+          this.host.emit(`${id} = call i64 ${fn}(ptr ${data})`);
+          return id;
+        }
+        assert(
+          false,
+          `internal error: __fnId on non-callable type '${this.host.tables.typing.show(key)}'`,
+        );
+      }
       if (e.callee.kind === "ident" && e.callee.name === "nullPtr")
         return "null";
       if (

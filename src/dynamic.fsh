@@ -17,6 +17,7 @@ import {
   type InteriorType,
   type SharedType,
   type BlockType,
+  type ClosureType,
   type DynType,
   type Method,
   type Field,
@@ -679,12 +680,14 @@ export class Dynamic<H extends CodegenHost> {
       "ErrorLike"
     )
       slots.push(this.inspectThunk(type, n));
-    // A stored callable's prints the function it holds, so every callable's vtable has one and
-    // callables of one signature keep one shape.
+    // A stored callable's prints the function it holds and reports its identity, so every
+    // callable's vtable has both slots and callables of one signature keep one shape.
     if (
       this.host.tables.typing.callableOf.has(this.host.tables.typing.rec(to).of)
-    )
+    ) {
       slots.push(this.functionThunk(type, n));
+      slots.push(this.fnIdThunk(type, n));
+    }
     this.host.globals.push(
       `${name} = internal constant [${slots.length} x ptr] [${slots.map((s) => `ptr ${s}`).join(", ")}]`,
     );
@@ -762,6 +765,49 @@ export class Dynamic<H extends CodegenHost> {
       },
       ["i64 %d"],
     );
+    return name;
+  }
+
+  // A boxed callable's identity: the trailing i64 of a closure struct, forwarded through an inner
+  // callable Dyn, or the block address for any other boxed callable value.
+  fnIdThunk(this: Mut<this>, type: Type, n: string): string {
+    const name = `@fsh.dyn.fnid.${n}`;
+    const kind = this.host.kindOf(type);
+    this.thunk(name, "i64", (cg) => {
+      if (kind === "closure") {
+        const r = cg.tables.typing.rec(type as ClosureType);
+        const [at, id] = [cg.temp(), cg.temp()];
+        cg.emit(
+          `${at} = getelementptr ${cg.llvm(type)}, ptr %p, i32 0, i32 ${r.fields.length}`,
+        );
+        cg.emit(`${id} = load i64, ptr ${at}`);
+        cg.emit(`ret i64 ${id}`);
+        return;
+      }
+      if (
+        kind === "dyn" &&
+        cg.tables.typing.callableOf.has(
+          cg.tables.typing.rec(type as DynType).of,
+        )
+      ) {
+        const [dyn, data, table, id] = [
+          cg.temp(),
+          cg.temp(),
+          cg.temp(),
+          cg.temp(),
+        ];
+        cg.emit(`${dyn} = load ${DYN}, ptr %p`);
+        cg.emit(`${data} = extractvalue ${DYN} ${dyn}, 0`);
+        cg.emit(`${table} = extractvalue ${DYN} ${dyn}, 1`);
+        const fn = new Dynamic(cg).vslot(table, 2);
+        cg.emit(`${id} = call i64 ${fn}(ptr ${data})`);
+        cg.emit(`ret i64 ${id}`);
+        return;
+      }
+      const id = cg.temp();
+      cg.emit(`${id} = ptrtoint ptr %p to i64`);
+      cg.emit(`ret i64 ${id}`);
+    });
     return name;
   }
 

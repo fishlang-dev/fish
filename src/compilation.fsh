@@ -848,6 +848,9 @@ export type Tables = {
   // The arrows the checker writes around a function given as a value or a timer's callback, which
   // keep no frame in a backtrace, since nobody wrote them.
   madeArrows: NodeSet<Expr>;
+  // Synthetic arrows standing for a top-level declared function named as a value, mapped to that
+  // function's body id so repeated references to the same function share one identity.
+  fnValueBodies: NodeMap<Expr, BodyId>;
   // The calls `f.call`, `f.apply` and `f.bind` make of a function with a `this` parameter, the
   // only calls it takes.
   thisCalls: NodeSet<Expr>;
@@ -1281,6 +1284,7 @@ export function newTables({
     >(),
     presetParams: new NodeMap<Param, Type>(),
     madeArrows: new NodeSet<Expr>(),
+    fnValueBodies: new NodeMap<Expr, BodyId>(),
     thisCalls: new NodeSet<Expr>(),
     arrowNames: new NodeMap<Expr, string>(),
     jsThrowing: new NodeSet<Expr>(),

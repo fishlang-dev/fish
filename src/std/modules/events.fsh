@@ -31,6 +31,7 @@ type __EmitterAsyncInvoker = (slotPtr: MutPtr<u64>) => Promise<void>;
 
 type __EmitterEntry = shared<{
   id: i64;
+  fnId: u64;
   typeTag: u64;
   isAsync: boolean;
   syncInvoke: __EmitterSyncInvoker | undefined;
@@ -66,6 +67,24 @@ export class EventEmitter<Events> {
     const _e = event;
     const _l = listener;
     const _o = options;
+  }
+
+  off<K extends keyof Events, R = void>(
+    event: K,
+    listener: (payload: Events[K]) => R,
+  ): void {
+    const fnId = __fnId(listener);
+    const key: string = event;
+    this.#removeByFnId(key, fnId);
+  }
+
+  removeListener<K extends keyof Events, R = void>(
+    event: K,
+    listener: (payload: Events[K]) => R,
+  ): void {
+    const fnId = __fnId(listener);
+    const key: string = event;
+    this.#removeByFnId(key, fnId);
   }
 
   __onSync<K extends keyof Events>(
@@ -109,6 +128,7 @@ export class EventEmitter<Events> {
     const signal: AbortSignal | undefined =
       options !== undefined ? options.signal : undefined;
     if (signal !== undefined && signal.aborted) return;
+    const fnId = __fnId(listener);
     const key: string = event;
     const syncInvoke: __EmitterSyncInvoker = (slotPtr: MutPtr<u64>) => {
       let box: Events[K][] = [];
@@ -135,6 +155,7 @@ export class EventEmitter<Events> {
     const id = this.#nextId.add(1);
     const entry: __EmitterEntry = shared({
       id,
+      fnId,
       typeTag: __emitterTypeVtable<Events[K]>(),
       isAsync: false,
       syncInvoke,
@@ -155,10 +176,9 @@ export class EventEmitter<Events> {
     const signal: AbortSignal | undefined =
       options !== undefined ? options.signal : undefined;
     if (signal !== undefined && signal.aborted) return;
+    const fnId = __fnId(listener);
     const key: string = event;
-    const asyncInvoke: __EmitterAsyncInvoker = async (
-      slotPtr: MutPtr<u64>,
-    ) => {
+    const asyncInvoke: __EmitterAsyncInvoker = async (slotPtr: MutPtr<u64>) => {
       let box: Events[K][] = [];
       unsafe {
         const minePtr = mutPtrOf(box) as MutPtr<u64>;
@@ -183,6 +203,7 @@ export class EventEmitter<Events> {
     const id = this.#nextId.add(1);
     const entry: __EmitterEntry = shared({
       id,
+      fnId,
       typeTag: __emitterTypeVtable<Events[K]>(),
       isAsync: true,
       syncInvoke: undefined,
@@ -241,6 +262,31 @@ export class EventEmitter<Events> {
       }
       if (kept.length === 0) map.delete(key.clone());
       else map.set(key.clone(), kept);
+    });
+  }
+
+  #removeByFnId(key: string, targetFnId: u64): void {
+    this.#listeners.update((map) => {
+      const existing = map.get(key.clone());
+      if (existing === undefined) return;
+      let live: __EmitterEntry[] = [];
+      let matchIdx: i64 = -1;
+      for (const item of existing) {
+        const dead =
+          (item.signal !== undefined && item.signal!.aborted) ||
+          item.fired.load() !== 0;
+        if (dead) continue;
+        if (item.fnId === targetFnId) matchIdx = live.length as i64;
+        live.push(item.clone());
+      }
+      let kept: __EmitterEntry[] = [];
+      let i: i64 = 0;
+      for (const item of live) {
+        if (i !== matchIdx) kept.push(item.clone());
+        i++;
+      }
+      if (kept.length === 0) map.delete(key);
+      else map.set(key, kept);
     });
   }
 

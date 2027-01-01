@@ -455,6 +455,14 @@ void fsh_rt_dyn_free(char *p) {
   fsh_rt_free(p - 16);
 }
 
+// Monotonic odd identity for closure values, so dynamic closures never collide with even-aligned
+// per-function identity globals and never produce 0.
+static uint64_t fsh_fn_id_counter = 1;
+
+uint64_t fsh_rt_fn_next_id(void) {
+  return __atomic_fetch_add(&fsh_fn_id_counter, 2, __ATOMIC_RELAXED);
+}
+
 // Milliseconds on the monotonic clock.
 int64_t fsh_rt_now_ms(void) {
   fsh_sim_init();

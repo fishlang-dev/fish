@@ -12,6 +12,7 @@ import {
 import {
   bodyOf,
   statementsOf,
+  type BodyId,
   type InstanceId,
   type LocalId,
   emptyTables,
@@ -475,6 +476,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   jsDeclared: string | undefined;
   vtables: Map<string, string>;
   vtableSlots: Map<string, string[]>;
+  fnIdGlobals: Map<BodyId, string>;
   boxed: { dyn: string; vtable: string } | undefined;
   knownTables: Map<LocalId, string>;
   orders: Map<string, string>;
@@ -748,6 +750,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
     this.vtables = new Map<string, string>();
     this.vtableSlots = new Map<string, string[]>();
+    this.fnIdGlobals = new Map<BodyId, string>();
     this.boxed = undefined;
     this.knownTables = new Map<LocalId, string>();
 
@@ -3554,6 +3557,20 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return this.site === undefined
       ? undefined
       : { start: this.site.start, end: this.site.end };
+  }
+
+  // Unique, non-mergeable identity global for a top-level function body.
+  // Omits `unnamed_addr` so neither LLVM nor linker ICF can merge two distinct functions.
+  fnIdentityGlobal(this: Mut<this>, bodyId: BodyId): string {
+    const made = this.fnIdGlobals.get(bodyId);
+    if (made !== undefined) return made;
+    const body = this.tables.arenas.bodyOf(bodyId);
+    const key = `fnid:${body.name}@${body.start}`;
+    const n = this.stableId("fnid", key, key);
+    const name = `@fsh.fnid.${n}`;
+    this.fnIdGlobals.set(bodyId, name);
+    this.globals.push(`${name} = internal constant i8 0, align 2`);
+    return name;
   }
 
   // A stored callable, which crosses into JS as a function.
