@@ -149,7 +149,7 @@ function planPackageRuns(selected, totalInPkg) {
     return [{ args: ['test', '--reporter', 'json'], targets: selected }];
   }
   if (selected.length === 1) {
-    return [{ args: ['test', selected[0].name, '--reporter', 'json'], targets: selected }];
+    return [{ args: ['test', '--reporter', 'json', '--', selected[0].name], targets: selected }];
   }
   const byFile = new Map();
   for (const t of selected) {
@@ -162,7 +162,7 @@ function planPackageRuns(selected, totalInPkg) {
   }
   const plans = [];
   for (const [file, targets] of byFile) {
-    plans.push({ args: ['test', file, '--reporter', 'json'], targets });
+    plans.push({ args: ['test', '--reporter', 'json', '--', file], targets });
   }
   return plans;
 }
@@ -218,6 +218,42 @@ function createTesting(vscodeApi, deps) {
   const controller = vscodeApi.tests.createTestController('fishTests', 'Fish Tests');
   const meta = new Map();
   let refreshTimer;
+  let refreshSeq = 0;
+  let activeRefreshCancel;
+  let disposed = false;
+
+  function makeCancelToken(outer) {
+    let cancelled = Boolean(outer?.isCancellationRequested);
+    const listeners = new Set();
+    const cancel = () => {
+      if (cancelled) return;
+      cancelled = true;
+      for (const fn of listeners) {
+        try { fn(); } catch {}
+      }
+      listeners.clear();
+    };
+    const outerSub = outer?.onCancellationRequested?.(cancel);
+    const token = {
+      get isCancellationRequested() { return cancelled; },
+      onCancellationRequested(fn) {
+        if (cancelled) {
+          fn();
+          return { dispose() {} };
+        }
+        listeners.add(fn);
+        return { dispose() { listeners.delete(fn); } };
+      },
+    };
+    return {
+      token,
+      cancel,
+      dispose() {
+        outerSub?.dispose?.();
+        listeners.clear();
+      },
+    };
+  }
 
   function itemLocation(pkgDir, file, line, col) {
     const abs = path.isAbsolute(file) ? file : path.join(pkgDir, file);
@@ -256,91 +292,107 @@ function createTesting(vscodeApi, deps) {
   }
 
   async function refresh(token) {
-    const packages = await discoverPackages();
-    if (token?.isCancellationRequested) return;
-    const multi = packages.length > 1;
-    const nextRoot = [];
-    const nextMeta = new Map();
+    if (disposed || token?.isCancellationRequested) return;
+    activeRefreshCancel?.();
+    const seq = ++refreshSeq;
+    const combined = makeCancelToken(token);
+    activeRefreshCancel = combined.cancel;
+    const stale = () => disposed || seq !== refreshSeq || combined.token.isCancellationRequested;
 
-    for (const { dir, folder } of packages) {
-      if (token?.isCancellationRequested) return;
-      const res = await runProcess(fishc(), ['test', '--list'], dir, token);
-      if (res.cancelled || token?.isCancellationRequested) return;
+    try {
+      const packages = await discoverPackages();
+      if (stale()) return;
+      const multi = packages.length > 1;
+      const nextRoot = [];
+      const nextMeta = new Map();
 
-      let parentCollection = nextRoot;
-      let pkgItem;
-      if (multi) {
-        const rel = path.relative(folder.uri.fsPath, dir) || path.basename(dir);
-        pkgItem = controller.createTestItem(`pkg:${dir}`, rel, vscodeApi.Uri.file(dir));
-        nextMeta.set(pkgItem.id, { kind: 'package', pkgDir: dir });
-        nextRoot.push(pkgItem);
-        parentCollection = pkgItem.children;
-      }
+      for (const { dir, folder } of packages) {
+        if (stale()) return;
+        const res = await runProcess(fishc(), ['test', '--list'], dir, combined.token);
+        if (res.cancelled || stale()) return;
 
-      if (res.error || res.code !== 0) {
-        const detail = res.error
-          ? `Could not run ${fishc()}: ${res.error.message}`
-          : (res.stderr || res.stdout || `fishc test --list exited with code ${res.code}`).trim();
-        if (pkgItem) {
-          pkgItem.error = detail;
-        } else {
-          const errItem = controller.createTestItem(`pkg:${dir}`, path.basename(dir), vscodeApi.Uri.file(dir));
-          errItem.error = detail;
-          nextMeta.set(errItem.id, { kind: 'package', pkgDir: dir });
-          nextRoot.push(errItem);
+        let parentCollection = nextRoot;
+        let pkgItem;
+        if (multi) {
+          const rel = path.relative(folder.uri.fsPath, dir) || path.basename(dir);
+          pkgItem = controller.createTestItem(`pkg:${dir}`, rel, vscodeApi.Uri.file(dir));
+          nextMeta.set(pkgItem.id, { kind: 'package', pkgDir: dir });
+          nextRoot.push(pkgItem);
+          parentCollection = pkgItem.children;
         }
-        continue;
-      }
 
-      const listed = parseTestList(res.stdout);
-      const byFile = new Map();
-      for (const entry of listed) {
-        let list = byFile.get(entry.file);
-        if (!list) {
-          list = [];
-          byFile.set(entry.file, list);
-        }
-        list.push(entry.name);
-      }
-
-      for (const [relFile, names] of byFile) {
-        const absFile = path.join(dir, relFile);
-        const fileUri = vscodeApi.Uri.file(absFile);
-        const fileItem = controller.createTestItem(`file:${dir}::${relFile}`, relFile, fileUri);
-        nextMeta.set(fileItem.id, { kind: 'file', pkgDir: dir, file: relFile });
-
-        let source = '';
-        try {
-          source = readFile(absFile);
-        } catch {}
-
-        const counts = new Map();
-        for (const name of names) {
-          const seenCount = (counts.get(name) ?? 0) + 1;
-          counts.set(name, seenCount);
-          const suffix = seenCount === 1 ? '' : `::#${seenCount}`;
-          const testItem = controller.createTestItem(`test:${dir}::${relFile}::${name}${suffix}`, name, fileUri);
-          const line = findTestLine(source, name);
-          if (line !== undefined) {
-            testItem.range = new vscodeApi.Range(line, 0, line, 0);
+        if (res.error || res.code !== 0) {
+          const detail = res.error
+            ? `Could not run ${fishc()}: ${res.error.message}`
+            : (res.stderr || res.stdout || `fishc test --list exited with code ${res.code}`).trim();
+          if (pkgItem) {
+            pkgItem.error = detail;
+          } else {
+            const errItem = controller.createTestItem(`pkg:${dir}`, path.basename(dir), vscodeApi.Uri.file(dir));
+            errItem.error = detail;
+            nextMeta.set(errItem.id, { kind: 'package', pkgDir: dir });
+            nextRoot.push(errItem);
           }
-          nextMeta.set(testItem.id, { kind: 'test', pkgDir: dir, file: relFile, name });
-          fileItem.children.add(testItem);
+          continue;
         }
 
-        if (Array.isArray(parentCollection)) parentCollection.push(fileItem);
-        else parentCollection.add(fileItem);
-      }
-    }
+        const listed = parseTestList(res.stdout);
+        const byFile = new Map();
+        for (const entry of listed) {
+          let list = byFile.get(entry.file);
+          if (!list) {
+            list = [];
+            byFile.set(entry.file, list);
+          }
+          list.push(entry.name);
+        }
 
-    meta.clear();
-    for (const [k, v] of nextMeta) meta.set(k, v);
-    controller.items.replace(nextRoot);
+        for (const [relFile, names] of byFile) {
+          const absFile = path.join(dir, relFile);
+          const fileUri = vscodeApi.Uri.file(absFile);
+          const fileItem = controller.createTestItem(`file:${dir}::${relFile}`, relFile, fileUri);
+          nextMeta.set(fileItem.id, { kind: 'file', pkgDir: dir, file: relFile });
+
+          let source = '';
+          try {
+            source = readFile(absFile);
+          } catch {}
+
+          const counts = new Map();
+          for (const name of names) {
+            const seenCount = (counts.get(name) ?? 0) + 1;
+            counts.set(name, seenCount);
+            const suffix = seenCount === 1 ? '' : `::#${seenCount}`;
+            const testItem = controller.createTestItem(`test:${dir}::${relFile}::${name}${suffix}`, name, fileUri);
+            const line = findTestLine(source, name);
+            if (line !== undefined) {
+              testItem.range = new vscodeApi.Range(line, 0, line, 0);
+            }
+            nextMeta.set(testItem.id, { kind: 'test', pkgDir: dir, file: relFile, name });
+            fileItem.children.add(testItem);
+          }
+
+          if (Array.isArray(parentCollection)) parentCollection.push(fileItem);
+          else parentCollection.add(fileItem);
+        }
+      }
+
+      if (stale()) return;
+      meta.clear();
+      for (const [k, v] of nextMeta) meta.set(k, v);
+      controller.items.replace(nextRoot);
+    } finally {
+      combined.dispose();
+      if (activeRefreshCancel === combined.cancel) activeRefreshCancel = undefined;
+    }
   }
 
   function scheduleRefresh() {
+    if (disposed) return;
     clearTimeout(refreshTimer);
-    refreshTimer = setTimeout(() => { refresh(); }, 150);
+    refreshTimer = setTimeout(() => {
+      if (!disposed) refresh().catch(() => {});
+    }, 150);
   }
 
   function collectLeaves(items, excluded, out) {
@@ -485,7 +537,13 @@ function createTesting(vscodeApi, deps) {
   if (typeof vscodeApi.workspace.onDidChangeWorkspaceFolders === 'function') {
     disposables.push(vscodeApi.workspace.onDidChangeWorkspaceFolders(scheduleRefresh));
   }
-  disposables.push({ dispose: () => clearTimeout(refreshTimer) });
+  disposables.push({
+    dispose: () => {
+      disposed = true;
+      clearTimeout(refreshTimer);
+      activeRefreshCancel?.();
+    },
+  });
 
   return { controller, profile, refresh, runHandler, disposables };
 }

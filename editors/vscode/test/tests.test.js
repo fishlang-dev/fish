@@ -294,11 +294,22 @@ test('planPackageRuns chooses whole-package, single-test, or per-file invocation
     { args: ['test', '--reporter', 'json'], targets: [a1, a2, b1] },
   ]);
   assert.deepEqual(planPackageRuns([a1], 3), [
-    { args: ['test', 'one', '--reporter', 'json'], targets: [a1] },
+    { args: ['test', '--reporter', 'json', '--', 'one'], targets: [a1] },
   ]);
   assert.deepEqual(planPackageRuns([a1, b1], 3), [
-    { args: ['test', 'src/a.fsh', '--reporter', 'json'], targets: [a1] },
-    { args: ['test', 'src/b.fsh', '--reporter', 'json'], targets: [b1] },
+    { args: ['test', '--reporter', 'json', '--', 'src/a.fsh'], targets: [a1] },
+    { args: ['test', '--reporter', 'json', '--', 'src/b.fsh'], targets: [b1] },
+  ]);
+
+  // Dash-prefixed test and file names stay positional after `--`.
+  const dashTest = { file: '-weird.fsh', name: '--update' };
+  const dashOther = { file: '-other.fsh', name: '-u' };
+  assert.deepEqual(planPackageRuns([dashTest], 2), [
+    { args: ['test', '--reporter', 'json', '--', '--update'], targets: [dashTest] },
+  ]);
+  assert.deepEqual(planPackageRuns([dashTest, dashOther], 3), [
+    { args: ['test', '--reporter', 'json', '--', '-weird.fsh'], targets: [dashTest] },
+    { args: ['test', '--reporter', 'json', '--', '-other.fsh'], targets: [dashOther] },
   ]);
 });
 
@@ -396,9 +407,9 @@ test('controller discovers tests with ranges and reports passed, failed, and ski
   assert.ok(skipped);
   assert.equal(run.output.length, 1);
 
-  // Running a single test passes its name as filter.
+  // Running a single test passes its name as filter after `--`.
   await testing.runHandler({ include: [addsItem], exclude: undefined }, makeToken());
-  assert.deepEqual(calls[2].args, ['test', 'adds', '--reporter', 'json']);
+  assert.deepEqual(calls[2].args, ['test', '--reporter', 'json', '--', 'adds']);
 });
 
 test('controller reports compile errors, missing fishc, and respects cancellation', async () => {
@@ -457,4 +468,54 @@ test('controller reports compile errors, missing fishc, and respects cancellatio
   await testing.runHandler({ include: [testItem] }, makeToken());
   assert.equal(runs[2].events.some((e) => e.kind === 'failed' || e.kind === 'errored'), false);
   assert.equal(runs[2].ended, true);
+});
+
+test('concurrent refresh preserves newer tree and dispose prevents post-dispose mutations', async () => {
+  const pkgDir = '/ws/app';
+  const manifests = new Map([[pkgDir, [path.join(pkgDir, 'fish.toml')]]]);
+  const { api, controllers } = mockVscode([pkgDir], manifests);
+
+  const resolvers = [];
+  const cancelStates = [];
+  const testing = createTesting(api, {
+    fishc: () => 'fishc',
+    readFile: () => '',
+    runProcess(_cmd, _args, _cwd, token) {
+      const idx = resolvers.length;
+      cancelStates.push(false);
+      token?.onCancellationRequested?.(() => { cancelStates[idx] = true; });
+      return new Promise((resolve) => {
+        resolvers.push(resolve);
+      });
+    },
+  });
+
+  // Start refresh 1, then start refresh 2 before refresh 1 finishes.
+  const first = testing.refresh();
+  await new Promise((r) => setImmediate(r));
+  const second = testing.refresh();
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(cancelStates[0], true, 'earlier refresh was cancelled');
+  assert.equal(cancelStates[1], false, 'newer refresh stays active');
+
+  // Resolve newer refresh first, then resolve stale earlier refresh afterward.
+  resolvers[1]({ code: 0, stdout: 'src/new.fsh > newer\n', stderr: '', cancelled: false });
+  await second;
+  resolvers[0]({ code: 0, stdout: 'src/old.fsh > older\n', stderr: '', cancelled: false });
+  await first;
+
+  assert.ok(controllers[0].items.get(`file:${pkgDir}::src/new.fsh`), 'newer tree preserved');
+  assert.equal(controllers[0].items.get(`file:${pkgDir}::src/old.fsh`), undefined, 'stale tree discarded');
+
+  // Start refresh 3, dispose before it resolves, then resolve it: items must not change.
+  const third = testing.refresh();
+  await new Promise((r) => setImmediate(r));
+  for (const d of testing.disposables) d.dispose();
+  assert.equal(cancelStates[2], true, 'in-flight refresh cancelled on dispose');
+  resolvers[2]({ code: 0, stdout: 'src/after-dispose.fsh > ghost\n', stderr: '', cancelled: false });
+  await third;
+
+  assert.equal(controllers[0].items.get(`file:${pkgDir}::src/after-dispose.fsh`), undefined, 'no mutation after dispose');
+  assert.ok(controllers[0].items.get(`file:${pkgDir}::src/new.fsh`), 'previous tree untouched');
 });
