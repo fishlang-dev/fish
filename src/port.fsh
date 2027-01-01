@@ -61,12 +61,19 @@ import { changedConsts, sources } from "./survey.fsh";
 // files the same way, after `portSuite` makes them Fish tests, and keeps the original of each test
 // body it makes `todo()` as comments under it.
 
-// `whole` when the top-level statement was commented out rather than a body replaced.
+export type StubCause = {
+  file: string;
+  line: usize;
+  name: string;
+};
+
+// `whole` when a declaration or class member was commented out rather than a body replaced.
 export type Stubbed = {
   line: usize;
   name: string;
   refusal: string;
   whole: boolean;
+  cause?: StubCause;
 };
 // `unchecked` says why the file's check stopped short: an error in std, a package, or a place no
 // replacement reaches.
@@ -89,6 +96,23 @@ export type Port = {
 // A body that can become `todo()`: `block` for braces, else an arrow's expression.
 type Holder = { name: string; start: usize; end: usize; block: boolean };
 type Failure = { file: string; offset: usize; message: string };
+type RemovedSymbol = {
+  kind: string;
+  owner: string;
+  name: string;
+  file: string;
+  root: StubCause;
+};
+type RemovedSpec = {
+  kind: string;
+  owner: string;
+  name: string;
+};
+type StubResult = {
+  text: string;
+  stub: Stubbed;
+  removed: RemovedSpec[];
+};
 
 // The rules the lint's fixes apply here: A5 and A6 are the sketch's to decide.
 function fixedRules(): string[] {
@@ -189,7 +213,9 @@ function ported(dir: string, out: string | undefined, tests: boolean): Port {
     mkdirSync(dirname(s.to), { recursive: true });
     writeFileSync(s.to, texts.get(s.to)!);
   }
-  for (let i: usize = 0; i < port.skeletons.length; i++) settle(port, i, texts);
+  let removed: RemovedSymbol[] = [];
+  for (let i: usize = 0; i < port.skeletons.length; i++)
+    settle(port, i, texts, removed);
   return port;
 }
 
@@ -237,11 +263,116 @@ export function skeletonText(
   };
 }
 
+function cloneCause(c: Ref<StubCause>): StubCause {
+  return { file: c.file, line: c.line, name: c.name };
+}
+
+function sameCause(
+  a: Ref<StubCause>,
+  file: string,
+  line: usize,
+  name: string,
+): boolean {
+  return a.file === file && a.line === line && a.name === name;
+}
+
+// Links a checker failure to the earlier commented-out class member, declaration, or import that
+// removed the missing symbol, resolving transitively to the root stub.
+function causeOf(
+  file: string,
+  message: string,
+  removed: Ref<RemovedSymbol[]>,
+): StubCause | undefined {
+  if (removed.length === 0) return undefined;
+  const noMember =
+    /'([^']+)' has no (?:field|method|static property|static method) '([^']+)'/.exec(
+      message,
+    );
+  if (noMember !== null) {
+    const owner = noMember[1]!.replace(/<.*$/, "");
+    const memberName = noMember[2]!;
+    for (const r of removed)
+      if (r.kind === "member" && r.owner === owner && r.name === memberName)
+        return cloneCause(r.root);
+  }
+  const noProp =
+    /property '([^']+)' does not exist on (?:type )?'(?:typeof )?([^']+)'/.exec(
+      message,
+    );
+  if (noProp !== null) {
+    const memberName = noProp[1]!;
+    const owner = noProp[2]!.replace(/<.*$/, "");
+    for (const r of removed)
+      if (r.kind === "member" && r.owner === owner && r.name === memberName)
+        return cloneCause(r.root);
+  }
+  const noExport = /'([^']+)' has no export(?: named)? '([^']+)'/.exec(message);
+  if (noExport !== null) {
+    const mod = noExport[1]!;
+    const sym = noExport[2]!;
+    const resolvedMod = mod.startsWith(".")
+      ? resolve(dirname(file), mod)
+      : undefined;
+    for (const r of removed) {
+      if (r.kind !== "decl" || r.name !== sym) continue;
+      if (
+        resolvedMod === undefined ||
+        r.file === resolvedMod! ||
+        r.file === `${resolvedMod!}.fsh`
+      )
+        return cloneCause(r.root);
+    }
+  }
+  const noDefault = /'([^']+)' has no export a default export/.exec(message);
+  if (noDefault !== null) {
+    const mod = noDefault[1]!;
+    const resolvedMod = mod.startsWith(".")
+      ? resolve(dirname(file), mod)
+      : undefined;
+    for (const r of removed) {
+      if (r.kind !== "decl" || r.name !== "default") continue;
+      if (
+        resolvedMod === undefined ||
+        r.file === resolvedMod! ||
+        r.file === `${resolvedMod!}.fsh`
+      )
+        return cloneCause(r.root);
+    }
+  }
+  const cannotFind = /cannot find (?:name|type|class) '([^']+)'/.exec(message);
+  if (cannotFind !== null) {
+    const sym = cannotFind[1]!;
+    for (const r of removed)
+      if (r.kind === "import" && r.file === file && r.name === sym)
+        return cloneCause(r.root);
+    for (const r of removed)
+      if (r.kind === "decl" && r.file === file && r.name === sym)
+        return cloneCause(r.root);
+    for (const r of removed)
+      if (r.kind === "decl" && r.name === sym) return cloneCause(r.root);
+  }
+  for (const r of removed) {
+    if (
+      r.kind === "member" &&
+      r.name === "constructor" &&
+      message.includes(`'${r.owner}'`) &&
+      (message.includes("constructor") || message.includes("argument"))
+    )
+      return cloneCause(r.root);
+  }
+  return undefined;
+}
+
 // Checks the `i`th skeleton until it checks clean, first rewriting checker-diagnosed truthiness
 // expressions in place, then replacing what each remaining error lands in, in whichever skeleton
 // that is.
 /** @throws {IoError} */
-function settle(port: Mut<Port>, i: usize, texts: Mut<Map<string, string>>) {
+function settle(
+  port: Mut<Port>,
+  i: usize,
+  texts: Mut<Map<string, string>>,
+  removed: Mut<RemovedSymbol[]>,
+) {
   const entry = port.skeletons[i]!.to;
   let truthySteps: usize = 0;
   for (;;) {
@@ -293,21 +424,273 @@ function settle(port: Mut<Port>, i: usize, texts: Mut<Map<string, string>>) {
       port.skeletons[i]!.unchecked = failed!.message;
       return;
     }
+    const rootCause = causeOf(failed!.file, failed!.message, removed);
+    let stub = done.stub;
+    if (rootCause !== undefined) stub.cause = cloneCause(rootCause!);
+    const effectiveRoot: StubCause =
+      rootCause !== undefined
+        ? cloneCause(rootCause!)
+        : { file: failed!.file, line: stub.line, name: stub.name };
+    for (const r of done.removed)
+      removed.push({
+        kind: r.kind,
+        owner: r.owner,
+        name: r.name,
+        file: failed!.file,
+        root: cloneCause(effectiveRoot),
+      });
     texts.set(failed!.file, done.text);
     writeFileSync(failed!.file, done.text);
-    port.skeletons[owner as usize]!.stubbed.push(done.stub);
+    port.skeletons[owner as usize]!.stubbed.push(stub);
   }
 }
 
-// `text` with the innermost body holding `offset` made `todo()`, the braced body's lines kept under it
-// as comments with `keep`, or else the top-level statement holding it commented out; undefined when
-// neither changes anything.
+// Replaces a single braced or expression body with `todo(...)`, returning the updated source and
+// stub record if the replacement parses and changes the body.
+function replaceHolderBody(
+  text: string,
+  inner: Ref<Holder>,
+  message: string,
+  keep: boolean,
+): StubResult | undefined {
+  const line = locate(text, inner.start).line;
+  const indent = /^[ \t]*/.exec(
+    text.slice(
+      text.lastIndexOf("\n", inner.start as i64) + 1,
+      inner.start as i64,
+    ),
+  )![0]!;
+  const call = `todo(${JSON.stringify(message)})`;
+  const was = text.slice(inner.start as i64, inner.end as i64);
+  if (/^(\{\s*)?todo\(/.test(was)) return undefined;
+  const kept =
+    (keep || was.includes("// port:") || was.includes("// TODO(port):")) &&
+    inner.block
+      ? was
+          .slice(1, -1)
+          .split("\n")
+          .filter((l) => l.trim() !== "")
+          .map(
+            (l) =>
+              `\n${indent}  // ${l.startsWith(`${indent}  `) ? l.slice((indent.length + 2) as i64) : l.trim()}`,
+          )
+          .join("")
+      : "";
+  const stub = inner.block ? `{\n${indent}  ${call};${kept}\n${indent}}` : call;
+  const now =
+    text.slice(0, inner.start as i64) + stub + text.slice(inner.end as i64);
+  if (!parses(now)) return undefined;
+  return {
+    text: now,
+    stub: { line, name: inner.name, refusal: message, whole: false },
+    removed: [],
+  };
+}
+
+function inMemberSignature(m: Ref<ClassMember>, offset: usize): boolean {
+  for (const d of m.decorators)
+    if (d.start <= offset && offset < d.end) return true;
+  if (m.kind === "method") {
+    for (const tp of m.typeParams)
+      if (tp.start <= offset && offset < tp.end) return true;
+    for (const p of m.params)
+      if (p.start <= offset && offset < p.end) return true;
+    if (
+      m.returnType !== undefined &&
+      m.returnType!.start <= offset &&
+      offset < m.returnType!.end
+    )
+      return true;
+    if (
+      m.throws !== undefined &&
+      m.throws!.start <= offset &&
+      offset < m.throws!.end
+    )
+      return true;
+  } else if (m.kind === "constructor") {
+    for (const p of m.params)
+      if (p.start <= offset && offset < p.end) return true;
+    if (
+      m.throws !== undefined &&
+      m.throws!.start <= offset &&
+      offset < m.throws!.end
+    )
+      return true;
+  } else if (m.kind === "get" || m.kind === "set") {
+    for (const p of m.params)
+      if (p.start <= offset && offset < p.end) return true;
+    if (
+      m.returnType !== undefined &&
+      m.returnType!.start <= offset &&
+      offset < m.returnType!.end
+    )
+      return true;
+    if (
+      m.throws !== undefined &&
+      m.throws!.start <= offset &&
+      offset < m.throws!.end
+    )
+      return true;
+  }
+  return false;
+}
+
+function memberDisplayName(owner: string, m: Ref<ClassMember>): string {
+  if (m.kind === "field" || m.kind === "method")
+    return `${owner}.${nameOf(m.name)}`;
+  if (m.kind === "constructor") return `${owner}.constructor`;
+  if (m.kind === "get" || m.kind === "set")
+    return `${owner}.${m.kind} ${nameOf(m.name)}`;
+  if (m.kind === "index") return `${owner}[index]`;
+  return `${owner}.static`;
+}
+
+function removedFromMember(owner: string, m: Ref<ClassMember>): RemovedSpec[] {
+  if (
+    m.kind === "field" ||
+    m.kind === "method" ||
+    m.kind === "get" ||
+    m.kind === "set"
+  ) {
+    const nm = nameOf(m.name);
+    if (nm !== "[computed]") return [{ kind: "member", owner, name: nm }];
+    return [];
+  }
+  if (m.kind === "constructor")
+    return [{ kind: "member", owner, name: "constructor" }];
+  return [];
+}
+
+function removedFromStmt(st: Ref<Stmt>, out: Mut<RemovedSpec[]>): void {
+  switch (st.kind) {
+    case "export":
+      removedFromStmt(st.body, out);
+      return;
+    case "exportDefault":
+      out.push({ kind: "decl", owner: "", name: "default" });
+      if (st.declaration !== undefined) removedFromStmt(st.declaration!, out);
+      return;
+    case "class":
+      if (st.name !== undefined)
+        out.push({ kind: "decl", owner: "", name: st.name! });
+      return;
+    case "function":
+      if (st.name !== "") out.push({ kind: "decl", owner: "", name: st.name });
+      return;
+    case "typeAlias":
+    case "interface":
+    case "enum":
+      out.push({ kind: "decl", owner: "", name: st.name });
+      return;
+    case "let":
+      for (const d of st.declarations)
+        if (d.target.kind === "ident")
+          out.push({ kind: "decl", owner: "", name: d.target.name });
+      return;
+    case "import":
+      if (st.default !== undefined)
+        out.push({ kind: "import", owner: "", name: st.default! });
+      if (st.namespace !== undefined)
+        out.push({ kind: "import", owner: "", name: st.namespace! });
+      if (st.named !== undefined)
+        for (const spec of st.named!)
+          out.push({
+            kind: "import",
+            owner: "",
+            name: spec.alias ?? spec.name,
+          });
+      return;
+    default:
+      return;
+  }
+}
+
+// Isolates a failure inside a single class member so the surrounding class stays intact:
+// body-bearing members get `todo(...)` when the error is not in their signature, and fields or
+// signature-failing members are commented out in place with `// TODO(port): ...`.
+function stubClassMember(
+  text: string,
+  st: Ref<Stmt>,
+  offset: usize,
+  message: string,
+  keep: boolean,
+): StubResult | undefined {
+  const cls: Ref<Stmt> =
+    st.kind === "export"
+      ? st.body
+      : st.kind === "exportDefault" && st.declaration !== undefined
+        ? st.declaration!
+        : st;
+  if (cls.kind !== "class") return undefined;
+  const owner = cls.name !== undefined ? cls.name! : "default";
+  for (const m of cls.members) {
+    if (offset < m.start || offset >= m.end) continue;
+    // If the error is anchored on a method/constructor/accessor header (not its signature types)
+    // and its body is not already `todo()`, try replacing just the body first.
+    if (
+      (m.kind === "method" ||
+        m.kind === "constructor" ||
+        m.kind === "get" ||
+        m.kind === "set") &&
+      m.body !== undefined &&
+      !inMemberSignature(m, offset)
+    ) {
+      let bodyHolders: Holder[] = [];
+      member(text, owner, m, bodyHolders);
+      if (bodyHolders.length > 0) {
+        const bodyDone = replaceHolderBody(
+          text,
+          bodyHolders[0]!,
+          message,
+          keep,
+        );
+        if (bodyDone !== undefined) return bodyDone;
+      }
+    }
+    const indent = /^[ \t]*/.exec(
+      text.slice(text.lastIndexOf("\n", m.start as i64) + 1, m.start as i64),
+    )![0]!;
+    const written = text.slice(m.start as i64, m.end as i64);
+    const lines = written.split("\n");
+    let commentedLines: string[] = [`// TODO(port): ${message}`];
+    for (let li: usize = 0; li < lines.length; li++) {
+      const l = lines[li]!;
+      if (li === 0) {
+        commentedLines.push(`${indent}// ${l}`);
+      } else {
+        const stripped = l.startsWith(indent)
+          ? l.slice(indent.length as i64)
+          : l;
+        commentedLines.push(`${indent}// ${stripped}`);
+      }
+    }
+    const commented = commentedLines.join("\n");
+    const now =
+      text.slice(0, m.start as i64) + commented + text.slice(m.end as i64);
+    if (!parses(now)) return undefined;
+    return {
+      text: now,
+      stub: {
+        line: locate(text, m.start).line,
+        name: memberDisplayName(owner, m),
+        refusal: message,
+        whole: true,
+      },
+      removed: removedFromMember(owner, m),
+    };
+  }
+  return undefined;
+}
+
+// `text` with the innermost body holding `offset` made `todo()`, the braced body's lines kept under
+// it as comments with `keep`, or a failing class member isolated in place, or else the top-level
+// statement holding it commented out; undefined when none changes anything.
 function stubbed(
   text: string,
   offset: usize,
   message: string,
   keep: boolean,
-): { text: string; stub: Stubbed } | undefined {
+): StubResult | undefined {
   let ids: { last: usize } = { last: 0 };
   let program: Stmt[] = [];
   try {
@@ -328,42 +711,13 @@ function stubbed(
         : 0,
   );
   for (const inner of around) {
-    const line = locate(text, inner.start).line;
-    const indent = /^[ \t]*/.exec(
-      text.slice(
-        text.lastIndexOf("\n", inner.start as i64) + 1,
-        inner.start as i64,
-      ),
-    )![0]!;
-    const call = `todo(${JSON.stringify(message)})`;
-    const was = text.slice(inner.start as i64, inner.end as i64);
-    if (/^(\{\s*)?todo\(/.test(was)) continue;
-    const kept =
-      (keep || was.includes("// port:") || was.includes("// TODO(port):")) &&
-      inner.block
-        ? was
-            .slice(1, -1)
-            .split("\n")
-            .filter((l) => l.trim() !== "")
-            .map(
-              (l) =>
-                `\n${indent}  // ${l.startsWith(`${indent}  `) ? l.slice((indent.length + 2) as i64) : l.trim()}`,
-            )
-            .join("")
-        : "";
-    const stub = inner.block
-      ? `{\n${indent}  ${call};${kept}\n${indent}}`
-      : call;
-    const now =
-      text.slice(0, inner.start as i64) + stub + text.slice(inner.end as i64);
-    if (parses(now))
-      return {
-        text: now,
-        stub: { line, name: inner.name, refusal: message, whole: false },
-      };
+    const done = replaceHolderBody(text, inner, message, keep);
+    if (done !== undefined) return done;
   }
   for (const st of program) {
     if (offset < st.start || offset >= st.end) continue;
+    const memberDone = stubClassMember(text, st, offset, message, keep);
+    if (memberDone !== undefined) return memberDone;
     const written = text.slice(st.start as i64, st.end as i64);
     const stdNote =
       st.kind === "import" && message.includes("can't find the package")
@@ -377,6 +731,8 @@ function stubbed(
       .split("\n")
       .map((l) => `// ${l}`)
       .join("\n")}`;
+    let rem: RemovedSpec[] = [];
+    removedFromStmt(st, rem);
     return {
       text:
         text.slice(0, st.start as i64) + commented + text.slice(st.end as i64),
@@ -386,6 +742,7 @@ function stubbed(
         refusal: message,
         whole: true,
       },
+      removed: rem,
     };
   }
   return undefined;
@@ -885,14 +1242,44 @@ export function formatPort(p: Ref<Port>): string {
     out.push(
       `${plural(p.unparsed.length, "file", "files")} of ${p.files} couldn't be read or parsed, so weren't written: ${p.unparsed.join(", ")}`,
     );
-  for (const s of p.skeletons) {
+  let printed = new Set<string>();
+  for (let si: usize = 0; si < p.skeletons.length; si++) {
+    const s: Ref<Skeleton> = p.skeletons[si]!;
     const shown = relative(process.cwd(), s.to);
-    for (const t of s.stubbed)
+    for (let ti: usize = 0; ti < s.stubbed.length; ti++) {
+      const t: Ref<Stubbed> = s.stubbed[ti]!;
+      if (t.cause !== undefined) continue;
+      printed.add(`${si}:${ti}`);
       out.push(
         `${shown}:${t.line}: ${t.whole ? "commented out" : "todo()"} ${t.name}: ${t.refusal}`,
       );
+      for (let csi: usize = 0; csi < p.skeletons.length; csi++) {
+        const cs: Ref<Skeleton> = p.skeletons[csi]!;
+        const cshown = relative(process.cwd(), cs.to);
+        for (let cti: usize = 0; cti < cs.stubbed.length; cti++) {
+          const ct: Ref<Stubbed> = cs.stubbed[cti]!;
+          if (ct.cause === undefined) continue;
+          if (!sameCause(ct.cause!, s.to, t.line, t.name)) continue;
+          printed.add(`${csi}:${cti}`);
+          out.push(
+            `  follows: ${cshown}:${ct.line}: ${ct.whole ? "commented out" : "todo()"} ${ct.name}: ${ct.refusal}`,
+          );
+        }
+      }
+    }
     if (s.unchecked !== undefined)
       out.push(`${shown}: not checked through: ${s.unchecked!}`);
+  }
+  for (let si: usize = 0; si < p.skeletons.length; si++) {
+    const s: Ref<Skeleton> = p.skeletons[si]!;
+    const shown = relative(process.cwd(), s.to);
+    for (let ti: usize = 0; ti < s.stubbed.length; ti++) {
+      if (printed.has(`${si}:${ti}`)) continue;
+      const t: Ref<Stubbed> = s.stubbed[ti]!;
+      out.push(
+        `${shown}:${t.line}: ${t.whole ? "commented out" : "todo()"} ${t.name}: ${t.refusal}`,
+      );
+    }
   }
   if (p.tests)
     out.push(
@@ -1065,7 +1452,8 @@ export function convergePort(
     writeFileSync(to, text);
   }
 
-  for (const idx of needsSettle) settle(port, idx, texts);
+  let convergeRemoved: RemovedSymbol[] = [];
+  for (const idx of needsSettle) settle(port, idx, texts, convergeRemoved);
 
   const projectRoot = realpathSync(resolve(out ?? dir));
   let canonToTarget = new Map<string, string>();
@@ -1080,13 +1468,16 @@ export function convergePort(
   for (const sk of port.skeletons) {
     let commented: Stubbed[] = [];
     for (const st of sk.stubbed)
-      if (st.whole)
-        commented.push({
+      if (st.whole) {
+        let entry: Stubbed = {
           line: st.line,
           name: st.name,
           refusal: st.refusal,
           whole: st.whole,
-        });
+        };
+        if (st.cause !== undefined) entry.cause = cloneCause(st.cause!);
+        commented.push(entry);
+      }
     let fileResult: ConvergedFile = {
       file: sk.file,
       to: sk.to,
@@ -1276,7 +1667,9 @@ export function formatConverge(r: Ref<ConvergeReport>): string {
     out.push(
       `${plural(r.unparsed.length, "file", "files")} of ${r.files} couldn't be read or parsed, so weren't written: ${r.unparsed.join(", ")}`,
     );
-  for (const f of r.results) {
+  let printedCommented = new Set<string>();
+  for (let fi: usize = 0; fi < r.results.length; fi++) {
+    const f: Ref<ConvergedFile> = r.results[fi]!;
     const shown = relative(process.cwd(), f.to);
     for (const c of f.converged)
       out.push(
@@ -1292,10 +1685,36 @@ export function formatConverge(r: Ref<ConvergeReport>): string {
         `${shown}:${rem.line}: todo() ${rem.name} (${reason}, ${plural(rem.steps, "step", "steps")}): ${detail}`,
       );
     }
-    for (const t of f.commented)
+    for (let ci: usize = 0; ci < f.commented.length; ci++) {
+      const t: Ref<Stubbed> = f.commented[ci]!;
+      if (t.cause !== undefined) continue;
+      printedCommented.add(`${fi}:${ci}`);
       out.push(`${shown}:${t.line}: commented out ${t.name}: ${t.refusal}`);
+      for (let cfi: usize = 0; cfi < r.results.length; cfi++) {
+        const cf: Ref<ConvergedFile> = r.results[cfi]!;
+        const cshown = relative(process.cwd(), cf.to);
+        for (let cci: usize = 0; cci < cf.commented.length; cci++) {
+          const ct: Ref<Stubbed> = cf.commented[cci]!;
+          if (ct.cause === undefined) continue;
+          if (!sameCause(ct.cause!, f.to, t.line, t.name)) continue;
+          printedCommented.add(`${cfi}:${cci}`);
+          out.push(
+            `  follows: ${cshown}:${ct.line}: commented out ${ct.name}: ${ct.refusal}`,
+          );
+        }
+      }
+    }
     if (f.unchecked !== undefined)
       out.push(`${shown}: not checked through: ${f.unchecked!}`);
+  }
+  for (let fi: usize = 0; fi < r.results.length; fi++) {
+    const f: Ref<ConvergedFile> = r.results[fi]!;
+    const shown = relative(process.cwd(), f.to);
+    for (let ci: usize = 0; ci < f.commented.length; ci++) {
+      if (printedCommented.has(`${fi}:${ci}`)) continue;
+      const t: Ref<Stubbed> = f.commented[ci]!;
+      out.push(`${shown}:${t.line}: commented out ${t.name}: ${t.refusal}`);
+    }
   }
   return out.join("\n");
 }
