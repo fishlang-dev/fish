@@ -417,9 +417,15 @@ function copyRegexTables(given: Ref<RegexTables | undefined>): RegexTables {
   let folds = new Map<string, u32[][]>();
   if (given !== undefined) {
     for (const [k, v] of given.properties)
-      properties.set(k, v.map(([a, b]): [u32, u32] => [a, b]));
+      properties.set(
+        k,
+        v.map(([a, b]): [u32, u32] => [a, b]),
+      );
     for (const [k, v] of given.folds)
-      folds.set(k, v.map((m) => [...m]));
+      folds.set(
+        k,
+        v.map((m) => [...m]),
+      );
   }
   return { properties, folds };
 }
@@ -593,13 +599,15 @@ export type RouterAuth = {
 };
 // A route a router declared in a body serves, in the order it is tried: its method in upper case,
 // `ALL` for every method, its path as std's Router splits it, a mounted router's under its prefix,
-// the call adding it and the router's name.
+// the call adding it and the router's name. `unknown` is set when the path or method is only known
+// at run time.
 export type RouteRow = {
   router: string;
   method: string;
   path: string;
   start: usize;
   end: usize;
+  unknown?: true;
 };
 // A path a std Router serves with no route of its own: `static`'s prefix and everything under it,
 // or the one path `docs`, `openapi` and `ws` answer, for GET; `path` is left out when computed.

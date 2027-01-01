@@ -6,7 +6,7 @@ import { basename, dirname, relative, resolve } from "std:path";
 import type { LocalId } from "./arenas.fsh";
 import { catalogued, type CompileError } from "./diag.fsh";
 import { findManifest } from "./manifest.fsh";
-import type { Route, RouterAuth, Tables } from "./compilation.fsh";
+import type { Route, RouteRow, RouterAuth, Tables } from "./compilation.fsh";
 import {
   copyField,
   isFloat,
@@ -755,6 +755,21 @@ export type Operation = {
   end: usize;
 };
 
+function knownRowsAt(
+  rows: Ref<RouteRow[]>,
+  start: usize,
+  end: usize,
+): { known: RouteRow[]; hasUnknown: boolean } {
+  let known: RouteRow[] = [];
+  let hasUnknown = false;
+  for (const row of rows) {
+    if (row.start !== start || row.end !== end) continue;
+    if (row.unknown === true) hasUnknown = true;
+    else known.push({ ...row });
+  }
+  return { known, hasUnknown };
+}
+
 // The operations of the routes `tables` holds, in the order their routes are written, a mounted
 // router's under its prefix, the first route for a method and path standing for it as the first is
 // the one that runs; and the routes left out. With `channels`, the typed WebSocket channels instead,
@@ -784,6 +799,57 @@ export function operationsOf(
       route.router !== undefined
         ? mountChainsOf(route.router!, mounts, 0)
         : undefined;
+    if (!channels) {
+      const foundRows = knownRowsAt(tables.routeTable, r.start, r.end);
+      const useResolved =
+        foundRows.known.length > 0 &&
+        (route.path === undefined ||
+          method === undefined ||
+          chains === undefined ||
+          (chains!.length === 1 && chains![0]!.prefix === ""));
+      if (useResolved) {
+        const routers: LocalId[] =
+          chains !== undefined && chains!.length === 1
+            ? chains![0]!.routers.slice()
+            : route.router !== undefined
+              ? [route.router!]
+              : [];
+        for (const row of foundRows.known) {
+          if (
+            row.method !== "ALL" &&
+            !OPERATIONS.includes(row.method.toLowerCase())
+          ) {
+            left.push({
+              start: r.start,
+              end: r.end,
+              reason: "Operation",
+              args: [row.method],
+            });
+            continue;
+          }
+          const methods =
+            row.method === "ALL" ? EVERY.slice() : [row.method.toLowerCase()];
+          const at = templated(row.path);
+          for (const m of methods) {
+            const key = `${m} ${at.path}`;
+            if (taken.has(key)) continue;
+            taken.add(key);
+            operations.push({
+              method: m,
+              path: at.path,
+              params: at.params.clone(),
+              route: { ...route, method: row.method, path: row.path },
+              routers: routers.slice(),
+              start: r.start,
+              end: r.end,
+            });
+          }
+        }
+        if (foundRows.hasUnknown)
+          left.push({ start: r.start, end: r.end, reason: "Path", args: [] });
+        continue;
+      }
+    }
     const why =
       route.path === undefined
         ? "Path"
