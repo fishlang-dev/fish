@@ -702,6 +702,8 @@ export interface CodegenHost extends PrintHost {
     passed: Ref<string[]>,
     given: usize,
   ): { call: string; sret: string | undefined } | undefined;
+  // Whether `target` takes a leading `ptr %env` for uniform tail-dispatch calls.
+  hasTailEnv(target: InstanceId): boolean;
   // A value loaded from a slot.
   loaded(this: Mut<this>, from: string, type: string): string;
   // An argument as it crosses to a Rust shim, noting in `given` what is given up once Rust has

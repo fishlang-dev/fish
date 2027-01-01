@@ -219,11 +219,16 @@ export type Stmt =
             threadLocal?: true;
             doc?: string;
           }
-        | { kind: "return"; value: Expr | undefined }
+        | { kind: "return"; value: Expr | undefined; musttail?: true }
         | { kind: "if"; cond: Expr; then: Stmt[]; else: Stmt[] | undefined }
         | { kind: "while"; cond: Expr; body: Stmt[] }
         | { kind: "doWhile"; body: Stmt[]; cond: Expr }
-        | { kind: "switch"; discriminant: Expr; cases: SwitchCase[] }
+        | {
+            kind: "switch";
+            discriminant: Expr;
+            cases: SwitchCase[];
+            jumpTable?: true;
+          }
         | { kind: "labeled"; label: string; body: Stmt }
         | { kind: "break" | "continue"; label: string | undefined }
         | { kind: "throw"; value: Expr }
@@ -697,6 +702,8 @@ export type Func = Span &
     weak?: true;
     // `@init` on a top-level `function`: runs before `main` in import-graph then source order.
     init?: true;
+    // `@tailcall` on a `function`: uses the uniform tail-dispatch calling convention.
+    tailcall?: true;
     doc?: string;
     // Decorators the checker reads rather than run as macros, as `@mustUse`, taken off `decorators`
     // when compiling; formatting keeps them where they are written.
@@ -1758,6 +1765,13 @@ export function isThreadLocalMark(d: Ref<Expr>): boolean {
   );
 }
 
+function isNamedMark(d: Ref<Expr>, name: string): boolean {
+  if (d.kind === "ident") return d.name === name;
+  return (
+    d.kind === "call" && d.callee.kind === "ident" && d.callee.name === name
+  );
+}
+
 // The LLVM attribute a decorator asks for when it is `@inline`, `@inline("always")`,
 // `@inline("never")` or `@cold`, which the compiler reads as `@blocking` is read, not as macros.
 /** @throws {CompileError} */
@@ -1813,6 +1827,27 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
       throw catalogued("E1104", "parser.threadLocalArg", [], d.start, d.end);
     threadLocal = true;
   }
+  let musttail = false;
+  for (const d of given) {
+    if (!isNamedMark(d, "musttail")) continue;
+    if (d.kind === "call")
+      throw catalogued("E1104", "parser.musttailArg", [], d.start, d.end);
+    musttail = true;
+  }
+  let tailcall = false;
+  for (const d of given) {
+    if (!isNamedMark(d, "tailcall")) continue;
+    if (d.kind === "call")
+      throw catalogued("E1104", "parser.tailcallArg", [], d.start, d.end);
+    tailcall = true;
+  }
+  let jumpTable = false;
+  for (const d of given) {
+    if (!isNamedMark(d, "jumpTable")) continue;
+    if (d.kind === "call")
+      throw catalogued("E1104", "parser.jumpTableArg", [], d.start, d.end);
+    jumpTable = true;
+  }
   let hints: string[] = [];
   for (const d of given) {
     const hint = hintOf(d);
@@ -1834,6 +1869,9 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
         !isWeakMark(d) &&
         !isInitMark(d) &&
         !isThreadLocalMark(d) &&
+        !isNamedMark(d, "musttail") &&
+        !isNamedMark(d, "tailcall") &&
+        !isNamedMark(d, "jumpTable") &&
         !isHintMark(d),
     ),
   );
@@ -1848,6 +1886,8 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     c.at("enum") ||
     (c.at("const") && isToken(next, "enum")) ||
     (threadLocal && c.at("let")) ||
+    (musttail && c.at("return")) ||
+    (jumpTable && c.at("switch")) ||
     foreign ||
     ambient;
   if (!at) {
@@ -1855,9 +1895,54 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     if (init) throw catalogued("E1104", "parser.init", [], start, c.peek().end);
     if (threadLocal)
       throw catalogued("E1104", "parser.threadLocal", [], start, c.peek().end);
+    if (musttail)
+      throw catalogued("E1104", "parser.musttail", [], start, c.peek().end);
+    if (tailcall)
+      throw catalogued("E1104", "parser.tailcall", [], start, c.peek().end);
+    if (jumpTable)
+      throw catalogued("E1104", "parser.jumpTable", [], start, c.peek().end);
     throw c.error("parser.afterDecorators", []);
   }
   let s = statement(c);
+  if (musttail) {
+    if (
+      s.kind !== "return" ||
+      decorators.length > 0 ||
+      marks !== undefined ||
+      blocking ||
+      noPanic ||
+      probe ||
+      weak ||
+      init ||
+      threadLocal ||
+      tailcall ||
+      jumpTable ||
+      hints.length > 0
+    )
+      throw catalogued("E1104", "parser.musttail", [], start, s.end);
+    s.start = start;
+    s.musttail = true;
+    return s;
+  }
+  if (jumpTable) {
+    if (
+      s.kind !== "switch" ||
+      decorators.length > 0 ||
+      marks !== undefined ||
+      blocking ||
+      noPanic ||
+      probe ||
+      weak ||
+      init ||
+      threadLocal ||
+      tailcall ||
+      hints.length > 0
+    )
+      throw catalogued("E1104", "parser.jumpTable", [], start, s.end);
+    s.start = start;
+    s.jumpTable = true;
+    return s;
+  }
   // `@component.import declare interface`: the decorators are the interface's.
   if (s.kind === "declare" && s.body.kind === "interface") {
     if (weak) throw catalogued("E1104", "parser.weak", [], start, s.end);
@@ -1900,6 +1985,8 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     throw catalogued("E1104", "parser.weak", [], start, s.end);
   if (init && (s.kind !== "function" || s.body === undefined || s.macro))
     throw catalogued("E1104", "parser.init", [], start, s.end);
+  if (tailcall && (s.kind !== "function" || s.body === undefined || s.macro))
+    throw catalogued("E1104", "parser.tailcall", [], start, s.end);
   if (threadLocal && (s.kind !== "let" || s.keyword !== "let"))
     throw catalogued("E1104", "parser.threadLocal", [], start, s.end);
   if (blocking && s.kind !== "function")
@@ -1949,6 +2036,7 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     if (noPanic) s.noPanic = true;
     if (weak) s.weak = true;
     if (init) s.init = true;
+    if (tailcall) s.tailcall = true;
     if (hints.length > 0) s.hints = hints;
     s.decorators = decorators.length > 0 ? decorators : undefined;
     if (marks !== undefined) s.marks = marks;
@@ -2531,9 +2619,28 @@ function simpleStatement(c: Mut<Cursor>): Stmt {
         start,
         end,
       };
+    let musttail: true | undefined = undefined;
+    if (
+      c.at("@") &&
+      c.peek(1).kind === "ident" &&
+      c.peek(1).text === "musttail"
+    ) {
+      const markStart = c.next().start;
+      const markEnd = c.next().end;
+      if (c.at("("))
+        throw catalogued("E1104", "parser.musttailArg", [], markStart, markEnd);
+      musttail = true;
+    }
     const value = sequence(c);
     const valueEnd: usize = value.end;
-    return { id: nextId(c.ids), kind: "return", value, start, end: valueEnd };
+    return {
+      id: nextId(c.ids),
+      kind: "return",
+      value,
+      musttail,
+      start,
+      end: valueEnd,
+    };
   }
   const expr = sequence(c);
   const exprEnd: usize = expr.end;

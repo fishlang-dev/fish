@@ -457,6 +457,10 @@ export type Instance = {
   // Its parameters' and return types with their brands kept, which lowering forgets, for the
   // type of a closure made from it.
   branded?: { params: Map<LocalId, Type>; returns: Type };
+  // Whether this instance takes a leading `ptr %env` for uniform tail-dispatch calls.
+  tailEnv?: true;
+  // Whether this instance contains `@musttail` returns or is marked `@tailcall`.
+  hasMusttail?: true;
   // Every value expression's type.
   types: SiteTable<Type>;
   // Each `JSON.stringify` argument's type before lowering, which keeps how fields were spelled.
@@ -688,6 +692,8 @@ export type Body = Span &
     weak?: true;
     // Whether `@init` marks it: runs before `main` in import-graph then source order.
     init?: true;
+    // Whether `@tailcall` marks it: uses the uniform tail-dispatch calling convention.
+    tailcall?: true;
     // The JSDoc `@deprecated` tag on its declaration, or its class's for a constructor, so a call of
     // it warns.
     deprecated?: Deprecation;

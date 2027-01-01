@@ -21,6 +21,7 @@ import {
   LEFT_ERROR,
   LEFT_RETURN,
   isLock,
+  isInteger,
   integerInfo,
   bare,
   redundantBang,
@@ -1984,56 +1985,79 @@ export class Statements<H extends CodegenHost> {
         this.host.scopes.push({ transient: false, held: [] });
         // The tests run in order; when none matches, control goes to `default`, wherever it sits.
         // Many string literals are told apart by their hash instead, each tested once.
-        const dispatch =
-          subjectType === "string" ? this.caseDispatch(s.cases) : undefined;
-        if (dispatch !== undefined) {
-          const rest = this.host.label();
-          const candidates = dispatch.keys.map(() => this.host.label());
-          this.hashSwitch(subject, dispatch, candidates, rest);
-          for (let k: usize = 0; k < candidates.length; k++) {
-            this.host.startBlock(candidates[k]!);
-            const at = dispatch.keys[k]!.at;
-            const test: Ref<Expr> = s.cases[at]!.test!;
-            const candidate = this.host.value(test, false);
-            const candidateType = this.host.valueType(test);
-            const equal = new Conversions(this.host).equals(
-              subject,
-              subjectType,
-              candidate,
-              candidateType,
-            );
-            this.transfers().settle(this.host.floor + held.length);
-            const into = this.dynamic().enterCase(
+        // Constant integer cases lower directly to an LLVM `switch` for jump-table dispatch.
+        const fallback = s.cases.findIndex((c) => c.test === undefined);
+        const intSwitch = this.intSwitchCases(subjectType, s.cases);
+        if (intSwitch !== undefined) {
+          const intTy = this.host.llvm(subjectType);
+          const defaultTarget = this.dynamic().enterCase(
+            held.length > 0,
+            entries,
+            fallback < 0 ? end : bodies[fallback as usize]!,
+          );
+          let arms: string[] = [];
+          for (const [val, at] of intSwitch) {
+            const target = this.dynamic().enterCase(
               held.length > 0,
               entries,
               bodies[at]!,
             );
-            this.host.emit(`br i1 ${equal}, label %${into}, label %${rest}`);
+            arms.push(`${intTy} ${val}, label %${target}`);
           }
-          this.host.startBlock(rest);
-        }
-        let iAt: usize = 0;
-        for (const c of s.cases) {
-          if (dispatch !== undefined) break;
-          const i = iAt;
-          iAt++;
-          if (c.test === undefined) continue;
-          const test = this.host.value(c.test, false);
-          const equal = new Conversions(this.host).equals(
-            subject,
-            subjectType,
-            test,
-            this.host.valueType(c.test),
+          this.host.emit(
+            `switch ${intTy} ${subject}, label %${defaultTarget} [ ${arms.join(" ")} ]`,
           );
-          this.transfers().settle(this.host.floor + held.length);
-          const next = this.host.label();
-          const line7 = `br i1 ${equal}, label %${this.dynamic().enterCase(held.length > 0, entries, bodies[i]!)}, label %${next}`;
-          this.host.emit(line7);
-          this.host.startBlock(next);
+        } else {
+          const dispatch =
+            subjectType === "string" ? this.caseDispatch(s.cases) : undefined;
+          if (dispatch !== undefined) {
+            const rest = this.host.label();
+            const candidates = dispatch.keys.map(() => this.host.label());
+            this.hashSwitch(subject, dispatch, candidates, rest);
+            for (let k: usize = 0; k < candidates.length; k++) {
+              this.host.startBlock(candidates[k]!);
+              const at = dispatch.keys[k]!.at;
+              const test: Ref<Expr> = s.cases[at]!.test!;
+              const candidate = this.host.value(test, false);
+              const candidateType = this.host.valueType(test);
+              const equal = new Conversions(this.host).equals(
+                subject,
+                subjectType,
+                candidate,
+                candidateType,
+              );
+              this.transfers().settle(this.host.floor + held.length);
+              const into = this.dynamic().enterCase(
+                held.length > 0,
+                entries,
+                bodies[at]!,
+              );
+              this.host.emit(`br i1 ${equal}, label %${into}, label %${rest}`);
+            }
+            this.host.startBlock(rest);
+          }
+          let iAt: usize = 0;
+          for (const c of s.cases) {
+            if (dispatch !== undefined) break;
+            const i = iAt;
+            iAt++;
+            if (c.test === undefined) continue;
+            const test = this.host.value(c.test, false);
+            const equal = new Conversions(this.host).equals(
+              subject,
+              subjectType,
+              test,
+              this.host.valueType(c.test),
+            );
+            this.transfers().settle(this.host.floor + held.length);
+            const next = this.host.label();
+            const line7 = `br i1 ${equal}, label %${this.dynamic().enterCase(held.length > 0, entries, bodies[i]!)}, label %${next}`;
+            this.host.emit(line7);
+            this.host.startBlock(next);
+          }
+          const line8 = `br label %${this.dynamic().enterCase(held.length > 0, entries, fallback < 0 ? end : bodies[fallback as usize]!)}`;
+          this.host.emit(line8);
         }
-        const fallback = s.cases.findIndex((c) => c.test === undefined);
-        const line8 = `br label %${this.dynamic().enterCase(held.length > 0, entries, fallback < 0 ? end : bodies[fallback as usize]!)}`;
-        this.host.emit(line8);
         this.host.pending.splice(this.host.floor as i64);
         for (const [via, body] of entries) {
           this.host.startBlock(via);
@@ -2319,6 +2343,45 @@ export class Statements<H extends CodegenHost> {
     const lent = lending(this.host.tables.arenas, at, loop.xs);
     const found = proven(s, this.host.tree(), loop, lent);
     for (const id of found) this.host.proven.add(id);
+  }
+
+  // Constant integer case values for an integer switch, or undefined if any case is non-constant
+  // or out of range for `subjectType`.
+  intSwitchCases(
+    this: Mut<this>,
+    subjectType: Type,
+    cases: Ref<SwitchCase[]>,
+  ): [string, usize][] | undefined {
+    const lowered = this.host.tables.typing.lower(subjectType);
+    if (!isInteger(lowered)) return undefined;
+    const info = integerInfo(lowered as Integer);
+    const minVal = info.signed ? -(1n << BigInt(info.bits - 1)) : 0n;
+    const maxVal = info.signed
+      ? (1n << BigInt(info.bits - 1)) - 1n
+      : (1n << BigInt(info.bits)) - 1n;
+    const readInt = (e: Ref<Expr>): bigint | undefined => {
+      if (e.kind === "int") return e.value;
+      if (e.kind === "unary" && e.op === "-") {
+        const v = readInt(e.operand);
+        return v !== undefined ? -v : undefined;
+      }
+      if (e.kind === "unary" && e.op === "+") return readInt(e.operand);
+      return undefined;
+    };
+    let seen = new Set<string>();
+    let out: [string, usize][] = [];
+    for (let i: usize = 0; i < cases.length; i++) {
+      if (cases[i]!.test === undefined) continue;
+      const v = readInt(cases[i]!.test!);
+      if (v === undefined) return undefined;
+      if (v < minVal || v > maxVal) return undefined;
+      const key = `${v}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push([key, i]);
+    }
+    if (out.length < 2) return undefined;
+    return out;
   }
 
   // The hash dispatch of a switch whose every case tests a string literal.
