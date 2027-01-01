@@ -88,7 +88,12 @@ async function fetch(
     return res;
   } catch (e) {
     __traceDone(traced, e.message);
-    __errorsBreadcrumbHttp(method.clone(), to.url.clone(), 0, e.message.clone());
+    __errorsBreadcrumbHttp(
+      method.clone(),
+      to.url.clone(),
+      0,
+      e.message.clone(),
+    );
     __diagUndiciError(
       method,
       to.url,
@@ -277,12 +282,14 @@ function __fetchScrubbedUrl(scrub: Ref<__FetchScrub>, url: string): string {
   return __fetchScrubbed(scrub, url.slice(0, at + 1) + parts.join("&"));
 }
 
-// What a typed router client's method throws: the status a request was answered with and the text
-// it came with, or status 0 and why when no answer came or it wasn't the JSON its type reads.
+// What a typed router client's method throws: the status a request was answered with, the text
+// it came with, and parsed RFC 9457 problem details when the answer is application/problem+json,
+// or status 0 and why when no answer came or it wasn't the JSON its type reads.
 class ClientError extends Error {
   status: i64;
   body: string;
-  constructor(status: i64, body: string) {
+  problem: ProblemDetails | null;
+  constructor(status: i64, body: string, problem?: ProblemDetails | null) {
     super(
       status === 0
         ? body
@@ -291,6 +298,23 @@ class ClientError extends Error {
     this.name = "ClientError";
     this.status = status;
     this.body = body;
+    this.problem = problem ?? null;
+  }
+}
+
+function __routerParseProblem(
+  res: Ref<Response>,
+  text: string,
+): ProblemDetails | null {
+  const ct = (res.headers.get("content-type") ?? "")
+    .split(";")[0]
+    .trim()
+    .toLowerCase();
+  if (ct !== "application/problem+json") return null;
+  try {
+    return JSON.parse<ProblemDetails>(text);
+  } catch (_e) {
+    return null;
   }
 }
 
@@ -317,7 +341,8 @@ async function __routerClientSend(
   }
   if (!res.ok) {
     const text = await res.text();
-    throw new ClientError(res.status, text);
+    const problem = __routerParseProblem(res, text);
+    throw new ClientError(res.status, text, problem);
   }
   return res;
 }
@@ -393,7 +418,8 @@ async function __routerServiceCall(
   );
   if (!res.ok) {
     const text = await res.text();
-    throw new ClientError(res.status, text);
+    const problem = __routerParseProblem(res, text);
+    throw new ClientError(res.status, text, problem);
   }
   return res;
 }
@@ -831,8 +857,7 @@ function __fetchKeepHeaders(
     Http1.hasToken(said, "close") ||
     Http1.hasToken(headers.get("proxy-connection") ?? "", "close") ||
     (old &&
-      (!Http1.hasToken(said, "keep-alive") ||
-        headers.has("transfer-encoding")))
+      (!Http1.hasToken(said, "keep-alive") || headers.has("transfer-encoding")))
   )
     return;
   if (

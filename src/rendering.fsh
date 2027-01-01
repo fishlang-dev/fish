@@ -584,8 +584,7 @@ export class Rendering<H extends CodegenHost> {
       const text = this.host.temp();
       this.host.emit(`${text} = call ptr @fsh_rt_symbol_to_string(i64 ${v})`);
       this.host.emit(`${node} = call ptr @fsh_rt_insp_raw(ptr ${text})`);
-    }
-    else if (t === "boolean") {
+    } else if (t === "boolean") {
       const word = this.host.temp();
       const line4 = `${word} = select i1 ${v}, ptr ${this.host.cString("true")}, ptr ${this.host.cString("false")}`;
       this.host.emit(line4);
@@ -1631,26 +1630,16 @@ export class Rendering<H extends CodegenHost> {
   }
 
   // Reads an object or class's own fields directly without version dispatch.
-  readRawObject(
-    this: Mut<this>,
-    r: string,
-    t: Exclude<Type, string>,
-  ): string {
+  readRawObject(this: Mut<this>, r: string, t: Exclude<Type, string>): string {
     const c = this.host.tables.typing.rec(t);
     let fields: JsonField[] = [];
     let strict = false;
     if (c.kind === "class") {
       strict = c.strict === true;
-      fields = this.host.jsonFields(
-        t as ClassType,
-        true,
-        true,
-      );
+      fields = this.host.jsonFields(t as ClassType, true, true);
     } else {
       if (c.kind === "object" && c.strict === true) strict = true;
-      const written = this.host.tables.typing.fieldsAsWritten(
-        t as ObjectType,
-      );
+      const written = this.host.tables.typing.fieldsAsWritten(t as ObjectType);
       for (let i: usize = 0; i < written.length; i++)
         fields.push({
           name: written[i]!.name,
@@ -1691,7 +1680,9 @@ export class Rendering<H extends CodegenHost> {
       this.host.label(),
     ];
     this.host.emit(`${notObj} = icmp eq i64 ${got}, -1`);
-    this.host.emit(`br i1 ${notObj}, label %${fallback}, label %${checkBounds}`);
+    this.host.emit(
+      `br i1 ${notObj}, label %${fallback}, label %${checkBounds}`,
+    );
     this.host.startBlock(fallback);
     const rawFallback = this.readRawObject(r, t);
     this.host.emit(`store ${targetLlvm} ${rawFallback}, ptr ${resultSlot}`);
@@ -1791,11 +1782,7 @@ export class Rendering<H extends CodegenHost> {
 
   // A missing field's computed `@json.default`, calling its synthesized static method fresh each
   // time the field is absent.
-  readComputedFallback(
-    this: Mut<this>,
-    f: Ref<JsonField>,
-    slot: string,
-  ) {
+  readComputedFallback(this: Mut<this>, f: Ref<JsonField>, slot: string) {
     const fn = f.defaultFn!;
     const retType = this.host.inst(fn).returns;
     const retLow = this.host.tables.typing.lower(retType);
@@ -1874,6 +1861,8 @@ export class Rendering<H extends CodegenHost> {
     }
     const index = this.host.alloca("i64");
     this.host.emit(`store i64 ${from}, ptr ${index}`);
+    const hadError = this.host.alloca("i1");
+    this.host.emit(`store i1 false, ptr ${hadError}`);
     const [head, item, done] = [
       this.host.label(),
       this.host.label(),
@@ -1904,12 +1893,48 @@ export class Rendering<H extends CodegenHost> {
     this.host.emit(`${ended} = icmp eq i32 ${more}, 0`);
     this.host.emit(`br i1 ${ended}, label %${done}, label %${item}`);
     this.host.startBlock(item);
+    const startAt = this.host.temp();
+    this.host.emit(`${startAt} = call i64 @fsh_rt_json_pos(ptr ${r})`);
     const mark = this.host.temp();
     this.host.emit(
       `${mark} = call i64 @fsh_rt_json_index_path(ptr ${r}, i64 ${i})`,
     );
     const [read, v] = this.jsonRead(r, this.host.tables.typing.rec(t).element);
-    this.jsonGuard(read, "i1", undo);
+    const [itemOk, itemBad, tryRec, recOk, failItem] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
+    this.host.emit(`br i1 ${read}, label %${itemOk}, label %${itemBad}`);
+    this.host.startBlock(itemBad);
+    this.host.emit(`call void @fsh_rt_json_back(ptr ${r}, i64 ${mark})`);
+    const [collecting, isCollecting] = [this.host.temp(), this.host.temp()];
+    this.host.emit(
+      `${collecting} = call i32 @fsh_rt_json_collecting(ptr ${r})`,
+    );
+    this.host.emit(`${isCollecting} = icmp ne i32 ${collecting}, 0`);
+    this.host.emit(
+      `br i1 ${isCollecting}, label %${tryRec}, label %${failItem}`,
+    );
+    this.host.startBlock(tryRec);
+    const [recovered, didRecover] = [this.host.temp(), this.host.temp()];
+    this.host.emit(
+      `${recovered} = call i32 @fsh_rt_json_recover(ptr ${r}, i64 ${startAt}, i32 93)`,
+    );
+    this.host.emit(`${didRecover} = icmp ne i32 ${recovered}, 0`);
+    this.host.emit(`br i1 ${didRecover}, label %${recOk}, label %${failItem}`);
+    this.host.startBlock(recOk);
+    this.host.emit(`store i1 true, ptr ${hadError}`);
+    const nextBad = this.host.temp();
+    this.host.emit(`${nextBad} = add i64 ${i}, 1`);
+    this.host.emit(`store i64 ${nextBad}, ptr ${index}`);
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(failItem);
+    undo(this.host);
+    this.host.emit("ret i1 false");
+    this.host.startBlock(itemOk);
     this.host.emit(`call void @fsh_rt_json_back(ptr ${r}, i64 ${mark})`);
     const element = this.host.tables.typing.lower(
       this.host.tables.typing.rec(t).element,
@@ -1920,6 +1945,17 @@ export class Rendering<H extends CodegenHost> {
     this.host.emit(`store i64 ${next}, ptr ${index}`);
     this.host.emit(`br label %${head}`);
     this.host.startBlock(done);
+    const [anyErr, doneErr, doneOk] = [
+      this.host.temp(),
+      this.host.label(),
+      this.host.label(),
+    ];
+    this.host.emit(`${anyErr} = load i1, ptr ${hadError}`);
+    this.host.emit(`br i1 ${anyErr}, label %${doneErr}, label %${doneOk}`);
+    this.host.startBlock(doneErr);
+    undo(this.host);
+    this.host.emit("ret i1 false");
+    this.host.startBlock(doneOk);
     const result = this.host.temp();
     this.host.emit(`${result} = load ${ARRAY}, ptr ${array}`);
     return result;
@@ -2202,9 +2238,15 @@ export class Rendering<H extends CodegenHost> {
         ...f,
         slot: this.host.alloca(llvm2),
         seen: this.host.alloca("i1"),
+        present: this.host.alloca("i1"),
       };
     });
-    for (const f of slots) this.host.emit(`store i1 false, ptr ${f.seen}`);
+    for (const f of slots) {
+      this.host.emit(`store i1 false, ptr ${f.seen}`);
+      this.host.emit(`store i1 false, ptr ${f.present}`);
+    }
+    const hadError = this.host.alloca("i1");
+    this.host.emit(`store i1 false, ptr ${hadError}`);
     const undo = (cg: Mut<H>) => {
       for (const f of slots.filter((f) => cg.needsDrop(f.type))) {
         const [was, drop, after, v] = [
@@ -2303,8 +2345,44 @@ export class Rendering<H extends CodegenHost> {
       }
       if (f.omit === true)
         this.host.emit(`call void @fsh_rt_json_empty(ptr ${r}, i32 0)`);
+      this.host.emit(`store i1 true, ptr ${f.present}`);
+      const startAt = this.host.temp();
+      this.host.emit(`${startAt} = call i64 @fsh_rt_json_pos(ptr ${r})`);
       const [ok, v] = this.jsonRead(r, f.type);
-      this.jsonGuard(ok, "i1", undo);
+      const [fieldOk, fieldBad, tryRec, recOk, failField] = [
+        this.host.label(),
+        this.host.label(),
+        this.host.label(),
+        this.host.label(),
+        this.host.label(),
+      ];
+      this.host.emit(`br i1 ${ok}, label %${fieldOk}, label %${fieldBad}`);
+      this.host.startBlock(fieldBad);
+      this.host.emit(`call void @fsh_rt_json_back(ptr ${r}, i64 ${mark})`);
+      const [collecting, isCollecting] = [this.host.temp(), this.host.temp()];
+      this.host.emit(
+        `${collecting} = call i32 @fsh_rt_json_collecting(ptr ${r})`,
+      );
+      this.host.emit(`${isCollecting} = icmp ne i32 ${collecting}, 0`);
+      this.host.emit(
+        `br i1 ${isCollecting}, label %${tryRec}, label %${failField}`,
+      );
+      this.host.startBlock(tryRec);
+      const [recovered, didRecover] = [this.host.temp(), this.host.temp()];
+      this.host.emit(
+        `${recovered} = call i32 @fsh_rt_json_recover(ptr ${r}, i64 ${startAt}, i32 125)`,
+      );
+      this.host.emit(`${didRecover} = icmp ne i32 ${recovered}, 0`);
+      this.host.emit(
+        `br i1 ${didRecover}, label %${recOk}, label %${failField}`,
+      );
+      this.host.startBlock(recOk);
+      this.host.emit(`store i1 true, ptr ${hadError}`);
+      this.host.emit(`br label %${head}`);
+      this.host.startBlock(failField);
+      undo(this.host);
+      this.host.emit("ret i1 false");
+      this.host.startBlock(fieldOk);
       this.host.emit(`call void @fsh_rt_json_back(ptr ${r}, i64 ${mark})`);
       const lower5 = this.host.tables.typing.lower(f.type);
       const line5 = `store ${this.host.llvm(lower5)} ${v}, ptr ${f.slot}`;
@@ -2343,6 +2421,25 @@ export class Rendering<H extends CodegenHost> {
         `${ignored} = call i32 @fsh_rt_json_unexpected(ptr ${r}, ptr ${key}, ptr ${namesPtr}, i64 ${allowed.length})`,
       );
       this.host.emit(`call void @fsh_rt_str_release(ptr ${key})`);
+      const [uColl, uIsColl, uSkip, uRec, uFail] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.label(),
+        this.host.label(),
+        this.host.label(),
+      ];
+      this.host.emit(`${uColl} = call i32 @fsh_rt_json_collecting(ptr ${r})`);
+      this.host.emit(`${uIsColl} = icmp ne i32 ${uColl}, 0`);
+      this.host.emit(`br i1 ${uIsColl}, label %${uSkip}, label %${uFail}`);
+      this.host.startBlock(uSkip);
+      const [uSkipped, uDidSkip] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${uSkipped} = call i32 @fsh_rt_json_skip(ptr ${r})`);
+      this.host.emit(`${uDidSkip} = icmp ne i32 ${uSkipped}, 0`);
+      this.host.emit(`br i1 ${uDidSkip}, label %${uRec}, label %${uFail}`);
+      this.host.startBlock(uRec);
+      this.host.emit(`store i1 true, ptr ${hadError}`);
+      this.host.emit(`br label %${head}`);
+      this.host.startBlock(uFail);
       undo(this.host);
       this.host.emit("ret i1 false");
       this.host.startBlock(next);
@@ -2357,16 +2454,13 @@ export class Rendering<H extends CodegenHost> {
       this.host.emit(`br label %${head}`);
     }
     this.host.startBlock(done);
-    let agg = "undef";
     for (const f of slots) {
-      const [was, have, absent, join, v] = [
+      const [was, absent, join] = [
         this.host.temp(),
         this.host.label(),
         this.host.label(),
-        this.host.label(),
-        this.host.temp(),
       ];
-      this.host.emit(`${was} = load i1, ptr ${f.seen}`);
+      this.host.emit(`${was} = load i1, ptr ${f.present}`);
       this.host.emit(`br i1 ${was}, label %${join}, label %${absent}`);
       this.host.startBlock(absent);
       const lower6 = this.host.tables.typing.lower(f.type);
@@ -2390,14 +2484,43 @@ export class Rendering<H extends CodegenHost> {
         this.host.emit(line6);
       } else {
         const ignored = this.host.temp();
-        const line7 = `${ignored} = call i32 @fsh_rt_json_missing(ptr ${r}, ptr ${this.host.cString(f.name)})`;
+        const expected = this.host.cString(
+          this.host.tables.typing.show(f.type),
+        );
+        const line7 = `${ignored} = call i32 @fsh_rt_json_missing_as(ptr ${r}, ptr ${this.host.cString(f.name)}, ptr ${expected})`;
         this.host.emit(line7);
+        const [mColl, mIsColl, mCont, mFail] = [
+          this.host.temp(),
+          this.host.temp(),
+          this.host.label(),
+          this.host.label(),
+        ];
+        this.host.emit(`${mColl} = call i32 @fsh_rt_json_collecting(ptr ${r})`);
+        this.host.emit(`${mIsColl} = icmp ne i32 ${mColl}, 0`);
+        this.host.emit(`br i1 ${mIsColl}, label %${mCont}, label %${mFail}`);
+        this.host.startBlock(mFail);
         undo(this.host);
         this.host.emit("ret i1 false");
-        this.host.startBlock(have);
+        this.host.startBlock(mCont);
+        this.host.emit(`store i1 true, ptr ${hadError}`);
       }
       this.host.emit(`br label %${join}`);
       this.host.startBlock(join);
+    }
+    const [anyErr, objErr, objBuild] = [
+      this.host.temp(),
+      this.host.label(),
+      this.host.label(),
+    ];
+    this.host.emit(`${anyErr} = load i1, ptr ${hadError}`);
+    this.host.emit(`br i1 ${anyErr}, label %${objErr}, label %${objBuild}`);
+    this.host.startBlock(objErr);
+    undo(this.host);
+    this.host.emit("ret i1 false");
+    this.host.startBlock(objBuild);
+    let agg = "undef";
+    for (const f of slots) {
+      const v = this.host.temp();
       const lower9 = this.host.tables.typing.lower(f.type);
       const line8 = `${v} = load ${this.host.llvm(lower9)}, ptr ${f.slot}`;
       this.host.emit(line8);
@@ -3144,11 +3267,7 @@ export function membersRead(typing: Mut<Typing>, t: UnionType): Type[] {
     }
     if (dates.length > 0) {
       const pos = rest.findIndex((m) => typing.lower(m) === "string");
-      out = [
-        ...rest.slice(0, pos as i64),
-        ...dates,
-        ...rest.slice(pos as i64),
-      ];
+      out = [...rest.slice(0, pos as i64), ...dates, ...rest.slice(pos as i64)];
     }
   }
   return out;

@@ -1321,6 +1321,9 @@ class Request {
   // The CSP nonce std:security's securityHeaders({ nonce: true }) generated for the request;
   // "" for none.
   #cspNonce: string = "";
+  // The validation error cap and custom response hook attached by Router.dispatch.
+  #validationLimit: i64 = 50;
+  #validationHook: ValidationErrorHandler[];
 
   // Given a Request in place of init, the new one takes its method, headers, body, signal and
   // redirect, as the Fetch standard's does.
@@ -1365,6 +1368,8 @@ class Request {
     });
     this.signal = signal;
     this.#origin = origin;
+    const validationHook: ValidationErrorHandler[] = [];
+    this.#validationHook = validationHook;
     if (given !== null) this.__take(given);
   }
 
@@ -1446,6 +1451,8 @@ class Request {
     copy.session = this.session.clone();
     copy.#user = this.#user.clone();
     copy.#cspNonce = this.#cspNonce.clone();
+    copy.#validationLimit = this.#validationLimit;
+    copy.#validationHook = this.#validationHook.map((h) => h.clone());
     copy.#body = this.#body.clone();
     copy.#bytes = this.#bytes.clone();
     copy.#origin = this.#origin.clone();
@@ -1571,8 +1578,23 @@ class Request {
     return new Blob([bytes], { type: this.headers.get("content-type") ?? "" });
   }
 
-  // The body read as JSON into a T.
-  async json<T>(): Promise<T> throws JsonError {
+  __setValidation(this: Mut<this>, limit: i64, hook: ValidationErrorHandler[]) {
+    this.#validationLimit = limit;
+    this.#validationHook = hook;
+  }
+
+  __validationLimit(this: Ref<this>): i64 {
+    return this.#validationLimit;
+  }
+
+  __validationHandler(this: Ref<this>): ValidationErrorHandler | null {
+    return this.#validationHook.length > 0
+      ? this.#validationHook[0].clone()
+      : null;
+  }
+
+  // The body read as raw JSON text without parsing, shared between Request.json and typed routes.
+  async __rawJsonText(): Promise<string> throws JsonError {
     const given = this.#bytes.s.update((s) => s.pop());
     if (given !== null) {
       this.#bytes.taken.store(1);
@@ -1582,14 +1604,19 @@ class Request {
       );
       const sent = new TextDecoder().decode(bytes);
       this.keep(bytes);
-      return JSON.parse<T>(sent);
+      return sent;
     }
     const broken = __streamBroken(this.#origin);
     if (broken !== null)
       throw new JsonError("the body's stream failed: " + broken);
     if (this.kept() === null && this.#bytes.taken.load() !== 0)
       throw new JsonError("this Request's body was already read");
-    const text = await this.text();
+    return await this.text();
+  }
+
+  // The body read as JSON into a T.
+  async json<T>(): Promise<T> throws JsonError {
+    const text = await this.__rawJsonText();
     return JSON.parse<T>(text);
   }
 
@@ -2773,11 +2800,39 @@ type __routerRoutes = {
   dynamic: usize[];
   patterns: Map<string, RegExp>;
 };
+// One field or element mistake found while reading a typed route's request body.
+type ValidationIssue = {
+  path: string;
+  expected: string;
+  message: string;
+};
+
+// RFC 9457 problem details answered for a typed route's 400 or 415 response.
+type ProblemDetails = {
+  type: string;
+  title: string;
+  status: i64;
+  detail: string;
+  errors?: ValidationIssue[];
+  truncated?: boolean;
+};
+
+// Customizes the Response a Router answers for a typed route's 400 or 415 problem details.
+type ValidationErrorHandler = (
+  problem: ProblemDetails,
+  req: Request,
+) => Response;
+
 // strictSlash: true has a path that misses a route only by a trailing slash redirected to the
 // route's form, keeping the query, as gorilla/mux's StrictSlash does: 301 for GET and HEAD, 308 for
 // other methods so the method and body are kept. caseSensitive: false matches a route's fixed
-// segments in any case; :params keep the case they were sent in.
-type RouterOptions = { strictSlash?: boolean; caseSensitive?: boolean };
+// segments in any case; :params keep the case they were sent in. maxValidationErrors caps how many
+// request-body mistakes are collected at once (default 50).
+type RouterOptions = {
+  strictSlash?: boolean;
+  caseSensitive?: boolean;
+  maxValidationErrors?: i64;
+};
 // The OpenAPI security scheme a custom middleware enforces when passed to `router.use(mw, { security })`,
 // or "none" when it enforces no authentication.
 type UseSecurity =
@@ -2866,10 +2921,16 @@ function __routerPatternsOf(
 // A router's routes and middleware, shared so each middleware's next can hold them, and the
 // handler notFound set, when one was. Each is behind a read-write lock, so requests look them up
 // at once and only adding a route or middleware waits for them.
+type __routerValidation = {
+  limit: i64;
+  handler: ValidationErrorHandler[];
+};
+
 type __routerTable = {
   routes: RwLock<__routerRoutes>;
   middleware: RwLock<__routerMiddleware[]>;
   notFound: RwLock<ServeHandler[]>;
+  validation: RwLock<__routerValidation>;
 };
 
 // A value a route's handler gives or throws that makes its own response, as axum's trait does.
@@ -4326,10 +4387,21 @@ class Router {
     };
     const middleware: __routerMiddleware[] = [];
     const missing: ServeHandler[] = [];
+    const maxValidationErrors =
+      options !== null &&
+      options.maxValidationErrors !== null &&
+      options.maxValidationErrors! > 0
+        ? options.maxValidationErrors!
+        : 50;
+    const validationHandlers: ValidationErrorHandler[] = [];
     const table = shared<__routerTable>({
       routes: new RwLock<__routerRoutes>(routes),
       middleware: new RwLock<__routerMiddleware[]>(middleware),
       notFound: new RwLock<ServeHandler[]>(missing),
+      validation: new RwLock<__routerValidation>({
+        limit: maxValidationErrors,
+        handler: validationHandlers,
+      }),
     });
     const held = table.clone();
     this.table = table;
@@ -4363,6 +4435,15 @@ class Router {
     this.table.notFound.update((n) => {
       n.splice(0);
       n.push(handler);
+    });
+  }
+
+  // The handler formatting a typed route's 400 or 415 problem details into a Response, in place
+  // of the default application/problem+json answer.
+  onValidationError(this: Mut<this>, handler: ValidationErrorHandler) {
+    this.table.validation.update((v) => {
+      v.handler.splice(0);
+      v.handler.push(handler);
     });
   }
 
@@ -4949,6 +5030,12 @@ class Router {
       if (params === null)
         return new Response("Bad Request\n", { status: 400 });
       if (found.route.length > 0) __errorsSetRoute(found.route.clone());
+      const validation = table.validation.read((v) => ({
+        limit: v.limit,
+        hook: v.handler.map((h) => h.clone()),
+      }));
+      let dispatched = req;
+      dispatched.__setValidation(validation.limit, validation.hook);
       const again = Router.routing(table.clone(), depth + 1);
       if (!found.prefix) {
         const res = await Router.run(
@@ -4956,7 +5043,7 @@ class Router {
           found.group,
           params,
           again,
-          req,
+          dispatched,
         );
         return res;
       }
@@ -4968,9 +5055,10 @@ class Router {
         params,
         again,
         found.next,
-        req.clone(),
+        dispatched.clone(),
       );
       if (!step.missed || step.res.status !== 404) return step.res;
+      req = dispatched;
       from = step.next;
     }
   }
@@ -5478,6 +5566,10 @@ class StateRouter<S> {
     this.router.notFound(this.bound(handler));
   }
 
+  onValidationError(this: Mut<this>, handler: ValidationErrorHandler) {
+    this.router.onValidationError(handler);
+  }
+
   // A plain router's routes under a prefix, as Router.route mounts one.
   mount(this: Mut<this>, prefix: string, child: Router) {
     this.router.route(prefix, child);
@@ -5541,12 +5633,79 @@ class StateRouter<S> {
   }
 }
 
-// What the checker writes around a route's handler that says its types: a 400 saying why the
-// body isn't the JSON or form its type reads, a 415 for a body of any other content type, a 204
-// for a handler giving nothing, what a handler gives as JSON or as its own response, and the
-// response for what it throws, chosen by the error's type.
-function __routerRefused(message: string): Response {
-  return new Response(message, { status: 400 });
+declare function fsh_rt_json_collect_begin(limit: i64): void;
+declare function fsh_rt_json_collect_clear(): void;
+declare function fsh_rt_json_collect_count(): i64;
+declare function fsh_rt_json_collect_truncated(): i32;
+declare function fsh_rt_json_collect_path(i: i64): Ptr<u8>;
+declare function fsh_rt_json_collect_expected(i: i64): Ptr<u8>;
+declare function fsh_rt_json_collect_message(i: i64): Ptr<u8>;
+declare function fsh_rt_json_collect_push(
+  path: Ptr<u8>,
+  expected: Ptr<u8>,
+  message: Ptr<u8>,
+  limit: i64,
+): void;
+
+// Formats a typed route's 400 or 415 problem details through the router's onValidationError hook
+// when one is set, or as RFC 9457 application/problem+json.
+function __routerProblemResponse(
+  req: Ref<Request>,
+  problem: ProblemDetails,
+): Response {
+  const hook = req.__validationHandler();
+  if (hook !== null) return hook(problem, req.clone());
+  let res = new Response(JSON.stringify(problem), {
+    status: problem.status,
+  });
+  res.headers.set("content-type", "application/problem+json");
+  return res;
+}
+
+// Reads a typed route's JSON body while collecting every missing and mistyped field up to the
+// router's configured limit.
+async function __routerRead<T>(req: Ref<Request>): Promise<T> throws JsonError {
+  const text = await req.__rawJsonText();
+  unsafe {
+    fsh_rt_json_collect_begin(req.__validationLimit());
+  }
+  const value = JSON.parse<T>(text);
+  unsafe {
+    fsh_rt_json_collect_clear();
+  }
+  return value;
+}
+
+// What the checker writes around a route's handler that says its types: a 400 saying every
+// mistake in why the body isn't the JSON or form its type reads, a 415 for a body of any other
+// content type, a 204 for a handler giving nothing, what a handler gives as JSON or as its own
+// response, and the response for what it throws, chosen by the error's type.
+function __routerRefused(req: Ref<Request>, message: string): Response {
+  const count = unsafe { fsh_rt_json_collect_count() };
+  const truncated = unsafe { fsh_rt_json_collect_truncated() } !== 0;
+  let issues: ValidationIssue[] = [];
+  for (let i: i64 = 0; i < count; i++) {
+    const path = unsafe { fromCString(fsh_rt_json_collect_path(i)) };
+    const expected = unsafe { fromCString(fsh_rt_json_collect_expected(i)) };
+    const msg = unsafe { fromCString(fsh_rt_json_collect_message(i)) };
+    issues.push({ path, expected, message: msg });
+  }
+  unsafe {
+    fsh_rt_json_collect_clear();
+  }
+  let detail = message;
+  if (issues.length > 1)
+    detail = String(issues.length) + " validation errors in request body";
+  else if (issues.length === 1) detail = issues[0].message.clone();
+  let problem: ProblemDetails = {
+    type: "about:blank",
+    title: "Bad Request",
+    status: 400,
+    detail,
+  };
+  if (issues.length > 0) problem.errors = issues;
+  if (truncated) problem.truncated = true;
+  return __routerProblemResponse(req, problem);
 }
 
 // How a typed route reads its body, by its Content-Type: 0 as JSON, when that is JSON or absent; 1
@@ -5573,16 +5732,21 @@ function __routerMedia(req: Ref<Request>, forms: boolean): i64 {
 
 function __routerUnsupported(req: Ref<Request>, forms: boolean): Response {
   const type = req.headers.get("content-type") ?? "";
-  return new Response(
+  const detail =
     "the body is read from " +
-      (forms
-        ? "application/json, application/x-www-form-urlencoded or multipart/form-data"
-        : "application/json") +
-      ", not '" +
-      type +
-      "'",
-    { status: 415 },
-  );
+    (forms
+      ? "application/json, application/x-www-form-urlencoded or multipart/form-data"
+      : "application/json") +
+    ", not '" +
+    type +
+    "'";
+  const problem: ProblemDetails = {
+    type: "about:blank",
+    title: "Unsupported Media Type",
+    status: 415,
+    detail,
+  };
+  return __routerProblemResponse(req, problem);
 }
 
 // A form's fields read as a T, through the JSON they make. `shape` has a line per field of T: its
@@ -5597,6 +5761,7 @@ async function __routerForm<T>(
 ): Promise<T> throws JsonError {
   const type = req.headers.get("content-type") ?? "";
   const essence = type.split(";")[0].trim().toLowerCase();
+  const limit = req.__validationLimit();
   let form: FormData;
   let raw = "";
   try {
@@ -5608,44 +5773,100 @@ async function __routerForm<T>(
       form = __formData(type, bytes);
     }
   } catch (e) {
+    unsafe {
+      fsh_rt_json_collect_clear();
+    }
     throw new JsonError(e.message);
   }
-  let failed: string | null = null;
-  try {
-    let parts: string[] = [];
-    let known = new Set<string>();
-    for (const line of shape.split("\n")) {
-      if (line.length === 0) continue;
-      const kind = line.slice(0, 1);
-      const name = line.slice(1);
-      known.add(name);
-      const one = kind.toLowerCase();
-      let values: string[] = [];
-      for (const v of form.getAll(name))
-        if (typeof v === "string") values.push(__routerFormValue(one, name, v));
-      if (kind !== one)
-        parts.push(JSON.stringify(name) + ":[" + values.join(",") + "]");
-      else if (values.length > 0)
-        parts.push(JSON.stringify(name) + ":" + values[0]);
-    }
-    let seenExtra = new Set<string>();
-    for (const [k, _v] of form.entries()) {
-      if (!known.has(k) && !seenExtra.has(k)) {
-        seenExtra.add(k);
-        parts.push(JSON.stringify(k) + ":null");
+  let parts: string[] = [];
+  let known = new Set<string>();
+  let badFields = new Set<string>();
+  let formIssues: ValidationIssue[] = [];
+  for (const line of shape.split("\n")) {
+    if (line.length === 0) continue;
+    const kind = line.slice(0, 1);
+    const name = line.slice(1);
+    known.add(name);
+    const one = kind.toLowerCase();
+    let values: string[] = [];
+    for (const v of form.getAll(name)) {
+      if (typeof v === "string") {
+        try {
+          values.push(__routerFormValue(one, name, v));
+        } catch (e) {
+          badFields.add(name);
+          formIssues.push({
+            path: name.clone(),
+            expected: one === "b" ? "boolean" : "number",
+            message: e.message,
+          });
+        }
       }
     }
-    return JSON.parse<T>("{" + parts.join(",") + "}");
+    if (kind !== one)
+      parts.push(JSON.stringify(name) + ":[" + values.join(",") + "]");
+    else if (values.length > 0)
+      parts.push(JSON.stringify(name) + ":" + values[0]);
+  }
+  let seenExtra = new Set<string>();
+  for (const [k, _v] of form.entries()) {
+    if (!known.has(k) && !seenExtra.has(k)) {
+      seenExtra.add(k);
+      parts.push(JSON.stringify(k) + ":null");
+    }
+  }
+  let failed: string | null = null;
+  unsafe {
+    fsh_rt_json_collect_begin(limit);
+  }
+  try {
+    const parsed = JSON.parse<T>("{" + parts.join(",") + "}");
+    if (formIssues.length === 0) {
+      unsafe {
+        fsh_rt_json_collect_clear();
+      }
+      return parsed;
+    }
+    failed = formIssues[0].message.clone();
   } catch (e) {
     failed = e.message;
   }
   if (
     essence === "application/x-www-form-urlencoded" &&
     __routerStartsJsonObject(raw)
-  )
+  ) {
+    unsafe {
+      fsh_rt_json_collect_clear();
+    }
     throw new JsonError(
       "the body looks like JSON sent with Content-Type: application/x-www-form-urlencoded; send Content-Type: application/json instead",
     );
+  }
+  if (formIssues.length > 0) {
+    const jsonCount = unsafe { fsh_rt_json_collect_count() };
+    let merged: ValidationIssue[] = [];
+    for (const issue of formIssues) merged.push(issue);
+    for (let i: i64 = 0; i < jsonCount; i++) {
+      const path = unsafe { fromCString(fsh_rt_json_collect_path(i)) };
+      if (badFields.has(path)) continue;
+      const expected = unsafe { fromCString(fsh_rt_json_collect_expected(i)) };
+      const msg = unsafe { fromCString(fsh_rt_json_collect_message(i)) };
+      merged.push({ path, expected, message: msg });
+    }
+    unsafe {
+      fsh_rt_json_collect_clear();
+    }
+    for (const issue of merged) {
+      unsafe {
+        fsh_rt_json_collect_push(
+          cString(issue.path),
+          cString(issue.expected),
+          cString(issue.message),
+          limit,
+        );
+      }
+    }
+  }
   throw new JsonError(failed!);
 }
 

@@ -16,7 +16,9 @@ const BASE_DOC = `{"openapi":"3.1.0","info":{"title":"api","version":"1.0.0"},"p
 function summarize(changes: Ref<DiffChange[]>): string {
   let out: string[] = [];
   for (const c of changes)
-    out.push(`[${c.category}] ${c.route} ${c.location}: ${c.before} -> ${c.after}`);
+    out.push(
+      `[${c.category}] ${c.route} ${c.location}: ${c.before} -> ${c.after}`,
+    );
   return out.join("\n");
 }
 
@@ -52,11 +54,10 @@ test("identical OpenAPI documents report zero breaking and zero non-breaking cha
 });
 
 test("non-breaking additions and compatible widenings/narrowings produce zero breaking changes", () => {
-  const after = BASE_DOC
-    .replace(
-      `"/users/{id}":{"delete":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"204":{"description":"No Content"}}}}`,
-      `"/users/{id}":{"delete":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"204":{"description":"No Content"}}}},"/health":{"get":{"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"boolean"}}}}}}}`,
-    )
+  const after = BASE_DOC.replace(
+    `"/users/{id}":{"delete":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"204":{"description":"No Content"}}}}`,
+    `"/users/{id}":{"delete":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"204":{"description":"No Content"}}}},"/health":{"get":{"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"boolean"}}}}}}}`,
+  )
     .replace(
       `"bio":{"type":"string"},"name":{"type":"string"},"role":{"enum":["admin","user"]}`,
       `"bio":{"type":"string"},"name":{"type":"string"},"nickname":{"type":"string"},"role":{"enum":["admin","user","guest"]}`,
@@ -108,55 +109,81 @@ test("detects removed routes, narrowed request params/fields/unions, and widened
     const diff = diffOpenapi(BASE_DOC, after);
     const report = summarize(diff.breaking);
     assert(
-      report.includes("[removed-route] DELETE /users/{id} route: present -> removed"),
+      report.includes(
+        "[removed-route] DELETE /users/{id} route: present -> removed",
+      ),
       `missing removed route:\n${report}`,
     );
     assert(
-      report.includes("[narrowed-request] GET /users param query.limit: optional -> required"),
+      report.includes(
+        "[narrowed-request] GET /users param query.limit: optional -> required",
+      ),
       `missing param became required:\n${report}`,
     );
     assert(
-      report.includes("[narrowed-request] GET /users param header.x-trace: optional -> removed"),
+      report.includes(
+        "[narrowed-request] GET /users param header.x-trace: optional -> removed",
+      ),
       `missing removed optional param:\n${report}`,
     );
     assert(
-      report.includes("[narrowed-request] GET /users param header.tenant: none -> required"),
+      report.includes(
+        "[narrowed-request] GET /users param header.tenant: none -> required",
+      ),
       `missing new required param:\n${report}`,
     );
     assert(
-      report.includes("[widened-response] GET /users response 206: none -> 206"),
+      report.includes(
+        "[widened-response] GET /users response 206: none -> 206",
+      ),
       `missing new response status:\n${report}`,
     );
     assert(
-      report.includes("[narrowed-request] POST /users body.age: number -> integer"),
+      report.includes(
+        "[narrowed-request] POST /users body.age: number -> integer",
+      ),
       `missing primitive narrowing:\n${report}`,
     );
     assert(
-      report.includes(`[narrowed-request] POST /users body.role: "admin" | "user" -> "admin"`),
+      report.includes(
+        `[narrowed-request] POST /users body.role: "admin" | "user" -> "admin"`,
+      ),
       `missing request enum narrowing:\n${report}`,
     );
     assert(
-      report.includes("[narrowed-request] POST /users body.email: none -> required"),
+      report.includes(
+        "[narrowed-request] POST /users body.email: none -> required",
+      ),
       `missing new required request field:\n${report}`,
     );
     assert(
-      report.includes("[narrowed-request] POST /users body.bio: optional -> removed"),
+      report.includes(
+        "[narrowed-request] POST /users body.bio: optional -> removed",
+      ),
       `missing removed optional request field:\n${report}`,
     );
     assert(
-      report.includes("[widened-response] POST /users response 200.email: required -> removed"),
+      report.includes(
+        "[widened-response] POST /users response 200.email: required -> removed",
+      ),
       `missing removed required response field:\n${report}`,
     );
     assert(
-      report.includes("[widened-response] POST /users response 200.name: required -> optional"),
+      report.includes(
+        "[widened-response] POST /users response 200.name: required -> optional",
+      ),
       `missing required response field becoming optional:\n${report}`,
     );
     assert(
-      report.includes("[widened-response] POST /users response 200.name: string -> string | null"),
+      report.includes(
+        "[widened-response] POST /users response 200.name: string -> string | null",
+      ),
       `missing response nullable widening:\n${report}`,
     );
     assert(
-      report.includes("[widened-response] POST /users response 200.id: integer -> number"),
+      report.includes(
+        "[widened-response] POST /users response 200.id: integer -> number",
+      ),
       `missing response primitive widening:\n${report}`,
     );
     assert(
@@ -216,7 +243,7 @@ async function main(): Promise<void> {
 }
 `;
 
-const COMMITTED_API = `{"openapi":"3.1.0","info":{"title":"main.fsh","version":"0.0.0"},"paths":{"/items":{"post":{"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","properties":{"name":{"type":"string"},"tag":{"type":"string"}},"required":["name"]}},"application/x-www-form-urlencoded":{"schema":{"type":"object","properties":{"name":{"type":"string"},"tag":{"type":"string"}},"required":["name"]}},"multipart/form-data":{"schema":{"type":"object","properties":{"name":{"type":"string"},"tag":{"type":"string"}},"required":["name"]}}}},"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"}},"required":["id","name"]}}}},"400":{"description":"Bad Request","content":{"text/plain":{"schema":{"type":"string"}}}},"415":{"description":"Unsupported Media Type","content":{"text/plain":{"schema":{"type":"string"}}}}}},"get":{"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"array","items":{"type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"}},"required":["id","name"]}}}}}}}}}}`;
+const COMMITTED_API = `{"openapi":"3.1.0","info":{"title":"main.fsh","version":"0.0.0"},"paths":{"/items":{"post":{"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","properties":{"name":{"type":"string"},"tag":{"type":"string"}},"required":["name"]}},"application/x-www-form-urlencoded":{"schema":{"type":"object","properties":{"name":{"type":"string"},"tag":{"type":"string"}},"required":["name"]}},"multipart/form-data":{"schema":{"type":"object","properties":{"name":{"type":"string"},"tag":{"type":"string"}},"required":["name"]}}}},"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"}},"required":["id","name"]}}}},"400":{"description":"Bad Request","content":{"application/problem+json":{"schema":{"$ref":"#/components/schemas/ProblemDetails"}}}},"415":{"description":"Unsupported Media Type","content":{"application/problem+json":{"schema":{"$ref":"#/components/schemas/ProblemDetails"}}}}}},"get":{"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"array","items":{"type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"}},"required":["id","name"]}}}}}}}}},"components":{"schemas":{"ProblemDetails":{"type":"object","properties":{"detail":{"type":"string"},"errors":{"type":"array","items":{"$ref":"#/components/schemas/ValidationIssue"}},"status":{"type":"integer"},"title":{"type":"string"},"truncated":{"type":"boolean"},"type":{"type":"string"}},"required":["detail","status","title","type"]},"ValidationIssue":{"type":"object","properties":{"expected":{"type":"string"},"message":{"type":"string"},"path":{"type":"string"}},"required":["expected","message","path"]}}}}`;
 
 test(
   "runOpenapiDiff compares two JSON files and a Fish program against a committed api.json",
