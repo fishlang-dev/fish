@@ -1699,7 +1699,9 @@ export class Evaluation<H extends CodegenHost> {
     if (this.host.indexes(object)) {
       const held = this.host.referent(object) as ArrayType | FixedType;
       const element = this.host.tables.typing.rec(held).element;
-      const at = this.arrays().element(e);
+      const typeRec = type !== undefined ? this.host.recOf(type) : undefined;
+      const write = typeRec?.kind === "ref" && typeRec.mutable;
+      const at = this.arrays().element(e, write);
       if (this.arrays().isHalf(held)) {
         const v = this.arrays().loadHalf(at);
         const copy = this.transfers().readRebuilt(e, v, element, type!);
@@ -2160,7 +2162,7 @@ export class Evaluation<H extends CodegenHost> {
           keyType as UnionType,
         );
       }
-      return this.arrays().element(target);
+      return this.arrays().element(target, true);
     }
     if (target.kind !== "member") {
       const local = this.host.resolved(target);
