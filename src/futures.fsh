@@ -1973,14 +1973,16 @@ export class Futures<H extends CodegenHost> {
             ];
             this.host.emit(`${host} = load ptr, ptr ${hostAt}`);
             this.host.emit(`${port} = load i64, ptr ${portAt}`);
+            const gives = this.host.tables.typing.rec(shape)
+              .gives as ObjectType;
             this.host.emit(
-              `${withBytes} = insertvalue ${this.host.llvm(this.host.tables.typing.rec(shape).gives)} undef, ${ARRAY} ${bytes}, 0`,
+              `${withBytes} = insertvalue ${this.host.llvm(gives)} undef, ${ARRAY} ${bytes}, ${this.host.tables.typing.fieldPath(gives, "bytes").join(", ")}`,
             );
             this.host.emit(
-              `${withHost} = insertvalue ${this.host.llvm(this.host.tables.typing.rec(shape).gives)} ${withBytes}, ptr ${host}, 1`,
+              `${withHost} = insertvalue ${this.host.llvm(gives)} ${withBytes}, ptr ${host}, ${this.host.tables.typing.fieldPath(gives, "host").join(", ")}`,
             );
             this.host.emit(
-              `${withPort} = insertvalue ${this.host.llvm(this.host.tables.typing.rec(shape).gives)} ${withHost}, i64 ${port}, 2`,
+              `${withPort} = insertvalue ${this.host.llvm(gives)} ${withHost}, i64 ${port}, ${this.host.tables.typing.fieldPath(gives, "port").join(", ")}`,
             );
             given = withPort;
           }

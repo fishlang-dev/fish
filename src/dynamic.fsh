@@ -131,10 +131,10 @@ export class Dynamic<H extends CodegenHost> {
       this.host.emit(`${host} = load ptr, ptr ${hostAt}`);
       this.host.emit(`${port} = load i64, ptr ${portAt}`);
       this.host.emit(
-        `${withHost} = insertvalue ${this.host.llvm(address)} undef, ptr ${host}, 0`,
+        `${withHost} = insertvalue ${this.host.llvm(address)} undef, ptr ${host}, ${this.host.tables.typing.fieldPath(address, "host").join(", ")}`,
       );
       this.host.emit(
-        `${withPort} = insertvalue ${this.host.llvm(address)} ${withHost}, i64 ${port}, 1`,
+        `${withPort} = insertvalue ${this.host.llvm(address)} ${withHost}, i64 ${port}, ${this.host.tables.typing.fieldPath(address, "port").join(", ")}`,
       );
       if (!this.host.typed(e))
         this.host.pending.push({ v: withPort, type: address });

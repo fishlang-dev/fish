@@ -445,7 +445,7 @@ export class Statements<H extends CodegenHost> {
         this.host.temp(),
       ];
       this.host.emit(
-        `${gave} = extractvalue ${this.host.llvm(finished)} ${shapedDone}, 1`,
+        `${gave} = extractvalue ${this.host.llvm(finished)} ${shapedDone}, ${this.host.tables.typing.fieldPath(finished, "value").join(", ")}`,
       );
       this.transfers().freeBlocks(result, nextResult2, finished);
       this.dispose(gave, returns!);
@@ -487,7 +487,9 @@ export class Statements<H extends CodegenHost> {
       this.host.convert(result, nextResult3, more),
       this.host.temp(),
     ];
-    this.host.emit(`${v} = extractvalue ${this.host.llvm(more)} ${shaped}, 1`);
+    this.host.emit(
+      `${v} = extractvalue ${this.host.llvm(more)} ${shaped}, ${this.host.tables.typing.fieldPath(more, "value").join(", ")}`,
+    );
     this.transfers().freeBlocks(result, nextResult3, more);
     const part2 = this.host.loc(local).type;
     const line4 = `store ${this.host.llvm(part2)} ${v}, ptr ${this.slot(local)}`;
@@ -843,7 +845,7 @@ export class Statements<H extends CodegenHost> {
       this.host.emit(line8);
       this.host.startBlock(loop);
       v = this.host.temp();
-      const line9 = `${v} = extractvalue ${this.host.llvm(more)} ${this.host.convert(result, gives, more)}, 1`;
+      const line9 = `${v} = extractvalue ${this.host.llvm(more)} ${this.host.convert(result, gives, more)}, ${this.host.tables.typing.fieldPath(more, "value").join(", ")}`;
       this.host.emit(line9);
       this.transfers().freeBlocks(result, gives, more);
     }
@@ -1034,13 +1036,13 @@ export class Statements<H extends CodegenHost> {
         return this.host.convert("zeroinitializer", finished, nextResult2);
       const gave = this.host.temp();
       this.host.emit(
-        `${gave} = insertvalue ${this.host.llvm(finished)} zeroinitializer, ${this.host.llvm(returns!)} ${returned}, 1`,
+        `${gave} = insertvalue ${this.host.llvm(finished)} zeroinitializer, ${this.host.llvm(returns!)} ${returned}, ${this.host.tables.typing.fieldPath(finished, "value").join(", ")}`,
       );
       return this.host.convert(gave, finished, nextResult2);
     }
     const made = this.host.temp();
     this.host.emit(
-      `${made} = insertvalue ${this.host.llvm(more)} zeroinitializer, ${this.host.llvm(yields)} ${v}, 1`,
+      `${made} = insertvalue ${this.host.llvm(more)} zeroinitializer, ${this.host.llvm(yields)} ${v}, ${this.host.tables.typing.fieldPath(more, "value").join(", ")}`,
     );
     return this.host.convert(made, more, nextResult2);
   }
