@@ -1,7 +1,8 @@
 # Builds fishc from source with the pinned stage 0 and runs its tests. Standard pull requests and
 # pushes to main run a single-runner check (stage 0 check, build, and golden programs) on Linux.
-# Release pull requests (release/v* into main) and manual dispatches run the full multi-OS matrix
-# including unit tests and skip verification.
+# Release pull requests (release/v* into main) and manual dispatches run the full multi-OS matrix:
+# each OS builds fishc once, uploads it as an artifact, and runs the unit suite across sharded
+# jobs balanced by the cached per-file timings.
 name: self-hosting
 on:
   push:
@@ -78,6 +79,13 @@ jobs:
       - name: Build
         id: build
         run: sh scripts/bootstrap.sh
+      - name: Upload built fishc
+        uses: actions/upload-artifact@v4
+        with:
+          name: fishc-${{ matrix.os }}
+          path: build/fishc
+          if-no-files-found: error
+          retention-days: 1
       - name: Golden programs
         run: build/fishc run tests/run.fsh -- --fishc "$PWD/build/fishc"
       - name: Release golden programs
@@ -85,19 +93,72 @@ jobs:
           for p in array.fsh buffer.fsh drops.fsh closure.fsh rc.fsh arena.fsh channel.fsh union.fsh; do
             build/fishc run tests/run.fsh -- --fishc "$PWD/build/fishc" --release "$p"
           done
-      # Run whatever the golden programs did, so one run shows every failure. A test with no limit
-      # of its own gets a minute, not ten seconds: the slowest runner takes several times as long
-      # as the machine the tests are written on. The Intel runner runs two at a time, as four
-      # starve each other there until tests with limits of their own run past them.
-      - name: Unit tests
+
+  unit-tests:
+    # Runs the unit suite sharded across 4 jobs per OS, downloading the fishc artifact each OS's
+    # build job produced rather than rebuilding it, and balancing slices with cached file timings.
+    needs: selfhost
+    if: github.event_name == 'workflow_dispatch' || (startsWith(github.head_ref, 'release/v') && github.event.pull_request.head.repo.full_name == github.repository)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel, ubuntu-latest, ubuntu-26.04-arm]
+        shard: [1, 2, 3, 4]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Libraries fishc links, and what the tests build and run
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libssl-dev zlib1g-dev libbrotli-dev libsqlite3-dev libturbojpeg0-dev libpng-dev libwebp-dev zip unzip "libclang-rt-$(clang -dumpversion | cut -d. -f1)-dev"
+      - name: Libraries the tests build programs with
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_INSTALL_UPGRADE: 1
+        run: brew install brotli jpeg-turbo libpng webp ${{ runner.arch == 'ARM64' && 'llvm' || '' }}
+      - name: Download built fishc
+        uses: actions/download-artifact@v4
+        with:
+          name: fishc-${{ matrix.os }}
+          path: build
+      - name: Make fishc executable
+        run: chmod +x build/fishc
+      - name: Restore unit test timings
+        uses: actions/cache/restore@v4
+        with:
+          path: .ci-test-times
+          key: unit-test-times-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            unit-test-times-${{ matrix.os }}-
+      - name: Install restored unit test timings
+        shell: bash
+        run: |
+          if [ -d .ci-test-times ]; then
+            mkdir -p ~/.cache/fish/tests
+            cp .ci-test-times/*.json ~/.cache/fish/tests/ 2>/dev/null || true
+            rm -rf .ci-test-times
+          fi
+      # A test with no limit of its own gets a minute, not ten seconds: the slowest runner takes
+      # several times as long as the machine the tests are written on. The Intel runner runs two
+      # at a time, as four starve each other there until tests with limits of their own run past
+      # them.
+      - name: Unit tests (shard ${{ matrix.shard }}/4)
         id: unit-tests
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         shell: bash
         env:
           JOBS: ${{ matrix.os == 'macos-15-intel' && '--jobs 2' || '' }}
         run: |
           set -o pipefail
-          cd tests/unit && FISHC="$PWD/../../build/fishc" ../../build/fishc test --release --timeout 60000 $JOBS | tee /tmp/unit-tests.log
+          cd tests/unit && FISHC="$PWD/../../build/fishc" ../../build/fishc test --release --timeout 60000 --shard ${{ matrix.shard }}/4 $JOBS | tee /tmp/unit-tests.log
+      - name: Upload shard timings
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-times-${{ matrix.os }}-${{ matrix.shard }}
+          path: ~/.cache/fish/tests/*-shard-*.json
+          if-no-files-found: ignore
+          retention-days: 1
       # Fail if any unit test skipped unexpectedly (for example if a runner image loses initdb or
       # lldb). Only tests requiring env vars, cross-toolchains, or OS-specific tools absent on this
       # runner are listed as expected skips.
@@ -171,3 +232,91 @@ jobs:
               sys.exit(1)
           print(f"All skipped unit tests on {matrix_os} are in the expected list.")
           PY
+
+  save-test-times:
+    # Merges every shard's recorded file times per OS into the test timing cache for future runs.
+    needs: unit-tests
+    if: ${{ !cancelled() && (needs.unit-tests.result == 'success' || needs.unit-tests.result == 'failure') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel, ubuntu-latest, ubuntu-26.04-arm]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Restore previous unit test timings
+        uses: actions/cache/restore@v4
+        with:
+          path: .ci-test-times
+          key: unit-test-times-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            unit-test-times-${{ matrix.os }}-
+      - name: Download shard timings
+        uses: actions/download-artifact@v4
+        with:
+          pattern: unit-test-times-${{ matrix.os }}-*
+          path: /tmp/shard-times
+          merge-multiple: true
+      - name: Merge shard timings into cache
+        id: merge
+        run: |
+          python3 - << 'PY'
+          import glob, json, os
+
+          cache_dir = ".ci-test-times"
+          os.makedirs(cache_dir, exist_ok=True)
+          shard_files = sorted(glob.glob("/tmp/shard-times/*-shard-*.json"))
+          by_stem = {}
+          for path in shard_files:
+              base = os.path.basename(path)
+              stem = base.split("-shard-", 1)[0]
+              try:
+                  with open(path, "r", encoding="utf-8") as f:
+                      data = json.load(f)
+              except Exception:
+                  continue
+              entries = data.get("times", [])
+              if not isinstance(entries, list):
+                  continue
+              by_stem.setdefault(stem, []).extend(entries)
+
+          merged_any = False
+          for stem, entries in by_stem.items():
+              target = os.path.join(cache_dir, f"{stem}.json")
+              stored = {"times": []}
+              if os.path.exists(target):
+                  try:
+                      with open(target, "r", encoding="utf-8") as f:
+                          loaded = json.load(f)
+                      if isinstance(loaded, dict):
+                          stored = loaded
+                  except Exception:
+                      pass
+              times = {}
+              for item in stored.get("times", []):
+                  if isinstance(item, dict) and isinstance(item.get("file"), str):
+                      times[item["file"]] = item["ms"]
+              for item in entries:
+                  if isinstance(item, dict) and isinstance(item.get("file"), str):
+                      times[item["file"]] = item["ms"]
+              stored["times"] = [
+                  {"file": k, "ms": times[k]} for k in sorted(times.keys())
+              ]
+              with open(target, "w", encoding="utf-8") as f:
+                  json.dump(stored, f, separators=(",", ":"))
+              merged_any = True
+
+          for stale in glob.glob(os.path.join(cache_dir, "*-shard-*.json")):
+              os.remove(stale)
+
+          out = os.environ.get("GITHUB_OUTPUT")
+          if out:
+              with open(out, "a", encoding="utf-8") as f:
+                  f.write(f"merged={'true' if merged_any else 'false'}\n")
+          print(f"Merged {len(shard_files)} shard timing files.")
+          PY
+      - name: Save unit test timings
+        if: steps.merge.outputs.merged == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .ci-test-times
+          key: unit-test-times-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
