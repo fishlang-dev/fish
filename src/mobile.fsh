@@ -312,31 +312,83 @@ function headerOf(name: string, exports: Ref<Export[]>): string {
 }
 
 // The Fish glue for mobile targets: copies UTF-8 strings across the C ABI and holds the last
-// returned string buffer until the next call. Exported through Fish's --lib C-ABI pipeline.
+// returned string buffer per thread via POSIX TLS until the next call on that thread. Exported
+// through Fish's --lib C-ABI pipeline.
 const GLUE = String.raw`declare function malloc(size: usize): MutPtr<u8>;
+declare function calloc(n: usize, size: usize): MutPtr<u8>;
 declare function free(p: MutPtr<u8>): void;
 declare function memcpy(dst: MutPtr<u8>, src: Ptr<u8>, n: usize): MutPtr<u8>;
+declare function pthread_key_create(
+  key: MutPtr<u64>,
+  destructor: (p: MutPtr<u8>) => void,
+): i32;
+declare function pthread_getspecific(key: u64): MutPtr<u8>;
+declare function pthread_setspecific(key: u64, value: MutPtr<u8>): i32;
 
-const _fishmobile_text_at = new Atomic<usize>(0);
-const _fishmobile_text_size = new Atomic<i64>(0);
+const _fishmobile_tls_state = new Atomic<i32>(0);
+const _fishmobile_tls_key = new Atomic<u64>(0);
+
+// Per-thread result slot layout (16 bytes): text pointer at offset 0, size (i64) at offset 8.
+function _fishmobile_tls_destroy(slot: MutPtr<u8>): void {
+  if (unsafe { (slot as usize) === 0 }) return;
+  const buf = unsafe { (slot.offset(0) as Ptr<MutPtr<u8>>).read() };
+  if (unsafe { (buf as usize) !== 0 }) unsafe { free(buf) };
+  unsafe { free(slot) };
+}
+
+function _fishmobile_tls_key_get(): u64 {
+  if (_fishmobile_tls_state.load() === 2) return _fishmobile_tls_key.load();
+  if (_fishmobile_tls_state.compareExchange(0, 1) === 0) {
+    let key: u64 = 0;
+    unsafe { pthread_key_create(mutPtrOf(key), _fishmobile_tls_destroy) };
+    _fishmobile_tls_key.store(key);
+    _fishmobile_tls_state.store(2);
+    return key;
+  }
+  while (_fishmobile_tls_state.load() !== 2) {}
+  return _fishmobile_tls_key.load();
+}
+
+function _fishmobile_tls_slot(create: boolean): MutPtr<u8> {
+  const key = _fishmobile_tls_key_get();
+  let slot = unsafe { pthread_getspecific(key) };
+  if (unsafe { (slot as usize) === 0 } && create) {
+    slot = unsafe { calloc(1, 16) };
+    if (unsafe { (slot as usize) !== 0 }) unsafe { pthread_setspecific(key, slot) };
+  }
+  return slot;
+}
 
 export function fishmobile_copy(from: Ptr<u8>, to: MutPtr<u8>, size: i64): void {
   if (size > 0) unsafe { memcpy(to, from, size as usize) };
 }
 
 export function fishmobile_give(text: Ptr<u8>, size: i64): void {
-  const prev = _fishmobile_text_at.load();
-  if (prev !== 0) unsafe { free(prev as MutPtr<u8>) };
+  if (size < 0) return;
+  const slot = _fishmobile_tls_slot(true);
+  if (unsafe { (slot as usize) === 0 }) return;
   const buf = unsafe { malloc((size as usize) + 1) };
+  if (unsafe { (buf as usize) === 0 }) return;
   if (size > 0) unsafe { memcpy(buf, text, size as usize) };
   unsafe { buf.offset(size).write(0 as u8) };
-  _fishmobile_text_at.store(unsafe { buf as usize });
-  _fishmobile_text_size.store(size);
+  const prev = unsafe { (slot.offset(0) as Ptr<MutPtr<u8>>).read() };
+  unsafe {
+    (slot.offset(0) as MutPtr<MutPtr<u8>>).write(buf);
+    (slot.offset(8) as MutPtr<i64>).write(size);
+  }
+  if (unsafe { (prev as usize) !== 0 }) unsafe { free(prev) };
 }
 
 export function fishmobile_result(size: MutPtr<i64>): Ptr<u8> {
-  unsafe { size.write(_fishmobile_text_size.load()) };
-  return unsafe { _fishmobile_text_at.load() as Ptr<u8> };
+  const slot = _fishmobile_tls_slot(false);
+  if (unsafe { (slot as usize) === 0 }) {
+    unsafe { size.write(0) };
+    return unsafe { nullPtr<u8>() as Ptr<u8> };
+  }
+  unsafe {
+    size.write((slot.offset(8) as Ptr<i64>).read());
+    return (slot.offset(0) as Ptr<Ptr<u8>>).read();
+  }
 }
 `;
 

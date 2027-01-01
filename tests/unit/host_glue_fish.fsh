@@ -7,7 +7,7 @@ import { join } from "std:path";
 import { addonOf } from "../../src/addon.fsh";
 import { componentOf } from "../../src/component.fsh";
 import { HANDLERS_FISH, HOST_FISH } from "../../src/dev.fsh";
-import { boardSource } from "../../src/mcu.fsh";
+import { boardSource, startupShim } from "../../src/mcu.fsh";
 import { mobileOf } from "../../src/mobile.fsh";
 import { pythonOf } from "../../src/python.fsh";
 import { fishc, removed, scratch, text } from "./support.fsh";
@@ -218,5 +218,34 @@ test("mcu board glue compiles as Fish --lib both with and without arena", () => 
     "mcu_array_zeroed",
     "mcu_bytes_copy",
   ]);
+  const shimBare = startupShim(undefined);
+  assert(
+    !shimBare.includes("fsh_mcu_halt_hw") && shimBare.includes("mcu_halt_hw"),
+    "mcu startup shim calls mcu_halt_hw",
+  );
+  const bareIr = fishc(root, [
+    "build",
+    "--lib",
+    "--emit-llvm",
+    join(root, "mcu_board_bare.fsh"),
+  ]);
+  assert(
+    bareIr.code === 0 &&
+      !bareIr.out.includes("__atomic_") &&
+      !bareIr.out.includes("atomicrmw"),
+    "mcu bare board IR has no libatomic calls",
+  );
+  const arenaIr = fishc(root, [
+    "build",
+    "--lib",
+    "--emit-llvm",
+    join(root, "mcu_board_arena.fsh"),
+  ]);
+  assert(
+    arenaIr.code === 0 &&
+      !arenaIr.out.includes("__atomic_") &&
+      !arenaIr.out.includes("atomicrmw"),
+    "mcu arena board IR has no libatomic calls",
+  );
   removed(root);
 });

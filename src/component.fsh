@@ -1119,6 +1119,7 @@ function entryOf(specifier: string, exports: Ref<Exported[]>): string {
 const GLUE = String.raw`declare function malloc(size: usize): MutPtr<u8>;
 declare function realloc(p: MutPtr<u8>, size: usize): MutPtr<u8>;
 declare function free(p: MutPtr<u8>): void;
+declare function abort(): void;
 
 const _fishwit_held = new Atomic<usize>(0);
 const _fishwit_count = new Atomic<u32>(0);
@@ -1127,14 +1128,35 @@ const _fishwit_room = new Atomic<u32>(0);
 export function fishwit_alloc(size: u32, align: u32): u32 {
   if (size === 0) return align;
   const p = unsafe { malloc(size as usize) };
+  if (unsafe { (p as usize) === 0 }) {
+    unsafe { abort() };
+    return 0;
+  }
   const count = _fishwit_count.load();
-  let room = _fishwit_room.load();
+  const room = _fishwit_room.load();
   let held = unsafe { _fishwit_held.load() as MutPtr<usize> };
   if (count === room) {
-    room = room === 0 ? 16 : room * 2;
-    held = unsafe { realloc(held as MutPtr<u8>, (room as usize) * 8) as MutPtr<usize> };
+    if (room >= 0x10000000) {
+      unsafe {
+        free(p);
+        abort();
+      }
+      return 0;
+    }
+    const nextRoom: u32 = room === 0 ? 16 : room * 2;
+    const nextHeld = unsafe {
+      realloc(held as MutPtr<u8>, (nextRoom as usize) * 8) as MutPtr<usize>
+    };
+    if (unsafe { (nextHeld as usize) === 0 }) {
+      unsafe {
+        free(p);
+        abort();
+      }
+      return 0;
+    }
+    held = nextHeld;
     _fishwit_held.store(unsafe { held as usize });
-    _fishwit_room.store(room);
+    _fishwit_room.store(nextRoom);
   }
   unsafe { held.offset(count as i64).write(p as usize) };
   _fishwit_count.store(count + 1);
@@ -1454,6 +1476,7 @@ function exportGlue(k: usize, e: Ref<Exported>): string {
       add(body, [
         `  let s: FixedArray<u64, ${flat.length}> = [${packed.join(", ")}];`,
         `  const at: MutPtr<u8> = unsafe { malloc(${layoutOf(tupleOf(f)).size}) };`,
+        "  if (unsafe { (at as usize) === 0 }) unsafe { abort() };",
       ]);
       fStore(tupleOf(f), "at", "s", 0, "  ", body);
       add(body, [

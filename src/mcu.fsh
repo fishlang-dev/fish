@@ -61,12 +61,11 @@ SECTIONS
 
 // Fish board library: freestanding memory routines, panic handlers, runtime stubs, startup
 // data/bss initialization, and the optional fixed-size arena allocator. Compiled through Fish's
-// --lib C-ABI pipeline; the paired hardware startup shim forwards reserved C/runtime/EABI names.
+// --lib C-ABI pipeline; the paired hardware startup shim forwards reserved C/runtime/EABI names
+// and provides non-atomic single-core static storage so bare-metal targets emit no libatomic calls.
 const BOARD_CORE = String.raw`declare function mcu_halt_hw(): void;
-
-const _mcu_panic_message = new Atomic<usize>(0);
-const _mcu_panic_index_val = new Atomic<i64>(0);
-const _mcu_panic_length_val = new Atomic<i64>(0);
+declare function mcu_set_panic_message(message: Ptr<u8>): void;
+declare function mcu_set_panic_values(index: i64, length: i64): void;
 
 export function mcu_memcpy(to: MutPtr<u8>, from: Ptr<u8>, n: usize): MutPtr<u8> {
   let i: usize = 0;
@@ -133,13 +132,14 @@ export function mcu_init_memory(
 
 // Panic routines: record the message and indices for a debugger, then halt.
 export function mcu_panic(message: Ptr<u8>): void {
-  _mcu_panic_message.store(unsafe { message as usize });
-  unsafe { mcu_halt_hw() };
+  unsafe {
+    mcu_set_panic_message(message);
+    mcu_halt_hw();
+  }
 }
 
 export function mcu_panic_bounds(message: Ptr<u8>, index: i64, length: i64): void {
-  _mcu_panic_index_val.store(index);
-  _mcu_panic_length_val.store(length);
+  unsafe { mcu_set_panic_values(index, length) };
   mcu_panic(message);
 }
 
@@ -168,6 +168,8 @@ export function mcu_args(_argc: i32, _argv: MutPtr<u8>): void {}
 
 const BOARD_ARENA = String.raw`
 declare function mcu_arena_base(): MutPtr<u8>;
+declare function mcu_arena_used_get(): usize;
+declare function mcu_arena_used_set(used: usize): void;
 
 @c
 class FishMcuArray {
@@ -176,18 +178,25 @@ class FishMcuArray {
   capacity: i64 = 0;
 }
 
-const _mcu_arena_used = new Atomic<usize>(0);
-
 export function mcu_alloc(size: i64): MutPtr<u8> {
-  const need: usize = (((size as usize) + 7) / 8) * 8 + 8;
-  const used = _mcu_arena_used.load();
-  if (size < 0 || need > FSH_ARENA_BYTES - used)
+  if (size < 0) mcu_panic(cString("out of memory: the arena is full\n"));
+  const used = unsafe { mcu_arena_used_get() };
+  const avail = FSH_ARENA_BYTES - used;
+  const req = size as usize;
+  if (avail < 8 || req > avail - 8)
     mcu_panic(cString("out of memory: the arena is full\n"));
+  const rem = req % 8;
+  const pad: usize = rem === 0 ? 0 : 8 - rem;
+  if (pad > avail - 8 - req)
+    mcu_panic(cString("out of memory: the arena is full\n"));
+  const need: usize = req + pad + 8;
   const base = unsafe { mcu_arena_base() };
   const block = unsafe { base.offset(used as i64) };
-  unsafe { (block as MutPtr<usize>).write(need) };
-  _mcu_arena_used.store(used + need);
-  return unsafe { block.offset(8) };
+  unsafe {
+    (block as MutPtr<usize>).write(need);
+    mcu_arena_used_set(used + need);
+    return block.offset(8);
+  }
 }
 
 export function mcu_free(p: MutPtr<u8>): void {
@@ -195,17 +204,21 @@ export function mcu_free(p: MutPtr<u8>): void {
   const base = unsafe { mcu_arena_base() };
   const block = unsafe { p.offset(-8) };
   const need = unsafe { (block as Ptr<usize>).read() };
-  const used = _mcu_arena_used.load();
+  const used = unsafe { mcu_arena_used_get() };
   if (unsafe { (block as usize) + need === (base as usize) + used })
-    _mcu_arena_used.store(used - need);
+    unsafe { mcu_arena_used_set(used - need) };
 }
 
 export function mcu_calloc(n: usize, size: usize): MutPtr<u8> {
+  if (size !== 0 && n > FSH_ARENA_BYTES / size)
+    mcu_panic(cString("out of memory: the arena is full\n"));
   const total = n * size;
   return mcu_memset(mcu_alloc(total as i64), 0, total);
 }
 
 export function mcu_realloc(p: MutPtr<u8>, size: usize): MutPtr<u8> {
+  if (size > FSH_ARENA_BYTES)
+    mcu_panic(cString("out of memory: the arena is full\n"));
   const q = mcu_alloc(size as i64);
   if (unsafe { (p as usize) !== 0 }) {
     const had = unsafe { (p.offset(-8) as Ptr<usize>).read() } - 8;
@@ -328,13 +341,25 @@ __attribute__((weak)) void __aeabi_unwind_cpp_pr1(void) {}
 __attribute__((weak)) void __aeabi_unwind_cpp_pr2(void) {}
 #endif
 
+volatile const char *fsh_mcu_panic_message;
+volatile int64_t fsh_mcu_panic_values[2];
+
+void mcu_set_panic_message(const char *message) { fsh_mcu_panic_message = message; }
+void mcu_set_panic_values(int64_t index, int64_t length) {
+  fsh_mcu_panic_values[0] = index;
+  fsh_mcu_panic_values[1] = length;
+}
+
 __attribute__((noreturn)) void mcu_halt_hw(void) {
   for (;;) __asm__ volatile("wfi");
 }
 
 #ifdef FSH_ARENA_BYTES
 static _Alignas(8) unsigned char fsh_arena[FSH_ARENA_BYTES];
+static size_t fsh_arena_used;
 unsigned char *mcu_arena_base(void) { return fsh_arena; }
+size_t mcu_arena_used_get(void) { return fsh_arena_used; }
+void mcu_arena_used_set(size_t used) { fsh_arena_used = used; }
 void *mcu_alloc(int64_t size);
 void mcu_free(void *p);
 void *mcu_calloc(size_t n, size_t size);
@@ -372,7 +397,7 @@ static void fsh_mcu_start(void) {
 
 #ifdef __ARM_EABI__
 void fsh_mcu_reset(void) { fsh_mcu_start(); }
-static void fsh_mcu_fault(void) { fsh_mcu_halt_hw(); }
+static void fsh_mcu_fault(void) { mcu_halt_hw(); }
 __attribute__((section(".vectors"), used)) static void *const fsh_mcu_vectors[16] = {
   [0] = __stack_top, [1] = (void *)fsh_mcu_reset, [2 ... 15] = (void *)fsh_mcu_fault,
 };
