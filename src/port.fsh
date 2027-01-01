@@ -323,7 +323,9 @@ function causeOf(
         return cloneCause(r.root);
     }
   }
-  const noDefault = /'([^']+)' has no export a default export/.exec(message);
+  const noDefault = /'([^']+)' has no (?:export a )?default export/.exec(
+    message,
+  );
   if (noDefault !== null) {
     const mod = noDefault[1]!;
     const resolvedMod = mod.startsWith(".")
@@ -1253,17 +1255,20 @@ export function formatPort(p: Ref<Port>): string {
       out.push(
         `${shown}:${t.line}: ${t.whole ? "commented out" : "todo()"} ${t.name}: ${t.refusal}`,
       );
-      for (let csi: usize = 0; csi < p.skeletons.length; csi++) {
-        const cs: Ref<Skeleton> = p.skeletons[csi]!;
-        const cshown = relative(process.cwd(), cs.to);
-        for (let cti: usize = 0; cti < cs.stubbed.length; cti++) {
-          const ct: Ref<Stubbed> = cs.stubbed[cti]!;
-          if (ct.cause === undefined) continue;
-          if (!sameCause(ct.cause!, s.to, t.line, t.name)) continue;
-          printed.add(`${csi}:${cti}`);
-          out.push(
-            `  follows: ${cshown}:${ct.line}: ${ct.whole ? "commented out" : "todo()"} ${ct.name}: ${ct.refusal}`,
-          );
+      if (t.whole) {
+        for (let csi: usize = 0; csi < p.skeletons.length; csi++) {
+          const cs: Ref<Skeleton> = p.skeletons[csi]!;
+          const cshown = relative(process.cwd(), cs.to);
+          for (let cti: usize = 0; cti < cs.stubbed.length; cti++) {
+            if (printed.has(`${csi}:${cti}`)) continue;
+            const ct: Ref<Stubbed> = cs.stubbed[cti]!;
+            if (ct.cause === undefined) continue;
+            if (!sameCause(ct.cause!, s.to, t.line, t.name)) continue;
+            printed.add(`${csi}:${cti}`);
+            out.push(
+              `  follows: ${cshown}:${ct.line}: ${ct.whole ? "commented out" : "todo()"} ${ct.name}: ${ct.refusal}`,
+            );
+          }
         }
       }
     }
@@ -1694,6 +1699,7 @@ export function formatConverge(r: Ref<ConvergeReport>): string {
         const cf: Ref<ConvergedFile> = r.results[cfi]!;
         const cshown = relative(process.cwd(), cf.to);
         for (let cci: usize = 0; cci < cf.commented.length; cci++) {
+          if (printedCommented.has(`${cfi}:${cci}`)) continue;
           const ct: Ref<Stubbed> = cf.commented[cci]!;
           if (ct.cause === undefined) continue;
           if (!sameCause(ct.cause!, f.to, t.line, t.name)) continue;
