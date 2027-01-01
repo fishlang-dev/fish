@@ -276,5 +276,6 @@ test("parseBudgetArgs and suiteShellCommand handle --suites flags and OS time fl
   const unitLinux = suiteShellCommand("unit", "linux");
   assert(unitLinux.includes("/usr/bin/time -v"), "linux uses -v");
   assert(unitLinux.includes('FISHC="$0"'), "unit sets FISHC");
-  assert(unitLinux.includes("test --release"), "unit runs test --release");
+  assert(unitLinux.includes('"$0" test '), "unit runs test in dev mode");
+  assert(!unitLinux.includes("--release"), "unit omits --release");
 });

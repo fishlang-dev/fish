@@ -1557,12 +1557,19 @@ export class Transfers<H extends CodegenHost> {
         dims += `[${fixed.size}]`;
         held = fixed.element;
       }
-      fields.push(`${this.cType(held)} f${i}${dims};`);
+      const fAlign =
+        r.fields[i]!.align !== undefined
+          ? `_Alignas(${r.fields[i]!.align!}) `
+          : "";
+      fields.push(`${fAlign}${this.cType(held)} f${i}${dims};`);
     }
     const name = `fsh_s${this.host.cStructs.size}`;
     this.host.cStructs.set(t, name);
+    const kind = r.cUnion === true ? "union" : "struct";
+    const tAlign =
+      r.align !== undefined ? `__attribute__((aligned(${r.align}))) ` : "";
     this.host.cLines.push(
-      `typedef struct ${name} { ${fields.length === 0 ? "char f0;" : fields.join(" ")} } ${name};`,
+      `typedef ${kind} ${tAlign}${name} { ${fields.length === 0 ? "char f0;" : fields.join(" ")} } ${name};`,
     );
     return name;
   }
@@ -1577,13 +1584,13 @@ export class Transfers<H extends CodegenHost> {
     const signature = this.host.inst(target).signature!;
     const type = this.host.inst(target).returns;
     const out = cStructOf(this.host.tables.typing, type)
-      ? this.host.alloca(this.host.llvm(type))
+      ? this.host.allocaOf(type)
       : undefined;
     let passed: string[] = out !== undefined ? [`ptr ${out}`] : [];
     for (let i: usize = 0; i < args.length; i++) {
       const t = signature[i]!;
       if (cStructOf(this.host.tables.typing, t)) {
-        const slot = this.host.alloca(this.host.llvm(t));
+        const slot = this.host.allocaOf(t);
         this.host.emit(`store ${args[i]!}, ptr ${slot}`);
         passed.push(`ptr ${slot}`);
       } else

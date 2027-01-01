@@ -114,6 +114,14 @@ export const ENGLISH: Record<string, string> = {
     "'@{0}' takes the names of warnings as strings, as in '@{0}(\"unused\")'",
   "parser.inlineArg":
     '\'@inline\' takes "always" or "never", or nothing for a hint the optimizer may pass over',
+  "parser.noinlineArg": "'@noinline' takes no arguments",
+  "parser.alignArg":
+    "'@align' takes a positive power-of-two integer literal up to 536870912, as in '@align(16)'",
+  "parser.alignDuplicate": "a declaration takes at most one '@align'",
+  "parser.alignTarget":
+    "'@align' marks a class, a '@c union', or an instance field",
+  "parser.cUnionRequiresC": "a 'union' declaration requires '@c'",
+  "parser.cUnionImplements": "a '@c union' can't implement interfaces",
   "expr.abortAnySignals":
     "'AbortSignal.any' takes a list of 'AbortSignal's, not '{0}'",
   "expr.abortControllerNoMethod":
@@ -2826,6 +2834,10 @@ export const ENGLISH: Record<string, string> = {
     "this arrow uses 'this', so storing it in a field would leave the object holding a borrow of itself; make it a method, or keep the shared state in an 'Rc' the arrow captures",
   "classes.cStructDispose":
     "a '@c' struct can't have a '[Symbol.dispose]' method: C copies its values, so one would be disposed of twice",
+  "classes.cUnionMember": "a '@c union' can only declare instance fields",
+  "classes.cUnionInit": "a '@c union' field can't have an initializer",
+  "classes.cUnionOptional":
+    "a '@c union' field can't be optional or definite-assigned",
   "classes.copyDispose":
     "a class deriving 'Copy' can't have a '[Symbol.dispose]' method: each copy would be disposed of",
   "classes.disposeOverTemplate":
@@ -4883,7 +4895,7 @@ export const ENGLISH: Record<string, string> = {
     "a parameterized test's name can show only literal values, such as numbers, strings, and arrays and objects of them; '%#' shows the case's index",
   "tests.nameLine": "a test's name is one line, so it can't hold a line break",
   "tests.options":
-    "a test's options are '{ timeout: <ms>, leaks: false }', either or both: its limit in milliseconds as a whole number above 0, and whether its end is checked for leaks",
+    "a test's options are '{ timeout: <ms>, leaks: false, release: true }', any combination: its limit in milliseconds as a whole number above 0, whether its end is checked for leaks, and whether it must build in release mode",
   "tests.propertyNested":
     "a property's parameter can't be a type nested this deeply yet; properties take numbers, booleans, strings, arrays, tuples, object types, unions of those and of literals, and aliases naming them",
   "tests.propertyObject":

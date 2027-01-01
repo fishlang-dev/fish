@@ -11,7 +11,7 @@ export interface Builder {
   label(this: Mut<this>): string;
   startBlock(this: Mut<this>, name: string): void;
   cString(this: Mut<this>, s: string): string;
-  alloca(this: Mut<this>, type: string): string;
+  alloca(this: Mut<this>, type: string, align?: usize): string;
   // Emits a call that may panic, so a panic unwinding through it drops what is live here.
   mayPanic(this: Mut<this>, call: string): void;
   // An expression's `file:line:col`, for panic messages.

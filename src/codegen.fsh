@@ -126,6 +126,7 @@ import {
   allWords,
   boxMembers,
   byteSize,
+  llvmAlignOf,
   sizeOf,
   unboxMembers,
 } from "./sizes.fsh";
@@ -1709,7 +1710,12 @@ class Codegen implements PrintHost, CodegenHost {
     let given: string[] = [];
     let lines: string[] = [];
     if (pointers.result !== undefined) {
-      lines.push(`  %sret = alloca ${result}`);
+      const rAlign = this.alignOf(this.inst(i).returns);
+      lines.push(
+        rAlign !== undefined
+          ? `  %sret = alloca ${result}, align ${rAlign}`
+          : `  %sret = alloca ${result}`,
+      );
       given.push("ptr %sret");
     }
     if (this.bodyAt(i).closure !== undefined || this.hasTailEnv(i))
@@ -1737,7 +1743,12 @@ class Codegen implements PrintHost, CodegenHost {
         continue;
       }
       const at = `%"arg.${k}"`;
-      lines.push(`  ${at} = alloca ${pointed}`);
+      const pAlign = this.alignOf(local.type);
+      lines.push(
+        pAlign !== undefined
+          ? `  ${at} = alloca ${pointed}, align ${pAlign}`
+          : `  ${at} = alloca ${pointed}`,
+      );
       lines.push(`  store ${value}, ptr ${at}`);
       given.push(`ptr ${at}`);
     }
@@ -2864,8 +2875,9 @@ class Codegen implements PrintHost, CodegenHost {
     const data =
       lazily || this.startUpConsts.has(c) ? undefined : this.constantData(c);
     if (data !== undefined) this.dataConsts.add(c);
+    const gAlign = this.alignOf(part);
     this.globals.push(
-      `${name} = internal global ${this.llvm(part)} ${data ?? "zeroinitializer"}`,
+      `${name} = internal global ${this.llvm(part)} ${data ?? "zeroinitializer"}${gAlign !== undefined ? `, align ${gAlign}` : ""}`,
     );
     const inTurn = data === undefined && this.dropRuns(part);
     if (inTurn)
@@ -2902,8 +2914,9 @@ class Codegen implements PrintHost, CodegenHost {
       data = undefined;
     }
     const linkage = info.exported ? "" : "internal ";
+    const tAlign = this.alignOf(type);
     this.globals.push(
-      `${symbol} = ${linkage}thread_local global ${this.llvm(type)} ${data ?? "zeroinitializer"}`,
+      `${symbol} = ${linkage}thread_local global ${this.llvm(type)} ${data ?? "zeroinitializer"}${tAlign !== undefined ? `, align ${tAlign}` : ""}`,
     );
     return symbol;
   }
@@ -3498,10 +3511,23 @@ class Codegen implements PrintHost, CodegenHost {
     this.body.push(`  ${line}`);
   }
 
-  alloca(this: Mut<this>, type: string): string {
+  alignOf(t: Type): usize | undefined {
+    const [, align] = sizeOf(this.tables.typing, t);
+    return align > llvmAlignOf(this.tables.typing, t) ? align : undefined;
+  }
+
+  alloca(this: Mut<this>, type: string, align?: usize): string {
     const slot = this.leavingNow ? `${this.temp()}.left` : this.temp();
-    this.allocas.push(`  ${slot} = alloca ${type}`);
+    this.allocas.push(
+      align !== undefined && align > 1
+        ? `  ${slot} = alloca ${type}, align ${align}`
+        : `  ${slot} = alloca ${type}`,
+    );
     return slot;
+  }
+
+  allocaOf(this: Mut<this>, t: Type): string {
+    return this.alloca(this.llvm(t), this.alignOf(t));
   }
 
   temp(this: Mut<this>): string {
@@ -4797,14 +4823,20 @@ class Codegen implements PrintHost, CodegenHost {
         objType as ObjectType | ClassType,
         e.name,
       )!;
-      const ptr = this.temp();
-      const path = this.tables.typing
-        .fieldPath(objType as ObjectType | ClassType, e.name)
-        .map((i) => `i32 ${i}`)
-        .join(", ");
-      this.emit(
-        `${ptr} = getelementptr ${this.llvm(objType)}, ptr ${objPtr}, i32 0, ${path}`,
-      );
+      const isCUnion =
+        kind === "class" &&
+        this.tables.typing.rec(objType as ClassType).cUnion === true;
+      let ptr = objPtr;
+      if (!isCUnion) {
+        ptr = this.temp();
+        const path = this.tables.typing
+          .fieldPath(objType as ObjectType | ClassType, e.name)
+          .map((i) => `i32 ${i}`)
+          .join(", ");
+        this.emit(
+          `${ptr} = getelementptr ${this.llvm(objType)}, ptr ${objPtr}, i32 0, ${path}`,
+        );
+      }
       if (this.isRef(field.type)) {
         const loaded = this.temp();
         this.emit(`${loaded} = load ptr, ptr ${ptr}`);
@@ -5545,6 +5577,11 @@ class Codegen implements PrintHost, CodegenHost {
     // An optional field left out has no place: a check keeps the code lending it from running.
     if (kept === undefined) return undefined;
     const at = own ?? this.borrowedAs(e.object, holder, mutable);
+    if (
+      kind === "class" &&
+      this.tables.typing.rec(holder as ClassType).cUnion === true
+    )
+      return this.conversions().lend(at, kept, type);
     const field = this.temp();
     const path = this.tables.typing
       .fieldPath(holder as ObjectType | ClassType, e.name)

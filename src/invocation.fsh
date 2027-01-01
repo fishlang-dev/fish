@@ -668,14 +668,20 @@ export class Invocation<H extends CodegenHost> {
     const box = new Conversions(this.host).linkedAs(own, this.host.typeAt(e)!);
     if (box !== undefined) {
       const base = this.host.receiver(e.object, false);
-      const at = this.host.temp();
-      const path = this.host.tables.typing
-        .fieldPath(object, e.name)
-        .map((i) => `i32 ${i}`)
-        .join(", ");
-      this.host.emit(
-        `${at} = getelementptr ${this.host.llvm(object)}, ptr ${base}, i32 0, ${path}`,
-      );
+      const isCUnion =
+        this.host.tables.typing.kindOf(object) === "class" &&
+        this.host.tables.typing.rec(object as ClassType).cUnion === true;
+      let at = base;
+      if (!isCUnion) {
+        at = this.host.temp();
+        const path = this.host.tables.typing
+          .fieldPath(object, e.name)
+          .map((i) => `i32 ${i}`)
+          .join(", ");
+        this.host.emit(
+          `${at} = getelementptr ${this.host.llvm(object)}, ptr ${base}, i32 0, ${path}`,
+        );
+      }
       return this.host.convert(at, box, this.host.typeAt(e)!);
     }
     let result = this.host.temp();
@@ -703,6 +709,14 @@ export class Invocation<H extends CodegenHost> {
       }
     } else if (this.host.partOfRemade(e)) {
       return this.partInPlace(e);
+    } else if (
+      this.host.tables.typing.kindOf(object) === "class" &&
+      this.host.tables.typing.rec(object as ClassType).cUnion === true
+    ) {
+      const heldVal = this.holderOf(e);
+      const slot = this.host.allocaOf(object);
+      this.host.emit(`store ${this.host.llvm(object)} ${heldVal}, ptr ${slot}`);
+      this.host.emit(`${result} = load ${this.host.llvm(own)}, ptr ${slot}`);
     } else {
       const line3 = `${result} = extractvalue ${this.host.llvm(object)} ${this.holderOf(e)}, ${this.host.tables.typing.fieldPath(object, e.name).join(", ")}`;
       this.host.emit(line3);

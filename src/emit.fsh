@@ -450,6 +450,10 @@ export interface CodegenHost extends PrintHost {
   taskSite(this: Mut<this>, at: Ref<Span>): string;
   // The size of an LLVM type in bytes, as a constant.
   sizeOf(type: string): string;
+  // The explicit alignment an alloca or global of `t` needs beyond LLVM's natural alignment, or undefined.
+  alignOf(t: Type): usize | undefined;
+  // Allocates a stack slot for `t`, adding `, align N` when `t` is over-aligned.
+  allocaOf(this: Mut<this>, t: Type): string;
   // What the runtime needs to run a future as a task, made once per future type: a poll that
   // writes the result into the task's output and says pending (0), ready (1), failed (2) or
   // panicked (3); a drop of the frame where it stopped; and a drop of the output it gave.

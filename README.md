@@ -249,7 +249,7 @@ curl localhost:8080/hello/ada    # hello, ada
 
 ```sh
 build/fishc run tests/run.fsh -- --fishc "$PWD/build/fishc"    # every program in tests/programs
-cd tests/unit && FISHC="$PWD/../../build/fishc" ../../build/fishc test --release   # unit tests
+cd tests/unit && FISHC="$PWD/../../build/fishc" ../../build/fishc test   # unit tests
 ```
 
 Each program in `tests/programs` states what it expects in comments: `// expect:` for output,
