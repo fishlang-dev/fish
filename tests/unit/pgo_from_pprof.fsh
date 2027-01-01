@@ -338,6 +338,126 @@ test("withSampleProfileAttr + rewriteIrForSamplePgo feeds clang -fprofile-sample
   }
 });
 
+test("canonicalizeSymbol sanitizes colons/generic punctuation and avoids runtime symbol collisions in clang", () => {
+  const dir = scratch("fish-spgo-colon-");
+  try {
+    const genericHeader = withSampleProfileAttr(
+      `define i64 @"fsh.box<{ a: i64 }>:1"(i64 %n) unnamed_addr uwtable !dbg !5 {`,
+    );
+    const clashHeader = withSampleProfileAttr(
+      `define i64 @"fsh.rt.foo"(i64 %n) unnamed_addr uwtable !dbg !8 {`,
+    );
+    const ir = [
+      `declare void @fsh_rt_foo()`,
+      genericHeader,
+      `entry:`,
+      `  %cmp = icmp eq i64 %n, 0, !dbg !6`,
+      `  br i1 %cmp, label %then, label %else, !dbg !6`,
+      `then:`,
+      `  ret i64 42, !dbg !7`,
+      `else:`,
+      `  %r = add i64 %n, 1, !dbg !7`,
+      `  ret i64 %r, !dbg !7`,
+      `}`,
+      clashHeader,
+      `entry:`,
+      `  ret i64 %n, !dbg !9`,
+      `}`,
+      `define i32 @main() {`,
+      `entry:`,
+      `  %a = call i64 @"fsh.box<{ a: i64 }>:1"(i64 5)`,
+      `  %b = call i64 @"fsh.rt.foo"(i64 %a)`,
+      `  %c = trunc i64 %b to i32`,
+      `  ret i32 %c`,
+      `}`,
+      `!llvm.dbg.cu = !{!0}`,
+      `!llvm.module.flags = !{!1, !2}`,
+      `!0 = distinct !DICompileUnit(language: DW_LANG_C, file: !4, producer: "fishc", isOptimized: true, runtimeVersion: 0, emissionKind: LineTablesOnly)`,
+      `!1 = !{i32 7, !"Dwarf Version", i32 4}`,
+      `!2 = !{i32 2, !"Debug Info Version", i32 3}`,
+      `!3 = !DISubroutineType(types: !{})`,
+      `!4 = !DIFile(filename: "generic.fsh", directory: ".")`,
+      `!5 = distinct !DISubprogram(name: "box<{ a: i64 }>:1", scope: !4, file: !4, line: 1, type: !3, scopeLine: 1, spFlags: DISPFlagDefinition | DISPFlagOptimized, unit: !0)`,
+      `!6 = !DILocation(line: 2, column: 3, scope: !5)`,
+      `!7 = !DILocation(line: 3, column: 3, scope: !5)`,
+      `!8 = distinct !DISubprogram(name: "rt.foo", scope: !4, file: !4, line: 10, type: !3, scopeLine: 10, spFlags: DISPFlagDefinition | DISPFlagOptimized, unit: !0)`,
+      `!9 = !DILocation(line: 11, column: 3, scope: !8)`,
+    ].join("\n");
+
+    const rewritten = rewriteIrForSamplePgo(ir);
+    const genericFn = rewritten.functions.find((f) =>
+      f.rawSymbol.includes("box<"),
+    );
+    assert(genericFn !== undefined, "expected generic function metadata");
+    assert(
+      /^[A-Za-z0-9_]+$/.test(genericFn!.canonicalSymbol),
+      `canonical symbol must be identifier-safe, got: ${genericFn!.canonicalSymbol}`,
+    );
+    const clashFn = rewritten.functions.find(
+      (f) => f.rawSymbol === "fsh.rt.foo",
+    );
+    assert(clashFn !== undefined, "expected fsh.rt.foo metadata");
+    assert(
+      clashFn!.canonicalSymbol !== "fsh_rt_foo",
+      `fsh.rt.foo must not collide with existing @fsh_rt_foo, got: ${clashFn!.canonicalSymbol}`,
+    );
+
+    const pprofBytes = makePprofBytes("samples", [
+      {
+        fnName: "fsh.box<{ a: i64 }>:1",
+        filename: "generic.fsh",
+        line: 2,
+        weight: 8000,
+      },
+      {
+        fnName: "fsh.box<{ a: i64 }>:1",
+        filename: "generic.fsh",
+        line: 3,
+        weight: 2000,
+      },
+      { fnName: "rt.foo", filename: "generic.fsh", line: 11, weight: 500 },
+    ]);
+    const sampleRes = buildSampleProfile(
+      decodePprof(pprofBytes),
+      rewritten.functions,
+    );
+    assert(
+      sampleRes.matchedSamples === 10500,
+      `expected all 10500 samples matched, got ${sampleRes.matchedSamples}`,
+    );
+
+    const profPath = join(dir, "generic.prof");
+    const llPath = join(dir, "generic.ll");
+    const binPath = join(dir, "generic");
+    writeFileSync(profPath, sampleRes.profileText);
+    writeFileSync(llPath, rewritten.ir);
+
+    const clangRun = spawnSync("clang", [
+      "-O2",
+      `-fprofile-sample-use=${profPath}`,
+      "-Wno-backend-plugin",
+      "-x",
+      "ir",
+      llPath,
+      "-o",
+      binPath,
+    ]);
+    assert(
+      clangRun.status === 0,
+      `clang failed on sanitized generic/colon profile: ${text(clangRun.stderr)}`,
+    );
+    const execRun = spawnSync(binPath, [], { cwd: dir });
+    assert(
+      execRun.status === 6,
+      `expected exit 6 from binary, got ${execRun.status ?? -1}`,
+    );
+  } catch (e) {
+    assert(false, `unexpected error: ${e.message}`);
+  } finally {
+    removed(dir);
+  }
+});
+
 test(
   "CLI --pgo-from end-to-end emits profiled IR, builds a working binary, and rejects invalid flags",
   () => {

@@ -244,6 +244,42 @@ export function withSampleProfileAttr(header: string): string {
   return `${header.slice(0, at)} "use-sample-profile"${header.slice(at)}`;
 }
 
+// Sanitizes an IR symbol to identifier-safe characters so LLVM's `SampleProfileReaderText`
+// (`ParseHead` splits on `:` and whitespace, and `getCanonicalFnName` strips from `.`) parses
+// and matches it cleanly.
+export function canonicalizeSymbol(raw: string): string {
+  return raw.replace(/[^A-Za-z0-9_]/g, "_");
+}
+
+function isIdentChar(ch: i64): boolean {
+  return (
+    (ch >= 48 && ch <= 57) ||
+    (ch >= 65 && ch <= 90) ||
+    (ch >= 97 && ch <= 122) ||
+    ch === 95
+  );
+}
+
+// Collects existing `@fsh_...` and `@"fsh_..."` symbols in `ir` so canonicalized user functions
+// never collide with runtime declarations or globals.
+function seedExistingFshSymbols(ir: string, used: Mut<Set<string>>): void {
+  let pos: i64 = ir.indexOf("@fsh_", 0);
+  while (pos >= 0) {
+    let end = pos + 5;
+    while (end < (ir.length as i64) && isIdentChar(ir.charCodeAt(end as usize) as i64))
+      end++;
+    used.add(ir.slice(pos + 1, end));
+    pos = ir.indexOf("@fsh_", end);
+  }
+  pos = ir.indexOf('@"fsh_', 0);
+  while (pos >= 0) {
+    const close = ir.indexOf('"', pos + 2);
+    if (close < 0) break;
+    used.add(ir.slice(pos + 2, close));
+    pos = ir.indexOf('@"fsh_', close + 1);
+  }
+}
+
 // Rewrites defined Fish functions that carry `!dbg` metadata from `@"fsh.<name>"` to dot-free
 // canonical symbols `@"fsh_<sanitized>"` across the entire IR module so LLVM's
 // `FunctionSamples::getCanonicalFnName` does not strip the symbol down to `"fsh"`.
@@ -271,6 +307,7 @@ export function rewriteIrForSamplePgo(ir: string): RewrittenIr {
   }
 
   let used = new Set<string>();
+  seedExistingFshSymbols(ir, used);
   let renames = new Map<string, string>();
   let functions: ProfiledFunction[] = [];
 
@@ -287,7 +324,7 @@ export function rewriteIrForSamplePgo(ir: string): RewrittenIr {
 
     const rawSymbol = line.slice(start + 2, end);
     const fishName = rawSymbol.slice(4);
-    const base = rawSymbol.replace(/\./g, "_");
+    const base = canonicalizeSymbol(rawSymbol);
     let canonical = base;
     let suffix: i64 = 1;
     while (used.has(canonical)) {
@@ -375,7 +412,7 @@ export function buildSampleProfile(
     const norm = normalizeName(name);
     const nf = byFish.get(norm);
     if (nf !== undefined) return nf;
-    const nc = byCanonical.get(`fsh_${norm.replace(/\./g, "_")}`);
+    const nc = byCanonical.get(canonicalizeSymbol(`fsh_${norm}`));
     if (nc !== undefined) return nc;
     if (!ambiguousBase.has(norm)) {
       const nb = byBase.get(norm);

@@ -2763,25 +2763,21 @@ export function built(
     hotPatch,
     samplePgo,
   );
-  let { natives, split, shim, warnings, building, names, npm, spgoDir, sampleTarget } =
+  let { natives, split, shim, warnings, building, names, npm, sampleTarget } =
     ready;
-  try {
-    linked(
-      building,
-      natives,
-      split,
-      out,
-      release,
-      libs,
-      shim,
-      sampleTarget ?? target,
-      leaks,
-      debug,
-      undefined,
-    );
-  } finally {
-    if (spgoDir !== undefined) rmSync(spgoDir, { recursive: true, force: true });
-  }
+  linked(
+    building,
+    natives,
+    split,
+    out,
+    release,
+    libs,
+    shim,
+    sampleTarget ?? target,
+    leaks,
+    debug,
+    undefined,
+  );
   writeFileSync(`${out}.fshnames`, names);
   return { warnings, session: building, tls: natives.tls, npm };
 }
@@ -2812,7 +2808,6 @@ function readied(
   building: BuildSession;
   names: string;
   npm: NpmPart[];
-  spgoDir: string | undefined;
   sampleTarget: Target | undefined;
 } {
   let queries = new Queries(file, undefined, new Map<string, string>());
@@ -2863,7 +2858,6 @@ function readied(
       building: cached.building,
       names: cached.names,
       npm: cached.npm,
-      spgoDir: undefined,
       sampleTarget: undefined,
     };
   }
@@ -2888,7 +2882,6 @@ function readied(
   );
   const instrumenting = stageStart(made.kept.checked.tables.session);
   let ir = instrumentedPieces(made.ir, target);
-  let spgoDir: string | undefined = undefined;
   let sampleTarget: Target | undefined = undefined;
   let spgoRenames: Map<string, string> | undefined = undefined;
   if (samplePgo !== undefined) {
@@ -2901,8 +2894,15 @@ function readied(
     );
     console.error(formatSampleCoverage(sampleRes, samplePgo.path));
     if (sampleRes.matchedSamples > 0 && sampleRes.profileText !== "") {
-      spgoDir = scratchDir("fishc-spgo-");
-      const profPath = join(spgoDir, "sample.prof");
+      // Content-addressed under cacheDir()/pgo so repeated builds with the same sample profile
+      // reuse cached split IR objects rather than bloating cacheDir()/objects/ with random paths.
+      const pgoDir = join(cacheDir(), "pgo");
+      mkdirSync(pgoDir, { recursive: true });
+      const digest = createHash("sha256")
+        .update(sampleRes.profileText)
+        .digest("hex")
+        .slice(0, 16);
+      const profPath = join(pgoDir, `${digest}.sample.prof`);
       writeFileSync(profPath, sampleRes.profileText);
       sampleTarget = withFlags(copyTarget(target), [
         `-fprofile-sample-use=${profPath}`,
@@ -2910,71 +2910,67 @@ function readied(
       ]);
     }
   }
-  try {
-    const effectiveTarget =
-      sampleTarget !== undefined
-        ? copyTarget(sampleTarget)
-        : copyTarget(target);
-    const shim = rustShim(made.kept.loaded.rust, made.kept.checked);
-    if (shim !== undefined) refuseForeignRust(effectiveTarget);
-    stageEnd(made.kept.checked.tables.session, "instrument", instrumenting);
-    const splitting = stageStart(made.kept.checked.tables.session);
-    const rawSymbols = partSymbols(
-      ir,
-      made.kept.checked,
-      release,
-      debug || sampleMode,
-    );
-    const symbols =
-      spgoRenames !== undefined
-        ? remapPartSymbols(rawSymbols, spgoRenames)
-        : rawSymbols;
-    const names = namesTable(made.kept.checked, made.helpers);
-    // The checked program and the loaded files are dropped here, so the split's copies of the IR
-    // take the memory they held.
-    let session = sessionOf(made.kept);
-    // The lines kept of the functions the IR has only the first lines of stand for them.
-    const marks = runtimeMarks([...ir, ...made.defines.marks]);
-    // A build calling Rust keeps nothing: its shim's library lives outside this cache.
-    const keeping = key !== "" && shim === undefined;
-    const split = parts(
-      ir,
-      symbols,
-      release,
-      effectiveTarget,
-      debug || sampleMode,
-      made.defines,
-      keeping,
-    );
-    stageEnd(session, "split", splitting);
-    if (session.timings !== undefined)
-      for (const [name, ms] of split.times) session.timings!.ms.set(name, ms);
-    if (keeping)
-      writeOutput(key, split.cached, split.program, marks, names, made.warnings);
-    const building = together(session, caches);
-    const natives = nativesOf(
-      chosenBy(marks, split),
-      release,
-      effectiveTarget,
-      leaks,
-      profile,
-      building.runtimeUnits ?? [],
-    );
-    return {
-      natives,
-      split,
-      shim,
-      warnings: made.warnings,
-      building,
-      names,
-      npm: npmPartsIn(linesWith([marks], NPM_MARK)),
-      spgoDir,
-      sampleTarget,
-    };
-  } catch (e) {
-    if (spgoDir !== undefined) rmSync(spgoDir, { recursive: true, force: true });
-    throw e;
-  }
+  const effectiveTarget =
+    sampleTarget !== undefined
+      ? copyTarget(sampleTarget)
+      : copyTarget(target);
+  const shim = rustShim(made.kept.loaded.rust, made.kept.checked);
+  if (shim !== undefined) refuseForeignRust(effectiveTarget);
+  stageEnd(made.kept.checked.tables.session, "instrument", instrumenting);
+  const splitting = stageStart(made.kept.checked.tables.session);
+  const rawSymbols = partSymbols(
+    ir,
+    made.kept.checked,
+    release,
+    debug || sampleMode,
+  );
+  const symbols =
+    spgoRenames !== undefined
+      ? remapPartSymbols(rawSymbols, spgoRenames)
+      : rawSymbols;
+  const names = namesTable(made.kept.checked, made.helpers);
+  // The checked program and the loaded files are dropped here, so the split's copies of the IR
+  // take the memory they held.
+  let session = sessionOf(made.kept);
+  // The lines kept of the functions the IR has only the first lines of stand for them.
+  const marks = runtimeMarks([...ir, ...made.defines.marks]);
+  // A build calling Rust keeps nothing: its shim's library lives outside this cache.
+  const keeping = key !== "" && shim === undefined;
+  const split = parts(
+    ir,
+    symbols,
+    release,
+    effectiveTarget,
+    debug || sampleMode,
+    made.defines,
+    keeping,
+  );
+  stageEnd(session, "split", splitting);
+  if (session.timings !== undefined)
+    for (const [name, ms] of split.times) session.timings!.ms.set(name, ms);
+  if (keeping)
+    writeOutput(key, split.cached, split.program, marks, names, made.warnings);
+  const building = together(session, caches);
+  // C runtime units do not carry Fish sample profiles; keep them on the base target so they
+  // hit the shared runtime object cache.
+  const natives = nativesOf(
+    chosenBy(marks, split),
+    release,
+    target,
+    leaks,
+    profile,
+    building.runtimeUnits ?? [],
+  );
+  return {
+    natives,
+    split,
+    shim,
+    warnings: made.warnings,
+    building,
+    names,
+    npm: npmPartsIn(linesWith([marks], NPM_MARK)),
+    sampleTarget,
+  };
 }
 
 // What `readied` gives, from a build's kept output: the runtime's units are chosen again from the
