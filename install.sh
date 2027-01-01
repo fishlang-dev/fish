@@ -72,9 +72,27 @@ mkdir -p "$home" "$bin"
 rm -rf "${home:?}/$name"
 tar -xzf "$work/$name.tar.gz" -C "$home"
 [ -x "$home/$name/bin/fishc" ] || fail "$name.tar.gz holds no bin/fishc"
-# A link, not a copy: fishc finds its runtime sources beside the real binary, in share/fishc.
+# A link, not a copy: fishc finds its runtime sources in share/fishc and prebuilt runtime objects
+# in lib/fish/runtime beside the real binary.
 ln -sf "$home/$name/bin/fishc" "$bin/fishc"
 say "installed $home/$name, linked as $bin/fishc"
+
+# Seed the user's object cache from any prebuilt runtime objects shipped with the release so a cold
+# build with a matching clang skips compiling the C runtime.
+if [ -d "$home/$name/lib/fish/runtime" ]; then
+  cache_objects="${FISH_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/fish}/objects"
+  if mkdir -p "$cache_objects" 2>/dev/null; then
+    for obj in "$home/$name/lib/fish/runtime"/*.o; do
+      [ -f "$obj" ] || continue
+      base=$(basename "$obj")
+      [ -e "$cache_objects/$base" ] && continue
+      tmp="$cache_objects/$base.$$"
+      if cp "$obj" "$tmp" 2>/dev/null; then
+        mv "$tmp" "$cache_objects/$base" 2>/dev/null || rm -f "$tmp"
+      fi
+    done
+  fi
+fi
 
 # Older releases are left in $home, so a version can be switched back to by relinking.
 case ":$PATH:" in

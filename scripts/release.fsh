@@ -15,6 +15,7 @@ import { spawn, spawnSync } from "std:child_process";
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -22,6 +23,10 @@ import {
 import { tmpdir } from "std:os";
 import { join, resolve } from "std:path";
 import { createHash } from "std:crypto";
+import {
+  BUNDLED_RUNTIME_REL,
+  writeBundledObject,
+} from "../src/runtimeseed.fsh";
 import { checkLinkedLibs } from "./linkcheck.fsh";
 import { hostKey, unpacked } from "./stage0.fsh";
 
@@ -166,8 +171,68 @@ function fishc(): string {
   return path;
 }
 
-// Builds fishc from this checkout and packs it with the sources it reads as it runs, as
-// `bin/fishc` and `share/fishc/`, into dist/<name>.tar.gz beside its sha256.
+// Compiles the packed fishc's C runtime objects (debug and --release) into an isolated cache and
+// copies each `runtime-*.o` beside its `.sha256` into `<stage>/lib/fish/runtime/`. A user whose
+// clang matches the release runner's then seeds their object cache from these on a cold build
+// instead of compiling the C runtime from scratch.
+function bundleRuntimeObjects(
+  packedBin: string,
+  stage: string,
+): usize throws IoError {
+  const work = join(tmpdir(), `fishc-pack-runtime-${process.pid}`);
+  rmSync(work, { recursive: true, force: true });
+  mkdirSync(work, { recursive: true });
+  let count: usize = 0;
+  let err: string | undefined = undefined;
+  try {
+    const cache = join(work, "cache");
+    const src = join(work, "smoke.fsh");
+    writeFileSync(src, 'function main() { console.log("ok"); }\n');
+    const modes: [string, string[]][] = [
+      ["dev", ["build", src, "-o", join(work, "smoke-dev")]],
+      [
+        "release",
+        ["build", "--release", src, "-o", join(work, "smoke-release")],
+      ],
+    ];
+    for (const [label, args] of modes) {
+      const built = spawnSync(
+        "env",
+        [`FISH_CACHE_DIR=${cache}`, packedBin, ...args],
+        { cwd: work, encoding: "utf8" },
+      );
+      if (built.status !== 0) {
+        err = `packed fishc couldn't build runtime objects (${label}): ${built.stderr.trim()}`;
+        break;
+      }
+    }
+    if (err === undefined) {
+      const objectsDir = join(cache, "objects");
+      const runtimeDir = join(stage, BUNDLED_RUNTIME_REL);
+      mkdirSync(runtimeDir, { recursive: true });
+      if (existsSync(objectsDir)) {
+        let names = readdirSync(objectsDir);
+        names.sort();
+        for (const file of names) {
+          if (!file.startsWith("runtime-") || !file.endsWith(".o")) continue;
+          writeBundledObject(join(objectsDir, file), runtimeDir);
+          count++;
+        }
+      }
+      if (count === 0) {
+        err = `packed fishc produced no runtime-*.o objects in ${objectsDir}`;
+      }
+    }
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+  if (err !== undefined) fail(err);
+  return count;
+}
+
+// Builds fishc from this checkout and packs it with the sources it reads as it runs and its
+// prebuilt C runtime objects, as `bin/fishc`, `share/fishc/` and `lib/fish/runtime/`, into
+// dist/<name>.tar.gz beside its sha256.
 async function pack(
   name: string,
   commit: string,
@@ -202,6 +267,8 @@ async function pack(
     join(share, "src", "runtime"),
   ]);
   run("cp", [join(tree, "LICENSE-MIT"), join(tree, "LICENSE-APACHE"), stage]);
+  const bundled = bundleRuntimeObjects(packedBin, stage);
+  console.log(`bundled ${bundled} runtime object(s) in ${BUNDLED_RUNTIME_REL}`);
   const tarball = join(dist, `${name}.tar.gz`);
   run("tar", ["-czf", tarball, "-C", dist, name]);
   rmSync(stage, { recursive: true, force: true });
@@ -212,8 +279,9 @@ async function pack(
   return tarball;
 }
 
-// Unpacks `tarball` outside the checkout, builds a small program with its fishc, and runs it so a
-// missing file under share/fishc fails before the release is published.
+// Unpacks `tarball` outside the checkout, verifies its bundled runtime objects are present, builds
+// a small program with its fishc against an empty cache, and runs it so a missing file under
+// share/fishc or lib/fish/runtime fails before the release is published.
 function verifyTarball(tarball: string, name: string): void throws IoError {
   const dir = join(tmpdir(), `fishc-pack-check-${process.pid}`);
   rmSync(dir, { recursive: true, force: true });
@@ -227,20 +295,32 @@ function verifyTarball(tarball: string, name: string): void throws IoError {
     if (untar.status !== 0) {
       err = `couldn't unpack ${tarball}: ${untar.stderr.trim()}`;
     } else {
-      const bin = join(dir, name, "bin", "fishc");
-      const src = join(dir, "smoke.fsh");
-      const out = join(dir, "smoke");
-      writeFileSync(src, 'function main() { console.log("ok"); }\n');
-      const built = spawnSync(bin, ["build", src, "-o", out], {
-        cwd: dir,
-        encoding: "utf8",
-      });
-      if (built.status !== 0) {
-        err = `packed fishc couldn't build smoke.fsh: ${built.stderr.trim()}`;
+      const runtimeDir = join(dir, name, BUNDLED_RUNTIME_REL);
+      const hasRuntimeObj =
+        existsSync(runtimeDir) &&
+        readdirSync(runtimeDir).some(
+          (f) => f.startsWith("runtime-") && f.endsWith(".o"),
+        );
+      if (!hasRuntimeObj) {
+        err = `packed tarball has no runtime-*.o under ${BUNDLED_RUNTIME_REL}`;
       } else {
-        const ran = spawnSync(out, [], { cwd: dir, encoding: "utf8" });
-        if (ran.status !== 0 || ran.stdout.trim() !== "ok") {
-          err = `packed fishc's smoke binary failed (status ${ran.status ?? -1}): ${ran.stderr.trim()}`;
+        const bin = join(dir, name, "bin", "fishc");
+        const cache = join(dir, "cache");
+        const src = join(dir, "smoke.fsh");
+        const out = join(dir, "smoke");
+        writeFileSync(src, 'function main() { console.log("ok"); }\n');
+        const built = spawnSync(
+          "env",
+          [`FISH_CACHE_DIR=${cache}`, bin, "build", src, "-o", out],
+          { cwd: dir, encoding: "utf8" },
+        );
+        if (built.status !== 0) {
+          err = `packed fishc couldn't build smoke.fsh: ${built.stderr.trim()}`;
+        } else {
+          const ran = spawnSync(out, [], { cwd: dir, encoding: "utf8" });
+          if (ran.status !== 0 || ran.stdout.trim() !== "ok") {
+            err = `packed fishc's smoke binary failed (status ${ran.status ?? -1}): ${ran.stderr.trim()}`;
+          }
         }
       }
     }
