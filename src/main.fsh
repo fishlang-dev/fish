@@ -2045,8 +2045,9 @@ function declareType(
     return;
   }
   if (r.kind !== "class") return;
+  const kw = r.cUnion === true ? "union" : "struct";
   // Declared ahead of its fields, so a field pointing back at it names it.
-  types.push(`typedef struct ${named} ${named};`);
+  types.push(`typedef ${kw} ${named} ${named};`);
   let fields: string[] = [];
   for (const f of r.fields) {
     declareType(typing, f.type, types, seen);
@@ -2063,9 +2064,13 @@ function declareType(
       /^[A-Za-z_][A-Za-z0-9_]*$/.test(f.name) && !C_KEYWORDS.has(f.name)
         ? f.name
         : `${f.name.replace(/[^A-Za-z0-9_]/g, "_")}_`;
-    fields.push(`  ${c}${c.endsWith("*") ? "" : " "}${field}${dims};`);
+    const fAlign = f.align !== undefined ? `_Alignas(${f.align}) ` : "";
+    fields.push(`  ${fAlign}${c}${c.endsWith("*") ? "" : " "}${field}${dims};`);
   }
-  for (const l of [`struct ${named} {`, ...fields, "};", ""]) types.push(l);
+  const tAlign =
+    r.align !== undefined ? `__attribute__((aligned(${r.align}))) ` : "";
+  for (const l of [`${kw} ${tAlign}${named} {`, ...fields, "};", ""])
+    types.push(l);
 }
 
 // The enum a C-like enum's member belongs to.

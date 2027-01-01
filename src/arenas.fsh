@@ -794,6 +794,7 @@ export type FieldDecl = Span & {
   written?: TypeNode;
   undefinedSpelled?: true;
   definite?: true;
+  align?: usize;
 };
 
 // A member written `override`, by its name and whether it is static.

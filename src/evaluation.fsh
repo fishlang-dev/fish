@@ -819,7 +819,7 @@ export class Evaluation<H extends CodegenHost> {
         // The constructor fills in a slot, which then holds the new instance. The slot starts
         // empty, so a field's first assignment has nothing to drop.
         const type = this.host.typeAt(e) as ClassType;
-        const instance = this.host.alloca(this.host.llvm(type));
+        const instance = this.host.allocaOf(type);
         // A panic in the constructor drops the fields it has set. One that throws has set none.
         const none: Expr[] = [];
         const argValues3 = this.stdCalls().argValues(
@@ -1255,13 +1255,29 @@ export class Evaluation<H extends CodegenHost> {
         );
         whole = read;
       }
+      const isCUnion =
+        this.host.tables.typing.kindOf(source) === "class" &&
+        this.host.tables.typing.rec(source as ClassType).cUnion === true;
+      let unionSlot: string | undefined = undefined;
+      if (isCUnion) {
+        unionSlot = this.host.allocaOf(source);
+        this.host.emit(
+          `store ${this.host.llvm(source)} ${whole}, ptr ${unionSlot}`,
+        );
+      }
       for (const f of this.spreadFields(source)) {
         const dead = lastRequired.has(f.name) && lastRequired.get(f.name)! > pi;
         if (!taken && dead) continue;
         const v = this.host.temp();
-        this.host.emit(
-          `${v} = extractvalue ${this.host.llvm(source)} ${whole}, ${this.host.tables.typing.fieldPath(source, f.name).join(", ")}`,
-        );
+        if (unionSlot !== undefined) {
+          this.host.emit(
+            `${v} = load ${this.host.llvm(f.type)}, ptr ${unionSlot}`,
+          );
+        } else {
+          this.host.emit(
+            `${v} = extractvalue ${this.host.llvm(source)} ${whole}, ${this.host.tables.typing.fieldPath(source, f.name).join(", ")}`,
+          );
+        }
         const shown =
           this.host.tables.typing.kindOf(source) !== "class" ||
           (f.access ?? "public") === "public";
@@ -1924,14 +1940,20 @@ export class Evaluation<H extends CodegenHost> {
     const objType = unwrapped as ObjectType | ClassType;
     const fieldInfo = this.host.tables.typing.field(objType, name)!;
     const fieldType = this.host.tables.typing.unfold(fieldInfo.type);
-    const path = this.host.tables.typing
-      .fieldPath(objType, name)
-      .map((j) => `i32 ${j}`)
-      .join(", ");
-    const fieldPtr = this.host.temp();
-    this.host.emit(
-      `${fieldPtr} = getelementptr ${this.host.llvm(objType)}, ptr ${objPtr}, i32 0, ${path}`,
-    );
+    const isCUnion =
+      this.host.kindOf(objType) === "class" &&
+      this.host.tables.typing.rec(objType as ClassType).cUnion === true;
+    let fieldPtr = objPtr;
+    if (!isCUnion) {
+      const path = this.host.tables.typing
+        .fieldPath(objType, name)
+        .map((j) => `i32 ${j}`)
+        .join(", ");
+      fieldPtr = this.host.temp();
+      this.host.emit(
+        `${fieldPtr} = getelementptr ${this.host.llvm(objType)}, ptr ${objPtr}, i32 0, ${path}`,
+      );
+    }
     if (this.host.isRef(fieldType)) {
       const val = this.host.temp();
       this.host.emit(`${val} = load ptr, ptr ${fieldPtr}`);
@@ -2167,14 +2189,20 @@ export class Evaluation<H extends CodegenHost> {
       this.host.startBlock(labels[i]!);
       const mr = this.host.tables.typing.rec(members[i]! as LiteralType);
       const name = literalKey(mr.value);
-      const path = this.host.tables.typing
-        .fieldPath(unfolded, name)
-        .map((j) => `i32 ${j}`)
-        .join(", ");
-      const fieldPtr = this.host.temp();
-      this.host.emit(
-        `${fieldPtr} = getelementptr ${this.host.llvm(unfolded)}, ptr ${base}, i32 0, ${path}`,
-      );
+      const isCUnion =
+        this.host.kindOf(unfolded) === "class" &&
+        this.host.tables.typing.rec(unfolded as ClassType).cUnion === true;
+      let fieldPtr = base;
+      if (!isCUnion) {
+        const path = this.host.tables.typing
+          .fieldPath(unfolded, name)
+          .map((j) => `i32 ${j}`)
+          .join(", ");
+        fieldPtr = this.host.temp();
+        this.host.emit(
+          `${fieldPtr} = getelementptr ${this.host.llvm(unfolded)}, ptr ${base}, i32 0, ${path}`,
+        );
+      }
       const armEnd = this.host.block;
       this.host.emit(`br label %${done}`);
       incoming.push(`[ ${fieldPtr}, %${armEnd} ]`);
@@ -2309,14 +2337,20 @@ export class Evaluation<H extends CodegenHost> {
     }
     if (this.host.kindOf(object) === "union")
       return this.statements().sharedAddress(base, object, object, target.name);
-    const result = this.host.temp();
-    const path = this.host.tables.typing
-      .fieldPath(object, target.name)
-      .map((i) => `i32 ${i}`)
-      .join(", ");
-    this.host.emit(
-      `${result} = getelementptr ${this.host.llvm(object)}, ptr ${base}, i32 0, ${path}`,
-    );
+    const isCUnion =
+      this.host.kindOf(object) === "class" &&
+      this.host.tables.typing.rec(object as ClassType).cUnion === true;
+    let result = base;
+    if (!isCUnion) {
+      result = this.host.temp();
+      const path = this.host.tables.typing
+        .fieldPath(object, target.name)
+        .map((i) => `i32 ${i}`)
+        .join(", ");
+      this.host.emit(
+        `${result} = getelementptr ${this.host.llvm(object)}, ptr ${base}, i32 0, ${path}`,
+      );
+    }
     if (this.inPayload(target)) {
       const get3 = this.host.typeAt(target)!;
       return this.narrowedPlace(

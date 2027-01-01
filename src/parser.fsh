@@ -16,9 +16,11 @@ import {
 import {
   atClass,
   atDeclarationKeyword,
+  atUnion,
   classDeclaration,
   decoratorList,
   exportDeclaration,
+  unionDeclaration,
 } from "./declarations.fsh";
 import { bindingPattern, toPattern } from "./patterns.fsh";
 import {
@@ -1608,13 +1610,13 @@ function typeAt(
   return t;
 }
 
-function isMark(d: Ref<Expr>, name: string): boolean {
+export function isMark(d: Ref<Expr>, name: string): boolean {
   return d.kind === "ident" && d.name === name;
 }
 
 // The decorators the checker reads: `@mustUse`, or `@mustUse("note")`, `@allow("name", ...)`,
-// `@warn("name", ...)` and `@budget({ bytes: N })`.
-const MARKS = new Set(["mustUse", "allow", "warn", "budget"]);
+// `@warn("name", ...)`, `@budget({ bytes: N })` and `@align(N)`.
+const MARKS = new Set(["mustUse", "allow", "warn", "budget", "align"]);
 
 function markName(d: Ref<Expr>): string | undefined {
   const callee: Ref<Expr> = d.kind === "call" ? d.callee : d;
@@ -1624,6 +1626,46 @@ function markName(d: Ref<Expr>): string | undefined {
 }
 
 const MAX_I64: bigint = 9_223_372_036_854_775_807n;
+const MAX_ALIGN: bigint = 536_870_912n;
+
+// Extracts the byte alignment from `@align(N)`, requiring a positive power of two up to 2^29.
+/** @throws {CompileError} */
+function parseAlignMark(d: Ref<Expr>): usize {
+  if (d.kind !== "call" || d.args.length !== 1)
+    throw catalogued("E1104", "parser.alignArg", [], d.start, d.end);
+  const arg: Ref<Expr> = d.args[0]!;
+  if (
+    arg.kind !== "int" ||
+    arg.value < 1n ||
+    arg.value > MAX_ALIGN ||
+    (arg.value & (arg.value - 1n)) !== 0n
+  )
+    throw catalogued("E1104", "parser.alignArg", [], d.start, d.end);
+  return (Number(`${arg.value}`)! as i64) as usize;
+}
+
+// The alignment an `@align` mark gives, or undefined when no `@align` mark is present.
+export function alignMark(marks: Ref<Expr[] | undefined>): usize | undefined {
+  if (marks === undefined) return undefined;
+  for (const d of marks) {
+    if (markName(d) !== "align") continue;
+    if (d.kind !== "call" || d.args.length !== 1) return undefined;
+    const arg: Ref<Expr> = d.args[0]!;
+    return arg.kind === "int"
+      ? ((Number(`${arg.value}`)! as i64) as usize)
+      : undefined;
+  }
+  return undefined;
+}
+
+// The first `@align` mark in `marks`, for error spans.
+export function alignExpr(
+  marks: Ref<Expr[] | undefined>,
+): Ref<Expr> | undefined {
+  if (marks === undefined) return undefined;
+  for (const d of marks) if (markName(d) === "align") return d;
+  return undefined;
+}
 
 // Extracts the byte limit from `@budget({ bytes: N })`, refusing anything else.
 /** @throws {CompileError} */
@@ -1679,6 +1721,7 @@ export function splitMarks(
   let macros: Expr[] = [];
   let marks: Expr[] = [];
   let sawBudget = false;
+  let sawAlign = false;
   let rest = decorators;
   rest.reverse();
   while (rest.length > 0) {
@@ -1693,6 +1736,14 @@ export function splitMarks(
         throw catalogued("E1104", "parser.budgetArg", [], d.start, d.end);
       parseBudgetMark(d);
       sawBudget = true;
+      marks.push(d);
+      continue;
+    }
+    if (name === "align") {
+      if (sawAlign)
+        throw catalogued("E1104", "parser.alignDuplicate", [], d.start, d.end);
+      parseAlignMark(d);
+      sawAlign = true;
       marks.push(d);
       continue;
     }
@@ -1728,10 +1779,13 @@ export function markNote(
   return undefined;
 }
 
-function isHintMark(d: Ref<Expr>): boolean {
-  if (d.kind === "ident") return d.name === "inline" || d.name === "cold";
+export function isHintMark(d: Ref<Expr>): boolean {
+  if (d.kind === "ident")
+    return d.name === "inline" || d.name === "noinline" || d.name === "cold";
   return (
-    d.kind === "call" && d.callee.kind === "ident" && d.callee.name === "inline"
+    d.kind === "call" &&
+    d.callee.kind === "ident" &&
+    (d.callee.name === "inline" || d.callee.name === "noinline")
   );
 }
 
@@ -1759,27 +1813,55 @@ export function isThreadLocalMark(d: Ref<Expr>): boolean {
 }
 
 // The LLVM attribute a decorator asks for when it is `@inline`, `@inline("always")`,
-// `@inline("never")` or `@cold`, which the compiler reads as `@blocking` is read, not as macros.
+// `@inline("never")`, `@noinline` or `@cold`, which the compiler reads as `@blocking` is read, not as macros.
 /** @throws {CompileError} */
-function hintOf(d: Ref<Expr>): string | undefined {
+export function hintOf(d: Ref<Expr>): string | undefined {
   if (d.kind === "ident")
     return d.name === "inline"
       ? "inlinehint"
-      : d.name === "cold"
-        ? "cold"
-        : undefined;
-  if (
-    d.kind !== "call" ||
-    d.callee.kind !== "ident" ||
-    d.callee.name !== "inline"
-  )
-    return undefined;
+      : d.name === "noinline"
+        ? "noinline"
+        : d.name === "cold"
+          ? "cold"
+          : undefined;
+  if (d.kind !== "call" || d.callee.kind !== "ident") return undefined;
+  if (d.callee.name === "noinline")
+    throw catalogued("E1104", "parser.noinlineArg", [], d.start, d.end);
+  if (d.callee.name !== "inline") return undefined;
   const arg: Ref<Expr> | undefined =
     d.args.length === 1 ? d.args[0] : undefined;
   const how = arg !== undefined && arg.kind === "string" ? arg.value : "";
   if (how === "always") return "alwaysinline";
   if (how === "never") return "noinline";
   throw catalogued("E1104", "parser.inlineArg", [], d.start, d.end);
+}
+
+// Extracts validated LLVM hint attribute names from a member's marks, or undefined if none.
+export function hintsFromMarks(
+  marks: Ref<Expr[] | undefined>,
+): string[] | undefined {
+  if (marks === undefined) return undefined;
+  let hints: string[] = [];
+  for (const d of marks) {
+    if (!isHintMark(d)) continue;
+    if (d.kind === "ident") {
+      if (d.name === "inline") hints.push("inlinehint");
+      else if (d.name === "noinline") hints.push("noinline");
+      else if (d.name === "cold") hints.push("cold");
+    } else if (
+      d.kind === "call" &&
+      d.callee.kind === "ident" &&
+      d.callee.name === "inline" &&
+      d.args.length === 1
+    ) {
+      const arg: Ref<Expr> = d.args[0]!;
+      if (arg.kind === "string") {
+        if (arg.value === "always") hints.push("alwaysinline");
+        else if (arg.value === "never") hints.push("noinline");
+      }
+    }
+  }
+  return hints.length > 0 ? hints : undefined;
 }
 
 // A function, type alias, interface or enum after decorators, which Fish applies as macros
@@ -1837,6 +1919,15 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
         !isHintMark(d),
     ),
   );
+  const badAlign = alignExpr(marks);
+  if (badAlign !== undefined)
+    throw catalogued(
+      "E1104",
+      "parser.alignTarget",
+      [],
+      badAlign.start,
+      badAlign.end,
+    );
   const foreign = c.at("declare") && isToken(next, "function");
   const ambient =
     c.at("declare") && isToken(next, "interface") && !next.newlineBefore;
@@ -2148,6 +2239,7 @@ function statementAt(c: Mut<Cursor>): Stmt {
   }
   const decorators = decoratorList(c);
   if (atClass(c)) return classDeclaration(c, start, decorators);
+  if (atUnion(c)) return unionDeclaration(c, start, decorators);
   if (c.at("export")) return exportDeclaration(c, start, decorators);
   if (decorators.length > 0) return decorated(c, start, decorators);
   const declaration = atDeclarationKeyword(c);

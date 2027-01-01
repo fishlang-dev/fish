@@ -15,7 +15,7 @@ import type {
   TypeNode,
   TypeParam,
 } from "./parser.fsh";
-import { budgetMark, markNote } from "./parser.fsh";
+import { alignMark, budgetMark, hintsFromMarks, markNote } from "./parser.fsh";
 import {
   cloneExpr,
   cloneJsName,
@@ -167,6 +167,20 @@ export function declareClass(
     r.c = true;
     tables.typing.setRec(type, r);
   }
+  const isCUnion =
+    node.derives !== undefined && node.derives.includes("CUnion");
+  if (isCUnion) {
+    let r = tables.typing.rec(type);
+    r.cUnion = true;
+    r.c = true;
+    tables.typing.setRec(type, r);
+  }
+  const classAlign = alignMark(node.marks);
+  if (classAlign !== undefined) {
+    let r = tables.typing.rec(type);
+    r.align = classAlign;
+    tables.typing.setRec(type, r);
+  }
   const json: JsonAttributes[] =
     node.derives !== undefined ? jsonMarks(node.derives) : [];
   if (json.length > 0) {
@@ -224,6 +238,25 @@ export function declareClass(
   };
   let autoBackings = new Map<string, string>();
   for (const m of node.members) {
+    if (isCUnion) {
+      if (
+        m.kind !== "field" ||
+        m.modifiers.includes("static") ||
+        m.modifiers.includes("accessor") ||
+        m.modifiers.includes("abstract")
+      )
+        throw catalogued("E1007", "classes.cUnionMember", [], m.start, m.end);
+      if (m.init !== undefined)
+        throw catalogued("E1007", "classes.cUnionInit", [], m.start, m.end);
+      if (m.optional || m.definite)
+        throw catalogued(
+          "E1007",
+          "classes.cUnionOptional",
+          [],
+          m.start,
+          m.end,
+        );
+    }
     if (m.kind === "constructor") continue;
     if ("modifiers" in m && m.modifiers.includes("abstract")) {
       abstractMember(tables, node, d, m);
@@ -302,6 +335,7 @@ export function declareClass(
         m.modifiers.includes("readonly"),
         { start: m.start, end: m.end },
         m.definite,
+        alignMark(m.marks),
       ),
     );
   }
@@ -531,6 +565,8 @@ export function declareClass(
   if (ctor !== undefined) {
     const budget = budgetMark(ctor.marks);
     if (budget !== undefined) ctorBody.budget = budget;
+    const hints = hintsFromMarks(ctor.marks);
+    if (hints !== undefined) ctorBody.hints = hints;
   }
   for (const m of node.members)
     if (m.kind === "constructor")
@@ -548,7 +584,9 @@ export function declareClass(
   );
   if (unstable !== undefined) ctorBody.unstable = unstable;
   const constructor = ctorBody.bodyId;
-  const required = new Set(d.fields.map((f) => f.name));
+  const required = isCUnion
+    ? new Set<string>()
+    : new Set(d.fields.map((f) => f.name));
   let overrides: Overridden[] = [];
   for (const m of node.members) {
     const written = plainName(m);
@@ -724,6 +762,7 @@ function fieldOf(
   readonly: boolean,
   at: Ref<Span>,
   definite: boolean = false,
+  align: usize | undefined = undefined,
 ): FieldDecl {
   const span = { start: at.start, end: at.end };
   const type: TypeNode | undefined =
@@ -758,6 +797,7 @@ function fieldOf(
   )
     f.undefinedSpelled = true;
   if (definite) f.definite = true;
+  if (align !== undefined) f.align = align;
   return f;
 }
 
@@ -774,6 +814,7 @@ export function cloneFieldDecl(f: Ref<FieldDecl>): FieldDecl {
   if (f.written !== undefined) out.written = cloneTypeNode(f.written);
   if (f.undefinedSpelled !== undefined) out.undefinedSpelled = true;
   if (f.definite !== undefined) out.definite = true;
+  if (f.align !== undefined) out.align = f.align;
   return out;
 }
 
@@ -1679,6 +1720,8 @@ function accessor(
   if (deprecated !== undefined) added.deprecated = deprecated;
   const budget = budgetMark(m.marks);
   if (budget !== undefined) added.budget = budget;
+  const hints = hintsFromMarks(m.marks);
+  if (hints !== undefined) added.hints = hints;
   const unstable = unstability(`${node.name ?? d.name}.${name}`, m.doc);
   if (unstable !== undefined) added.unstable = unstable;
   if (isStatic) d.statics.set(key, made);
@@ -1835,6 +1878,8 @@ function method(
   if (mustUse !== undefined) body.mustUse = mustUse;
   const budget = budgetMark(m.marks);
   if (budget !== undefined) body.budget = budget;
+  const hints = hintsFromMarks(m.marks);
+  if (hints !== undefined) body.hints = hints;
   const unstable = unstability(`${node.name ?? d.name}.${name}`, m.doc);
   if (unstable !== undefined) body.unstable = unstable;
   if (m.modifiers.includes("async")) body.async = true;

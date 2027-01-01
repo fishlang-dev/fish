@@ -88,7 +88,7 @@ type Holding = {
 };
 
 // A stack slot, but for one a landing pad keeps what it caught in, which other pads share.
-const STACK_SLOT = /^  (%t\d+) = alloca (?!\{ ptr, i32 \}$)(.+)$/;
+const STACK_SLOT = /^  (%t\d+) = alloca (?!\{ ptr, i32 \}$)(.+?)(?:, align \d+)?$/;
 const ZEROED_SLOT = /^  store .+ zeroinitializer, ptr (%t\d+)$/;
 
 // What a pattern is tested against: its value, where that lives if it has a place, and what the
@@ -1563,7 +1563,11 @@ export class Statements<H extends CodegenHost> {
     if (!this.host.framed.has(slot2)) {
       const slot3 = this.slot(local);
       const part = this.host.loc(local).type;
-      const line = `  ${slot3} = alloca ${this.host.llvm(part)}`;
+      const align = this.host.alignOf(part);
+      const line =
+        align !== undefined
+          ? `  ${slot3} = alloca ${this.host.llvm(part)}, align ${align}`
+          : `  ${slot3} = alloca ${this.host.llvm(part)}`;
       this.host.allocas.push(line);
       this.declareVariable(local, arg);
     }
@@ -3424,13 +3428,20 @@ export class Statements<H extends CodegenHost> {
           single !== undefined &&
           this.host.tables.typing.field(single, key) !== undefined
         ) {
-          fieldAt = this.host.temp();
-          this.host.emit(
-            `${fieldAt} = getelementptr ${this.host.llvm(single)}, ptr ${holderAt}, i32 0, ${this.host.tables.typing
-              .fieldPath(single, key)
-              .map((i) => `i32 ${i}`)
-              .join(", ")}`,
-          );
+          const isCUnion =
+            this.host.tables.typing.kindOf(single) === "class" &&
+            this.host.tables.typing.rec(single as ClassType).cUnion === true;
+          if (isCUnion) {
+            fieldAt = holderAt;
+          } else {
+            fieldAt = this.host.temp();
+            this.host.emit(
+              `${fieldAt} = getelementptr ${this.host.llvm(single)}, ptr ${holderAt}, i32 0, ${this.host.tables.typing
+                .fieldPath(single, key)
+                .map((i) => `i32 ${i}`)
+                .join(", ")}`,
+            );
+          }
         }
         const fieldOf2 = this.fieldOf(held, holder, key, type, lent);
         if (fieldAt !== undefined && single !== undefined)
@@ -3784,13 +3795,19 @@ export class Statements<H extends CodegenHost> {
     for (const f of shape.fields) {
       if (!this.host.needsDrop(f.type)) continue;
       const from = this.host.tables.typing.field(stored, f.name)!.type;
-      const fieldAt = this.host.temp();
-      this.host.emit(
-        `${fieldAt} = getelementptr ${this.host.llvm(stored)}, ptr ${holderAt}, i32 0, ${this.host.tables.typing
-          .fieldPath(stored, f.name)
-          .map((i) => `i32 ${i}`)
-          .join(", ")}`,
-      );
+      const isCUnion =
+        this.host.tables.typing.kindOf(stored) === "class" &&
+        this.host.tables.typing.rec(stored as ClassType).cUnion === true;
+      let fieldAt = holderAt;
+      if (!isCUnion) {
+        fieldAt = this.host.temp();
+        this.host.emit(
+          `${fieldAt} = getelementptr ${this.host.llvm(stored)}, ptr ${holderAt}, i32 0, ${this.host.tables.typing
+            .fieldPath(stored, f.name)
+            .map((i) => `i32 ${i}`)
+            .join(", ")}`,
+        );
+      }
       const same =
         this.host.tables.typing.lower(from) ===
         this.host.tables.typing.lower(f.type);
@@ -4042,11 +4059,20 @@ export class Statements<H extends CodegenHost> {
     const shape = holder as ObjectType | ClassType;
     if (this.host.tables.typing.field(shape, key) === undefined)
       return new Conversions(this.host).noField(type);
-    const read = this.host.temp();
-    this.host.emit(
-      `${read} = extractvalue ${this.host.llvm(shape)} ${v}, ${this.host.tables.typing.fieldPath(shape, key).join(", ")}`,
-    );
     const stored = this.host.tables.typing.field(shape, key)!.type;
+    const read = this.host.temp();
+    if (
+      this.host.tables.typing.kindOf(shape) === "class" &&
+      this.host.tables.typing.rec(shape as ClassType).cUnion === true
+    ) {
+      const slot = this.host.allocaOf(shape);
+      this.host.emit(`store ${this.host.llvm(shape)} ${v}, ptr ${slot}`);
+      this.host.emit(`${read} = load ${this.host.llvm(stored)}, ptr ${slot}`);
+    } else {
+      this.host.emit(
+        `${read} = extractvalue ${this.host.llvm(shape)} ${v}, ${this.host.tables.typing.fieldPath(shape, key).join(", ")}`,
+      );
+    }
     if (!this.transfers().remakes(stored, type))
       return lent && this.host.tables.typing.makesBlocks(stored, type)
         ? this.host.framedAs(read, stored, type)

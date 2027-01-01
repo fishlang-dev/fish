@@ -3,12 +3,16 @@ import { expression, leftHandSide, sequence } from "./expressions.fsh";
 import { isToken, type Token } from "./lexer.fsh";
 import {
   accessorOf,
+  alignExpr,
   block,
   decorated,
   documentedArrow,
   NEST_BODY,
   documentedThrows,
+  hintOf,
+  isHintMark,
   isInitMark,
+  isMark,
   isModifier,
   isThreadLocalMark,
   isWeakMark,
@@ -179,6 +183,90 @@ export function atClass(c: Mut<Cursor>): boolean {
 }
 
 /** @throws {CompileError} */
+export function atUnion(c: Mut<Cursor>): boolean {
+  return (
+    c.at("union") &&
+    c.peek(1).kind === "ident" &&
+    !c.peek(1).newlineBefore &&
+    (isToken(c.peek(2), "{") ||
+      isToken(c.peek(2), "<") ||
+      isToken(c.peek(2), "extends") ||
+      isToken(c.peek(2), "implements"))
+  );
+}
+
+// `@c union Name { field1: T1; field2: T2; }`, lowered to a ClassNode with derive `"CUnion"`.
+/** @throws {CompileError} */
+export function unionDeclaration(
+  c: Mut<Cursor>,
+  start: usize,
+  decorators: Expr[],
+): Stmt {
+  const kw = c.next();
+  const name = c.ident().text;
+  if (c.at("<")) {
+    const tStart = c.peek().start;
+    typeParameters(c);
+    throw catalogued("E1007", "macros.cGeneric", [], tStart, c.end());
+  }
+  if (c.eat("extends")) {
+    const eStart = c.peek().start;
+    baseClass(c);
+    throw catalogued("E1007", "macros.cExtends", [], eStart, c.end());
+  }
+  if (c.eat("implements")) {
+    const iStart = c.peek().start;
+    do typeReference(c);
+    while (c.eat(","));
+    throw catalogued("E1007", "parser.cUnionImplements", [], iStart, c.end());
+  }
+  c.expect("{");
+  let members: ClassMember[] = [];
+  while (!c.eat("}")) {
+    if (c.peek().kind === "eof") throw c.error("parser.expected", ["}"]);
+    if (!c.eat(";")) members.push(classMember(c));
+  }
+  if (!decorators.some((d) => isMark(d, "c")))
+    throw catalogued("E1104", "parser.cUnionRequiresC", [], kw.start, kw.end);
+  for (const d of decorators) {
+    if (isWeakMark(d))
+      throw catalogued("E1104", "parser.weak", [], d.start, d.end);
+    if (isInitMark(d))
+      throw catalogued("E1104", "parser.init", [], d.start, d.end);
+    if (isThreadLocalMark(d))
+      throw catalogued("E1104", "parser.threadLocal", [], d.start, d.end);
+    if (isHintMark(d))
+      throw catalogued("E1104", "parser.hintsBody", [], d.start, d.end);
+  }
+  const { macros, marks } = splitMarks(c, decorators);
+  const badBudget = budgetExpr(marks);
+  if (badBudget !== undefined)
+    throw catalogued(
+      "E1104",
+      "parser.budgetFunction",
+      [],
+      badBudget.start,
+      badBudget.end,
+    );
+  let node: ClassNode & { kind: "class" } = {
+    kind: "class",
+    id: nextId(c.ids),
+    name,
+    abstract: false,
+    decorators: macros,
+    typeParams: [],
+    extends: undefined,
+    implements: [],
+    members,
+    derives: ["CUnion"],
+    start,
+    end: c.end(),
+  };
+  if (marks !== undefined) node.marks = marks;
+  return node;
+}
+
+/** @throws {CompileError} */
 export function classDeclaration(
   c: Mut<Cursor>,
   start: usize,
@@ -225,6 +313,8 @@ export function classNode(
       throw catalogued("E1104", "parser.init", [], d.start, d.end);
     if (isThreadLocalMark(d))
       throw catalogued("E1104", "parser.threadLocal", [], d.start, d.end);
+    if (isHintMark(d))
+      throw catalogued("E1104", "parser.hintsBody", [], d.start, d.end);
   }
   const { macros, marks } = splitMarks(c, decorators);
   const badBudget = budgetExpr(marks);
@@ -275,16 +365,49 @@ function baseClass(c: Mut<Cursor>): Expr {
 function classMember(c: Mut<Cursor>): ClassMember {
   const start = c.peek().start;
   const jsdoc = c.doc();
-  const written = decoratorList(c);
-  for (const d of written) {
+  let written = decoratorList(c);
+  written.reverse();
+  let hints: string[] = [];
+  let hintExprs: Expr[] = [];
+  let nonHint: Expr[] = [];
+  let firstHintStart: usize = 0;
+  let firstHintEnd: usize = 0;
+  while (written.length > 0) {
+    const d = written.pop()!;
     if (isWeakMark(d))
       throw catalogued("E1104", "parser.weak", [], d.start, d.end);
     if (isInitMark(d))
       throw catalogued("E1104", "parser.init", [], d.start, d.end);
     if (isThreadLocalMark(d))
       throw catalogued("E1104", "parser.threadLocal", [], d.start, d.end);
+    const hint = hintOf(d);
+    if (hint !== undefined) {
+      if (
+        hints.includes(hint) ||
+        (hint !== "cold" && hints.some((h) => h !== "cold"))
+      )
+        throw catalogued("E1104", "parser.inlineCold", [], d.start, d.end);
+      if (hints.length === 0) {
+        firstHintStart = d.start;
+        firstHintEnd = d.end;
+      }
+      hints.push(hint);
+      if (c.docs) hintExprs.push(d);
+      else nonHint.push(d);
+      continue;
+    }
+    nonHint.push(d);
   }
-  const { macros: decorators, marks } = splitMarks(c, written);
+  const split = splitMarks(c, nonHint);
+  const decorators = split.macros;
+  let marks = split.marks;
+  if (hintExprs.length > 0) {
+    if (marks === undefined) marks = hintExprs;
+    else {
+      hintExprs.reverse();
+      while (hintExprs.length > 0) marks.push(hintExprs.pop()!);
+    }
+  }
   const startsName = (t: Ref<Token>) =>
     ["ident", "string", "int", "float", "bigint", "private"].includes(t.kind) ||
     isToken(t, "[") ||
@@ -310,6 +433,23 @@ function classMember(c: Mut<Cursor>): ClassMember {
         badBudget.start,
         badBudget.end,
       );
+    const badAlign = alignExpr(marks);
+    if (badAlign !== undefined)
+      throw catalogued(
+        "E1104",
+        "parser.alignTarget",
+        [],
+        badAlign.start,
+        badAlign.end,
+      );
+    if (hints.length > 0)
+      throw catalogued(
+        "E1104",
+        "parser.hintsBody",
+        [],
+        firstHintStart,
+        firstHintEnd,
+      );
     return {
       id: nextId(c.ids),
       modifiers: [],
@@ -330,6 +470,23 @@ function classMember(c: Mut<Cursor>): ClassMember {
         [],
         badBudget.start,
         badBudget.end,
+      );
+    const badAlign = alignExpr(member.marks);
+    if (badAlign !== undefined)
+      throw catalogued(
+        "E1104",
+        "parser.alignTarget",
+        [],
+        badAlign.start,
+        badAlign.end,
+      );
+    if (hints.length > 0)
+      throw catalogued(
+        "E1104",
+        "parser.hintsBody",
+        [],
+        firstHintStart,
+        firstHintEnd,
       );
     c.next();
     const params = parameters(c, "]");
@@ -366,6 +523,23 @@ function classMember(c: Mut<Cursor>): ClassMember {
         badBudget.start,
         badBudget.end,
       );
+    const badAlign = alignExpr(member.marks);
+    if (badAlign !== undefined)
+      throw catalogued(
+        "E1104",
+        "parser.alignTarget",
+        [],
+        badAlign.start,
+        badAlign.end,
+      );
+    if (hints.length > 0 && body === undefined)
+      throw catalogued(
+        "E1104",
+        "parser.hintsBody",
+        [],
+        firstHintStart,
+        firstHintEnd,
+      );
     let accessor: Extract<ClassMember, { kind: "get" | "set" }> = {
       id: nextId(c.ids),
       ...member,
@@ -394,6 +568,23 @@ function classMember(c: Mut<Cursor>): ClassMember {
         [],
         badBudget.start,
         badBudget.end,
+      );
+    const badAlign = alignExpr(member.marks);
+    if (badAlign !== undefined)
+      throw catalogued(
+        "E1104",
+        "parser.alignTarget",
+        [],
+        badAlign.start,
+        badAlign.end,
+      );
+    if (hints.length > 0 && body === undefined)
+      throw catalogued(
+        "E1104",
+        "parser.hintsBody",
+        [],
+        firstHintStart,
+        firstHintEnd,
       );
     let ctor: Extract<ClassMember, { kind: "constructor" }> = {
       id: nextId(c.ids),
@@ -426,6 +617,23 @@ function classMember(c: Mut<Cursor>): ClassMember {
         badBudget.start,
         badBudget.end,
       );
+    const badAlign = alignExpr(member.marks);
+    if (badAlign !== undefined)
+      throw catalogued(
+        "E1104",
+        "parser.alignTarget",
+        [],
+        badAlign.start,
+        badAlign.end,
+      );
+    if (hints.length > 0 && body === undefined)
+      throw catalogued(
+        "E1104",
+        "parser.hintsBody",
+        [],
+        firstHintStart,
+        firstHintEnd,
+      );
     let method: Extract<ClassMember, { kind: "method" }> = {
       id: nextId(c.ids),
       ...member,
@@ -450,6 +658,27 @@ function classMember(c: Mut<Cursor>): ClassMember {
       [],
       badBudget.start,
       badBudget.end,
+    );
+  if (hints.length > 0)
+    throw catalogued(
+      "E1104",
+      "parser.hintsBody",
+      [],
+      firstHintStart,
+      firstHintEnd,
+    );
+  const badAlign = alignExpr(member.marks);
+  if (
+    badAlign !== undefined &&
+    (member.modifiers.includes("static") ||
+      member.modifiers.includes("accessor"))
+  )
+    throw catalogued(
+      "E1104",
+      "parser.alignTarget",
+      [],
+      badAlign.start,
+      badAlign.end,
     );
   const definite = !optional && c.eat("!");
   const fieldType = c.at(":") ? annotation(c) : undefined;
@@ -742,7 +971,9 @@ export function exportDeclaration(
     const all = [...decorators, ...decoratorList(c)];
     const body = atClass(c)
       ? classDeclaration(c, classStart, all)
-      : decorated(c, classStart, all);
+      : atUnion(c)
+        ? unionDeclaration(c, classStart, all)
+        : decorated(c, classStart, all);
     return { id: nextId(c.ids), kind: "export", body, start, end: c.end() };
   }
   if (c.eat("=")) {
