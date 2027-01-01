@@ -77,6 +77,7 @@ import { integerMethod, isDyn } from "./context.fsh";
 import { category, ofKind } from "./narrow.fsh";
 import type { BytecodeChunk } from "./compilation.fsh";
 import {
+  argsFitBytecode,
   executeBytecode,
   getOrCompileBytecode,
   isPlainBytecodeTarget,
@@ -997,14 +998,19 @@ class Interpreter implements BcHost {
     start: usize,
     end: usize,
     steps: i64,
+    depth: i64,
   ): BcExecOutcome {
     this.steps = steps;
+    const prevDepth = this.depth;
+    this.depth = depth;
     const at: Span = { start, end };
     try {
       const v = this.call(callee, args, undefined, at);
       return { result: { kind: "return", value: v }, steps: this.steps };
     } catch (e) {
       return { result: this.failureToBc(e as Failure), steps: this.steps };
+    } finally {
+      this.depth = prevDepth;
     }
   }
 
@@ -1014,14 +1020,19 @@ class Interpreter implements BcHost {
     start: usize,
     end: usize,
     steps: i64,
+    depth: i64,
   ): BcExecOutcome {
     this.steps = steps;
+    const prevDepth = this.depth;
+    this.depth = depth;
     const at: Span = { start, end };
     try {
       const v = this.constant(id, at);
       return { result: { kind: "return", value: v }, steps: this.steps };
     } catch (e) {
       return { result: this.failureToBc(e as Failure), steps: this.steps };
+    } finally {
+      this.depth = prevDepth;
     }
   }
 
@@ -2003,7 +2014,8 @@ class Interpreter implements BcHost {
         !isAsync &&
         self === undefined &&
         broken === undefined &&
-        !this.checkingUnsafe
+        !this.checkingUnsafe &&
+        argsFitBytecode(args)
       ) {
         const chunk = getOrCompileBytecode(this.host.tables, callee);
         if (chunk !== undefined) {

@@ -32,9 +32,11 @@ function runBoth(
   src: string,
   fnName: string,
   comptimeSteps?: i64,
+  comptimeDepth?: i64,
 ): { bc: EvalResult; tw: EvalResult; compiles: usize; hits: usize } {
   let sessBc = newSession();
   if (comptimeSteps !== undefined) sessBc.comptimeSteps = comptimeSteps;
+  if (comptimeDepth !== undefined) sessBc.comptimeDepth = comptimeDepth;
   let madeBc: ReturnType<typeof analyze>;
   try {
     madeBc = analyze(sessBc, src, `${MEMORY}bc.fsh`);
@@ -61,6 +63,7 @@ function runBoth(
 
   let sessTw = newSession();
   if (comptimeSteps !== undefined) sessTw.comptimeSteps = comptimeSteps;
+  if (comptimeDepth !== undefined) sessTw.comptimeDepth = comptimeDepth;
   let madeTw: ReturnType<typeof analyze>;
   try {
     madeTw = analyze(sessTw, src, `${MEMORY}tw.fsh`);
@@ -432,4 +435,126 @@ function main() { console.log(work(10)); }
     bcMs < twMs,
     `expected bytecode (${bcMs} ms) to be faster than tree walker (${twMs} ms)`,
   );
+});
+
+test("usize wrapping/bitwise, enum equality, nested array clone, and -0.0 display match tree walker", () => {
+  const usizeSrc = `
+function run(): string {
+  const negOne: i64 = -1;
+  const u1: usize = negOne as usize;
+  const u2: usize = ~(0 as usize);
+  return \`\${u1 === u2},\${u1}\`;
+}
+function main() { console.log(run()); }
+`;
+  assertParity(
+    usizeSrc,
+    "run",
+    "true,18446744073709551615",
+    "usize wrap/bitnot",
+  );
+
+  const enumSrc = `
+enum Color { Red, Green, Blue }
+function checkColor(c: Color): string {
+  const isRed = c === Color.Red;
+  const isBlue = c === Color.Blue;
+  let tag = "";
+  switch (c) {
+    case Color.Red:
+      tag = "R";
+      break;
+    case Color.Green:
+      tag = "G";
+      break;
+    default:
+      tag = "B";
+      break;
+  }
+  return \`\${isRed},\${isBlue},\${tag}\`;
+}
+function run(): string {
+  return checkColor(Color.Red) + "|" + checkColor(Color.Blue);
+}
+function main() { console.log(run()); }
+`;
+  assertParity(enumSrc, "run", "true,false,R|false,true,B", "enum equality");
+
+  const nestedCloneSrc = `
+function run(): string {
+  let a: i64[] = [1, 2];
+  let b: i64[] = [3, 4];
+  let matrix: i64[][] = [a, b];
+  let copy = matrix.clone();
+  copy[0][0] = 999;
+  return \`\${matrix[0][0]},\${copy[0][0]}\`;
+}
+function main() { console.log(run()); }
+`;
+  assertParity(nestedCloneSrc, "run", "1,999", "nested array clone isolation");
+
+  const negZeroSrc = `
+function run(): string {
+  const nz: f64 = -0.0;
+  const s = "" + nz;
+  return \`\${nz},\${s}\`;
+}
+function main() { console.log(run()); }
+`;
+  assertParity(negZeroSrc, "run", "0,0", "negative zero display");
+});
+
+test("narrow signed div/rem overflow and mixed VM/tree-walker recursion depth match tree walker", () => {
+  const i8DivSrc = `
+function run(): i8 {
+  const a: i8 = -128;
+  const b: i8 = -1;
+  return a / b;
+}
+function main() { console.log(run()); }
+`;
+  const d = runBoth(i8DivSrc, "run");
+  assert(d.bc.kind === "err" && d.tw.kind === "err", "expected i8 div overflow");
+  if (d.bc.kind === "err" && d.tw.kind === "err")
+    same(d.bc.message, d.tw.message, "i8 div overflow message");
+
+  const i8RemSrc = `
+function run(): i8 {
+  const a: i8 = -128;
+  const b: i8 = -1;
+  return a % b;
+}
+function main() { console.log(run()); }
+`;
+  const r = runBoth(i8RemSrc, "run");
+  assert(r.bc.kind === "err" && r.tw.kind === "err", "expected i8 rem overflow");
+  if (r.bc.kind === "err" && r.tw.kind === "err")
+    same(r.bc.message, r.tw.message, "i8 rem overflow message");
+
+  const mixedDepthSrc = `
+function vmStep(n: i64): i64 {
+  if (n <= 0) return 0;
+  return twStep(n - 1) + 1;
+}
+function twStep(n: i64): i64 {
+  let out: i64 = 0;
+  try {
+    out = vmStep(n - 1) + 1;
+  } finally {
+    out += 0;
+  }
+  return out;
+}
+function run(): i64 {
+  return vmStep(40);
+}
+function main() { console.log(run()); }
+`;
+  const md = runBoth(mixedDepthSrc, "run", undefined, 16);
+  assert(
+    md.bc.kind === "err" && md.tw.kind === "err",
+    "expected depth limit error in mixed VM/tree-walker recursion",
+  );
+  if (md.bc.kind === "err" && md.tw.kind === "err")
+    same(md.bc.message, md.tw.message, "mixed depth limit message");
 });

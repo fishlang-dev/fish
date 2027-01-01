@@ -123,6 +123,7 @@ const OP_NON_NULL: i64 = 71;
 const OP_CALL_DIRECT: i64 = 72;
 const OP_THROW: i64 = 73;
 const OP_ASSERT: i64 = 74;
+const OP_CHECK_REM_OVF: i64 = 75;
 
 // Integer width codes for range checking and wrapping casts.
 const W_I8: i64 = 0;
@@ -139,6 +140,7 @@ const VERB_ADD: i64 = 0;
 const VERB_SUB: i64 = 1;
 const VERB_MUL: i64 = 2;
 const VERB_NEG: i64 = 3;
+const VERB_DIV: i64 = 4;
 
 // String comparison sub-ops for `OP_CMP_STR`.
 const CMP_LT: i64 = 0;
@@ -177,6 +179,7 @@ export interface BcHost {
     start: usize,
     end: usize,
     steps: i64,
+    depth: i64,
   ): BcExecOutcome;
   readConst(
     this: Mut<this>,
@@ -184,6 +187,7 @@ export interface BcHost {
     start: usize,
     end: usize,
     steps: i64,
+    depth: i64,
   ): BcExecOutcome;
   ensureChecked(this: Mut<this>, id: InstanceId): BcResult | undefined;
   getCompiledChunk(
@@ -317,6 +321,7 @@ function verbName(code: i64): string {
   if (code === VERB_ADD) return "add";
   if (code === VERB_SUB) return "subtract";
   if (code === VERB_MUL) return "multiply";
+  if (code === VERB_DIV) return "divide";
   return "negate";
 }
 
@@ -444,6 +449,44 @@ function isFixedArray(typing: Ref<Typing>, t: Type | undefined): boolean {
   const d = derefType(typing, t);
   if (d === undefined || typeof d === "string") return false;
   return typing.kindOf(d) === "fixed";
+}
+
+function isSignedIntType(t: Type): boolean {
+  return (
+    t === "i8" ||
+    t === "i16" ||
+    t === "i32" ||
+    t === "i64" ||
+    t === "isize"
+  );
+}
+
+function isSafeToStrType(t: Type | undefined): boolean {
+  if (t === undefined) return false;
+  if (t === "string" || t === "boolean" || t === "null" || t === "f64")
+    return true;
+  return isInteger(t) && widthCodeOf(t) >= 0;
+}
+
+function isSafeEqType(typing: Ref<Typing>, t: Type | undefined): boolean {
+  if (t === undefined) return false;
+  if (t === "boolean" || t === "string" || t === "null") return true;
+  if (isFloat(t)) return true;
+  if (isInteger(t) && widthCodeOf(t) >= 0) return true;
+  if (typeof t === "string") return false;
+  const k = typing.kindOf(t);
+  if (k === "array") {
+    const r = typing.rec(t);
+    return r.kind === "array" && isSafeEqType(typing, r.element);
+  }
+  if (k === "object") {
+    for (const f of typing.fieldsOf(t)) {
+      if (f.optional !== undefined || !isSafeEqType(typing, f.type))
+        return false;
+    }
+    return true;
+  }
+  return false;
 }
 
 function isUnionOrDynOrBrand(
@@ -920,9 +963,13 @@ class BcCompiler {
         return;
       }
       case "switch": {
+        const discType = this.ownType(tables, s.discriminant);
+        if (!isSafeEqType(tables.typing, discType)) {
+          this.bail();
+          return;
+        }
         const discReg = this.allocReg();
         this.compileExpr(tables, s.discriminant, discReg);
-        const discType = this.ownType(tables, s.discriminant);
         const isIntDisc =
           discType !== undefined &&
           isInteger(discType) &&
@@ -933,6 +980,11 @@ class BcCompiler {
           if (s.cases[i]!.test === undefined) {
             defaultIdx = i as i64;
             continue;
+          }
+          const testType = this.ownType(tables, s.cases[i]!.test!);
+          if (!isSafeEqType(tables.typing, testType)) {
+            this.bail();
+            return;
           }
           const testReg = this.allocReg();
           const eqReg = this.allocReg();
@@ -1148,7 +1200,7 @@ class BcCompiler {
           this.compileExpr(tables, e.operand, dst);
         } else if (e.op === "~") {
           const w = widthCodeOf(own);
-          if (w < 0) {
+          if (w < 0 || w === W_USIZE) {
             this.bail();
             return;
           }
@@ -1352,6 +1404,10 @@ class BcCompiler {
         const firstIdx = this.addStrConst(e.quasis[0]!);
         this.emit(OP_LOAD_STR, dst as i64, firstIdx, 0, e);
         for (let i: usize = 0; i < e.exprs.length; i++) {
+          if (!isSafeToStrType(this.ownType(tables, e.exprs[i]!))) {
+            this.bail();
+            return;
+          }
           const valReg = this.allocReg();
           const strReg = this.allocReg();
           this.compileExpr(tables, e.exprs[i]!, valReg);
@@ -1386,12 +1442,23 @@ class BcCompiler {
         return;
       }
       case "as": {
+        if (
+          (inst.refinedAs !== undefined && inst.refinedAs.has(e)) ||
+          tables.numericAs.has(e)
+        ) {
+          this.bail();
+          return;
+        }
         const fromType = this.ownType(tables, e.expr);
         if (
           fromType === undefined ||
           isUnionOrDynOrBrand(tables.typing, fromType) ||
           isUnionOrDynOrBrand(tables.typing, own)
         ) {
+          this.bail();
+          return;
+        }
+        if (own === "usize" && isSignedIntType(fromType)) {
           this.bail();
           return;
         }
@@ -1503,12 +1570,8 @@ class BcCompiler {
       const lt = this.ownType(tables, e.left);
       const rt = this.ownType(tables, e.right);
       if (
-        (lt !== undefined &&
-          typeof lt !== "string" &&
-          tables.typing.kindOf(lt) === "class") ||
-        (rt !== undefined &&
-          typeof rt !== "string" &&
-          tables.typing.kindOf(rt) === "class")
+        !isSafeEqType(tables.typing, lt) ||
+        !isSafeEqType(tables.typing, rt)
       ) {
         this.bail();
         return;
@@ -1600,6 +1663,13 @@ class BcCompiler {
     }
 
     if (e.op === "+" && category(tables.typing, own) === "string") {
+      if (
+        !isSafeToStrType(this.ownType(tables, e.left)) ||
+        !isSafeToStrType(this.ownType(tables, e.right))
+      ) {
+        this.bail();
+        return;
+      }
       const lStr = this.allocReg();
       const rStr = this.allocReg();
       this.emit(OP_TO_STR, lStr as i64, lhs as i64, 0, e);
@@ -1667,9 +1737,11 @@ class BcCompiler {
         return;
       case "/":
         this.emit(OP_DIV_I64, dst as i64, lhs as i64, rhs as i64, at);
-        if (w !== W_I64) this.emit(OP_CHECK_RANGE, dst as i64, w, VERB_ADD, at);
+        if (w !== W_I64) this.emit(OP_CHECK_RANGE, dst as i64, w, VERB_DIV, at);
         return;
       case "%":
+        if (w === W_I8 || w === W_I16 || w === W_I32)
+          this.emit(OP_CHECK_REM_OVF, lhs as i64, rhs as i64, w, at);
         this.emit(OP_MOD_I64, dst as i64, lhs as i64, rhs as i64, at);
         return;
       case "**":
@@ -1751,6 +1823,10 @@ class BcCompiler {
       this.compileExpr(tables, e.value, rhs);
       const tType = this.ownType(tables, e.target) ?? "void";
       if (baseOp === "+" && category(tables.typing, tType) === "string") {
+        if (!isSafeToStrType(this.ownType(tables, e.value))) {
+          this.bail();
+          return;
+        }
         const rStr = this.allocReg();
         this.emit(OP_TO_STR, rStr as i64, rhs as i64, 0, e);
         this.emit(OP_STR_CONCAT, slot as i64, slot as i64, rStr as i64, e);
@@ -1824,7 +1900,11 @@ class BcCompiler {
     }
 
     if (e.op === "=" && e.target.kind === "member") {
-      if (e.target.optional || e.target.object.kind !== "ident") {
+      if (
+        e.target.optional ||
+        e.target.object.kind !== "ident" ||
+        inst.setters.has(e.target)
+      ) {
         this.bail();
         return;
       }
@@ -1843,6 +1923,14 @@ class BcCompiler {
         objType === undefined ||
         typeof objType === "string" ||
         tables.typing.kindOf(objType) !== "object"
+      ) {
+        this.bail();
+        return;
+      }
+      const rawField = tables.typing.field(objType, e.target.name)?.type;
+      if (
+        rawField !== undefined &&
+        isUnionOrDynOrBrand(tables.typing, rawField)
       ) {
         this.bail();
         return;
@@ -2065,32 +2153,57 @@ class BcVm {
     }
   }
 
+  cloneBcVal(this: Mut<this>, v: Ref<BcVal>): BcVal {
+    switch (v.kind) {
+      case "int":
+        return { kind: "int", v: v.v };
+      case "float":
+        return { kind: "float", v: v.v };
+      case "bool":
+        return { kind: "bool", v: v.v };
+      case "str":
+        return { kind: "str", v: v.v };
+      case "null":
+        return { kind: "null" };
+      case "arr": {
+        const len = this.arrays[v.id]!.length;
+        let cloned: BcVal[] = [];
+        for (let i: usize = 0; i < len; i++) {
+          const elem = copyBcVal(this.arrays[v.id]![i]!);
+          cloned.push(this.cloneBcVal(elem));
+        }
+        const newId = this.arrays.length;
+        this.arrays.push(cloned);
+        return { kind: "arr", id: newId };
+      }
+      case "box":
+        return { kind: "box", v: cloneValue(v.v) };
+    }
+  }
+
   displayBc(v: Ref<BcVal>): string {
     switch (v.kind) {
       case "int":
         return `${v.v}`;
       case "float":
-        return `${v.v}`;
+        return v.v === 0.0 ? "0" : `${v.v}`;
       case "bool":
         return v.v ? "true" : "false";
       case "str":
         return v.v;
       case "null":
         return "null";
-      case "arr": {
-        const elems: Ref<BcVal[]> = this.arrays[v.id]!;
-        let parts: string[] = [];
-        for (const x of elems) parts.push(this.displayBc(x));
-        return `[${parts.join(", ")}]`;
-      }
+      case "arr":
+        return "[object Object]";
       case "box": {
         const inner: Ref<Value> = v.v;
         if (inner === null || inner === undefined) return "null";
         if (typeof inner === "bigint") return inner.toString();
-        if (typeof inner === "number") return `${inner}`;
+        if (typeof inner === "number")
+          return inner === 0.0 ? "0" : `${inner}`;
         if (typeof inner === "boolean") return inner ? "true" : "false";
         if (typeof inner === "string") return inner;
-        return "[object]";
+        return "[object Object]";
       }
     }
   }
@@ -2278,7 +2391,13 @@ function execChunk<H extends BcHost>(
       case 7: { // OP_LOAD_CONST
         const target = chunk.callTargets[b as usize]!;
         const sp: Ref<Span> = chunk.spans[curPc >> 2]!;
-        const out = host.readConst(target, sp.start, sp.end, vm.steps);
+        const out = host.readConst(
+          target,
+          sp.start,
+          sp.end,
+          vm.steps,
+          vm.depth,
+        );
         vm.steps = out.steps;
         if (out.result.kind === "return") {
           regs[a as usize] = vm.toBc(out.result.value);
@@ -2846,13 +2965,7 @@ function execChunk<H extends BcHost>(
       }
       case 65: { // OP_ARR_CLONE
         const av = copyBcVal(regs[b as usize]!);
-        if (av.kind === "arr") {
-          const newId = vm.arrays.length;
-          let clonedArr: BcVal[] = [];
-          for (const x of vm.arrays[av.id]!) clonedArr.push(copyBcVal(x));
-          vm.arrays.push(clonedArr);
-          regs[a as usize] = { kind: "arr", id: newId };
-        } else regs[a as usize] = av;
+        regs[a as usize] = vm.cloneBcVal(av);
         break;
       }
       case 66: { // OP_OBJ_NEW
@@ -2983,7 +3096,14 @@ function execChunk<H extends BcHost>(
         let valArgs: Value[] = [];
         for (let i: usize = 0; i < argCount; i++)
           valArgs.push(vm.toValue(regs[argStart + i]!));
-        const out = host.callFn(target, valArgs, sp.start, sp.end, vm.steps);
+        const out = host.callFn(
+          target,
+          valArgs,
+          sp.start,
+          sp.end,
+          vm.steps,
+          vm.depth,
+        );
         vm.steps = out.steps;
         if (out.result.kind === "return") {
           regs[a as usize] = vm.toBc(out.result.value);
@@ -3033,12 +3153,41 @@ function execChunk<H extends BcHost>(
         }
         break;
       }
+      case 75: { // OP_CHECK_REM_OVF
+        const x = asInt(regs[a as usize]!);
+        const y = asInt(regs[b as usize]!);
+        const ovf =
+          y === -1 &&
+          ((c === W_I8 && x === -128) ||
+            (c === W_I16 && x === -32768) ||
+            (c === W_I32 && x === I32_MIN));
+        if (ovf) {
+          const sp: Ref<Span> = chunk.spans[curPc >> 2]!;
+          return {
+            kind: "panic",
+            message: "attempt to calculate the remainder with overflow",
+            assertion: false,
+            start: sp.start,
+            end: sp.end,
+          };
+        }
+        break;
+      }
       default:
         break;
     }
   }
 
   return { kind: "return", value: undefined };
+}
+
+// Returns false if any argument contains a bigint outside signed 64-bit range
+// (e.g. a large `usize` or `u64`), so the caller falls back to the tree walker.
+export function argsFitBytecode(args: Ref<Value[]>): boolean {
+  for (const x of args) {
+    if (typeof x === "bigint" && bigintToI64(x) === undefined) return false;
+  }
+  return true;
 }
 
 // Entry point called by `Interpreter.invoke` to run a compiled `BytecodeChunk`.
