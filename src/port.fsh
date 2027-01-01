@@ -7,11 +7,11 @@ import {
 } from "std:fs";
 import { dirname, join, relative, resolve } from "std:path";
 import { analyze } from "./analysis.fsh";
-import { newSession } from "./compilation.fsh";
-import { stdReplacement } from "./deps.fsh";
 import { CompileError, locate, sourceOf } from "./diag.fsh";
 import { fixBuffers } from "./fix.fsh";
 import { findManifest } from "./manifest.fsh";
+import { cachedSession } from "./mathlib.fsh";
+import { stdReplacement } from "./deps.fsh";
 import {
   fix,
   MARKER,
@@ -32,6 +32,10 @@ import {
   type TypeParam,
 } from "./parser.fsh";
 import { migratePackages } from "./port_std.fsh";
+import {
+  rewriteTruthinessInText,
+  truthinessStepFromError,
+} from "./port_truthiness.fsh";
 import { typedModes } from "./sketch.fsh";
 import { migrateRoutes, ROUTE_METHODS } from "./routes.fsh";
 import { isTestFile, portSuite, type Suite } from "./suites.fsh";
@@ -93,9 +97,7 @@ export function portTests(dir: string, out: string | undefined): Port {
   return ported(dir, out, true);
 }
 
-function scopesForPaths(
-  paths: Ref<string[]>,
-): Map<string, InterfaceScope> {
+function scopesForPaths(paths: Ref<string[]>): Map<string, InterfaceScope> {
   let parsed: { path: string; program: Stmt[] }[] = [];
   for (const path of paths) {
     try {
@@ -188,53 +190,72 @@ export function skeletonText(
   for (const e of edits)
     text = text.slice(0, e.start as i64) + e.text + text.slice(e.end as i64);
   const linted = fix(text, undefined, fixedRules(), undefined, interfaces);
-  return { text: linted.text, fixed: fixed + linted.fixed, guided: pkgs.guided };
+  return {
+    text: linted.text,
+    fixed: fixed + linted.fixed,
+    guided: pkgs.guided,
+  };
 }
 
-// Checks the `i`th skeleton until it checks clean, replacing what each error lands in, in whichever
-// skeleton that is.
+// Checks the `i`th skeleton until it checks clean, first rewriting checker-diagnosed truthiness
+// expressions in place, then replacing what each remaining error lands in, in whichever skeleton
+// that is.
 /** @throws {IoError} */
 function settle(port: Mut<Port>, i: usize, texts: Mut<Map<string, string>>) {
   const entry = port.skeletons[i]!.to;
+  let truthySteps: usize = 0;
   for (;;) {
-    const failed = failure(entry, texts.get(entry)!);
-    if (failed === undefined) return;
-    const owner = port.skeletons.findIndex((s) => s.to === failed.file);
-    const text = texts.get(failed.file);
+    const entryText = texts.get(entry)!;
+    let failed: Failure | undefined = undefined;
+    let caught: CompileError | undefined = undefined;
+    try {
+      analyze(cachedSession(), entryText, entry);
+      return;
+    } catch (e) {
+      if (e instanceof CompileError) {
+        const at = sourceOf(entryText, entry, e.start, e.sources);
+        const file =
+          at.file === entry ? entry : resolve(dirname(entry), at.file);
+        failed = {
+          file,
+          offset: at.offset,
+          message: `${e.code} ${e.message.replace(/\s+/g, " ")}`,
+        };
+        caught = e;
+      } else {
+        failed = {
+          file: "",
+          offset: 0,
+          message: `fishc failed checking it: ${e instanceof Error ? e.message : "an internal error"}`,
+        };
+      }
+    }
+    if (caught !== undefined && truthySteps < 64) {
+      const rewrote = truthinessStepFromError(entry, caught!, texts);
+      if (rewrote !== undefined) {
+        truthySteps++;
+        writeFileSync(rewrote!.file, rewrote!.text);
+        const ownerIdx = port.skeletons.findIndex(
+          (s) => s.to === rewrote!.file,
+        );
+        if (ownerIdx >= 0)
+          port.skeletons[ownerIdx as usize]!.fixed += rewrote!.fixed;
+        continue;
+      }
+    }
+    const owner = port.skeletons.findIndex((s) => s.to === failed!.file);
+    const text = texts.get(failed!.file);
     const done =
       text === undefined
         ? undefined
-        : stubbed(text!, failed.offset, failed.message, port.tests);
+        : stubbed(text!, failed!.offset, failed!.message, port.tests);
     if (owner < 0 || done === undefined) {
-      port.skeletons[i]!.unchecked = failed.message;
+      port.skeletons[i]!.unchecked = failed!.message;
       return;
     }
-    texts.set(failed.file, done.text);
-    writeFileSync(failed.file, done.text);
+    texts.set(failed!.file, done.text);
+    writeFileSync(failed!.file, done.text);
     port.skeletons[owner as usize]!.stubbed.push(done.stub);
-  }
-}
-
-// The first error checking the skeleton at `entry`, with the skeletons it imports, gives, and the
-// file it is in.
-function failure(entry: string, text: string): Failure | undefined {
-  try {
-    analyze(newSession(), text, entry);
-    return undefined;
-  } catch (e) {
-    if (!(e instanceof CompileError))
-      return {
-        file: "",
-        offset: 0,
-        message: `fishc failed checking it: ${e instanceof Error ? e.message : "an internal error"}`,
-      };
-    const at = sourceOf(text, entry, e.start, e.sources);
-    const file = at.file === entry ? entry : resolve(dirname(entry), at.file);
-    return {
-      file,
-      offset: at.offset,
-      message: `${e.code} ${e.message.replace(/\s+/g, " ")}`,
-    };
   }
 }
 
@@ -1061,11 +1082,11 @@ export function convergePort(
         continue;
       }
 
-      const trialText =
+      const rawTrialText =
         currentText.slice(0, nextStart as i64) +
         transBody! +
         currentText.slice(nextEnd as i64);
-      if (!parses(trialText)) {
+      if (!parses(rawTrialText)) {
         fileResult.remaining.push({
           line,
           name: nextName,
@@ -1075,6 +1096,11 @@ export function convergePort(
         });
         continue;
       }
+      const trialText = rewriteTruthinessInText(
+        rawTrialText,
+        realTo,
+        false,
+      ).text;
 
       let open = new Map<string, string>();
       open.set(realTo, trialText);

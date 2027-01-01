@@ -349,8 +349,7 @@ export const ENGLISH: Record<string, string> = {
   "expr.changeRc":
     "cannot {0} '{1}' because '{2}' is an 'Rc', whose value every clone of it reads; change it inside '{2}.update(...)'",
   "expr.changeReadOnly": "cannot {0} '{1}' because it is a read-only property",
-  "expr.changeReadOnlyValue":
-    "cannot {0} '{1}' because '{2}' is read-only",
+  "expr.changeReadOnlyValue": "cannot {0} '{1}' because '{2}' is read-only",
   "expr.changeShared":
     "cannot {0} '{1}' because '{2}' is shared between threads; change it inside '{2}.update(...)'",
   "expr.changeHeldAs":
@@ -1045,8 +1044,10 @@ export const ENGLISH: Record<string, string> = {
     "'new Map()' needs its key and value types, as in 'new Map<string, i64>()'",
   "expr.newNotClass": "only a class can be constructed with 'new'{0}",
   "expr.newTargetNotClass": "'new.target' can only be compared with a class",
-  "expr.newTargetOutside": "'new.target' can only be used inside a class constructor",
-  "expr.newTargetUse": "'new.target' can only be compared with a class or read for its 'name'",
+  "expr.newTargetOutside":
+    "'new.target' can only be used inside a class constructor",
+  "expr.newTargetUse":
+    "'new.target' can only be compared with a class or read for its 'name'",
   "expr.newSetArgs":
     "'new Set' takes an array of members, as in 'new Set([\"a\", \"b\"])', or nothing",
   "expr.newSetFrom":
@@ -1811,8 +1812,7 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' takes a raw pointer like 'Ptr<u8>' first, not '{1}'",
   "expr.volatileNeedsPtr":
     "'{0}' needs a raw pointer ('Ptr<T>' or 'MutPtr<T>'), not '{1}'",
-  "expr.volatileTypeArgs":
-    "'{0}' takes at most 1 type argument",
+  "expr.volatileTypeArgs": "'{0}' takes at most 1 type argument",
   "expr.volatileTypeMismatch":
     "'{0}<{1}>' expects a pointer to '{1}', not '{2}'",
   "expr.weakNewArgs":
@@ -4386,8 +4386,7 @@ export const ENGLISH: Record<string, string> = {
   "tomlwrite.holdsItself": "'toToml(value)' writes no type that holds itself",
   "tomlwrite.mapKeys":
     "'toToml(value)' writes Maps keyed by string, as a table's keys are",
-  "tomlwrite.unsupported":
-    "'toToml(value)' cannot write a value of type '{0}'",
+  "tomlwrite.unsupported": "'toToml(value)' cannot write a value of type '{0}'",
   "loadenv.fieldForm":
     "{0} reads fields with their types written, like 'PORT: u16'",
   "loadenv.fieldTypes":
@@ -5202,6 +5201,8 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' truncates to an unsigned 32-bit integer in JavaScript, whereas Fish runs bitwise operators at 64 bits; use 'toUint32(...)' from 'std:math'",
   "migrate.shl32":
     "JavaScript '<<' wraps at 32 bits, whereas Fish shifts at 64 bits; use 'shl32(x, n)' from 'std:math' when 32-bit wrapping is intended",
+  "migrate.truthiness":
+    "Fish has no truthiness; rewrite as an explicit comparison '{0}'",
   "migrate.directive":
     "an edition directive is written '// @fish-edition native', '// @fish-edition rc' or '// @fish-edition ts-compat'",
   "migrate.fileRenamed":

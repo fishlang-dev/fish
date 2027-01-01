@@ -409,6 +409,7 @@ import { tsOptions } from "./tsconfig.fsh";
 import { RULES } from "./suppress.fsh";
 import { explainRule, ruleList } from "./lintrules.fsh";
 import { needlessIn, withEdits } from "./needless.fsh";
+import { rewriteTruthinessInText, truthinessHits } from "./port_truthiness.fsh";
 import {
   keepCompiler,
   keepFailed,
@@ -5799,36 +5800,85 @@ function lintPaths(
         );
       let found: Hit[] = [];
       if (edition === "native") {
-        found = unsuppressedHits(
-          src,
-          needlessIn(
-            lintSession,
-            path,
-            findManifest(dirname(path)),
-            src,
-            wanted,
-          ),
-          wanted,
-        );
-        // A guided hit, as C1's, has no edit and stays reported.
-        const fixable = found.filter((h) => h.edits !== undefined).length;
-        if (fixing && fixable > 0 && diff) {
-          printed(unifiedDiff(src, withEdits(src, found), shown));
-          patched = true;
-          found = found.filter((h) => h.edits === undefined);
-        } else if (fixing && fixable > 0) {
-          const failed = rewrite(path, withEdits(src, found), Buffer.from(src));
-          if (failed !== undefined) {
-            problem(`fishc lint: can't write '${shown}': ${failed}`);
-            continue;
+        let nativeSrc = src;
+        let nativeTruthFixed: usize = 0;
+        const wantTruthiness = wanted === undefined || wanted.includes("A16");
+        if (fixing && wantTruthiness) {
+          const tr = rewriteTruthinessInText(src, resolve(path));
+          if (tr.fixed > 0 && tr.text !== src) {
+            nativeTruthFixed = tr.fixed;
+            nativeSrc = tr.text;
+            if (!diff) {
+              const failed = rewrite(path, nativeSrc, Buffer.from(src));
+              if (failed !== undefined) {
+                problem(`fishc lint: can't write '${shown}': ${failed}`);
+                continue;
+              }
+            }
           }
-          say(`fixed ${fixable} in ${shown}`);
-          found = found.filter((h) => h.edits === undefined);
+        }
+        if (nativeTruthFixed > 0 && diff) {
+          printed(unifiedDiff(src, nativeSrc, shown));
+          patched = true;
+          found = [];
+        } else {
+          let nativeHits: Hit[] = [];
+          let threwCompile: CompileError | undefined = undefined;
+          try {
+            nativeHits = needlessIn(
+              lintSession,
+              path,
+              findManifest(dirname(path)),
+              nativeSrc,
+              wanted,
+            );
+          } catch (e) {
+            if (e instanceof CompileError) threwCompile = e;
+            else throw e;
+          }
+          if (threwCompile !== undefined) {
+            const trHits: Hit[] = wantTruthiness
+              ? unsuppressedHits(
+                  nativeSrc,
+                  truthinessHits(nativeSrc, resolve(path)),
+                  wanted,
+                )
+              : [];
+            if (trHits.length > 0) {
+              found = trHits;
+            } else if (nativeTruthFixed === 0) {
+              throw threwCompile!;
+            }
+          } else {
+            found = unsuppressedHits(nativeSrc, nativeHits, wanted);
+          }
+          // A guided hit, as C1's, has no edit and stays reported.
+          const fixable = found.filter((h) => h.edits !== undefined).length;
+          if (fixing && fixable > 0 && diff) {
+            printed(unifiedDiff(nativeSrc, withEdits(nativeSrc, found), shown));
+            patched = true;
+            found = found.filter((h) => h.edits === undefined);
+          } else if (fixing && fixable > 0) {
+            const failed = rewrite(
+              path,
+              withEdits(nativeSrc, found),
+              Buffer.from(nativeSrc),
+            );
+            if (failed !== undefined) {
+              problem(`fishc lint: can't write '${shown}': ${failed}`);
+              continue;
+            }
+            say(`fixed ${nativeTruthFixed + fixable} in ${shown}`);
+            found = found.filter((h) => h.edits === undefined);
+          } else if (fixing && nativeTruthFixed > 0) {
+            say(`fixed ${nativeTruthFixed} in ${shown}`);
+          }
         }
       } else {
         let parsing: Ids = { last: 0 };
         parse(src, parsing, true);
         const ts = configOf(path, src);
+        const wantTruthiness = wanted === undefined || wanted.includes("A16");
         if (fixing) {
           const to =
             typescript && renaming ? `${path.slice(0, -3)}.fsh` : undefined;
@@ -5839,7 +5889,7 @@ function lintPaths(
             continue;
           }
           const scope = lintScopes.get(resolve(path));
-          const { text, fixed } = fixedText(
+          const fixedRes = fixedText(
             src,
             shown,
             importsOf(path, settled),
@@ -5847,18 +5897,27 @@ function lintPaths(
             ts,
             scope,
           );
+          let text = fixedRes.text;
+          let fixed = fixedRes.fixed;
           if (text === undefined) {
             unfixable = true;
             continue;
           }
-          if (diff && (text !== src || to !== undefined)) {
+          if (wantTruthiness) {
+            const tr = rewriteTruthinessInText(text!, resolve(to ?? path));
+            if (tr.fixed > 0 && tr.text !== text!) {
+              text = tr.text;
+              fixed += tr.fixed;
+            }
+          }
+          if (diff && (text! !== src || to !== undefined)) {
             const moved = to === undefined ? shown : fromHere(to);
             printed(
-              `${to === undefined ? "" : `diff --git a/${shown} b/${moved}\nrename from ${shown}\nrename to ${moved}\n`}${unifiedDiff(src, text, shown, moved)}`,
+              `${to === undefined ? "" : `diff --git a/${shown} b/${moved}\nrename from ${shown}\nrename to ${moved}\n`}${unifiedDiff(src, text!, shown, moved)}`,
             );
             patched = true;
-          } else if (text !== src || to !== undefined) {
-            const failed = rewrite(path, text, Buffer.from(src), to);
+          } else if (text! !== src || to !== undefined) {
+            const failed = rewrite(path, text!, Buffer.from(src), to);
             if (failed !== undefined) {
               const target = resolve(path);
               settled.delete(target);
@@ -5884,22 +5943,24 @@ function lintPaths(
             shown = fromHere(to);
             if (!diff) say(`renamed ${fromHere(path)} to ${shown}`);
           }
-          src = text;
+          src = text!;
         }
         let numbering: Ids = { last: 0 };
         const scope = lintScopes.get(resolve(path));
-        found = unsuppressedHits(
+        let rawHits = migrations(
+          parseWithComments(src, numbering),
           src,
-          migrations(
-            parseWithComments(src, numbering),
-            src,
-            importsOf(path, settled),
-            ts,
-            scope === undefined ? undefined : scope.clone(),
-            typescript,
-          ).filter((h) => wanted === undefined || wanted.includes(h.rule)),
-          wanted,
-        );
+          importsOf(path, settled),
+          ts,
+          scope === undefined ? undefined : scope.clone(),
+          typescript,
+        ).filter((h) => wanted === undefined || wanted.includes(h.rule));
+        if (wantTruthiness) {
+          let th = truthinessHits(src, resolve(at));
+          th.reverse();
+          while (th.length > 0) rawHits.push(th.pop()!);
+        }
+        found = unsuppressedHits(src, rawHits, wanted);
       }
       found.sort((a, b) =>
         a.start !== b.start

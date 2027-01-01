@@ -175,6 +175,23 @@ function djb2(s: string): i64 {
 }`,
   },
   {
+    id: "A16",
+    kind: "auto",
+    title:
+      "truthiness tests, .filter(Boolean) and || fallbacks become explicit comparisons",
+    text: `Fish has no implicit truthiness: conditions and '!' take booleans, and '||' takes two booleans. Using the checker's type for each expression, 'fishc lint --fix' and 'fishc port' rewrite 'if (t)', 'if (!t)', 'while (t)', 't ? a : b', '!!t', '.filter(Boolean)' and 'x || d' into explicit comparisons ('!== null', '.length > 0', '!== 0', '=== true') or nullish coalescing ('??').`,
+    example: `function label(name: string, freq: Record<string, i64>, w: string): string {
+  if (!name) return "empty";
+  const count = freq[w] || 0;
+  return \`\${name}: \${count}\`;
+}`,
+    fixed: `function label(name: string, freq: Record<string, i64>, w: string): string {
+  if (name.length === 0) return "empty";
+  const count = freq[w] ?? 0;
+  return \`\${name}: \${count}\`;
+}`,
+  },
+  {
     id: "G1",
     kind: "guided",
     title: "any: choose a concrete type",
