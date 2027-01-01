@@ -1502,6 +1502,11 @@ export class Transfers<H extends CodegenHost> {
       `declare ${cStructOf(this.host.tables.typing, returns) ? "void" : crossed(this.host.tables.typing, returns)} @"fsh_cshim_${name}"(${params.join(", ")})`,
     );
     this.host.out.push("");
+    if (this.host.bodyAt(instance).weak === true) {
+      const sym = this.host.symbol(instance);
+      this.host.out.push(`declare extern_weak void ${sym}()`);
+      this.host.out.push("");
+    }
     if (this.host.cShims.has(name)) return;
     const ret = returns === "void" ? "void" : this.cType(returns);
     let types: string[] = [];
