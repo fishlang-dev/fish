@@ -131,7 +131,7 @@ export class Glue<H extends CodegenHost> {
         `  call void ${drop}(${t} %v)`,
       ];
     this.host.out.push(
-      `define internal void ${name}(ptr %at) noinline ${this.host.unwinds} {`,
+      `define internal void ${name}(ptr %at) unnamed_addr noinline ${this.host.unwinds} {`,
     );
     this.host.out.push("entry:");
     for (const line of body) this.host.out.push(line);
@@ -431,7 +431,7 @@ export class Glue<H extends CodegenHost> {
         ? `noinline ${this.host.unwinds}`
         : this.host.unwinds;
     this.host.out.push(
-      `define internal ${gives} ${name}(${indirect ? "ptr %v.at" : `${t} %v`}) ${attrs} {`,
+      `define internal ${gives} ${name}(${indirect ? "ptr %v.at" : `${t} %v`}) unnamed_addr ${attrs} {`,
     );
     this.host.out.push("entry:");
     if (indirect && !inPlace) this.host.out.push(`  %v = load ${t}, ptr %v.at`);
@@ -761,7 +761,7 @@ export class Glue<H extends CodegenHost> {
               other as Exclude<Type, string>,
             );
       this.host.emit(`ret i1 ${same}`);
-      this.host.out.push(`define internal i1 ${name}(${t} %a, ${u} %b) {`);
+      this.host.out.push(`define internal i1 ${name}(${t} %a, ${u} %b) unnamed_addr {`);
       this.host.out.push("entry:");
       for (const pushed of this.host.allocas) this.host.out.push(pushed);
       for (const pushed of this.host.body) this.host.out.push(pushed);
@@ -989,7 +989,7 @@ export class Glue<H extends CodegenHost> {
       const saved = this.host.setAside();
       const holds = this.eachInside(held, part);
       this.host.emit(`ret i1 ${holds}`);
-      this.host.out.push(`define internal i1 ${name}(${t} %v) {`);
+      this.host.out.push(`define internal i1 ${name}(${t} %v) unnamed_addr {`);
       this.host.out.push("entry:");
       for (const pushed of this.host.allocas) this.host.out.push(pushed);
       for (const pushed of this.host.body) this.host.out.push(pushed);
@@ -1266,7 +1266,7 @@ export class Glue<H extends CodegenHost> {
       this.jsonParts("%w", "%v", t, written);
       this.host.emit("ret void");
       this.host.out.push(
-        `define internal void ${name}(ptr %w, ${this.host.llvm(t)} %v) {`,
+        `define internal void ${name}(ptr %w, ${this.host.llvm(t)} %v) unnamed_addr {`,
       );
       this.host.out.push("entry:");
       for (const pushed of this.host.allocas) this.host.out.push(pushed);
