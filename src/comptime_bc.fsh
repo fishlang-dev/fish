@@ -133,7 +133,6 @@ const W_I64: i64 = 3;
 const W_U8: i64 = 4;
 const W_U16: i64 = 5;
 const W_U32: i64 = 6;
-const W_USIZE: i64 = 7;
 
 // Overflow verb codes for `OP_CHECK_RANGE`.
 const VERB_ADD: i64 = 0;
@@ -279,8 +278,6 @@ function widthCodeOf(t: Type): i64 {
       return W_U16;
     case "u32":
       return W_U32;
-    case "usize":
-      return W_USIZE;
     default:
       return -1;
   }
@@ -341,8 +338,6 @@ function inRange(v: i64, width: i64): boolean {
       return v >= 0 && v <= 65535;
     case W_U32:
       return v >= 0 && v <= 4294967295;
-    case W_USIZE:
-      return v >= 0;
     default:
       return true;
   }
@@ -416,12 +411,6 @@ function floatToIntWidth(x: f64, width: i64): i64 {
       minI = 0;
       maxI = 4294967295;
       break;
-    case W_USIZE:
-      minF = 0.0;
-      maxF = 9223372036854774784.0;
-      minI = 0;
-      maxI = I64_MAX;
-      break;
     default:
       break;
   }
@@ -451,25 +440,23 @@ function isFixedArray(typing: Ref<Typing>, t: Type | undefined): boolean {
   return typing.kindOf(d) === "fixed";
 }
 
-function isSignedIntType(t: Type): boolean {
-  return (
-    t === "i8" ||
-    t === "i16" ||
-    t === "i32" ||
-    t === "i64" ||
-    t === "isize"
-  );
-}
-
-function isSafeToStrType(t: Type | undefined): boolean {
+function isSafeToStrExpr(t: Type | undefined, e: Ref<Expr>): boolean {
   if (t === undefined) return false;
   if (t === "string" || t === "boolean" || t === "null" || t === "f64")
     return true;
-  return isInteger(t) && widthCodeOf(t) >= 0;
+  if (isInteger(t) && widthCodeOf(t) >= 0) return true;
+  // `.length` on arrays and strings is always a non-negative `usize` well within `i64`.
+  return (
+    t === "usize" && e.kind === "member" && !e.optional && e.name === "length"
+  );
 }
 
-function isSafeEqType(typing: Ref<Typing>, t: Type | undefined): boolean {
-  if (t === undefined) return false;
+function isSafeEqType(
+  typing: Ref<Typing>,
+  t: Type | undefined,
+  depth: usize = 0,
+): boolean {
+  if (t === undefined || depth > 8) return false;
   if (t === "boolean" || t === "string" || t === "null") return true;
   if (isFloat(t)) return true;
   if (isInteger(t) && widthCodeOf(t) >= 0) return true;
@@ -477,11 +464,11 @@ function isSafeEqType(typing: Ref<Typing>, t: Type | undefined): boolean {
   const k = typing.kindOf(t);
   if (k === "array") {
     const r = typing.rec(t);
-    return r.kind === "array" && isSafeEqType(typing, r.element);
+    return r.kind === "array" && isSafeEqType(typing, r.element, depth + 1);
   }
   if (k === "object") {
     for (const f of typing.fieldsOf(t)) {
-      if (f.optional !== undefined || !isSafeEqType(typing, f.type))
+      if (f.optional !== undefined || !isSafeEqType(typing, f.type, depth + 1))
         return false;
     }
     return true;
@@ -1119,7 +1106,9 @@ class BcCompiler {
           this.emit(OP_LOAD_FLOAT, dst as i64, idx, 0, e);
         } else {
           const v = bigintToI64(e.value);
-          if (v === undefined || widthCodeOf(own) < 0) {
+          const okWidth =
+            widthCodeOf(own) >= 0 || (own === "usize" && v !== undefined && v >= 0);
+          if (v === undefined || !okWidth) {
             this.bail();
             return;
           }
@@ -1153,6 +1142,10 @@ class BcCompiler {
           bodyOf(tables.arenas, tables.arenas.instanceOf(read)).comptime ===
             "const"
         ) {
+          if (own === "usize" || own === "u64") {
+            this.bail();
+            return;
+          }
           const tIdx = this.addCallTarget(read);
           this.emit(OP_LOAD_CONST, dst as i64, tIdx, 0, e);
           return;
@@ -1200,7 +1193,7 @@ class BcCompiler {
           this.compileExpr(tables, e.operand, dst);
         } else if (e.op === "~") {
           const w = widthCodeOf(own);
-          if (w < 0 || w === W_USIZE) {
+          if (w < 0) {
             this.bail();
             return;
           }
@@ -1404,7 +1397,12 @@ class BcCompiler {
         const firstIdx = this.addStrConst(e.quasis[0]!);
         this.emit(OP_LOAD_STR, dst as i64, firstIdx, 0, e);
         for (let i: usize = 0; i < e.exprs.length; i++) {
-          if (!isSafeToStrType(this.ownType(tables, e.exprs[i]!))) {
+          if (
+            !isSafeToStrExpr(
+              this.ownType(tables, e.exprs[i]!),
+              e.exprs[i]!,
+            )
+          ) {
             this.bail();
             return;
           }
@@ -1455,10 +1453,6 @@ class BcCompiler {
           isUnionOrDynOrBrand(tables.typing, fromType) ||
           isUnionOrDynOrBrand(tables.typing, own)
         ) {
-          this.bail();
-          return;
-        }
-        if (own === "usize" && isSignedIntType(fromType)) {
           this.bail();
           return;
         }
@@ -1664,8 +1658,8 @@ class BcCompiler {
 
     if (e.op === "+" && category(tables.typing, own) === "string") {
       if (
-        !isSafeToStrType(this.ownType(tables, e.left)) ||
-        !isSafeToStrType(this.ownType(tables, e.right))
+        !isSafeToStrExpr(this.ownType(tables, e.left), e.left) ||
+        !isSafeToStrExpr(this.ownType(tables, e.right), e.right)
       ) {
         this.bail();
         return;
@@ -1823,7 +1817,7 @@ class BcCompiler {
       this.compileExpr(tables, e.value, rhs);
       const tType = this.ownType(tables, e.target) ?? "void";
       if (baseOp === "+" && category(tables.typing, tType) === "string") {
-        if (!isSafeToStrType(this.ownType(tables, e.value))) {
+        if (!isSafeToStrExpr(this.ownType(tables, e.value), e.value)) {
           this.bail();
           return;
         }
@@ -2042,6 +2036,11 @@ class BcCompiler {
 
     const target = inst.calls.get(e);
     if (target === undefined || e.callee.kind === "member") {
+      this.bail();
+      return;
+    }
+    const retType = tables.arenas.instanceOf(target).returns;
+    if (retType === "usize" || retType === "u64") {
       this.bail();
       return;
     }

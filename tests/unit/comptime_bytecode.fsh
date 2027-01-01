@@ -375,8 +375,8 @@ function work(n: i64): i64 {
     arr.push(acc);
   }
   let sum: i64 = 0;
-  for (let i: usize = 0; i < arr.length; i++) {
-    sum = (sum + arr[i]) % 1000000007;
+  for (const x of arr) {
+    sum = (sum + x) % 1000000007;
   }
   return sum;
 }
@@ -437,21 +437,26 @@ function main() { console.log(work(10)); }
   );
 });
 
-test("usize wrapping/bitwise, enum equality, nested array clone, and -0.0 display match tree walker", () => {
+test("usize wrapping/bitwise, usize > I64_MAX callee, enum equality, nested array clone, and -0.0 display match tree walker", () => {
   const usizeSrc = `
-function run(): string {
+function bigUsize(): usize {
   const negOne: i64 = -1;
-  const u1: usize = negOne as usize;
+  return negOne as usize;
+}
+function run(): string {
+  const u1: usize = bigUsize();
   const u2: usize = ~(0 as usize);
-  return \`\${u1 === u2},\${u1}\`;
+  const u3: usize = 9223372036854775807 as usize;
+  const u4: usize = u3 + (1 as usize);
+  return \`\${u1 === u2},\${u1},\${u4}\`;
 }
 function main() { console.log(run()); }
 `;
   assertParity(
     usizeSrc,
     "run",
-    "true,18446744073709551615",
-    "usize wrap/bitnot",
+    "true,18446744073709551615,9223372036854775808",
+    "usize wrap/bitnot/large",
   );
 
   const enumSrc = `
@@ -486,12 +491,14 @@ function run(): string {
   let b: i64[] = [3, 4];
   let matrix: i64[][] = [a, b];
   let copy = matrix.clone();
-  copy[0][0] = 999;
-  return \`\${matrix[0][0]},\${copy[0][0]}\`;
+  let row = copy.pop()!;
+  row[0] = 999;
+  const orig = matrix.pop()!;
+  return \`\${orig[0]},\${row[0]}\`;
 }
 function main() { console.log(run()); }
 `;
-  assertParity(nestedCloneSrc, "run", "1,999", "nested array clone isolation");
+  assertParity(nestedCloneSrc, "run", "3,999", "nested array clone isolation");
 
   const negZeroSrc = `
 function run(): string {
