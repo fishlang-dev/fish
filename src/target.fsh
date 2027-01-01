@@ -349,7 +349,7 @@ function sysrootGcc(sysroot: string, triple: string): string[] {
   if (!existsSync(gccDir) || existsSync(join(gccDir, triple))) return [];
   const cpu = triple.split("-")[0]!;
   const abi = musl(triple) ? "musl" : "gnu";
-  let vendors: string[] = [];
+  let vendors: string[];
   try {
     vendors = readdirSync(gccDir);
   } catch (_e) {
@@ -358,7 +358,7 @@ function sysrootGcc(sysroot: string, triple: string): string[] {
   for (const vendor of vendors) {
     if (!vendor.startsWith(`${cpu}-`) || !vendor.endsWith(`-${abi}`)) continue;
     const vendorDir = join(gccDir, vendor);
-    let versions: string[] = [];
+    let versions: string[];
     try {
       versions = readdirSync(vendorDir);
     } catch (_e) {
@@ -817,7 +817,7 @@ export function findFuzzerClang(asan = true, given?: string): string {
   }
   let sawFuzzer = false;
   for (const cc of candidates) {
-    let available = false;
+    let available: boolean;
     if (cc.includes("/")) {
       try {
         available = existsSync(cc) && statSync(cc).isFile();

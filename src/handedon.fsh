@@ -241,7 +241,7 @@ function throughSuper(
 function withClosures(arenas: Ref<Arenas>, of: InstanceId): InstanceId[] {
   let out: InstanceId[] = [of];
   for (let k: usize = 0; k < out.length; k++) {
-    const inner = arenas.instanceOf(out[k]!).inner;
+    const inner = arenas.instanceOf(out[k]!).inner?.clone();
     if (inner !== undefined) out.push(...inner!);
   }
   return out;
@@ -353,7 +353,7 @@ function outlives(
   if (holds(typing, i.returns, type, boxed)) return true;
   for (const id of runs) {
     const r = tables.arenas.instanceOf(id);
-    const self = bodyOf(tables.arenas, r).self;
+    const self = bodyOf(tables.arenas, r).self?.clone();
     if (
       self !== undefined &&
       self.mutable &&

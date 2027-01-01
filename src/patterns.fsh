@@ -42,7 +42,6 @@ function nested(c: Mut<Cursor>): Pattern {
   return withDefault(c, target, value);
 }
 
-/** @throws {CompileError} */
 function withDefault(c: Mut<Cursor>, target: Pattern, value: Expr): Pattern {
   const targetStart: usize = target.start;
   const valueEnd: usize = value.end;

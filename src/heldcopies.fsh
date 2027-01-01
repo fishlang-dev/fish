@@ -87,7 +87,7 @@ export function refuseHeldCopies(
     boxed: [],
   };
   for (const id of compiled) {
-    const dyns = tables.arenas.instanceOf(id).dyns;
+    const dyns = tables.arenas.instanceOf(id).dyns?.clone();
     if (dyns === undefined) continue;
     for (const at of dyns.keys()) {
       const table = dyns.get(at)!;
@@ -429,7 +429,7 @@ function callMakes(
     const params = bodyOf(
       tables.arenas,
       tables.arenas.instanceOf(first),
-    ).params;
+    ).params.clone();
     return (
       (e.args.length > 1 ? makes(tables, s, f, e.args[1], below) : parts) &&
       closureMakes(
@@ -489,7 +489,7 @@ function madeParams(
   const targetInst = tables.arenas.instanceOf(target);
   if (receiver && bodyOf(tables.arenas, targetInst).closure === undefined)
     made.push("this");
-  const params = bodyOf(tables.arenas, targetInst).params;
+  const params = bodyOf(tables.arenas, targetInst).params.clone();
   let spread = false;
   for (let k: usize = 0; k < args.length && k < params.length; k++) {
     const arg: Ref<Expr> = args[k];
@@ -852,7 +852,7 @@ function callKeeps(
   const target = i.calls.getById(e.id);
   const callee: Ref<Expr> = e.callee;
   if (target !== undefined) {
-    const env = bodyOf(tables.arenas, tables.arenas.instanceOf(target)).env;
+    const env = bodyOf(tables.arenas, tables.arenas.instanceOf(target)).env?.clone();
     if (env !== undefined && env!.includes(name))
       if (!keepsMade(tables, s, f, target, name, false, [name], below))
         return false;
@@ -1014,7 +1014,7 @@ function lentMade(
     hasThis && receiver,
     name,
   );
-  const params = bodyOf(tables.arenas, tables.arenas.instanceOf(target)).params;
+  const params = bodyOf(tables.arenas, tables.arenas.instanceOf(target)).params.clone();
   for (let k: usize = 0; k < args.length; k++) {
     if (!passes(tables, i, args[k], name)) continue;
     if (!below && args[k].kind !== "ident") continue;

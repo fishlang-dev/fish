@@ -171,7 +171,7 @@ export function compileShare(
 
 // Adds what each function and class of one file gives; false when the file can't be read or parsed.
 function tryFile(path: string, file: string, out: Mut<Tried[]>): boolean {
-  let src = "";
+  let src: string;
   let parts: Part[] = [];
   try {
     src = readFileSync(path, "utf8").replace(/^\uFEFF/, "");

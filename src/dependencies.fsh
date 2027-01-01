@@ -177,7 +177,7 @@ class Resolver {
     pkgName: string,
     overridden: boolean,
   ): usize {
-    let dir = "";
+    let dir: string;
     let git: { url: string; commit: string } | undefined = undefined;
     if ("path" in dep) dir = located(fromDir, dep, blame);
     else if ("git" in dep) {
@@ -605,7 +605,7 @@ function hasUnsafeSource(dir: string): boolean {
       }
       if (!info.isFile() || !name.endsWith(".fsh")) continue;
       const src = readFileSync(full, "utf8");
-      let program: Stmt[] = [];
+      let program: Stmt[];
       try {
         program = parse(src, { last: 0 });
       } catch (e) {
@@ -1395,7 +1395,7 @@ export function unpacked(index: Ref<Index>, entry: Ref<IndexEntry>): string {
     throw new Error(
       `its archive at ${url} doesn't match the sha256 the registry lists`,
     );
-  let files: TarFile[] = [];
+  let files: TarFile[];
   try {
     // Capped while it expands, so a small archive can't blow up into a huge one in memory.
     const tar = gunzipSync(archive, {
@@ -1472,7 +1472,7 @@ function download(url: string, indexUrl: string): Uint8Array {
       throw new Error(
         `a remote registry can't download its archive from ${url}`,
       );
-    let path = "";
+    let path: string;
     try {
       path = fileURLToPath(url);
     } catch (_e) {
@@ -1875,9 +1875,9 @@ export function localDependency(
   git: string | undefined,
   rev: string | undefined,
 ): { name: string; line: string } {
-  let dir = "";
-  let source = "";
-  let shown = "";
+  let dir: string;
+  let source: string;
+  let shown: string;
   if (path !== undefined) {
     dir = resolve(path);
     shown = path;
@@ -1975,7 +1975,7 @@ export function newestCrate(
   let all: Version[] = [];
   for (const line of index.split("\n")) {
     if (line.trim() === "") continue;
-    let entry: { vers?: string; yanked?: boolean } = {};
+    let entry: { vers?: string; yanked?: boolean };
     try {
       entry = JSON.parse<{ vers?: string; yanked?: boolean }>(line);
     } catch (_e) {
@@ -2081,7 +2081,7 @@ export function packageOf(
   packages: Ref<Package[]>,
   file: string,
 ): Ref<Package> | undefined {
-  let real = "";
+  let real: string;
   try {
     real = realpathSync(file);
   } catch (_e) {

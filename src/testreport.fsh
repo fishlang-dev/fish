@@ -199,7 +199,7 @@ export function quoteFailureLine(
   col: usize | undefined,
 ): string | undefined {
   if (line === 0) return undefined;
-  let content = "";
+  let content: string;
   try {
     content = new TextDecoder().decode(readFileSync(filePath));
   } catch {

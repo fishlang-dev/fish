@@ -5726,7 +5726,7 @@ export function placeholders<R extends BoundResolver>(
       for (const [n, t] of scope) seen.set(n, t);
       // A bound such as `keyof T` over another parameter is known only per instance; the
       // definition's placeholder goes unbounded, and each instance checks the bound.
-      let t: Type = "never";
+      let t: Type;
       try {
         t = r.resolveIn(seen, p.constraint);
       } catch (e) {

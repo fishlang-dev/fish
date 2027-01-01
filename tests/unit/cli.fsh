@@ -1513,11 +1513,24 @@ test(
         warned.err.includes("warning[W0001]: unused variable 'x'"),
       `without the flag: ${warned.code} ${warned.err}`,
     );
+    const checkDenied = fishcIn(p, ["check", "warned.fsh", "--deny-warnings"]);
+    assert(
+      checkDenied.code === 1 &&
+        checkDenied.err.includes("error[W0001]: unused variable 'x'"),
+      `check --deny-warnings: ${checkDenied.code} ${checkDenied.err}`,
+    );
     ran(
-      fishcIn(p, ["check", "warned.fsh", "--deny-warnings"]),
+      fishcIn(p, ["check", "fine.fsh", "--deny-warnings"]),
+      0,
+      "",
+      "",
+      "a clean check",
+    );
+    ran(
+      fishcIn(p, ["run", "warned.fsh", "--deny-warnings"]),
       2,
       "",
-      "fishc check: '--deny-warnings' fails a build that reports a warning; build with 'fishc build --deny-warnings'\n",
+      "fishc run: '--deny-warnings' fails a build or check that reports a warning; pass it to 'fishc build' or 'fishc check'\n",
       "another command",
     );
     removed(root);

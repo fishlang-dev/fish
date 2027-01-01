@@ -2069,7 +2069,6 @@ export function infoOf(type: Type, test: PatternTest): PatternInfo {
     case "at":
       return { type, kind: "at", target: test.target, pattern: test.pattern };
   }
-  return { type, kind: "any" };
 }
 
 // How std's matcher reads a template literal type's hole: any text, a float's or an integer's
@@ -2310,7 +2309,6 @@ export function assignedWith(op: AssignOp): BinaryOp | "=" | undefined {
     case "**=":
       return "**";
   }
-  return undefined;
 }
 
 // A literal type's value as a property name, as JavaScript names a key.

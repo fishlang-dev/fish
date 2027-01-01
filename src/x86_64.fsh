@@ -2203,7 +2203,7 @@ export class X64Lowering {
         this.movqFromGpr(XMM0, RAX);
         this.movqFromGpr(XMM1, RAX);
       } else {
-        let s: i64 = 0;
+        let s: i64;
         if (this.opKind(o0) === O_LOCAL) {
           s = this.slotOf(this.opValue(o0));
         } else {

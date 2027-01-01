@@ -3194,7 +3194,6 @@ function stepAt(n: AnyNode, k: usize, up: Up, steps: Mut<usize[]>, d: usize, lef
     case "func":
       return stepFunc(n.node, here, steps, d, k, left, each);
   }
-  return false;
 }
 
 function stepExpr(node: Ref<Expr>, here: Ref<Above>, steps: Mut<usize[]>, d: usize, k: usize, left: usize, each: (n: AnyNode) => boolean): boolean {
@@ -7194,7 +7193,6 @@ export function quoteTree(n: AnyNode): QuoteValue {
       return { kind: "list", items: items149 };
     }
   }
-  return { kind: "none" };
 }
 
 function fieldsOfExpr(n: Ref<Expr>): QuoteField[] {
@@ -7292,7 +7290,6 @@ function fieldsOfExpr(n: Ref<Expr>): QuoteField[] {
     case "assertion":
       return fieldsOfExpr_assertion(n);
   }
-  return [];
 }
 
 function fieldsOfTypeNode(n: Ref<TypeNode>): QuoteField[] {
@@ -7332,7 +7329,6 @@ function fieldsOfTypeNode(n: Ref<TypeNode>): QuoteField[] {
     case "predicate":
       return fieldsOfTypeNode_predicate(n);
   }
-  return [];
 }
 
 function fieldsOfStmt(n: Ref<Stmt>): QuoteField[] {
@@ -7408,7 +7404,6 @@ function fieldsOfStmt(n: Ref<Stmt>): QuoteField[] {
     case "class":
       return fieldsOfStmt_class(n);
   }
-  return [];
 }
 
 function fieldsOfTupleElement(n: Ref<TupleElement>): QuoteField[] {
@@ -7443,7 +7438,6 @@ function fieldsOfTypeMember(n: Ref<TypeMember>): QuoteField[] {
     case "set":
       return fieldsOfTypeMember_set(n);
   }
-  return [];
 }
 
 function fieldsOfObjectProp(n: Ref<ObjectProp>): QuoteField[] {
@@ -7461,7 +7455,6 @@ function fieldsOfObjectProp(n: Ref<ObjectProp>): QuoteField[] {
     case "set":
       return fieldsOfObjectProp_set(n);
   }
-  return [];
 }
 
 function fieldsOfClassNode(n: Ref<ClassNode>): QuoteField[] {
@@ -7535,7 +7528,6 @@ function fieldsOfClassMember(n: Ref<ClassMember>): QuoteField[] {
     case "staticBlock":
       return fieldsOfClassMember_staticBlock(n);
   }
-  return [];
 }
 
 function fieldsOfParam(n: Ref<Param>): QuoteField[] {
@@ -7599,7 +7591,6 @@ function fieldsOfPattern(n: Ref<Pattern>): QuoteField[] {
     case "or":
       return fieldsOfPattern_or(n);
   }
-  return [];
 }
 
 function fieldsOfMatchArm(n: Ref<MatchArm>): QuoteField[] {
@@ -7725,7 +7716,6 @@ function fieldsOfTypeAlias(n: Ref<TypeAlias>): QuoteField[] {
     case "typeAlias":
       return fieldsOfTypeAlias_typeAlias(n);
   }
-  return [];
 }
 
 function fieldsOfInterface(n: Ref<Interface>): QuoteField[] {
@@ -7733,7 +7723,6 @@ function fieldsOfInterface(n: Ref<Interface>): QuoteField[] {
     case "interface":
       return fieldsOfInterface_interface(n);
   }
-  return [];
 }
 
 function fieldsOfJsName(n: Ref<JsName>): QuoteField[] {
@@ -7762,7 +7751,6 @@ function fieldsOfFunc(n: Ref<Func>): QuoteField[] {
     case "function":
       return fieldsOfFunc_function(n);
   }
-  return [];
 }
 
 function fieldsOfExpr_int(n: Ref<Extract<Expr, { kind: "int" }>>): QuoteField[] {
@@ -10319,7 +10307,6 @@ function oneOf1(n: Ref<Stmt | Pattern>): QuoteValue {
     case "or":
       return { kind: "node", of: "pattern", fields: fieldsOfPattern(n) };
   }
-  return { kind: "none" };
 }
 
 function recordOf2(n: Ref<{ constructors: Param[][]; statics: TypeMember[] }>): QuoteValue {
@@ -10443,5 +10430,4 @@ function oneOf4(n: Ref<Expr | Extract<Stmt, { kind: "block" }>>): QuoteValue {
     case "block":
       return { kind: "node", of: "stmt", fields: fieldsOfStmt(n) };
   }
-  return { kind: "none" };
 }

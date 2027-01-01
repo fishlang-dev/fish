@@ -102,7 +102,7 @@ export function sketch(dir: string): Sketch {
   let found: Found = { src: "", file: "", out: [], functions: 0, typed: [] };
   let unparsed: usize = 0;
   for (const path of paths) {
-    let program: Stmt[] = [];
+    let program: Stmt[];
     try {
       found.src = readFileSync(path, "utf8").replace(/^﻿/, "");
       let ids: { last: usize } = { last: 0 };

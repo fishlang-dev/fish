@@ -2389,15 +2389,6 @@ function take(
   while (part.statements.length > 0) chosen.push(part.statements.pop()!);
 }
 
-// Whether a statement declares a C function, `declare function f(...): T;`.
-function cDeclaration(s: Ref<Stmt>): boolean {
-  return (
-    s.kind === "declare" &&
-    s.body.kind === "function" &&
-    s.body.body === undefined
-  );
-}
-
 // The C functions these statements declare, each with its parameters' and result's types.
 function foreignShapes(statements: Ref<Stmt[]>): Map<string, string> {
   let out = new Map<string, string>();

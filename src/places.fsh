@@ -1101,7 +1101,7 @@ export class Places<I extends Instance> {
     if (this.instance.coercions.has(given)) return false;
     // Each `!` or narrowing `as` on the path gives a member where its operand's union holds it.
     let e: Ref<Expr> = given;
-    let root: Ref<Expr> = given;
+    let root: Ref<Expr>;
     while (true) {
       root = this.root(e, true);
       const member = this.unwrapsMember(root);

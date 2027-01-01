@@ -165,7 +165,6 @@ function normalize(v: Ref<QuoteValue>): QuoteValue {
     case "float":
       return { kind: "float", value: v.value };
   }
-  return { kind: "none" };
 }
 
 function isEmptyStatement(v: Ref<QuoteValue>): boolean {
@@ -233,7 +232,6 @@ function copyQuote(v: Ref<QuoteValue>): QuoteValue {
     case "record":
       return { kind: "record", fields: copyFields(v.fields) };
   }
-  return { kind: "none" };
 }
 
 function copyQuotes(items: Ref<QuoteValue[]>): QuoteValue[] {
@@ -743,7 +741,7 @@ function structuresOfSeveral(e: Ref<Of<"array">>): boolean {
   for (let i: usize = 0; i < e.elements.length; i++) {
     const x: Ref<Expr | undefined> = e.elements[i];
     if (x === undefined) return false;
-    let size: usize = 0;
+    let size: usize;
     if (x.kind === "array") size = x.elements.length;
     else if (x.kind === "object") size = x.props.length;
     else return false;
@@ -1258,7 +1256,6 @@ function frameId(path: Ref<Path>): usize {
     case "arm":
       return path.node.id;
   }
-  return 0;
 }
 
 // Whether `path` is an element of a tuple type of more than one element.
@@ -2319,7 +2316,6 @@ function removeLines(doc: Ref<Doc>): Doc {
     case "shared":
       return removeLines(doc.box.doc);
   }
-  return "";
 }
 
 function removeAllLines(docs: Ref<Doc[]>): Doc[] {
@@ -2522,19 +2518,16 @@ class Printer {
   }
 
   // A name for a group, so an `ifBreak` elsewhere can ask how it was printed.
-  /** @throws {Error | CompileError} */
   groupId(this: Mut<this>, name: string): string {
     return `${name}#${++this.groupCount}`;
   }
 
   // A comment's document, marking it printed.
-  /** @throws {Error | CompileError} */
   printComment(this: Mut<this>, p: Ref<Placed>): Doc {
     this.attached.all[p.index]!.printed = true;
     return commentDoc(p);
   }
 
-  /** @throws {Error | CompileError} */
   printComments(this: Mut<this>, list: Ref<Placed[]>): Doc[] {
     let out: Doc[] = [];
     for (const p of list) out.push(this.printComment(p));
@@ -2561,7 +2554,6 @@ class Printer {
   }
 
   // The comments of the node with id `id`, in source order.
-  /** @throws {Error | CompileError} */
   commentsOf(this: Mut<this>, id: usize): Placed[] {
     const list = this.attached.byNode.get(id);
     let out: Placed[] = [];
@@ -2570,7 +2562,6 @@ class Printer {
     return out;
   }
 
-  /** @throws {Error | CompileError} */
   hasComments(this: Mut<this>, id: usize, placement?: Placement): boolean {
     const list = this.attached.byNode.get(id);
     if (list === undefined) return false;
@@ -2584,7 +2575,6 @@ class Printer {
   }
 
   // Whether a comment followed by a line break leads `node`, which then can't share a line.
-  /** @throws {Error | CompileError} */
   ownLineLeading(this: Mut<this>, id: usize, src: string): boolean {
     const list = this.attached.byNode.get(id);
     if (list === undefined) return false;
@@ -2596,7 +2586,6 @@ class Printer {
     return false;
   }
 
-  /** @throws {Error | CompileError} */
   hasLineComment(this: Mut<this>, id: usize, placement: Placement): boolean {
     const list = this.attached.byNode.get(id);
     if (list === undefined) return false;
@@ -2610,7 +2599,6 @@ class Printer {
   // `doc` with the comments leading and trailing the node with id `id`, -1 for none, around it,
   // as Prettier's printComments. `withLeading` false leaves the leading comments to the caller,
   // which prints them earlier.
-  /** @throws {Error | CompileError} */
   commented(
     this: Mut<this>,
     id: usize,
@@ -2651,7 +2639,6 @@ class Printer {
   }
 
   // `commented` for an id that is -1 when there is no node.
-  /** @throws {Error | CompileError} */
   commentedIf(this: Mut<this>, id: i64, doc: Doc, src: string): Doc {
     return id >= 0 ? this.commented(id as usize, doc, src) : doc;
   }
@@ -2659,7 +2646,6 @@ class Printer {
   // The node with id `id` as written from `start` to `until`, when a `prettier-ignore` comment leads
   // it, as Prettier's printIgnored; the comments inside it print with it. Else undefined. A
   // statement's span stops before its `;`, which the text kept still needs.
-  /** @throws {Error | CompileError} */
   kept(
     this: Mut<this>,
     id: usize,
@@ -2698,7 +2684,6 @@ class Printer {
 
   // A braced list of members: `{}` when empty, else each on its own line, with the comments
   // dangling inside it.
-  /** @throws {Error | CompileError} */
   membersBlock<T extends { end: usize }>(
     this: Mut<this>,
     owner: usize,
@@ -2724,11 +2709,10 @@ class Printer {
   }
 
   // The comments dangling on `node`, one per line; `beforeArrow` picks those before an arrow's `=>`.
-  /** @throws {Error | CompileError} */
   danglingComments(
     this: Mut<this>,
     id: usize,
-    src: string,
+    _src: string,
     beforeArrow = false,
   ): Doc[] {
     const list = this.commentsOf(id).filter(
@@ -2745,8 +2729,7 @@ class Printer {
 
   // Comments dangling inside an empty `()`, `{}` or `[]`, as Prettier's printDanglingComments
   // with its soft lines: on the line, or each on its own when a line comment is among them.
-  /** @throws {Error | CompileError} */
-  danglingInside(this: Mut<this>, id: usize, src: string): Doc {
+  danglingInside(this: Mut<this>, id: usize, _src: string): Doc {
     const list = this.commentsOf(id).filter(
       (p) => p.placement === "dangling" && !p.beforeArrow,
     );
@@ -3327,7 +3310,6 @@ class Printer {
         return parts;
       }
     }
-    return "";
   }
 
   /** @throws {Error | CompileError} */
@@ -3739,7 +3721,6 @@ class Printer {
   }
 
   // `const x = f(a)(() => { ... })`: the callback's parameters may still break.
-  /** @throws {Error | CompileError} */
   curriedCallbackAssigned(this: Mut<this>, path: Ref<Path>): boolean {
     if (
       path.sort !== "expr" ||
@@ -3924,7 +3905,6 @@ class Printer {
       case "or":
         return this.orPattern(p, path, src);
     }
-    return "";
   }
 
   /** @throws {Error | CompileError} */
@@ -4041,7 +4021,6 @@ class Printer {
   }
 
   // A value that moves to the next line, indented, when it doesn't fit after its keyword.
-  /** @throws {Error | CompileError} */
   hangingValue(this: Mut<this>, doc: Doc): Doc[] {
     const id = this.groupId("hanging");
     return [
@@ -4197,7 +4176,6 @@ class Printer {
         ];
       }
     }
-    return "";
   }
 
   // `<A, B>` after a call, a `new`, an instantiation or a type name; one simple or object type
@@ -4552,7 +4530,6 @@ class Printer {
         return group(parts);
       }
     }
-    return "";
   }
 
   // A signature's parameters and return type; a method's return type is grouped on its own.
@@ -5110,11 +5087,9 @@ class Printer {
       case "import":
         return this.call(e, path, src);
     }
-    return "";
   }
 
   // Prettier's needsParens for the expression forms printed so far.
-  /** @throws {Error | CompileError} */
   needsParens(this: Mut<this>, path: Ref<At<"expr">>): boolean {
     const e: Ref<Expr> = path.node;
     const key = path.key;
@@ -5372,7 +5347,6 @@ class Printer {
   }
 
   // `parts` with `node`'s comments around them, as a list again.
-  /** @throws {Error | CompileError} */
   commentedParts(this: Mut<this>, id: usize, parts: Doc[], src: string): Doc[] {
     if (!this.hasComments(id)) return parts;
     const doc = this.commented(id, parts, src);
@@ -5399,7 +5373,7 @@ class Printer {
       shouldFlatten(op, opOf(leftNode)) &&
       !(opOf(leftNode) === "in" && inForInit(left));
     // A flattened left side prints its own comments around its operands.
-    let parts: Doc[] = [];
+    let parts: Doc[];
     if (flatten) {
       const flattened = this.binaryParts(left, src, inParens);
       parts = this.commentedParts(left.node.id, flattened, src);
@@ -6108,7 +6082,6 @@ class Printer {
     return this.layoutDoc(layout, left, op, right);
   }
 
-  /** @throws {Error | CompileError} */
   layoutDoc(
     this: Mut<this>,
     layout: Layout,
@@ -6142,7 +6115,6 @@ class Printer {
       case "only-left":
         return left;
     }
-    return left;
   }
 
   /** @throws {Error | CompileError} */
@@ -6470,7 +6442,6 @@ class Printer {
 
   // The chain's signatures and its innermost arrow's body; `conditional` marks a body that is a
   // conditional expression not starting with an object.
-  /** @throws {Error | CompileError} */
   arrowChain(
     this: Mut<this>,
     signatures: Doc[],
@@ -6540,7 +6511,6 @@ class Printer {
 
   // A body that is an array, object, arrow, block or a template literal written over several
   // lines stays on the `=>` line.
-  /** @throws {Error | CompileError} */
   bodyOnSameLine(this: Mut<this>, body: Ref<Expr>, src: string): boolean {
     return (
       body.kind === "array" ||
@@ -6656,7 +6626,6 @@ class Printer {
         return [p.kind, " ", key, rest];
       }
     }
-    return "";
   }
 
   // A property name as written, with quotes dropped where they aren't needed (Prettier's
@@ -6763,7 +6732,6 @@ class Printer {
   }
 
   // An array of numbers, possibly signed, which prints filling each line.
-  /** @throws {Error | CompileError} */
   isConciselyPrintedArray(this: Mut<this>, e: Ref<Expr>): boolean {
     if (e.kind !== "array" || e.elements.length === 0) return false;
     for (const x of e.elements) {
@@ -6885,7 +6853,7 @@ class Printer {
     let heritage: Doc[] = [];
     if (base !== undefined) {
       const baseDoc = this.expr(base, "superClass", path, src);
-      let extended: Doc = "";
+      let extended: Doc;
       if (inAssignment) {
         const [broken, flat] = share(baseDoc);
         extended = [
@@ -7170,7 +7138,6 @@ class Printer {
       case "staticBlock":
         return ["static ", this.block(m.body, m.id, "body", path, src)];
     }
-    return "";
   }
 
   // A method's, accessor's or constructor's parameters, return type and body after `head`, its
@@ -7235,7 +7202,7 @@ class Printer {
       path,
       src,
     );
-    let header: Doc = "";
+    let header: Doc;
     if (breakHeritage) {
       named.push(indent(heritage));
       header = group(named);
@@ -7445,7 +7412,6 @@ class Printer {
   }
 
   // A specifier's name as its token `x` wrote it, the token's offsets counted from `start`.
-  /** @throws {Error | CompileError} */
   specifierName(
     this: Mut<this>,
     x: Ref<Token>,
@@ -7853,7 +7819,6 @@ class Printer {
 
   // A string literal in double quotes unless its text holds more double quotes than single. Already
   // in that quote it stays exactly as written; moved to it, only the quotes' escapes change.
-  /** @throws {Error | CompileError} */
   quoted(this: Mut<this>, literal: string): string {
     const raw = literal.slice(1, -1);
     const doubles = raw.match(/"/g);

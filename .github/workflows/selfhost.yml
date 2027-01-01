@@ -35,6 +35,8 @@ jobs:
           "$stage0" check src/main.fsh
       - name: Build
         run: sh scripts/bootstrap.sh
+      - name: Check compiler with zero warnings
+        run: build/fishc check --deny-warnings src/main.fsh
       - name: Golden programs
         run: build/fishc run tests/run.fsh -- --fishc "$PWD/build/fishc"
       - name: Release golden programs
@@ -79,6 +81,8 @@ jobs:
       - name: Build
         id: build
         run: sh scripts/bootstrap.sh
+      - name: Check compiler with zero warnings
+        run: build/fishc check --deny-warnings src/main.fsh
       - name: Upload built fishc
         uses: actions/upload-artifact@v4
         with:

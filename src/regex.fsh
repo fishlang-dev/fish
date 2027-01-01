@@ -1426,7 +1426,7 @@ class Compiler {
         if (n.max === n.min) return;
         // Each repeat has its own register, used again by every copy a bounded repeat makes of it.
         const existing = this.registerOf.get(n.id);
-        let register: u32 = 0;
+        let register: u32;
         if (existing === undefined) {
           register = this.registers++;
           this.registerOf.set(n.id, register);

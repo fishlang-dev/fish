@@ -148,7 +148,7 @@ function operationOf(method: string, path: string, op: Ref<Json>): string {
 // The page for the OpenAPI document `document`, as compact JSON; a document that doesn't read
 // gives a page saying so.
 export function docsPage(document: string): string {
-  let doc: Json = null;
+  let doc: Json;
   try {
     doc = JSON.parse(document);
   } catch (e) {

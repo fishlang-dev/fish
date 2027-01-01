@@ -439,7 +439,7 @@ export function extractFunction(
   start: usize,
   end: usize,
 ): Extraction | string {
-  let program: Stmt[] = [];
+  let program: Stmt[];
   try {
     program = parse(text, { last: 0 });
   } catch (e) {
@@ -454,7 +454,7 @@ export function extractFunction(
 
   let current = open.clone();
   current.set(path, text);
-  let kept: Kept | undefined = undefined;
+  let kept: Kept | undefined;
   try {
     kept = checkedWith(path, current, true);
   } catch (e) {
@@ -1427,7 +1427,7 @@ export function extractVariable(
   start: usize,
   end: usize,
 ): VarExtraction | string {
-  let program: Stmt[] = [];
+  let program: Stmt[];
   try {
     program = parse(text, { last: 0 });
   } catch (e) {
@@ -1439,7 +1439,7 @@ export function extractVariable(
 
   let current = open.clone();
   current.set(path, text);
-  let kept: Kept | undefined = undefined;
+  let kept: Kept | undefined;
   try {
     kept = checkedWith(path, current, true);
   } catch (e) {
@@ -2139,7 +2139,7 @@ export function inlineVariable(
   start: usize,
   end: usize,
 ): VarInline | string {
-  let program: Stmt[] = [];
+  let program: Stmt[];
   try {
     program = parse(text, { last: 0 });
   } catch (e) {
@@ -2148,7 +2148,7 @@ export function inlineVariable(
 
   let current = open.clone();
   current.set(path, text);
-  let kept: Kept | undefined = undefined;
+  let kept: Kept | undefined;
   try {
     kept = checkedWith(path, current, true);
   } catch (e) {

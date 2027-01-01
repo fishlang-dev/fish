@@ -899,7 +899,7 @@ function daemonBuild(r: Ref<DaemonRequest>, kept: Kept | undefined): Served {
     process.chdir(r.cwd);
     const manifest = findManifest(dirname(resolve(r.file)));
     const panic: Panic = r.panic === "abort" ? "abort" : "unwind";
-    let warnings: CompileError[] = [];
+    let warnings: CompileError[];
     let npmWarnings: string[] = [];
     let next: Kept;
     if (r.command === "check") {
@@ -1294,6 +1294,8 @@ function runWorker(): void {
 }
 
 // Runs the same JSON-lines batch worker loop connected to a Unix domain socket at `socketPath`.
+// Serves one sequential request stream over the socket, blocking no other task.
+@allow("blocking")
 async function runWorkerSocket(socketPath: string): Promise<void> {
   let cache = newWorkerCache();
   try {
@@ -1514,6 +1516,8 @@ function checkedFile(
   return { warnings: checked.warnings, session: checked.tables.session };
 }
 
+// CLI check pipeline; async only to fan out parallel move-check workers.
+@allow("blocking")
 /** @throws {CompileError | Error | IoError} */
 async function checkedFileAsync(
   session: Session,
@@ -1789,7 +1793,7 @@ function buildJs(
   const sources = [...made.loaded.sources];
   const names = copyNames(made.checked.tables.names);
   let warnings = [...made.checked.warnings];
-  let module: JsModule = { js: "", dts: "", warnings: [] };
+  let module: JsModule;
   const jsRelease = !(
     made.checked.tables.session.build?.overflowChecks ?? !release
   );
@@ -3253,8 +3257,7 @@ export function cleanDifference(
   profile: Profiling = false,
 ): string | undefined {
   let clean:
-    { ir: string; warnings: CompileError[] } | CompileError | undefined =
-    undefined;
+    { ir: string; warnings: CompileError[] } | CompileError | undefined;
   try {
     let looked: string[] = [];
     const made = compiledIn(
@@ -4279,9 +4282,9 @@ export function buildTests(
   const reading = move (path: string): string | undefined =>
     texts.get(realOr(path)) ?? (given === undefined ? undefined : given(path));
   let loaded = load(compilation, entry, src, reading);
-  let tests: Test[] = [];
+  let tests: Test[];
   let program: Stmt[] = [];
-  let functions: string[] = [];
+  let functions: string[];
   let ran = new Map<usize, Outcome>();
   try {
     let paths: string[] = [];
@@ -4609,6 +4612,8 @@ function interpreted(
 // where they must pass, then once against each mutant of the code outside them, each a fresh build.
 // A mutant the tests still pass survived and is named; one that doesn't compile is only counted.
 // Gives 1 when any survived.
+// CLI command handler; runs alone and blocks no other task.
+@allow("blocking")
 /** @throws {Error | IoError | JsonError} */
 async function mutatePackage(
   fresh: () => BuildSession,
@@ -4640,6 +4645,8 @@ async function mutatePackage(
   }
 }
 
+// CLI command handler; runs alone and blocks no other task.
+@allow("blocking")
 /** @throws {Error | IoError | JsonError} */
 async function mutating(
   fresh: () => BuildSession,
@@ -4687,7 +4694,7 @@ async function mutating(
     const shown = relative(process.cwd(), f);
     for (const m of mutantsIn(src)) {
       const text = mutated(src, m);
-      let code: i64 = 0;
+      let code: i64;
       try {
         code = await mutantRun(
           fresh(),
@@ -4725,6 +4732,8 @@ async function mutating(
 
 // Builds the tests at `out`, `read` giving a mutant's text, and runs those `wanted` picks, or all of
 // them. Gives the run's exit code, 1 when a test failed, or -1 when no test was picked.
+// CLI command handler; runs alone and blocks no other task.
+@allow("blocking")
 /** @throws {CompileError | Error | IoError | JsonError} */
 async function mutantRun(
   session: BuildSession,
@@ -4793,6 +4802,8 @@ function sameFile(path: string, real: string): boolean {
 
 // Runs the tests of the package at `dir` whose name holds `filter`, or every test of the file
 // `filter` names, each in a process of its own. Gives the exit code.
+// CLI command handler; runs alone and blocks no other task.
+@allow("blocking")
 /** @throws {Error | IoError | JsonError} */
 async function testPackage(
   fresh: () => BuildSession,
@@ -4802,7 +4813,7 @@ async function testPackage(
   options: Ref<RunOptions>,
 ): Promise<i64> {
   const out = join(scratchDir("fishc-test-"), "tests");
-  let code: i64 = 1;
+  let code: i64;
   try {
     code = await testsIn(fresh, dir, out, filter, release, options);
   } catch (e) {
@@ -4841,7 +4852,7 @@ function listTests(
   for (const f of files) {
     const file = relative(dir, f);
     const src = readFileSync(f, "utf8");
-    let names: string[] = [];
+    let names: string[];
     try {
       names = testsListedIn(src, file, docs);
     } catch (e) {
@@ -4906,6 +4917,8 @@ function wholeNumber(text: string): usize | undefined {
 }
 
 // `testPackage`'s build and run, the build at `out`.
+// CLI command handler; runs alone and blocks no other task.
+@allow("blocking")
 /** @throws {Error | IoError | JsonError} */
 async function testsIn(
   fresh: () => BuildSession,
@@ -4926,11 +4939,7 @@ async function testsIn(
   }
   let runOptions = options.clone();
   if (runOptions.since !== undefined) {
-    let selection: SinceSelection = {
-      selected: [],
-      omitted: [],
-      omittedTests: 0,
-    };
+    let selection: SinceSelection;
     try {
       selection = selectTestsSince(
         dir,
@@ -5034,6 +5043,8 @@ function shardFiles(
 
 // Checks the `// fish-expect-error` comments of `files`, unless a name picks the tests, then builds
 // the tests of `files` at `out` and runs those whose name holds `wanted`, or all of them.
+// CLI command handler; runs alone and blocks no other task.
+@allow("blocking")
 /** @throws {Error | IoError | JsonError} */
 async function testFiles(
   fresh: () => BuildSession,
@@ -5074,6 +5085,8 @@ function onlyReleaseFiles(files: Ref<string[]>): boolean {
 }
 
 // `testFiles`' build and run; `expecting` says comments were checked, so no test is still something.
+// CLI command handler; runs alone and blocks no other task.
+@allow("blocking")
 /** @throws {Error | IoError | JsonError} */
 async function testsBuilt(
   fresh: () => BuildSession,
@@ -5448,6 +5461,8 @@ function debugTests(
 // `fishc test --watch`: runs the tests `arg` picks, then, each time files they depend on change,
 // builds and runs again only the test files that import a changed file, directly or through others,
 // or are one, until SIGINT or SIGTERM, giving the exit code. Each run's build takes a session of its own from `fresh`.
+// CLI command handler; runs alone and blocks no other task.
+@allow("blocking")
 /** @throws {Error | IoError | JsonError} */
 async function watchTests(
   fresh: () => BuildSession,
@@ -5466,8 +5481,8 @@ async function watchTests(
   for (const message of problems)
     console.error(message.replace(/^fishc fmt/, "fishc test"));
   // With no argument the package's files are found again each round, so a new one joins.
-  let roots: string[] = [];
-  let wanted: string | undefined = undefined;
+  let roots: string[];
+  let wanted: string | undefined;
   if (typeof picked === "string") {
     console.error(picked);
     rmSync(scratch, { recursive: true, force: true });
@@ -5560,6 +5575,8 @@ function watchTestDeps(
 // rechecks that body, printing the warnings and the error or that it checks cleanly, until SIGINT
 // or SIGTERM, giving the exit code. Nothing is generated, built or run. Each check takes a session
 // of its own from `fresh`, since a check uses up the one it is given.
+// CLI command handler; runs alone and blocks no other task.
+@allow("blocking")
 /** @throws {IoError} */
 async function watchCheck(
   fresh: () => BuildSession,
@@ -5955,6 +5972,8 @@ class FuzzChildGuard {
 
 // Runs one built libFuzzer binary with inherited stdio so progress streams live in O(1) memory,
 // detecting any saved crash artifact and printing the formatted reproducer.
+// CLI command handler; runs alone and blocks no other task.
+@allow("blocking")
 /** @throws {IoError} */
 async function runFuzzBinary(
   binary: string,
@@ -6031,6 +6050,8 @@ async function runFuzzBinary(
   return 1;
 }
 
+// CLI command handler; runs alone and blocks no other task.
+@allow("blocking")
 /** @throws {Error | IoError | JsonError} */
 async function runFuzzLoop(
   dir: string,
@@ -6083,6 +6104,8 @@ async function runFuzzLoop(
   return { kind: "exit", code: 0 };
 }
 
+// CLI command handler; runs alone and blocks no other task.
+@allow("blocking")
 /** @throws {Error | IoError | JsonError} */
 async function runFuzz(
   session: BuildSession,
@@ -6093,7 +6116,7 @@ async function runFuzz(
   fileArg: string | undefined,
   options: Ref<FuzzOptions>,
 ): Promise<i64> {
-  let targets: FuzzTarget[] = [];
+  let targets: FuzzTarget[];
   try {
     targets = discoverFuzz(session, dir, files);
   } catch (e) {
@@ -6137,7 +6160,7 @@ async function runFuzz(
   }
   const cc = findFuzzerClang(options.asan);
   const scratch = scratchDir("fishc-fuzz-");
-  let code: i64 = 0;
+  let code: i64;
   try {
     const outcome = await Promise.race([
       runFuzzLoop(
@@ -6311,7 +6334,7 @@ function runBenches(
   const scratch = scratchDir("fishc-bench-");
   try {
     const binary = join(scratch, "benches");
-    let benches: Bench[] = [];
+    let benches: Bench[];
     try {
       benches = buildBenches(
         session,
@@ -8884,6 +8907,8 @@ function replInspected(
 
 // `fishc jupyter <connection-file>`: a Jupyter kernel whose cells are answered as the repl answers
 // lines, keeping declarations and bindings from one cell to the next.
+// CLI command handler; runs alone and blocks no other task.
+@allow("blocking")
 /** @throws {Error | IoError | JsonError} */
 async function runJupyter(
   path: string,
@@ -9565,8 +9590,8 @@ function openapiFile(
       looked,
       undefined,
     );
-    let text = "";
-    let left: LeftOut[] = [];
+    let text: string;
+    let left: LeftOut[];
     let opaque: OpaqueMiddleware[] = [];
     let changes: string[] = [];
     if (client) {
@@ -9636,7 +9661,7 @@ function openapiFile(
 function loadOpenapiInput(
   file: string,
 ): { doc: Json; warnings: string[] } | { code: i64; err: string } {
-  let raw = "";
+  let raw: string;
   try {
     raw = readFileSync(file, "utf8");
   } catch (e) {
@@ -10138,7 +10163,7 @@ function bloatReport(
     );
     return process.exit(0);
   }
-  let sized: Sized[] = [];
+  let sized: Sized[];
   let unit = "IR text";
   if (file.endsWith(".fsh")) {
     sized = irFunctions(reportedIr(file, release));
@@ -10338,7 +10363,6 @@ function codemodReport(
     else console.error(`fishc codemod: ${(e as { message: string }).message}`);
     process.exit(1);
   }
-  return process.exit(1);
 }
 
 // `fishc expand`: `file` printed with its macros, decorators and derives expanded.
@@ -10360,6 +10384,8 @@ function expandReport(file: string): never {
 // `fishc db check`: the program at `file` checked, then each of its sql templates planned by the
 // Postgres at `url`, its warnings and errors printed; 1 when Postgres couldn't plan one, or with
 // `strict` when any warned.
+// CLI command handler; runs alone and blocks no other task.
+@allow("blocking")
 async function dbCheck(
   file: string,
   url: string | undefined,
@@ -10373,7 +10399,7 @@ async function dbCheck(
     fail(`fishc db check: '${file}' isn't a .fsh file`);
   if (!existsSync(file)) fail(`fishc db check: '${file}' doesn't exist`);
   let src = "";
-  let queries: PlannedQuery[] = [];
+  let queries: PlannedQuery[];
   let sources: Source[] = [];
   try {
     src = readFileSync(file, "utf8");
@@ -10386,7 +10412,7 @@ async function dbCheck(
     else console.error(`fishc db check: ${(e as { message: string }).message}`);
     return 1;
   }
-  let found: CompileError[] = [];
+  let found: CompileError[];
   try {
     found = await planAll(url!, queries);
   } catch (e) {
@@ -10978,6 +11004,8 @@ function unsolved(
 // compile and waits for it to be saved, going on to the next once it compiles, until all do. With
 // `hint`, the hint of the first that doesn't; with `once`, the first that doesn't, without waiting.
 // Gives the exit code: 0 once every exercise compiles.
+// CLI command handler; runs alone and blocks no other task.
+@allow("blocking")
 /** @throws {IoError} */
 async function learn(hint: boolean, once: boolean): Promise<i64> {
   const dir = join(process.cwd(), FOLDER);
@@ -11090,7 +11118,7 @@ function writeImports(
   if (stale.length === 0) return true;
   let at = join(member.dir, MANIFEST);
   let client: string | undefined = undefined;
-  let types = "";
+  let types: string;
   try {
     const manifest = loadManifest(at);
     const entry = join(member.dir, manifest.entry);
@@ -11660,18 +11688,6 @@ function witFile(file: string): never {
   return process.exit(0);
 }
 
-// The include flags `python3-config` gives for Python's headers.
-/** @throws {Error | IoError} */
-function pythonIncludes(): string[] {
-  const missing =
-    "fishc build: a Python module is built against Python's headers, found with python3-config, which isn't on PATH; install Python 3 with its development files (python3-dev on Debian and Ubuntu, python3-devel on Fedora, or python from Homebrew)";
-  if (which("python3-config") === null) throw new Error(missing);
-  const found = spawnSync("python3-config", ["--includes"]);
-  const flags = new TextDecoder().decode(found.stdout).trim();
-  if (found.status !== 0 || flags === "") throw new Error(missing);
-  return flags.split(/\s+/);
-}
-
 // `fishc build --mobile ios|android|react-native`: the file's exports as a module an app calls, in
 // `<name>-<platform>` beside it unless `out` says where. A panic aborts, since unwinding into Swift
 // or JNI frames is undefined. Gives the exit code.
@@ -11966,7 +11982,6 @@ function scriptCalled(
 
 // Runs a script as npm does: by the shell, in the package's directory, with `args` appended, each
 // passed as one word through "$@" rather than quoted into the command.
-/** @throws {IoError} */
 function ranScript(
   called: Ref<{ script: Script; dir: string }>,
   args: Ref<string[]>,
@@ -12120,7 +12135,7 @@ function runScript(script: string, args: Ref<string[]>): i64 {
 // snippet's text and run as a script, so the same text runs again from the binary kept for it.
 /** @throws {IoError} */
 function runEval(code: string, args: Ref<string[]>): i64 {
-  let source = "";
+  let source: string;
   try {
     source = evalProgram(code);
   } catch (e) {
@@ -12184,7 +12199,7 @@ function dbRead(command: string, url: string, views: boolean): string {
 /** @throws {IoError} */
 function dbPull(url: string, out: string | undefined): never {
   const read = dbRead("pull", url, false);
-  let source = "";
+  let source: string;
   try {
     source = tableTypes(dialectOf(url), JSON.parse<DbColumn[]>(read));
     if (out === undefined) process.stdout.write(source);
@@ -12218,7 +12233,7 @@ function confirmMigrate(prompt: string): boolean {
   let line: u8[] = [];
   let byte = new Uint8Array(1);
   while (true) {
-    let n: i64 = 0;
+    let n: i64;
     try {
       n = readSync(0, byte, 0, 1, null);
     } catch (_e) {
@@ -12241,7 +12256,7 @@ function answer(question: string): boolean {
     let byte = new Uint8Array(1);
     let ended = false;
     while (true) {
-      let n: i64 = 0;
+      let n: i64;
       try {
         n = readSync(0, byte, 0, 1, null);
       } catch (e) {
@@ -12345,6 +12360,8 @@ function pinnedFishc(): { version: string; binary: string } | undefined {
   }
 }
 
+// CLI command handler; runs alone and blocks no other task.
+@allow("blocking")
 /** @throws {Error | IoError | JsonError} */
 async function main(): Promise<void> {
   const pinned = pinnedFishc();
@@ -15023,9 +15040,9 @@ async function main(): Promise<void> {
     const second = positionals.length > 2 ? positionals[2] : undefined;
     const isFile = first !== undefined && first.endsWith(".fsh");
     if (!isFile && second !== undefined) fail(usage);
-    let dir = "";
+    let dir: string;
     let files: string[] = [];
-    let filter: string | undefined = undefined;
+    let filter: string | undefined;
     if (isFile) {
       if (!existsSync(first!) || !statSync(first!).isFile())
         fail(`fishc fuzz: can't find file '${first!}'`);
@@ -15105,9 +15122,9 @@ async function main(): Promise<void> {
     const second = positionals.length > 2 ? positionals[2] : undefined;
     const isFile = first !== undefined && first.endsWith(".fsh");
     if (!isFile && second !== undefined) fail(usage);
-    let dir = "";
+    let dir: string;
     let files: string[] = [];
-    let filter: string | undefined = undefined;
+    let filter: string | undefined;
     if (isFile) {
       if (!existsSync(first!) || !statSync(first!).isFile())
         fail(`fishc bench: can't find file '${first!}'`);
@@ -16727,9 +16744,9 @@ async function main(): Promise<void> {
       "fishc build: '--attest' writes a signed SLSA provenance statement beside a compiled binary; leave it out of other builds and commands",
     );
   const deny = values["deny-warnings"] === true;
-  if (deny && command !== "build")
+  if (deny && command !== "build" && command !== "check")
     fail(
-      `fishc ${command ?? ""}: '--deny-warnings' fails a build that reports a warning; build with 'fishc build --deny-warnings'`,
+      `fishc ${command ?? ""}: '--deny-warnings' fails a build or check that reports a warning; pass it to 'fishc build' or 'fishc check'`,
     );
   if (
     deny &&
@@ -16973,6 +16990,7 @@ async function main(): Promise<void> {
     const checkAllowed = new Set([
       "panic",
       "json",
+      "deny-warnings",
       "portable",
       "locked",
       "offline",
@@ -17018,7 +17036,7 @@ async function main(): Promise<void> {
       // Nothing but the warnings is read once the check ends, so it keeps what a plain build keeps.
       const made = await checkedFileAsync(plain(sessionFor()), target);
       reportTimings(made.session, FRONT_END, start);
-      reportWarnings(made.warnings, target, asJson, false);
+      reportWarnings(made.warnings, target, asJson, deny);
       if (values.portable === true && !portableReported(target))
         process.exit(1);
     } catch (e) {
@@ -17932,7 +17950,7 @@ async function main(): Promise<void> {
       const attestKey =
         attestKeyPath !== undefined ? loadSigningKey(attestKeyPath) : undefined;
       try {
-        let warnings: CompileError[] = [];
+        let warnings: CompileError[];
         let npm: NpmPart[] = [];
         if (lib !== undefined)
           warnings = buildLibrary(

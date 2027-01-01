@@ -1497,7 +1497,7 @@ export class Lowering {
     let nsrn: i64 = 0;
     for (let j: usize = 0; j < ls.length; j += 2) {
       const lt = ls[j + 1]!;
-      let at: i64 = 0;
+      let at: i64;
       if (this.isFloat(lt)) {
         at = 32 + nsrn;
         nsrn++;
@@ -1566,7 +1566,7 @@ export class Lowering {
       }
       for (let j: usize = 0; j < ls.length; j += 2) {
         const lt = ls[j + 1]!;
-        let at: i64 = 0;
+        let at: i64;
         if (lt === T_I128) {
           if (ngrn <= 6) {
             at = ngrn;
@@ -1821,7 +1821,7 @@ export class Lowering {
     for (let k: i64 = 1; k < n; k++) {
       const o = o0 + k;
       const kind = this.opKind(o);
-      let scale: i64 = 0;
+      let scale: i64;
       if (k === 1) scale = this.size(t);
       else if (this.kind(t) === K_STRUCT) {
         const idx = this.opValue(o);
@@ -1873,7 +1873,7 @@ export class Lowering {
       }
       this.fvalue(o0, D16, single);
       this.fvalue(o0 + 1, D17, single);
-      let base: i64 = 0;
+      let base: i64;
       if (op === B_FADD) base = 0x1e602800;
       else if (op === B_FSUB) base = 0x1e603800;
       else if (op === B_FMUL) base = 0x1e600800;
@@ -3092,7 +3092,7 @@ export class Lowering {
       this.cmpReg(X9, X12);
       this.bcond(NE, again);
     } else {
-      let base: i64 = 0;
+      let base: i64;
       if (op === R_XCHG) base = 0x38e08000;
       else if (op === R_ADD || op === R_SUB) base = 0x38e00000;
       else if (op === R_AND) base = 0x38e01000;

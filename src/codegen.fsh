@@ -1021,7 +1021,7 @@ class Codegen implements PrintHost, CodegenHost {
               ),
             );
             let params: string[] = [...self];
-            const signature = this.inst(instance).signature!;
+            const signature = this.inst(instance).signature!.clone();
             for (const t of signature)
               for (const p of shimParams(
                 this.tables.typing,
@@ -1161,7 +1161,7 @@ class Codegen implements PrintHost, CodegenHost {
               this.allocas.push("  %this = load ptr, ptr %this.at");
             }
           }
-          const locals2 = this.inst(instance).frame!.locals;
+          const locals2 = this.inst(instance).frame!.locals.clone();
           for (const [local, i] of locals2) {
             const slot3 = this.statements().slot(local);
             field(this, slot3, i);
@@ -1175,19 +1175,19 @@ class Codegen implements PrintHost, CodegenHost {
             )
               field(this, `%loop${i}`, i);
           // A `for await` loop's third field is the future it awaits.
-          const loops2 = this.inst(instance).frame!.loops;
+          const loops2 = this.inst(instance).frame!.loops.clone();
           for (const [s, i] of loops2) {
             const more: usize[] =
               (s as { await?: boolean }).await === true ? [i + 2] : [];
             for (const j of [i, i + 1, ...more]) field(this, `%loop${j}`, j);
           }
-          const awaits2 = this.inst(instance).frame!.awaits;
+          const awaits2 = this.inst(instance).frame!.awaits.clone();
           for (const i of awaits2.values()) {
             field(this, `%await${i}`, i);
             if (frameFields[i - 1]!.name === HELD_TEMPORARIES)
               field(this, `%match${i - 1}`, i - 1);
           }
-          const matches2 = this.inst(instance).frame!.matches;
+          const matches2 = this.inst(instance).frame!.matches.clone();
           for (const [e, i] of matches2) {
             field(this, `%match${i}`, i);
             if (frameFields[i - 1]!.name === HELD_TEMPORARIES)
@@ -1197,9 +1197,9 @@ class Codegen implements PrintHost, CodegenHost {
             if (gives !== undefined && gives !== "void" && gives !== "never")
               field(this, `%match${i + 1}`, i + 1);
           }
-          const copies2 = this.inst(instance).frame!.copies;
+          const copies2 = this.inst(instance).frame!.copies.clone();
           for (const i of copies2.values()) field(this, `%copy${i}`, i);
-          const lent2 = this.inst(instance).frame!.lent;
+          const lent2 = this.inst(instance).frame!.lent.clone();
           for (const i of lent2.values()) field(this, `%copy${i}`, i);
           for (let i: usize = 0; i < frameFields.length; i++) {
             if (frameFields[i]!.name === GIVEN_RETURN)
@@ -1722,7 +1722,7 @@ class Codegen implements PrintHost, CodegenHost {
 
   // The attributes an instance's `@inline` and `@cold` marks ask for, each followed by a space.
   hinted(this: Mut<this>, i: InstanceId): string {
-    const hints = this.bodyAt(i).hints;
+    const hints = this.bodyAt(i).hints?.clone();
     return hints === undefined ? "" : hints.map((h) => `${h} `).join("");
   }
 
@@ -1959,7 +1959,7 @@ class Codegen implements PrintHost, CodegenHost {
   // What a probe's call sites refer to: DTrace's two symbols, or the semaphore stapsdt reads.
   declareProbe(this: Mut<this>, instance: InstanceId): void {
     const name = this.bodyAt(instance).name;
-    const params = this.inst(instance).signature!;
+    const params = this.inst(instance).signature!.clone();
     const kind = probeKind(
       this.tables.session.build?.triple ?? "",
       process.platform,
@@ -2589,7 +2589,7 @@ class Codegen implements PrintHost, CodegenHost {
   pushFrame(this: Mut<this>, i: InstanceId): string[] {
     if (!this.framingOn) return [];
     this.frames = true;
-    const closure = this.bodyAt(i).closure;
+    const closure = this.bodyAt(i).closure?.clone();
     if (closure !== undefined && closure.self === undefined) {
       const written = this.bodyAt(i);
       const start = written.start;
@@ -2830,7 +2830,7 @@ class Codegen implements PrintHost, CodegenHost {
   }
 
   private writtenFrameName(i: InstanceId): string {
-    const closure = this.bodyAt(i).closure;
+    const closure = this.bodyAt(i).closure?.clone();
     if (closure !== undefined) {
       if (closure.self !== undefined) return closure.self;
       const written = this.bodyAt(i);
@@ -3024,7 +3024,7 @@ class Codegen implements PrintHost, CodegenHost {
     this.threadLocalGlobals.set(name, symbol);
     const inst = info.instance!;
     const type = info.type!;
-    let data: string | undefined = undefined;
+    let data: string | undefined;
     try {
       let host = new ComptimeHost(this.tables);
       const value = comptimeBody(host, inst);

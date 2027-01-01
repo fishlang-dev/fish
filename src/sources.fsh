@@ -14,7 +14,7 @@ export function sources(
   root: string = dir,
 ): string[] {
   let found: string[] = [];
-  let names: string[] = [];
+  let names: string[];
   try {
     names = readdirSync(dir);
   } catch (_e) {
@@ -22,8 +22,8 @@ export function sources(
   }
   for (const name of names) {
     const path = join(dir, name);
-    let directory = false;
-    let file = false;
+    let directory: boolean;
+    let file: boolean;
     try {
       const entry = lstatSync(path);
       directory = entry.isDirectory();

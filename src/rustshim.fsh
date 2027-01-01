@@ -356,7 +356,6 @@ function rustType(c: Ref<Crossing>): string {
     case "option":
       return `Option<${rustType(c.of)}>`;
   }
-  return "";
 }
 
 // The C parameters of the shim a crossing value takes, as Rust declares them.

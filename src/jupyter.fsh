@@ -90,7 +90,7 @@ export function received(key: string, frames: Ref<u8[][]>): Message | null {
     )
   )
     return null;
-  let type = "";
+  let type: string;
   try {
     type = JSON.parse<{ msg_type: string }>(parts[0]).msg_type;
   } catch (_e) {

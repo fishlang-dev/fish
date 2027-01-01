@@ -45,7 +45,7 @@ export function analyze(
   compilation.topology = topologyFileOf(file);
   compilation.tests = true;
   let loaded = load(compilation, file, src, read);
-  let program: Stmt[] = [];
+  let program: Stmt[];
   try {
     const first = loaded.modules[0]!.pkg;
     let own: string[] = [];
