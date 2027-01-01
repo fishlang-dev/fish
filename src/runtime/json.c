@@ -20,6 +20,174 @@ static void fsh_json_unsaid(char *message) {
   if (message && --((int64_t *)message)[-1] == 0) fsh_rt_free((int64_t *)message - 1);
 }
 
+typedef struct fsh_json_issue {
+  char *path;
+  char *expected;
+  char *message;
+} fsh_json_issue;
+
+static _Thread_local int64_t fsh_json_tls_limit = 0;
+static _Thread_local fsh_json_issue *fsh_json_tls_issues = NULL;
+static _Thread_local int64_t fsh_json_tls_count = 0;
+static _Thread_local int32_t fsh_json_tls_truncated = 0;
+
+static char *fsh_json_dup(const char *s, int64_t n) {
+  char *out = fsh_rt_alloc(n + 1);
+  if (n > 0) memcpy(out, s, (size_t)n);
+  out[n] = '\0';
+  return out;
+}
+
+static void fsh_json_free_issues(fsh_json_issue *issues, int64_t count) {
+  if (!issues) return;
+  for (int64_t i = 0; i < count; i++) {
+    fsh_rt_free(issues[i].path);
+    fsh_rt_free(issues[i].expected);
+    fsh_rt_free(issues[i].message);
+  }
+  fsh_rt_free(issues);
+}
+
+static void fsh_json_strip_path(
+    const char *path, int64_t len, const char **out_ptr, int64_t *out_len) {
+  if (len <= 0) {
+    *out_ptr = "";
+    *out_len = 0;
+  } else if (len == 1 && path[0] == '$') {
+    *out_ptr = "";
+    *out_len = 0;
+  } else if (len >= 2 && path[0] == '$' && path[1] == '.') {
+    *out_ptr = path + 2;
+    *out_len = len - 2;
+  } else if (len >= 2 && path[0] == '$' && path[1] == '[') {
+    *out_ptr = path + 1;
+    *out_len = len - 1;
+  } else {
+    *out_ptr = path;
+    *out_len = len;
+  }
+}
+
+static void fsh_json_record_issue(
+    fsh_json_in *r,
+    const char *path,
+    int64_t path_len,
+    const char *expected,
+    const char *message) {
+  if (r->collect_limit <= 0 || r->spent) return;
+  if (r->issue_count >= r->collect_limit) {
+    r->truncated = 1;
+    return;
+  }
+  if (r->issue_count >= r->issue_cap) {
+    int64_t next = r->issue_cap ? r->issue_cap * 2 : 8;
+    fsh_json_issue *grown = fsh_rt_alloc(next * (int64_t)sizeof(fsh_json_issue));
+    if (r->issues) {
+      memcpy(grown, r->issues, (size_t)r->issue_count * sizeof(fsh_json_issue));
+      fsh_rt_free(r->issues);
+    }
+    r->issues = grown;
+    r->issue_cap = next;
+  }
+  r->issues[r->issue_count].path = fsh_json_dup(path, path_len);
+  r->issues[r->issue_count].expected = fsh_json_dup(expected, (int64_t)strlen(expected));
+  r->issues[r->issue_count].message = fsh_json_dup(message, (int64_t)strlen(message));
+  r->issue_count++;
+}
+
+static void fsh_json_record_field_issue(
+    fsh_json_in *r,
+    const char *field,
+    int64_t field_len,
+    const char *expected,
+    const char *message) {
+  const char *parent = "";
+  int64_t parent_len = 0;
+  fsh_json_strip_path(r->path, r->path_length, &parent, &parent_len);
+  if (parent_len == 0) {
+    fsh_json_record_issue(r, field, field_len, expected, message);
+    return;
+  }
+  int64_t full_len = parent_len + 1 + field_len;
+  char *full = fsh_rt_alloc(full_len + 1);
+  memcpy(full, parent, (size_t)parent_len);
+  full[parent_len] = '.';
+  memcpy(full + parent_len + 1, field, (size_t)field_len);
+  full[full_len] = '\0';
+  fsh_json_record_issue(r, full, full_len, expected, message);
+  fsh_rt_free(full);
+}
+
+void fsh_rt_json_collect_begin(int64_t limit) {
+  fsh_json_free_issues(fsh_json_tls_issues, fsh_json_tls_count);
+  fsh_json_tls_issues = NULL;
+  fsh_json_tls_count = 0;
+  fsh_json_tls_truncated = 0;
+  fsh_json_tls_limit = limit > 0 ? limit : 0;
+}
+
+void fsh_rt_json_collect_clear(void) {
+  fsh_json_free_issues(fsh_json_tls_issues, fsh_json_tls_count);
+  fsh_json_tls_issues = NULL;
+  fsh_json_tls_count = 0;
+  fsh_json_tls_truncated = 0;
+  fsh_json_tls_limit = 0;
+}
+
+int64_t fsh_rt_json_collect_count(void) {
+  return fsh_json_tls_count;
+}
+
+int32_t fsh_rt_json_collect_truncated(void) {
+  return fsh_json_tls_truncated;
+}
+
+const char *fsh_rt_json_collect_path(int64_t i) {
+  if (i < 0 || i >= fsh_json_tls_count || !fsh_json_tls_issues) return "";
+  return fsh_json_tls_issues[i].path;
+}
+
+const char *fsh_rt_json_collect_expected(int64_t i) {
+  if (i < 0 || i >= fsh_json_tls_count || !fsh_json_tls_issues) return "";
+  return fsh_json_tls_issues[i].expected;
+}
+
+const char *fsh_rt_json_collect_message(int64_t i) {
+  if (i < 0 || i >= fsh_json_tls_count || !fsh_json_tls_issues) return "";
+  return fsh_json_tls_issues[i].message;
+}
+
+int32_t fsh_rt_json_collecting(fsh_json_in *r) {
+  return r->collect_limit > 0 && !r->quiet && r->unions == 0 && !r->spent &&
+         !r->truncated && !r->syntax_err;
+}
+
+int64_t fsh_rt_json_pos(fsh_json_in *r) {
+  return r->at;
+}
+
+int64_t fsh_rt_json_depth(fsh_json_in *r) {
+  return r->depth;
+}
+
+int32_t fsh_rt_json_peek(fsh_json_in *r);
+int32_t fsh_rt_json_skip(fsh_json_in *r);
+
+int32_t fsh_rt_json_recover(
+    fsh_json_in *r, int64_t start_at, int64_t start_depth, int32_t close_delim) {
+  if (r->syntax_err || r->spent || r->truncated) return 0;
+  int32_t c = fsh_rt_json_peek(r);
+  if (r->at > start_at && r->depth == start_depth &&
+      (c == ',' || c == close_delim))
+    return 1;
+  r->at = start_at;
+  r->depth = start_depth;
+  r->quiet++;
+  int32_t ok = fsh_rt_json_skip(r);
+  r->quiet--;
+  return ok;
+}
+
 fsh_json_in *fsh_rt_json_in(fsh_str *s) {
   fsh_json_in *r = fsh_rt_alloc(sizeof(fsh_json_in));
   // A small string's view ends with this call, so the reader keeps its own copy of the bytes.
@@ -42,6 +210,12 @@ fsh_json_in *fsh_rt_json_in(fsh_str *s) {
   r->notes = NULL;
   r->noted = r->note_slots = 0;
   r->indices = NULL;
+  r->collect_limit = fsh_json_tls_limit;
+  fsh_json_tls_limit = 0;
+  r->issues = NULL;
+  r->issue_count = r->issue_cap = 0;
+  r->truncated = 0;
+  r->syntax_err = 0;
   return r;
 }
 
@@ -106,6 +280,14 @@ fsh_str *fsh_rt_json_close(fsh_json_in *r) {
   }
   fsh_rt_free(r->notes);
   fsh_json_free_indices(r->indices);
+  if (r->collect_limit > 0) {
+    fsh_json_free_issues(fsh_json_tls_issues, fsh_json_tls_count);
+    fsh_json_tls_issues = r->issues;
+    fsh_json_tls_count = r->issue_count;
+    fsh_json_tls_truncated = r->truncated;
+  } else {
+    fsh_json_free_issues(r->issues, r->issue_count);
+  }
   fsh_json_unsaid(r->error);
   fsh_rt_free(r->path);
   fsh_rt_free(r);
@@ -188,6 +370,7 @@ static int32_t fsh_json_error(fsh_json_in *r, char *message) {
 // Text that isn't JSON, in JavaScript's words.
 static int32_t fsh_json_syntax(fsh_json_in *r) {
   if (r->quiet) return 0;
+  r->syntax_err = 1;
   char *message = fsh_json_message(96);
   if (r->at >= r->n) snprintf(message, 96, "Unexpected end of JSON input");
   else {
@@ -195,6 +378,12 @@ static int32_t fsh_json_syntax(fsh_json_in *r) {
     int64_t width = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
     if (r->at + width > r->n) width = r->n - r->at;
     snprintf(message, 96, "Unexpected token %.*s in JSON at position %lld", (int)width, (const char *)r->p + r->at, (long long)r->at);
+  }
+  if (r->collect_limit > 0 && r->unions == 0) {
+    const char *p = "";
+    int64_t plen = 0;
+    fsh_json_strip_path(r->path, r->path_length, &p, &plen);
+    fsh_json_record_issue(r, p, plen, "valid JSON", message);
   }
   return fsh_json_error(r, message);
 }
@@ -204,6 +393,12 @@ static int32_t fsh_json_expected(fsh_json_in *r, const char *what, int32_t weak)
   int64_t size = strlen(what) + r->path_length + 16;
   char *message = fsh_json_message(size);
   snprintf(message, size, "expected %s at %.*s", what, (int)r->path_length, r->path);
+  if (r->collect_limit > 0 && r->unions == 0) {
+    const char *p = "";
+    int64_t plen = 0;
+    fsh_json_strip_path(r->path, r->path_length, &p, &plen);
+    fsh_json_record_issue(r, p, plen, what, message);
+  }
   return fsh_json_kept(r, message, weak);
 }
 
@@ -217,12 +412,19 @@ int32_t fsh_rt_json_unlike(fsh_json_in *r, const char *what) {
   return fsh_json_expected(r, what, 1);
 }
 
-int32_t fsh_rt_json_missing(fsh_json_in *r, const char *name) {
+int32_t fsh_rt_json_missing_as(fsh_json_in *r, const char *name, const char *expected) {
   if (r->quiet) return 0;
   int64_t size = strlen(name) + r->path_length + 24;
   char *message = fsh_json_message(size);
   snprintf(message, size, "missing field '%s' at %.*s", name, (int)r->path_length, r->path);
+  if (r->collect_limit > 0 && r->unions == 0) {
+    fsh_json_record_field_issue(r, name, (int64_t)strlen(name), expected, message);
+  }
   return fsh_json_error(r, message);
+}
+
+int32_t fsh_rt_json_missing(fsh_json_in *r, const char *name) {
+  return fsh_rt_json_missing_as(r, name, "value");
 }
 
 static unsigned char fsh_json_ascii_lower(unsigned char c) {
@@ -313,6 +515,9 @@ int32_t fsh_rt_json_unexpected(
              "unexpected field '%.*s' at %.*s",
              (int)key->length, key->bytes,
              (int)r->path_length, r->path);
+  }
+  if (r->collect_limit > 0 && r->unions == 0) {
+    fsh_json_record_field_issue(r, key->bytes, key->length, "known field", message);
   }
   return fsh_json_error(r, message);
 }
@@ -495,6 +700,12 @@ int32_t fsh_rt_json_int(fsh_json_in *r, __int128 *out, int32_t bits, int32_t is_
     int64_t size = strlen(what) + r->path_length + length + 32;
     char *message = fsh_json_message(size);
     snprintf(message, size, "%.*s doesn't fit %s at %.*s", (int)length, (const char *)p, what, (int)r->path_length, r->path);
+    if (r->collect_limit > 0 && r->unions == 0) {
+      const char *path_ptr = "";
+      int64_t path_len = 0;
+      fsh_json_strip_path(r->path, r->path_length, &path_ptr, &path_len);
+      fsh_json_record_issue(r, path_ptr, path_len, what, message);
+    }
     return fsh_json_error(r, message);
   }
   *out = negative ? (__int128)(0 - magnitude) : (__int128)magnitude;
@@ -1290,6 +1501,12 @@ static int32_t fsh_json_after(fsh_json_in *r, fsh_json_union *u, const char *of,
   }
   r->at = u->start;
   fsh_json_settle(r, what);
+  if (r->collect_limit > 0 && r->unions == 1 && r->error) {
+    const char *p = "";
+    int64_t plen = 0;
+    fsh_json_strip_path(r->path, r->path_length, &p, &plen);
+    fsh_json_record_issue(r, p, plen, what, r->error);
+  }
   if (r->error && r->unions > 1 && fsh_json_again(r, u)) {
     fsh_json_failure *f = fsh_rt_alloc(sizeof(fsh_json_failure));
     *f = (fsh_json_failure){fsh_json_said(r->error), r->error_at, r->weak, r->settled, r->forgot};

@@ -229,9 +229,24 @@ function methodText(
 }
 
 const PRELUDE = `export class ClientError extends Error {
-  constructor(readonly status: number, readonly body: string) {
+  constructor(readonly status: number, readonly body: string, readonly problem?: ProblemDetails) {
     super(\`request failed with \${status}: \${body}\`);
   }
+}
+
+export interface ValidationIssue {
+  path: string;
+  expected: string;
+  message: string;
+}
+
+export interface ProblemDetails {
+  type: string;
+  title: string;
+  status: number;
+  detail: string;
+  errors?: ValidationIssue[];
+  truncated?: boolean;
 }
 
 export class Client {
@@ -241,7 +256,14 @@ export class Client {
     const headers = new Headers(this.init.headers);
     if (body !== undefined) headers.set("content-type", "application/json");
     const res = await fetch(this.baseUrl.replace(/\\/$/, "") + path, { ...this.init, method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
-    if (!res.ok) throw new ClientError(res.status, await res.text());
+    if (!res.ok) {
+      const text = await res.text();
+      let problem: ProblemDetails | undefined;
+      if ((res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase() === "application/problem+json") {
+        try { problem = JSON.parse(text) as ProblemDetails; } catch {}
+      }
+      throw new ClientError(res.status, text, problem);
+    }
     return res;
   }
 

@@ -17,12 +17,7 @@ import type {
   TypeParam,
 } from "./parser.fsh";
 import { made } from "./match.fsh";
-import {
-  fields,
-  counted,
-  shareable,
-  unsentPart,
-} from "./resolve.fsh";
+import { fields, counted, shareable, unsentPart } from "./resolve.fsh";
 import { substituted } from "./generics.fsh";
 import {
   TypeMap,
@@ -2823,7 +2818,7 @@ export class Interop<C extends Context> {
     const read =
       typed.reads === undefined
         ? ""
-        : `let body: fsh_body; const fsh_kind = fsh_media(req, ${shape !== undefined}); if (fsh_kind === 415) return fsh_unsupported(req, ${shape !== undefined}); try { if (fsh_kind === 0) body = await req.json<fsh_body>(); else body = await fsh_form<fsh_body>(req, ${JSON.stringify(shape ?? "")}); } catch (e) { return fsh_refused(e.message); } `;
+        : `let body: fsh_body; const fsh_kind = fsh_media(req, ${shape !== undefined}); if (fsh_kind === 415) return fsh_unsupported(req, ${shape !== undefined}); try { if (fsh_kind === 0) body = await fsh_read<fsh_body>(req); else body = await fsh_form<fsh_body>(req, ${JSON.stringify(shape ?? "")}); } catch (e) { return fsh_refused(req, e); } `;
     const answer =
       made +
       (typed.gives === undefined
@@ -3497,7 +3492,9 @@ export class Interop<C extends Context> {
     if (usesReq) passed.push("req");
     if (usesState) passed.push("state");
     const call = `${awaits ? "await " : ""}%(${passed.join(", ")})`;
-    const body = returnsVoid ? `${call}; return fsh_empty();` : `return ${call};`;
+    const body = returnsVoid
+      ? `${call}; return fsh_empty();`
+      : `return ${call};`;
     const text = `fsh_handler |> (async (${head}) => { try { ${body} } catch (fsh_error) { return fsh_caught(fsh_error); } })`;
     const tb = this.ctx.tables();
     const parsed = respanExpr(parseExpression(text, tb.ids), at);
@@ -4141,7 +4138,10 @@ export class Interop<C extends Context> {
       stmts.push({
         id: nextId(this.ctx.tables().ids),
         kind: "return",
-        value: this.promiseSettleCall(callFulfilled, { start: onFulfilled.start, end: onFulfilled.end }),
+        value: this.promiseSettleCall(callFulfilled, {
+          start: onFulfilled.start,
+          end: onFulfilled.end,
+        }),
         start: onFulfilled.start,
         end: onFulfilled.end,
       });
@@ -4245,7 +4245,10 @@ export class Interop<C extends Context> {
       stmts.push({
         id: nextId(this.ctx.tables().ids),
         kind: "return",
-        value: this.promiseSettleCall(callFulfilled, { start: onFulfilled.start, end: onFulfilled.end }),
+        value: this.promiseSettleCall(callFulfilled, {
+          start: onFulfilled.start,
+          end: onFulfilled.end,
+        }),
         start: onFulfilled.start,
         end: onFulfilled.end,
       });
@@ -4341,7 +4344,10 @@ export class Interop<C extends Context> {
           stmts.push({
             id: nextId(this.ctx.tables().ids),
             kind: "expr",
-            expr: this.promiseSettleCall(callFinally, { start: onFinally.start, end: onFinally.end }),
+            expr: this.promiseSettleCall(callFinally, {
+              start: onFinally.start,
+              end: onFinally.end,
+            }),
             start: onFinally.start,
             end: onFinally.end,
           });
@@ -4372,7 +4378,10 @@ export class Interop<C extends Context> {
           stmts.push({
             id: nextId(this.ctx.tables().ids),
             kind: "expr",
-            expr: this.promiseSettleCall(callFinally, { start: onFinally.start, end: onFinally.end }),
+            expr: this.promiseSettleCall(callFinally, {
+              start: onFinally.start,
+              end: onFinally.end,
+            }),
             start: onFinally.start,
             end: onFinally.end,
           });
@@ -5868,14 +5877,12 @@ export class Interop<C extends Context> {
     for (let i: usize = 0; i < e.args.length; i++) {
       const t = i < types.length - 1 ? i : types.length - 1;
       if (!this.passes(e.args[i]!, given[i], types[t]!)) {
-        if (
-          !(
-            routerRoute &&
-            i === 2 &&
-            given[i] !== undefined &&
-            this.syncRouterHandlerFits(given[i]!)
-          )
-        )
+        if (!(
+          routerRoute &&
+          i === 2 &&
+          given[i] !== undefined &&
+          this.syncRouterHandlerFits(given[i]!)
+        ))
           return false;
       }
     }

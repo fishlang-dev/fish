@@ -39,6 +39,10 @@ export const TAKEN = new Set<string>([
   "Set",
   "Record",
   "Router",
+  "RouterOptions",
+  "ProblemDetails",
+  "ValidationIssue",
+  "ValidationErrorHandler",
   "fetch",
 ]);
 export const KEYWORDS = new Set<string>([
@@ -1023,7 +1027,14 @@ function uploadHelpers(
       `  }\n` +
       `  if (!res.ok) {\n` +
       `    const text = await res.text();\n` +
-      `    throw new ClientError(res.status, text);\n` +
+      `    const ct = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();\n` +
+      `    let problem: ProblemDetails | null = null;\n` +
+      `    if (ct === "application/problem+json") {\n` +
+      `      try {\n` +
+      `        problem = JSON.parse<ProblemDetails>(text);\n` +
+      `      } catch (_e) {}\n` +
+      `    }\n` +
+      `    throw new ClientError(res.status, text, problem);\n` +
       `  }\n` +
       `  return res;\n` +
       `}\n`;

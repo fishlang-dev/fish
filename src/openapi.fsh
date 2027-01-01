@@ -673,6 +673,17 @@ function resolveAuth(
   };
 }
 
+const VALIDATION_ISSUE_SCHEMA = `{"type":"object","properties":{"expected":{"type":"string"},"message":{"type":"string"},"path":{"type":"string"}},"required":["expected","message","path"]}`;
+const PROBLEM_DETAILS_SCHEMA = `{"type":"object","properties":{"detail":{"type":"string"},"errors":{"type":"array","items":{"$ref":"#/components/schemas/ValidationIssue"}},"status":{"type":"integer"},"title":{"type":"string"},"truncated":{"type":"boolean"},"type":{"type":"string"}},"required":["detail","status","title","type"]}`;
+
+function problemDetailsRef(components: Mut<Map<string, string>>): string {
+  if (!components.has("ValidationIssue"))
+    components.set("ValidationIssue", VALIDATION_ISSUE_SCHEMA);
+  if (!components.has("ProblemDetails"))
+    components.set("ProblemDetails", PROBLEM_DETAILS_SCHEMA);
+  return `{"$ref":"#/components/schemas/ProblemDetails"}`;
+}
+
 // One route's operation: its security requirements, path parameters, the body it reads and what
 // it answers with.
 function operationOf(
@@ -715,7 +726,7 @@ function operationOf(
     responses.push(
       member(
         "400",
-        `{"description":"Bad Request","content":{"text/plain":{"schema":{"type":"string"}}}}`,
+        `{"description":"Bad Request","content":{"application/problem+json":{"schema":${problemDetailsRef(components)}}}}`,
       ),
     );
   if (isProtected) {
@@ -736,7 +747,7 @@ function operationOf(
     responses.push(
       member(
         "415",
-        `{"description":"Unsupported Media Type","content":{"text/plain":{"schema":{"type":"string"}}}}`,
+        `{"description":"Unsupported Media Type","content":{"application/problem+json":{"schema":${problemDetailsRef(components)}}}}`,
       ),
     );
   parts.push(member("responses", `{${responses.join(",")}}`));
