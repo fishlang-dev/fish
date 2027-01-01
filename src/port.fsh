@@ -32,6 +32,11 @@ import {
   type TypeParam,
 } from "./parser.fsh";
 import { migrateCli } from "./port_cli.fsh";
+import {
+  migrateProjectSharedState,
+  migrateSharedState,
+  type StateFile,
+} from "./port_state.fsh";
 import { migratePackages } from "./port_std.fsh";
 import {
   rewriteTruthinessInText,
@@ -141,6 +146,7 @@ function ported(dir: string, out: string | undefined, tests: boolean): Port {
         paths[i]!,
         suite.text,
         scope === undefined ? undefined : scope.clone(),
+        true,
       );
       texts.set(targets[i]!, made.text);
       port.skeletons.push({
@@ -153,6 +159,16 @@ function ported(dir: string, out: string | undefined, tests: boolean): Port {
     } catch (_e) {
       port.unparsed.push(file);
     }
+  }
+  let stateFiles: StateFile[] = [];
+  for (const s of port.skeletons) {
+    stateFiles.push({ path: s.to, text: texts.get(s.to)! });
+  }
+  const migrated = migrateProjectSharedState(stateFiles);
+  for (let i: usize = 0; i < migrated.length; i++) {
+    texts.set(migrated[i]!.path, migrated[i]!.text);
+    port.skeletons[i]!.fixed += migrated[i]!.count;
+    port.skeletons[i]!.guided += migrated[i]!.guided;
   }
   for (const s of port.skeletons) {
     mkdirSync(dirname(s.to), { recursive: true });
@@ -169,6 +185,7 @@ export function skeletonText(
   path: string,
   written: string,
   interfaces?: InterfaceScope,
+  skipSharedState: boolean = false,
 ): { text: string; fixed: usize; guided: usize } {
   let ids: { last: usize } = { last: 0 };
   const routes = migrateRoutes(written, parse(written, ids));
@@ -192,10 +209,13 @@ export function skeletonText(
   for (const e of edits)
     text = text.slice(0, e.start as i64) + e.text + text.slice(e.end as i64);
   const linted = fix(text, undefined, fixedRules(), undefined, interfaces);
+  const state = skipSharedState
+    ? { text: linted.text, count: 0 as usize, guided: 0 as usize }
+    : migrateSharedState(siblingFshPath(path), linted.text);
   return {
-    text: linted.text,
-    fixed: fixed + linted.fixed,
-    guided: cli.guided + pkgs.guided,
+    text: state.text,
+    fixed: fixed + linted.fixed + state.count,
+    guided: cli.guided + pkgs.guided + state.guided,
   };
 }
 
@@ -301,7 +321,8 @@ function stubbed(
     const was = text.slice(inner.start as i64, inner.end as i64);
     if (/^(\{\s*)?todo\(/.test(was)) continue;
     const kept =
-      (keep || was.includes("// port:")) && inner.block
+      (keep || was.includes("// port:") || was.includes("// TODO(port):")) &&
+      inner.block
         ? was
             .slice(1, -1)
             .split("\n")
@@ -977,6 +998,7 @@ export function convergePort(
         path,
         suite.text,
         scope === undefined ? undefined : scope.clone(),
+        true,
       );
       translated.set(to, made.text);
       const idx = port.skeletons.length;
@@ -984,20 +1006,35 @@ export function convergePort(
         file,
         to,
         fixed: made.fixed + suite.rewritten,
-        guided: suite.guided,
+        guided: suite.guided + made.guided,
         stubbed: [],
       });
       if (existsSync(to)) {
         texts.set(to, readFileSync(to, "utf8"));
       } else {
-        texts.set(to, made.text);
-        mkdirSync(dirname(to), { recursive: true });
-        writeFileSync(to, made.text);
         needsSettle.push(idx);
       }
     } catch (_e) {
       report.unparsed.push(file);
     }
+  }
+
+  let convergeStateFiles: StateFile[] = [];
+  for (const s of port.skeletons) {
+    convergeStateFiles.push({ path: s.to, text: translated.get(s.to)! });
+  }
+  const convergeMigrated = migrateProjectSharedState(convergeStateFiles);
+  for (let i: usize = 0; i < convergeMigrated.length; i++) {
+    translated.set(convergeMigrated[i]!.path, convergeMigrated[i]!.text);
+    port.skeletons[i]!.fixed += convergeMigrated[i]!.count;
+    port.skeletons[i]!.guided += convergeMigrated[i]!.guided;
+  }
+  for (const idx of needsSettle) {
+    const to = port.skeletons[idx]!.to;
+    const text = translated.get(to)!;
+    texts.set(to, text);
+    mkdirSync(dirname(to), { recursive: true });
+    writeFileSync(to, text);
   }
 
   for (const idx of needsSettle) settle(port, idx, texts);
