@@ -22,6 +22,11 @@ import {
   type Type,
   type Typing,
 } from "./typing.fsh";
+import {
+  analyzeRouteResponses,
+  statusDescription,
+  type RouteResponse,
+} from "./responses.fsh";
 import { templated } from "./routeclient.fsh";
 import { loadManifest } from "./workspace.fsh";
 
@@ -684,9 +689,85 @@ function problemDetailsRef(components: Mut<Map<string, string>>): string {
   return `{"$ref":"#/components/schemas/ProblemDetails"}`;
 }
 
+type StatusMedia = { media: string; schema: string };
+type StatusEntry = {
+  status: i64;
+  description: string;
+  content: StatusMedia[];
+};
+
+function addStatusEntry(
+  entries: Mut<StatusEntry[]>,
+  status: i64,
+  media: string | undefined,
+  schema: string | undefined,
+): void {
+  let idx: i64 = -1;
+  for (let i: usize = 0; i < entries.length; i++) {
+    if (entries[i]!.status === status) {
+      idx = i as i64;
+      break;
+    }
+  }
+  if (idx < 0) {
+    let content: StatusMedia[] = [];
+    if (media !== undefined && schema !== undefined)
+      content.push({ media: media!, schema: schema! });
+    entries.push({ status, description: statusDescription(status), content });
+    return;
+  }
+  if (media === undefined || schema === undefined) return;
+  let existing: Mut<StatusEntry> = entries[idx as usize]!;
+  for (let j: usize = 0; j < existing.content.length; j++) {
+    if (existing.content[j]!.media === media!) {
+      if (existing.content[j]!.schema !== schema!)
+        existing.content[j]!.schema =
+          `{"anyOf":[${existing.content[j]!.schema},${schema!}]}`;
+      return;
+    }
+  }
+  existing.content.push({ media: media!, schema: schema! });
+}
+
+function jsonSchemaForTypes(
+  typing: Ref<Typing>,
+  types: Ref<Type[]>,
+  components: Mut<Map<string, string>>,
+): string {
+  let schemas: string[] = [];
+  for (const t of types) {
+    const s = schemaOf(typing, t, components);
+    if (!schemas.includes(s)) schemas.push(s);
+  }
+  if (schemas.length === 0) return "{}";
+  if (schemas.length === 1) return schemas[0]!;
+  return `{"anyOf":[${schemas.join(",")}]}`;
+}
+
+function addAnalyzedResponse(
+  typing: Ref<Typing>,
+  entries: Mut<StatusEntry[]>,
+  r: Ref<RouteResponse>,
+  components: Mut<Map<string, string>>,
+): void {
+  if (r.kind === "empty") {
+    addStatusEntry(entries, r.status, undefined, undefined);
+  } else if (r.kind === "text") {
+    addStatusEntry(entries, r.status, "text/plain", `{"type":"string"}`);
+  } else {
+    addStatusEntry(
+      entries,
+      r.status,
+      "application/json",
+      jsonSchemaForTypes(typing, r.types, components),
+    );
+  }
+}
+
 // One route's operation: its security requirements, path parameters, the body it reads and what
 // it answers with.
 function operationOf(
+  tables: Ref<Tables>,
   typing: Ref<Typing>,
   route: Ref<Route>,
   params: Ref<string[]>,
@@ -708,47 +789,77 @@ function operationOf(
     parts.push(
       member("requestBody", requestBody(typing, route.body!, components)),
     );
-  let responses: string[] = [];
-  if (route.response === undefined)
-    responses.push(
-      member("default", `{"description":"the handler's own response"}`),
+  const analyzed = analyzeRouteResponses(tables, route);
+  let entries: StatusEntry[] = [];
+  let hasDefault = false;
+  if (route.response === undefined) {
+    for (const r of analyzed.byStatus)
+      addAnalyzedResponse(typing, entries, r, components);
+    if (analyzed.hasUnknown || analyzed.byStatus.length === 0)
+      hasDefault = true;
+  } else if (route.response === "void") {
+    addStatusEntry(entries, 204, undefined, undefined);
+    for (const r of analyzed.byStatus)
+      addAnalyzedResponse(typing, entries, r, components);
+  } else {
+    addStatusEntry(
+      entries,
+      200,
+      "application/json",
+      schemaOf(typing, route.response!, components),
     );
-  else if (route.response === "void")
-    responses.push(member("204", `{"description":"No Content"}`));
-  else
-    responses.push(
-      member(
-        "200",
-        `{"description":"OK","content":{"application/json":{"schema":${schemaOf(typing, route.response!, components)}}}}`,
-      ),
-    );
-  if (route.body !== undefined)
-    responses.push(
-      member(
-        "400",
-        `{"description":"Bad Request","content":{"application/problem+json":{"schema":${problemDetailsRef(components)}}}}`,
-      ),
-    );
-  if (isProtected) {
-    responses.push(
-      member(
-        "401",
-        `{"description":"Unauthorized","content":{"text/plain":{"schema":{"type":"string"}}}}`,
-      ),
-    );
-    responses.push(
-      member(
-        "403",
-        `{"description":"Forbidden","content":{"text/plain":{"schema":{"type":"string"}}}}`,
-      ),
-    );
+    for (const r of analyzed.byStatus)
+      addAnalyzedResponse(typing, entries, r, components);
   }
   if (route.body !== undefined)
+    addStatusEntry(
+      entries,
+      400,
+      "application/problem+json",
+      problemDetailsRef(components),
+    );
+  if (isProtected) {
+    addStatusEntry(entries, 401, "text/plain", `{"type":"string"}`);
+    addStatusEntry(entries, 403, "text/plain", `{"type":"string"}`);
+  }
+  if (route.body !== undefined)
+    addStatusEntry(
+      entries,
+      415,
+      "application/problem+json",
+      problemDetailsRef(components),
+    );
+  entries.sort((a, b) =>
+    a.status < b.status ? -1 : a.status > b.status ? 1 : 0,
+  );
+  let responses: string[] = [];
+  for (const e of entries) {
+    if (e.content.length === 0) {
+      responses.push(
+        member(
+          `${e.status}`,
+          `{"description":${JSON.stringify(e.description)}}`,
+        ),
+      );
+    } else {
+      let media = e.content.slice();
+      media.sort((a, b) =>
+        a.media < b.media ? -1 : a.media > b.media ? 1 : 0,
+      );
+      let contentParts: string[] = [];
+      for (const m of media)
+        contentParts.push(member(m.media, `{"schema":${m.schema}}`));
+      responses.push(
+        member(
+          `${e.status}`,
+          `{"description":${JSON.stringify(e.description)},"content":{${contentParts.join(",")}}}`,
+        ),
+      );
+    }
+  }
+  if (hasDefault)
     responses.push(
-      member(
-        "415",
-        `{"description":"Unsupported Media Type","content":{"application/problem+json":{"schema":${problemDetailsRef(components)}}}}`,
-      ),
+      member("default", `{"description":"the handler's own response"}`),
     );
   parts.push(member("responses", `{${responses.join(",")}}`));
   return `{${parts.join(",")}}`;
@@ -983,6 +1094,7 @@ export function openapiOf(
       member(
         o.method,
         operationOf(
+          tables,
           typing,
           o.route,
           o.params,

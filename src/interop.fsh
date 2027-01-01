@@ -2730,7 +2730,16 @@ export class Interop<C extends Context> {
       : first.kind === "string"
         ? first.value.toLowerCase()
         : undefined;
-    if (record)
+    if (record) {
+      const handlerBody =
+        handler.kind === "ident"
+          ? this.ctx.byName().get(handler.name)
+          : undefined;
+      const handlerLocal =
+        handler.kind === "ident" && handlerBody === undefined
+          ? this.ctx.lookup(handler.name, undefined)
+          : undefined;
+      const handlerId = handler.kind === "arrow" ? handler.id : undefined;
       this.ctx.tables().routes.set(cloneExpr(e), {
         mount: false,
         method: verb === undefined ? undefined : verb.toUpperCase(),
@@ -2738,7 +2747,13 @@ export class Interop<C extends Context> {
         router,
         body: typed?.reads,
         response: into ? undefined : typed?.gives,
+        handlerBody,
+        handlerLocal,
+        handlerId,
+        handlerStart: handler.kind === "arrow" ? handler.start : undefined,
+        handlerEnd: handler.kind === "arrow" ? handler.end : undefined,
       });
+    }
     if (typed === undefined) {
       if (!rewrote && patterns === undefined) return undefined;
       let plain: Expr[] = [];

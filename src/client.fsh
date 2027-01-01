@@ -18,6 +18,7 @@ import type {
   TypeNode,
   TypeParam,
 } from "./parser.fsh";
+import { analyzeRouteResponses, type RouteResponse } from "./responses.fsh";
 import { ident, methodName } from "./routeclient.fsh";
 import {
   literalText,
@@ -204,7 +205,21 @@ function shapeTs(
   }
 }
 
+function unionTs(
+  typing: Ref<Typing>,
+  types: Ref<Type[]>,
+  named: Mut<Map<string, string>>,
+): string {
+  let parts: string[] = [];
+  for (const t of types) {
+    const s = tsOf(typing, t, named);
+    if (!parts.includes(s)) parts.push(s);
+  }
+  return parts.length === 0 ? "unknown" : parts.join(" | ");
+}
+
 function methodText(
+  tables: Ref<Tables>,
   typing: Ref<Typing>,
   o: Ref<Operation>,
   name: string,
@@ -220,8 +235,40 @@ function methodText(
   if (route.body !== undefined)
     params.push(`body: ${tsOf(typing, route.body!, named)}`);
   const sent = `await this.send(${JSON.stringify(o.method.toUpperCase())}, \`${path}\`${route.body !== undefined ? ", body" : ""})`;
-  if (route.response === undefined)
-    return `  async ${name}(${params.join(", ")}): Promise<Response> {\n    return ${sent};\n  }\n`;
+  if (route.response === undefined) {
+    const analyzed = analyzeRouteResponses(tables, route);
+    let ok: RouteResponse[] = [];
+    for (const r of analyzed.byStatus)
+      if (r.status >= 200 && r.status <= 299)
+        ok.push({ status: r.status, kind: r.kind, types: r.types.slice() });
+    if (analyzed.hasUnknown || ok.length === 0)
+      return `  async ${name}(${params.join(", ")}): Promise<Response> {\n    return ${sent};\n  }\n`;
+    if (ok.length === 1) {
+      const one: Ref<RouteResponse> = ok[0]!;
+      if (one.kind === "empty")
+        return `  async ${name}(${params.join(", ")}): Promise<void> {\n    ${sent};\n  }\n`;
+      if (one.kind === "text")
+        return `  async ${name}(${params.join(", ")}): Promise<string> {\n    const res = ${sent};\n    return await res.text();\n  }\n`;
+      const answer = unionTs(typing, one.types, named);
+      return `  async ${name}(${params.join(", ")}): Promise<${answer}> {\n    const res = ${sent};\n    return (await res.json()) as ${answer};\n  }\n`;
+    }
+    let variants: string[] = [];
+    let branches = "";
+    for (const r of ok) {
+      if (r.kind === "empty") {
+        variants.push(`{ status: ${r.status} }`);
+        branches += `    if (res.status === ${r.status}) return { status: ${r.status} };\n`;
+      } else if (r.kind === "text") {
+        variants.push(`{ status: ${r.status}; body: string }`);
+        branches += `    if (res.status === ${r.status}) return { status: ${r.status}, body: await res.text() };\n`;
+      } else {
+        const answer = unionTs(typing, r.types, named);
+        variants.push(`{ status: ${r.status}; body: ${answer} }`);
+        branches += `    if (res.status === ${r.status}) return { status: ${r.status}, body: (await res.json()) as ${answer} };\n`;
+      }
+    }
+    return `  async ${name}(${params.join(", ")}): Promise<${variants.join(" | ")}> {\n    const res = ${sent};\n${branches}    throw new ClientError(res.status, await res.text());\n  }\n`;
+  }
   if (route.response === "void")
     return `  async ${name}(${params.join(", ")}): Promise<void> {\n    ${sent};\n  }\n`;
   const answer = tsOf(typing, route.response!, named);
@@ -338,7 +385,7 @@ export function clientOf(
       n++;
     }
     used.add(name);
-    methods += methodText(typing, o, name, named);
+    methods += methodText(tables, typing, o, name, named);
   }
   const channels = operationsOf(tables, true);
   for (const o of channels.operations) {
