@@ -2828,7 +2828,9 @@ export class Transfers<H extends CodegenHost> {
     const values =
       pointer !== undefined && pointer !== ""
         ? [`ptr ${pointer}`, ...args]
-        : args;
+        : this.host.hasTailEnv(target)
+          ? ["ptr null", ...args]
+          : args;
     // A narrow value crosses to C widened, both ways.
     const signature: Type[] =
       this.host.bodyAt(target).foreign === true

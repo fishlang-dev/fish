@@ -1,5 +1,5 @@
 import { elided } from "./elide.fsh";
-import { tailCalls } from "./tails.fsh";
+import { tailCalls, threadedTailCalls } from "./tails.fsh";
 import assert from "std:assert";
 import {
   madeConst,
@@ -1277,7 +1277,10 @@ class Codegen implements PrintHost, CodegenHost {
         // it captured.
         if (this.bodyAt(instance).self !== undefined)
           params.unshift("ptr %this");
-        if (this.bodyAt(instance).closure !== undefined)
+        if (
+          this.bodyAt(instance).closure !== undefined ||
+          this.hasTailEnv(instance)
+        )
           params.unshift("ptr %env");
         if (pointers.result !== undefined) params.unshift("ptr noalias %sret");
         // A method owning its object drops it, unless the object moves out first.
@@ -1470,7 +1473,13 @@ class Codegen implements PrintHost, CodegenHost {
         this.out.push(line7);
         this.out.push("entry:");
         const budgeted = this.popBudget(budget.length > 0, this.body);
-        const more2 = tailCalls(this.popFrame(budgeted), params, gives);
+        const allowPtr =
+          this.inst(instance).hasMusttail === true ||
+          this.bodyAt(instance).closure?.made === true;
+        const unlinked = this.popFrame(budgeted);
+        const more2 = allowPtr
+          ? threadedTailCalls(unlinked, params, gives, this.allocas)
+          : tailCalls(unlinked, params, gives);
         // Only a body with a retain has pairs to leave out, so the others aren't copied for it.
         if (more2.some((l) => l.includes("_retain(ptr %"))) {
           for (const pushed of elided([
@@ -1709,7 +1718,8 @@ class Codegen implements PrintHost, CodegenHost {
       );
       given.push("ptr %sret");
     }
-    if (this.bodyAt(i).closure !== undefined) taken.push("ptr %env");
+    if (this.bodyAt(i).closure !== undefined || this.hasTailEnv(i))
+      taken.push("ptr %env");
     if (this.bodyAt(i).self !== undefined) taken.push("ptr %this");
     for (const t of taken) given.push(t);
     let k: usize = 0;
@@ -6435,6 +6445,14 @@ class Codegen implements PrintHost, CodegenHost {
     given: usize,
   ): { call: string; sret: string | undefined } | undefined {
     return this.invocation().byPointers(target, passed, given);
+  }
+
+  hasTailEnv(i: InstanceId): boolean {
+    return (
+      this.inst(i).tailEnv === true &&
+      this.bodyAt(i).closure === undefined &&
+      this.bodyAt(i).self === undefined
+    );
   }
 
   loaded(this: Mut<this>, from: string, type: string): string {

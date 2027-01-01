@@ -231,6 +231,9 @@ export class Lowering {
   fixAt: i64[] = [];
   fixLabel: i64[] = [];
   fixWide: boolean[] = [];
+  jtAt: i64[] = [];
+  jtBase: i64[] = [];
+  jtLabel: i64[] = [];
   siteAt: i64[] = [];
   siteLabel: i64[] = [];
   // Each block's phis: the first phi instruction and how many there are.
@@ -864,6 +867,9 @@ export class Lowering {
     this.fixAt = [];
     this.fixLabel = [];
     this.fixWide = [];
+    this.jtAt = [];
+    this.jtBase = [];
+    this.jtLabel = [];
     this.siteAt = [];
     this.siteLabel = [];
     this.phiFirst = new Array(ir.f.bfirst.length).fill(-1 as i64);
@@ -1018,6 +1024,13 @@ export class Lowering {
         if (delta >= 262144 || delta < -262144) return false;
         this.code.words[at as usize] = w | ((delta & 0x7ffff) << 5);
       }
+    }
+    for (let k: usize = 0; k < this.jtAt.length; k++) {
+      const at = this.jtAt[k]!;
+      const base = this.jtBase[k]!;
+      const target = this.labelAt[this.jtLabel[k]! as usize]!;
+      if (target < 0) refuse("a jump table target that isn't there");
+      this.code.words[at as usize] = ((target - base) * 4) & 0xffffffff;
     }
     return true;
   }
@@ -2289,11 +2302,76 @@ export class Lowering {
   switchOn(this: Mut<this>, i: i64, o0: i64): void {
     const n = this.ir.f.icount[i as usize]!;
     const t = this.opType(o0);
+    const bits = this.bits(t);
+    const cases = (n - 2) / 2;
     let stubs: i64[] = [];
     this.value(o0, X9);
+    if (cases >= 2 && bits <= 64) {
+      let keys: i64[] = [];
+      let blocks: i64[] = [];
+      let minVal: i64 = 0;
+      let maxVal: i64 = 0;
+      for (let k: i64 = 2; k + 1 < n; k += 2) {
+        const raw = this.opKind(o0 + k) === O_ZERO ? 0 : this.opValue(o0 + k);
+        const c = masked64(raw, bits);
+        if (keys.length === 0) {
+          minVal = c;
+          maxVal = c;
+        } else {
+          if (c < minVal) minVal = c;
+          if (c > maxVal) maxVal = c;
+        }
+        keys.push(c);
+        blocks.push(this.opValue(o0 + k + 1));
+      }
+      const canSpan =
+        (minVal >= 0 && maxVal >= minVal && maxVal - minVal < 4096) ||
+        (minVal < 0 && maxVal < 0 && maxVal >= minVal && maxVal - minVal < 4096) ||
+        (minVal < 0 &&
+          maxVal >= 0 &&
+          maxVal < 4096 &&
+          minVal > -4096 &&
+          maxVal - minVal < 4096);
+      if (canSpan) {
+        const span = maxVal - minVal + 1;
+        if (span > 0 && span <= 4096 && (span <= cases * 2 || span <= 16)) {
+          const defTarget = this.edgeTarget(this.opValue(o0 + 1), stubs);
+          let slots: i64[] = new Array(span as usize).fill(defTarget);
+          for (let j: usize = 0; j < keys.length; j++) {
+            const idx = (keys[j]! - minVal) as usize;
+            slots[idx] = this.edgeTarget(blocks[j]!, stubs);
+          }
+          if (minVal !== 0) {
+            this.movImm(X10, minVal);
+            // sub x9, x9, x10
+            this.emit(0xcb000000 | (X10 << 16) | (X9 << 5) | X9);
+          }
+          this.cmpImm(X9, span);
+          this.bcond(HS, defTarget);
+          // adr x10, #16 (4 instructions ahead: adr, ldrsw, add, br)
+          this.emit(0x10000000 | (4 << 5) | X10);
+          // ldrsw x11, [x10, x9, lsl #2]
+          this.emit(0xb8a07800 | (X9 << 16) | (X10 << 5) | X11);
+          // add x10, x10, x11
+          this.emit(0x8b000000 | (X11 << 16) | (X10 << 5) | X10);
+          // br x10
+          this.emit(0xd61f0000 | (X10 << 5));
+          const tableBase = this.here();
+          for (let idx: usize = 0; idx < slots.length; idx++) {
+            this.jtAt.push(this.here());
+            this.jtBase.push(tableBase);
+            this.jtLabel.push(slots[idx]!);
+            this.emit(0);
+          }
+          this.page = -1;
+          this.stubs(stubs);
+          return;
+        }
+      }
+    }
     for (let k: i64 = 2; k + 1 < n; k += 2) {
       const c = this.opKind(o0 + k) === O_ZERO ? 0 : this.opValue(o0 + k);
-      this.cmpImm(X9, masked64(c, this.bits(t)));
+      this.cmpImm(X9, masked64(c, bits));
       const target = this.edgeTarget(this.opValue(o0 + k + 1), stubs);
       this.bcond(EQ, target);
     }
@@ -2363,7 +2441,7 @@ export class Lowering {
     // A tail call's callee has the caller's prototype, so its stack arguments replace the caller's
     // own, which `parameters` has already copied into this frame.
     const tail = this.ir.f.iaux[i as usize]! === 1;
-    if (tail && (this.opKind(o0) !== O_SYM || this.isAgg(ty) || fixed >= 0))
+    if (tail && (this.isAgg(ty) || fixed >= 0))
       refuse("a guaranteed tail call of this form");
     const out = tail ? FP : SP;
     const outAt: i64 = tail ? 16 : 0;
@@ -2421,9 +2499,19 @@ export class Lowering {
       }
     }
     if (tail) {
-      this.epilogue();
-      this.reloc(this.opValue(o0), RELOC_BRANCH26);
-      this.emit(0x14000000);
+      if (
+        this.opKind(o0) === O_SYM &&
+        this.opExtra(o0) === 0 &&
+        !this.ir.symTls[this.opValue(o0) as usize]!
+      ) {
+        this.epilogue();
+        this.reloc(this.opValue(o0), RELOC_BRANCH26);
+        this.emit(0x14000000);
+      } else {
+        this.value(o0, X16);
+        this.epilogue();
+        this.emit(0xd61f0000 | (X16 << 5));
+      }
       this.page = -1;
       return;
     }

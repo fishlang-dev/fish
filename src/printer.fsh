@@ -133,6 +133,7 @@ function marksOf(f: Ref<Func>): string[] {
   let marks: string[] = f.blocking === true ? ["@blocking"] : [];
   if (f.noPanic === true) marks.push("@noPanic");
   if (f.weak === true) marks.push("@weak");
+  if (f.tailcall === true) marks.push("@tailcall");
   if (f.init === true) marks.push("@init");
   if (f.hints !== undefined)
     for (const h of f.hints) marks.push(words.get(h) ?? h);
@@ -2945,8 +2946,10 @@ class Printer {
       case "return":
       case "throw": {
         const value: Ref<Expr | undefined> = s.value;
+        const tail = s.kind === "return" && s.musttail === true;
         return [
           s.kind,
+          tail ? " @musttail" : "",
           value !== undefined ? [" ", this.returned(value, path, src)] : "",
           ";",
         ];
@@ -3251,6 +3254,7 @@ class Printer {
         for (const c of s.cases) cases.push(this.switchCase(c, path, src));
         const dangling = this.danglingComments(s.id, src);
         return [
+          s.jumpTable === true ? ["@jumpTable", newHardline()] : "",
           group([
             "switch (",
             indent([

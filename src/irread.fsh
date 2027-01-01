@@ -883,7 +883,12 @@ export class Ir {
     const t = this.type();
     data.bytes = new Array(this.tsize[t as usize]! as usize).fill(0 as u8);
     this.constantInto(t, data, 0);
-    // A section or an alignment of its own, which would be lost.
+    let align = this.talign[t as usize]!;
+    if (this.eat(",")) {
+      this.expect("align");
+      const a = this.integer();
+      if (a > align) align = a;
+    }
     this.ended();
     return {
       sym,
@@ -891,7 +896,7 @@ export class Ir {
       data,
       ctors,
       skip: false,
-      align: this.talign[t as usize]!,
+      align,
     };
   }
 

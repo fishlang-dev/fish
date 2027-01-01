@@ -9232,6 +9232,18 @@ class Checker
             bodyOf(this.tables.arenas, this.tables.arenas.instanceOf(id)).tree,
           );
           try {
+            const bodyMeta = bodyOf(
+              this.tables.arenas,
+              this.tables.arenas.instanceOf(id),
+            );
+            const isTailcall = bodyMeta.tailcall === true;
+            const needsEnv =
+              bodyMeta.closure === undefined && bodyMeta.self === undefined;
+            if (isTailcall) {
+              let instMut = this.tables.arenas.instanceMut(id);
+              instMut.hasMusttail = true;
+              if (needsEnv) instMut.tailEnv = true;
+            }
             this.checkInstance(id, undefined, undefined, undefined);
           } finally {
             this.tables.rewrites.endCheck();
