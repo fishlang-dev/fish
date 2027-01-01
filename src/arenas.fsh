@@ -684,6 +684,8 @@ export type Body = Span &
     blocking?: true;
     // Whether `@noPanic` marks it, so its body is proven not to panic and other such bodies may call it.
     noPanic?: true;
+    // Whether `@constantTime` marks it, so the checker refuses secret-dependent branches and indexing.
+    constantTime?: true;
     // The LLVM attributes its `@inline` and `@cold` marks ask for.
     hints?: string[];
     // Whether `@probe` marks it: a C-less declaration whose calls fire a USDT tracepoint.
@@ -782,6 +784,7 @@ export type Body = Span &
 export type Marks = {
   blocking?: true;
   noPanic?: true;
+  constantTime?: true;
   hints?: string[];
   mustUse?: string;
   budget?: bigint;

@@ -270,6 +270,8 @@ const HOLDS_NOTHING =
 class Codegen implements PrintHost, CodegenHost {
   src: string;
   file: string;
+  targetArch: string;
+  targetFeatures: Set<string>;
   release: boolean;
   overflowWraps: boolean;
   panic: "unwind" | "abort";
@@ -521,6 +523,10 @@ class Codegen implements PrintHost, CodegenHost {
     this.names = symbolNames(checked.tables.arenas, checked.tables.typing);
     this.src = options.src;
     this.file = options.file;
+    this.targetArch = resolveTargetArch(
+      options.target ?? checked.tables.session.build?.triple,
+    );
+    this.targetFeatures = new Set<string>();
     this.release = options.release;
     this.panic = options.panic;
     this.library = options.library ?? false;
@@ -1057,6 +1063,7 @@ class Codegen implements PrintHost, CodegenHost {
         this.self = this.bodyAt(instance).self?.type;
         this.allocas = [];
         this.body = [];
+        this.targetFeatures = new Set<string>();
         this.temps = 0;
         this.labels = 0;
         this.numbered = new Map();
@@ -1445,7 +1452,7 @@ class Codegen implements PrintHost, CodegenHost {
           const pollType = this.futures().resultType(instance);
           const linkage =
             this.bodyAt(instance).weak === true ? "weak" : "internal";
-          const line6 = `define ${linkage} ${pollType} ${this.symbol(instance)}(${takes}) ${this.hinted(instance)}${this.unwinds} {`;
+          const line6 = `define ${linkage} ${pollType} ${this.symbol(instance)}(${takes}) ${this.hinted(instance)}${this.featureAttrs()}${this.unwinds} {`;
           this.out.push(line6);
           this.out.push("entry:");
           for (const pushed of this.allocas) this.out.push(pushed);
@@ -1467,7 +1474,7 @@ class Codegen implements PrintHost, CodegenHost {
             : this.futures().resultType(instance);
         const linkage =
           this.bodyAt(instance).weak === true ? "weak" : "internal";
-        const line7 = `define ${linkage} ${gives} ${named}(${params.join(", ")}) ${this.hinted(instance)}${this.unwinds} {`;
+        const line7 = `define ${linkage} ${gives} ${named}(${params.join(", ")}) ${this.hinted(instance)}${this.featureAttrs()}${this.unwinds} {`;
         const frame = this.pushFrame(instance);
         const budget = this.pushBudget(instance);
         this.out.push(line7);
@@ -1691,6 +1698,15 @@ class Codegen implements PrintHost, CodegenHost {
   hinted(this: Mut<this>, i: InstanceId): string {
     const hints = this.bodyAt(i).hints;
     return hints === undefined ? "" : hints.map((h) => `${h} `).join("");
+  }
+
+  // Target CPU features required by hardware intrinsics emitted in the current function.
+  featureAttrs(): string {
+    if (this.targetFeatures.size === 0) return "";
+    let features: string[] = [];
+    for (const f of this.targetFeatures) features.push(f);
+    features.sort();
+    return `"target-features"="${features.join(",")}" `;
   }
 
   // Instances made while compiling, as comptime makes, are named once they are met.
@@ -2053,6 +2069,7 @@ class Codegen implements PrintHost, CodegenHost {
       keepingSlot: this.keepingSlot,
       lending: this.lending,
       framing: this.framing,
+      targetFeatures: this.targetFeatures.clone(),
     };
     this.startFresh();
     this.framingOn = false;
@@ -2093,6 +2110,7 @@ class Codegen implements PrintHost, CodegenHost {
       keepingSlot: this.keepingSlot,
       lending: this.lending,
       framing: this.framing,
+      targetFeatures: this.targetFeatures.clone(),
     };
     this.temps = 0;
     this.labels = 0;
@@ -2131,12 +2149,14 @@ class Codegen implements PrintHost, CodegenHost {
     this.keepingSlot = saved.keepingSlot;
     this.lending = saved.lending;
     this.framing = saved.framing;
+    this.targetFeatures = saved.targetFeatures;
   }
 
   // Starts an empty function in place of the one being emitted.
   startFresh(this: Mut<this>): void {
     this.allocas = [];
     this.body = [];
+    this.targetFeatures = new Set<string>();
     this.temps = 0;
     this.labels = 0;
     this.block = "entry";
@@ -2167,6 +2187,7 @@ class Codegen implements PrintHost, CodegenHost {
     this.keepingSlot = saved.keepingSlot;
     this.lending = saved.lending;
     this.framing = saved.framing;
+    this.targetFeatures = saved.targetFeatures;
   }
 
   mayPanic(this: Mut<this>, call: string): void {
@@ -3375,8 +3396,9 @@ class Codegen implements PrintHost, CodegenHost {
     unwinds: string,
   ): string[] {
     this.emit("ret void");
+    const attrs = this.featureAttrs();
     const lines = [
-      `define internal void ${name}()${unwinds} {`,
+      `define internal void ${name}()${attrs !== "" ? ` ${attrs.trimEnd()}` : ""}${unwinds} {`,
       "entry:",
       ...this.allocas,
       ...this.body,
@@ -6543,6 +6565,26 @@ function refusal(k: string): boolean {
       "comptime.keptGenerator",
     ].includes(k)
   );
+}
+
+// Maps an optional target triple (or the host architecture when omitted) to the backend arch
+// used to choose hardware crypto intrinsics.
+function resolveTargetArch(triple: string | undefined): string {
+  if (triple !== undefined && triple !== "") {
+    if (
+      triple.startsWith("aarch64") ||
+      triple.startsWith("arm64") ||
+      triple === "lambda-arm64"
+    )
+      return "aarch64";
+    if (triple.startsWith("x86_64") || triple === "lambda") return "x86_64";
+    return "other";
+  }
+  return process.arch === "arm64"
+    ? "aarch64"
+    : process.arch === "x64"
+      ? "x86_64"
+      : "other";
 }
 
 // The LLVM IR of a checked program.
