@@ -1560,14 +1560,14 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     // object defining `@fsh_uni_*` or `@fsh_rt_*` does not duplicate its own declaration.
     let definedByStart = new Set<string>();
     for (const line of this.start) {
-      const m = /^define [^@]*@([\w.]+)\(/.exec(line);
+      const m = /^define [^@]*@"?([\w.]+)"?\(/.exec(line);
       if (m !== null) definedByStart.add(m[1]!);
     }
     const runtimeDecls =
       definedByStart.size === 0
         ? RUNTIME
         : RUNTIME.filter((line) => {
-            const m = /^declare [^@]*@([\w.]+)\(/.exec(line);
+            const m = /^declare [^@]*@"?([\w.]+)"?\(/.exec(line);
             return m === null || !definedByStart.has(m[1]!);
           });
     const module = [
