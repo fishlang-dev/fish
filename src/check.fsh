@@ -7835,7 +7835,7 @@ class Checker
     // and its runtime: the unwinder's `_Unwind_Resume` among them.
     if (
       f.name === "main" ||
-      f.name.startsWith("fsh_") ||
+      (this.takenInC.size > 0 && f.name.startsWith("fsh_")) ||
       /^_[A-Z_]/.test(f.name) ||
       this.takenInC.has(f.name)
     ) {

@@ -1556,12 +1556,26 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         : [
             `@fsh_panic_abort = constant i32 ${this.panic === "abort" || this.fuzz ? 1 : 0}`,
           ];
+    // Omit runtime `declare` lines for symbols this module itself exports, so a Fish runtime unit
+    // object defining `@fsh_uni_*` or `@fsh_rt_*` does not duplicate its own declaration.
+    let definedByStart = new Set<string>();
+    for (const line of this.start) {
+      const m = /^define [^@]*@"?([\w.]+)"?\(/.exec(line);
+      if (m !== null) definedByStart.add(m[1]!);
+    }
+    const runtimeDecls =
+      definedByStart.size === 0
+        ? RUNTIME
+        : RUNTIME.filter((line) => {
+            const m = /^declare [^@]*@"?([\w.]+)"?\(/.exec(line);
+            return m === null || !definedByStart.has(m[1]!);
+          });
     const module = [
       ...this.globals.toSorted(),
       ...abort,
       ...cShimText(this.cLines, this.cShims),
       "",
-      ...RUNTIME,
+      ...runtimeDecls,
       ...[...this.intrinsics]
         .filter((line) => !this.foreign.has(/@([\w.]+)\(/.exec(line)![1]!))
         .toSorted(),

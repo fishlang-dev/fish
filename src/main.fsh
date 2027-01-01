@@ -1194,6 +1194,7 @@ function compiledIn(
   looked: Mut<string[]>,
   profile: Profiling = false,
   keep: boolean = false,
+  allowRuntimeExports: boolean = false,
 ): Compiled {
   let program = compilation;
   program.session.build = buildFor(program.session.build, undefined, release);
@@ -1204,7 +1205,11 @@ function compiledIn(
     program,
     file,
     src,
-    library ? runtimeNames() : false,
+    library
+      ? allowRuntimeExports
+        ? new Set<string>()
+        : runtimeNames()
+      : false,
     looked,
   );
   const sources = [...made.loaded.sources];
@@ -2931,6 +2936,8 @@ function refuseForeignRust(target: Ref<Target>) {
 const EMIT_FLAGS = [
   "emit-asm",
   "emit-obj",
+  "lib",
+  "runtime-unit-obj",
   "out",
   "release",
   "debug",
@@ -2956,6 +2963,8 @@ function emitFile(
   panic: Panic,
   triple: string | undefined,
   sysroot: string | undefined,
+  library: boolean = false,
+  allowRuntimeExports: boolean = false,
 ): i64 {
   try {
     const platform = resolveTarget(triple, sysroot);
@@ -2966,10 +2975,13 @@ function emitFile(
       file,
       release,
       panic,
-      false,
+      library,
       false,
       debug,
       looked,
+      false,
+      false,
+      allowRuntimeExports,
     );
     const g: string[] = debug ? ["-g"] : [];
     clang(
@@ -11638,6 +11650,7 @@ async function main(): Promise<void> {
           "emit-llvm": { type: "boolean" },
           "emit-asm": { type: "boolean" },
           "emit-obj": { type: "boolean" },
+          "runtime-unit-obj": { type: "boolean" },
           "emit-ast": { type: "boolean" },
           "emit-types": { type: "boolean" },
           emit: { type: "string" },
@@ -15887,6 +15900,7 @@ async function main(): Promise<void> {
       "emit-llvm",
       "emit-asm",
       "emit-obj",
+      "runtime-unit-obj",
       "emit-ast",
       "emit-types",
       "mobile",
@@ -15948,6 +15962,7 @@ async function main(): Promise<void> {
       (triple !== undefined && triple !== hostTriple() && fromEnv !== ""
         ? fromEnv
         : undefined);
+    const runtimeUnitObj = values["runtime-unit-obj"] === true;
     process.exit(
       emitFile(
         sessionFor,
@@ -15959,6 +15974,8 @@ async function main(): Promise<void> {
         panic,
         triple,
         sysroot,
+        lib !== undefined || runtimeUnitObj,
+        runtimeUnitObj,
       ),
     );
   }
