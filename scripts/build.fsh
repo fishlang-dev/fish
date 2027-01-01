@@ -31,6 +31,7 @@ import {
 } from "std:fs";
 import { dirname, join, resolve } from "std:path";
 import { createHash } from "std:crypto";
+import { checkLinkedLibs } from "./linkcheck.fsh";
 import {
   cacheDir,
   hostKey,
@@ -122,6 +123,11 @@ function seeded(root: string, tarball: string): string throws IoError | Error {
   const sum = createHash("sha256").update(readFileSync(tarball)).digest("hex");
   untarred(p, tarball);
   const path = stage0Path(p);
+  const badLibs = checkLinkedLibs(path, root);
+  if (badLibs.length > 0)
+    fail(
+      `the fishc in ${tarball} links libraries neither the system nor Formula/fishc.rb provides: ${badLibs.join(", ")}`,
+    );
   const digest = stage0Digest(path);
   p.tarballs.set(hostKey(), sum);
   p.digests.set(hostKey(), digest);
