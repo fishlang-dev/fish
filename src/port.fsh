@@ -33,6 +33,11 @@ import {
 } from "./parser.fsh";
 import { migrateCli } from "./port_cli.fsh";
 import {
+  migrateProjectWholeNumbers,
+  migrateWholeNumbers,
+  type NumberFile,
+} from "./port_numbers.fsh";
+import {
   migrateProjectSharedState,
   migrateSharedState,
   type StateFile,
@@ -170,6 +175,16 @@ function ported(dir: string, out: string | undefined, tests: boolean): Port {
     port.skeletons[i]!.fixed += migrated[i]!.count;
     port.skeletons[i]!.guided += migrated[i]!.guided;
   }
+  let numberFiles: NumberFile[] = [];
+  for (const s of port.skeletons) {
+    numberFiles.push({ path: s.to, text: texts.get(s.to)! });
+  }
+  const numbered = migrateProjectWholeNumbers(numberFiles);
+  for (let i: usize = 0; i < numbered.length; i++) {
+    texts.set(numbered[i]!.path, numbered[i]!.text);
+    port.skeletons[i]!.fixed += numbered[i]!.count;
+    port.skeletons[i]!.guided += numbered[i]!.guided;
+  }
   for (const s of port.skeletons) {
     mkdirSync(dirname(s.to), { recursive: true });
     writeFileSync(s.to, texts.get(s.to)!);
@@ -212,10 +227,13 @@ export function skeletonText(
   const state = skipSharedState
     ? { text: linted.text, count: 0 as usize, guided: 0 as usize }
     : migrateSharedState(siblingFshPath(path), linted.text);
+  const nums = skipSharedState
+    ? { text: state.text, count: 0 as usize, guided: 0 as usize }
+    : migrateWholeNumbers(siblingFshPath(path), state.text);
   return {
-    text: state.text,
-    fixed: fixed + linted.fixed + state.count,
-    guided: cli.guided + pkgs.guided + state.guided,
+    text: nums.text,
+    fixed: fixed + linted.fixed + state.count + nums.count,
+    guided: cli.guided + pkgs.guided + state.guided + nums.guided,
   };
 }
 
@@ -1028,6 +1046,16 @@ export function convergePort(
     translated.set(convergeMigrated[i]!.path, convergeMigrated[i]!.text);
     port.skeletons[i]!.fixed += convergeMigrated[i]!.count;
     port.skeletons[i]!.guided += convergeMigrated[i]!.guided;
+  }
+  let convergeNumberFiles: NumberFile[] = [];
+  for (const s of port.skeletons) {
+    convergeNumberFiles.push({ path: s.to, text: translated.get(s.to)! });
+  }
+  const convergeNumbered = migrateProjectWholeNumbers(convergeNumberFiles);
+  for (let i: usize = 0; i < convergeNumbered.length; i++) {
+    translated.set(convergeNumbered[i]!.path, convergeNumbered[i]!.text);
+    port.skeletons[i]!.fixed += convergeNumbered[i]!.count;
+    port.skeletons[i]!.guided += convergeNumbered[i]!.guided;
   }
   for (const idx of needsSettle) {
     const to = port.skeletons[idx]!.to;
