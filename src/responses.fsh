@@ -288,6 +288,10 @@ type StatusResult =
   | { kind: "thisField"; field: string }
   | { kind: "unknown" };
 
+function isHttpStatus(n: i64): boolean {
+  return n >= 100 && n <= 599;
+}
+
 function extractInitStatus(
   init: Ref<Expr>,
   inst: Ref<Instance>,
@@ -300,7 +304,10 @@ function extractInitStatus(
   )
     return { kind: "known", status: 200 };
   const direct = evalInt(init, inst, typing, stmts);
-  if (direct !== undefined) return { kind: "known", status: direct! };
+  if (direct !== undefined)
+    return isHttpStatus(direct!)
+      ? { kind: "known", status: direct! }
+      : { kind: "unknown" };
   if (init.kind === "object") {
     let hasSpread = false;
     let statusExpr: Ref<Expr> | undefined = undefined;
@@ -325,7 +332,10 @@ function extractInitStatus(
     if (statusExpr !== undefined) {
       const se: Ref<Expr> = statusExpr!;
       const s = evalInt(se, inst, typing, stmts);
-      if (s !== undefined) return { kind: "known", status: s! };
+      if (s !== undefined)
+        return isHttpStatus(s!)
+          ? { kind: "known", status: s! }
+          : { kind: "unknown" };
       if (se.kind === "member" && se.object.kind === "this")
         return { kind: "thisField", field: se.name };
       return { kind: "unknown" };
@@ -334,7 +344,10 @@ function extractInitStatus(
       const localInit = findConstInit(stmts, "status");
       if (localInit !== undefined) {
         const s = evalInt(localInit!, inst, typing, stmts);
-        if (s !== undefined) return { kind: "known", status: s! };
+        if (s !== undefined)
+          return isHttpStatus(s!)
+            ? { kind: "known", status: s! }
+            : { kind: "unknown" };
       }
       return { kind: "unknown" };
     }
@@ -476,6 +489,7 @@ function classifyReturnExpr(
           visited,
           acc,
         );
+        visited.delete(e.name);
         return;
       }
     }
@@ -521,7 +535,7 @@ function classifyReturnExpr(
       if (callee.name === "redirect") {
         if (e.args.length >= 2) {
           const s = evalInt(e.args[1]!, inst, typing, stmts);
-          if (s !== undefined) {
+          if (s !== undefined && isHttpStatus(s!)) {
             addOutcome(acc.outcomes, s!, "empty", undefined);
             return;
           }
@@ -722,7 +736,8 @@ function collectErrorStatuses(
         n.node.args!.length > paramIdx
       ) {
         const val = evalInt(n.node.args![paramIdx]!, inst, typing, stmts);
-        if (val !== undefined && !statuses.includes(val!)) statuses.push(val!);
+        if (val !== undefined && isHttpStatus(val!) && !statuses.includes(val!))
+          statuses.push(val!);
       }
     } else if (n.of === "expr" && n.node.kind === "call") {
       const calleeId = inst.calls.get(n.node);
@@ -826,8 +841,10 @@ export function analyzeRouteResponses(
         addOutcome(byStatus, o.status, o.kind, undefined);
       }
     }
+    const errInfo = findClassInfo(arenas, errType as ClassType);
     for (const fo of errRes.fieldOutcomes) {
-      const paramIdx = constructorParamForField(arenas, found!.info, fo.field);
+      if (errInfo === undefined || found!.info.type !== errType) continue;
+      const paramIdx = constructorParamForField(arenas, errInfo!, fo.field);
       if (paramIdx === undefined) continue;
       let seen = new Set<InstanceId>();
       let statuses: i64[] = [];

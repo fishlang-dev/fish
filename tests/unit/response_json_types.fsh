@@ -379,3 +379,77 @@ async function main(): Promise<void> {
   },
   { timeout: 60_000 },
 );
+
+test(
+  "out-of-range status codes fall back to unknown, subclassed IntoResponse errors do not misread base constructor params, and shared const locals work across branches",
+  () => {
+    const src = `class BaseErr extends Error implements IntoResponse {
+  status: i64;
+  constructor(status: i64, message: string) {
+    super(message);
+    this.status = status;
+  }
+  intoResponse(): Response {
+    return Response.json({ error: this.message }, { status: this.status });
+  }
+}
+
+class SubErr extends BaseErr {
+  code: i64;
+  constructor(code: i64, message: string) {
+    super(422, message);
+    this.code = code;
+  }
+}
+
+async function main(): Promise<void> {
+  let app = new Router();
+  app.get("/zero", async (_req) => Response.json({ ok: true }, { status: 0 }));
+  app.get("/high", async (_req) => Response.json({ ok: true }, { status: 999 }));
+  app.get("/sub", async (req) => {
+    if (req.headers.has("x-fail")) throw new SubErr(418, "teapot");
+    return Response.json({ ok: true });
+  });
+  app.get("/shared", async (req) => {
+    const res = Response.json({ ok: true });
+    return req.headers.has("x-alt") ? res : res;
+  });
+  const res = await app.handle(new Request("http://h/shared"));
+  console.log(res.status);
+}
+`;
+    const got = inspect(src);
+    assert(
+      got.openapi.includes(
+        `"/zero":{"get":{"responses":{"default":{"description":"the handler's own response"}}}}`,
+      ),
+      indented(got.openapi),
+    );
+    assert(
+      got.openapi.includes(
+        `"/high":{"get":{"responses":{"default":{"description":"the handler's own response"}}}}`,
+      ),
+      indented(got.openapi),
+    );
+    assert(!got.openapi.includes(`"418":`), indented(got.openapi));
+    assert(
+      got.openapi.includes(
+        `"/shared":{"get":{"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}}}}}}}`,
+      ),
+      indented(got.openapi),
+    );
+    assert(
+      got.client.includes("async getZero(): Promise<Response> {"),
+      got.client,
+    );
+    assert(
+      got.client.includes("async getHigh(): Promise<Response> {"),
+      got.client,
+    );
+    assert(
+      got.client.includes("async getShared(): Promise<{ ok: boolean }> {"),
+      got.client,
+    );
+  },
+  { timeout: 60_000 },
+);
