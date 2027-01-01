@@ -661,11 +661,11 @@ function execFuncInternal(
     for (let i: usize = 0; i < ftype.params.length; i++) {
       typedArgs.push({ kind: ftype.params[i]!, bits: argBits[i]! });
     }
-    let dummyMem = new WasmMemory(0, true, 0, 0);
     let hostRes: WasmHostResult = { ok: false, error: "unreachable" };
     if (inst.memories.length > 0) {
       hostRes = hostFn!(inst.memories[0]!, typedArgs);
     } else {
+      let dummyMem = new WasmMemory(0, true, 0, 0);
       hostRes = hostFn!(dummyMem, typedArgs);
     }
     if (!hostRes.ok) {
@@ -807,9 +807,11 @@ function execFuncInternal(
         pc += 1;
       } else {
         const targetIdx = labels.length - 1 - targetDepth;
-        const target = labels[targetIdx]!.clone();
-        const arity = target.arity;
-        const base = target.stackHeight;
+        const targetIsLoop = labels[targetIdx]!.isLoop;
+        const targetStartPc = labels[targetIdx]!.startPc;
+        const targetEndPc = labels[targetIdx]!.endPc;
+        const arity = labels[targetIdx]!.arity;
+        const base = labels[targetIdx]!.stackHeight;
         if (arity > 0) {
           const srcStart = stack.length - arity;
           if (srcStart !== base) {
@@ -821,11 +823,11 @@ function execFuncInternal(
         while (stack.length > base + arity) {
           stack.pop();
         }
-        if (target.isLoop) {
+        if (targetIsLoop) {
           while (labels.length > targetIdx + 1) {
             labels.pop();
           }
-          pc = target.startPc;
+          pc = targetStartPc;
         } else {
           while (labels.length > targetIdx) {
             labels.pop();
@@ -833,7 +835,7 @@ function execFuncInternal(
           if (labels.length === 0) {
             return { ok: true, values: stack };
           }
-          pc = target.endPc + 1;
+          pc = targetEndPc + 1;
         }
       }
     } else if (op === OP_RETURN) {

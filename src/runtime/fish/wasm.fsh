@@ -118,17 +118,41 @@ export function fsh_rt_wasm_call(
     writeError(error, size, "the plugin exports no such function");
     return -1;
   }
+  if (count < 0 || results < 0) {
+    writeError(error, size, "negative argument or result count");
+    return -1;
+  }
+  if (count > 0 && unsafe { kinds.isNull() }) {
+    writeError(error, size, "argument kinds pointer is null");
+    return -1;
+  }
   const fnName = unsafe { fromCString(name) };
   let args: WasmVal[] = [];
   for (let i: i64 = 0; i < count; i++) {
     const k = unsafe { kinds.offset(i).read() };
     if (k === 0) {
+      if (unsafe { ints.isNull() }) {
+        writeError(error, size, "integer argument buffer is null");
+        return -1;
+      }
       args.push(wasmI32(unsafe { ints.offset(i).read() } as i32));
     } else if (k === 1) {
+      if (unsafe { ints.isNull() }) {
+        writeError(error, size, "integer argument buffer is null");
+        return -1;
+      }
       args.push(wasmI64(unsafe { ints.offset(i).read() }));
     } else if (k === 2) {
+      if (unsafe { floats.isNull() }) {
+        writeError(error, size, "float argument buffer is null");
+        return -1;
+      }
       args.push(wasmF32(unsafe { floats.offset(i).read() } as f32));
     } else {
+      if (unsafe { floats.isNull() }) {
+        writeError(error, size, "float argument buffer is null");
+        return -1;
+      }
       args.push(wasmF64(unsafe { floats.offset(i).read() }));
     }
   }
@@ -156,18 +180,34 @@ export function fsh_rt_wasm_call(
   for (let i: i64 = 0; i < n; i++) {
     const v = outVals[i as usize]!.clone();
     if (v.kind === VAL_I32) {
+      if (unsafe { outInts.isNull() }) {
+        writeError(error, size, "integer result buffer is null");
+        return -1;
+      }
       unsafe {
         outInts.offset(i).write(wasmValAsI32(v) as i64);
       }
     } else if (v.kind === VAL_I64) {
+      if (unsafe { outInts.isNull() }) {
+        writeError(error, size, "integer result buffer is null");
+        return -1;
+      }
       unsafe {
         outInts.offset(i).write(wasmValAsI64(v));
       }
     } else if (v.kind === VAL_F32) {
+      if (unsafe { outFloats.isNull() }) {
+        writeError(error, size, "float result buffer is null");
+        return -1;
+      }
       unsafe {
         outFloats.offset(i).write(wasmValAsF32(v) as f64);
       }
     } else if (v.kind === VAL_F64) {
+      if (unsafe { outFloats.isNull() }) {
+        writeError(error, size, "float result buffer is null");
+        return -1;
+      }
       unsafe {
         outFloats.offset(i).write(wasmValAsF64(v));
       }

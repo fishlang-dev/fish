@@ -120,6 +120,7 @@ import {
   getExportTableSize,
   instantiateModule,
   listExportFunctions,
+  PluginRegistry,
   readMemory,
   setExportGlobal,
   wasmF32,
@@ -1094,6 +1095,119 @@ test("C-ABI entry points load, inspect exports, call with fuel, trap, and unload
   );
 
   // Unload handle.
+  unsafe {
+    fsh_rt_wasm_unload(handle);
+  }
+});
+
+test("rejects oversized table limits, reuses PluginRegistry slots on unload, and rejects null C-ABI buffers", () => {
+  // 1. Oversized table initial size (> WASM_MAX_TABLE_ELEMENTS = 100000) rejected at decode.
+  let bigTableEntry: u8[] = [0x70, 0x00];
+  pushAll(bigTableEntry, uleb(200000));
+  const bigTableMod = wasmModule([vecSection(4, [bigTableEntry])]);
+  const rBigTable = decodeModule(bigTableMod);
+  assert(
+    !rBigTable.ok && rBigTable.error.includes("table size must be at most"),
+    `oversized table: ${rBigTable.ok ? "ok" : rBigTable.error}`,
+  );
+
+  // 2. PluginRegistry drops unloaded instances and reuses freed slots.
+  let reg = new PluginRegistry();
+  const h1 = reg.load(PLUGIN_MODULE, 2);
+  assert(h1.ok, "load h1");
+  const h2 = reg.load(PLUGIN_MODULE, 2);
+  assert(h2.ok, "load h2");
+  assert(reg.activeCount() === 2 && reg.slotCount() === 2, "2 active, 2 slots");
+  reg.unload(h1.handle);
+  assert(
+    reg.activeCount() === 1 && reg.slotCount() === 2,
+    "1 active after unload",
+  );
+  const callUnloaded = reg.call(h1.handle, "add", [wasmI32(1), wasmI32(2)], -1);
+  assert(
+    !callUnloaded.ok && callUnloaded.error.includes("invalid"),
+    "unloaded handle fails",
+  );
+  const h3 = reg.load(PLUGIN_MODULE, 2);
+  assert(h3.ok, "load h3");
+  assert(reg.activeCount() === 2 && reg.slotCount() === 2, "reused freed slot");
+  reg.unload(h2.handle);
+  reg.unload(h3.handle);
+  assert(reg.activeCount() === 0, "all unloaded");
+
+  // 3. C-ABI fsh_rt_wasm_call rejects null kinds/arg/result buffers cleanly without crashing.
+  let errBuf: u8[] = new Array(256).fill(0 as u8);
+  const handle = unsafe {
+    fsh_rt_wasm_load(
+      ptrOf(PLUGIN_MODULE[0]),
+      PLUGIN_MODULE.length as i64,
+      2,
+      mutPtrOf(errBuf[0]),
+      256,
+    )
+  };
+  assert(handle > 0, "load for null-buffer test");
+
+  let kinds: i64[] = [0, 0];
+  let ints: i64[] = [1, 2];
+  let floats: f64[] = [0.0, 0.0];
+  let outInts: i64[] = [0];
+  let outFloats: f64[] = [0.0];
+
+  const nullKinds = unsafe {
+    fsh_rt_wasm_call(
+      handle,
+      cString("add"),
+      nullPtr<i64>() as Ptr<i64>,
+      ptrOf(ints[0]),
+      ptrOf(floats[0]),
+      2,
+      mutPtrOf(outInts[0]),
+      mutPtrOf(outFloats[0]),
+      1,
+      1000,
+      mutPtrOf(errBuf[0]),
+      256,
+    )
+  };
+  assert(nullKinds === -1, "null kinds rejected");
+
+  const nullInts = unsafe {
+    fsh_rt_wasm_call(
+      handle,
+      cString("add"),
+      ptrOf(kinds[0]),
+      nullPtr<i64>() as Ptr<i64>,
+      ptrOf(floats[0]),
+      2,
+      mutPtrOf(outInts[0]),
+      mutPtrOf(outFloats[0]),
+      1,
+      1000,
+      mutPtrOf(errBuf[0]),
+      256,
+    )
+  };
+  assert(nullInts === -1, "null ints rejected");
+
+  const nullOutInts = unsafe {
+    fsh_rt_wasm_call(
+      handle,
+      cString("add"),
+      ptrOf(kinds[0]),
+      ptrOf(ints[0]),
+      ptrOf(floats[0]),
+      2,
+      nullPtr<i64>(),
+      mutPtrOf(outFloats[0]),
+      1,
+      1000,
+      mutPtrOf(errBuf[0]),
+      256,
+    )
+  };
+  assert(nullOutInts === -1, "null outInts rejected");
+
   unsafe {
     fsh_rt_wasm_unload(handle);
   }

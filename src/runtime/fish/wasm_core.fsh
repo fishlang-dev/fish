@@ -501,7 +501,8 @@ export function encodeExportsBuffer(inst: Ref<WasmInstance>): u8[] {
 // Thread-safe handle registry backing the C-ABI fsh_rt_wasm_* entry points.
 export class PluginRegistry {
   nextHandle: i64 = 1;
-  slots: WasmInstance[] = [];
+  slots: WasmInstance[][] = [];
+  freeSlots: usize[] = [];
   handleToSlot: Map<i64, usize> = new Map<i64, usize>();
 
   load(
@@ -515,8 +516,14 @@ export class PluginRegistry {
     if (!res.ok) return { ok: false, error: res.error };
     const handle = this.nextHandle;
     this.nextHandle += 1;
-    const slot = this.slots.length;
-    this.slots.push(res.instance);
+    let slot: usize = 0;
+    if (this.freeSlots.length > 0) {
+      slot = this.freeSlots.pop()!;
+      this.slots[slot] = [res.instance];
+    } else {
+      slot = this.slots.length;
+      this.slots.push([res.instance]);
+    }
     this.handleToSlot.set(handle, slot);
     return { ok: true, handle };
   }
@@ -524,7 +531,8 @@ export class PluginRegistry {
   exportsBytes(handle: i64): u8[] {
     const slot = this.handleToSlot.get(handle);
     if (slot === undefined) return [];
-    return encodeExportsBuffer(this.slots[slot!]!);
+    if (this.slots[slot!]!.length === 0) return [];
+    return encodeExportsBuffer(this.slots[slot!]![0]!);
   }
 
   call(
@@ -535,18 +543,30 @@ export class PluginRegistry {
     fuel: i64,
   ): ExecResult {
     const slot = this.handleToSlot.get(handle);
-    if (slot === undefined) {
+    if (slot === undefined || this.slots[slot!]!.length === 0) {
       return {
         ok: false,
         error: "invalid wasm plugin handle",
         fuelRemaining: 0,
       };
     }
-    return callExport(this.slots[slot!]!, name, args, fuel);
+    return callExport(this.slots[slot!]![0]!, name, args, fuel);
   }
 
   unload(this: Mut<this>, handle: i64): void {
+    const slot = this.handleToSlot.get(handle);
+    if (slot === undefined) return;
     this.handleToSlot.delete(handle);
+    this.slots[slot!] = [];
+    this.freeSlots.push(slot!);
+  }
+
+  activeCount(): usize {
+    return this.handleToSlot.size;
+  }
+
+  slotCount(): usize {
+    return this.slots.length;
   }
 }
 

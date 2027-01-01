@@ -19,8 +19,9 @@ export const KIND_GLOBAL: u8 = 0x03;
 export const INIT_CONST: u8 = 0;
 export const INIT_GLOBAL: u8 = 1;
 
-// Maximum linear memory pages (65536 * 64 KiB = 4 GiB).
+// Maximum linear memory pages (65536 * 64 KiB = 4 GiB) and table elements.
 export const WASM_MAX_PAGES: u32 = 65536;
+export const WASM_MAX_TABLE_ELEMENTS: u32 = 100000;
 export const WASM_PAGE_SIZE: u64 = 65536;
 export const WASM_MAX_LOCALS: u32 = 50000;
 
@@ -582,6 +583,8 @@ export function valTypeName(t: u8): string {
 function readLimits(
   r: Mut<ByteReader>,
   maxBound: u32,
+  label: string,
+  unit: string,
 ): { ok: true; limits: WasmLimits } | { ok: false; error: string } {
   const flag = r.readByte();
   if (flag < 0) return { ok: false, error: "unexpected end of limits" };
@@ -594,7 +597,7 @@ function readLimits(
   if (min > maxBound) {
     return {
       ok: false,
-      error: `memory size must be at most ${maxBound} pages`,
+      error: `${label} size must be at most ${maxBound} ${unit}`,
     };
   }
   if (flag === 1) {
@@ -604,7 +607,7 @@ function readLimits(
     if (max > maxBound) {
       return {
         ok: false,
-        error: `memory size must be at most ${maxBound} pages`,
+        error: `${label} size must be at most ${maxBound} ${unit}`,
       };
     }
     if (min > max) {
@@ -1572,7 +1575,12 @@ export function decodeModule(bytes: Ref<u8[]>): DecodeResult {
           if (elemType !== 0x70) {
             return { ok: false, error: "invalid table element type" };
           }
-          const lim = readLimits(sr, 0xffffffff as u32);
+          const lim = readLimits(
+            sr,
+            WASM_MAX_TABLE_ELEMENTS,
+            "table",
+            "elements",
+          );
           if (!lim.ok) return { ok: false, error: lim.error };
           imp.tableLimits = lim.limits;
           numImportedTables += 1;
@@ -1580,7 +1588,7 @@ export function decodeModule(bytes: Ref<u8[]>): DecodeResult {
             return { ok: false, error: "multiple tables are not supported" };
           }
         } else if (kind === (KIND_MEM as i32)) {
-          const lim = readLimits(sr, WASM_MAX_PAGES);
+          const lim = readLimits(sr, WASM_MAX_PAGES, "memory", "pages");
           if (!lim.ok) return { ok: false, error: lim.error };
           imp.memLimits = lim.limits;
           numImportedMems += 1;
@@ -1626,7 +1634,12 @@ export function decodeModule(bytes: Ref<u8[]>): DecodeResult {
         if (elemType !== 0x70) {
           return { ok: false, error: "invalid table element type" };
         }
-        const lim = readLimits(sr, 0xffffffff as u32);
+        const lim = readLimits(
+          sr,
+          WASM_MAX_TABLE_ELEMENTS,
+          "table",
+          "elements",
+        );
         if (!lim.ok) return { ok: false, error: lim.error };
         tables.push(lim.limits);
       }
@@ -1638,7 +1651,7 @@ export function decodeModule(bytes: Ref<u8[]>): DecodeResult {
       const cntRes = sr.readVarU32();
       if (!cntRes.ok) return { ok: false, error: cntRes.error };
       for (let i: u32 = 0; i < cntRes.val; i++) {
-        const lim = readLimits(sr, WASM_MAX_PAGES);
+        const lim = readLimits(sr, WASM_MAX_PAGES, "memory", "pages");
         if (!lim.ok) return { ok: false, error: lim.error };
         memories.push(lim.limits);
       }
