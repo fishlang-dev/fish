@@ -87,24 +87,44 @@ export type CompileBenchOptions = {
   noCorpus: boolean;
 };
 
-function optionValue(args: Ref<string[]>, flag: string): string | undefined {
-  for (let i: usize = 0; i + 1 < args.length; i++) {
-    if (args[i]! === flag) return args[i + 1]!.clone();
-  }
-  return undefined;
-}
-
 export function parseCompileBenchArgs(
   args: Ref<string[]>,
-): CompileBenchOptions {
-  return {
-    fishc: optionValue(args, "--fishc"),
-    only: optionValue(args, "--only"),
-    check: args.includes("--check"),
-    json: args.includes("--json"),
-    release: args.includes("--release"),
-    noCorpus: args.includes("--no-corpus"),
-  };
+): CompileBenchOptions throws Error {
+  let fishc: string | undefined = undefined;
+  let only: string | undefined = undefined;
+  let check = false;
+  let json = false;
+  let release = false;
+  let noCorpus = false;
+
+  for (let i: usize = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--fishc") {
+      if (i + 1 >= args.length || args[i + 1]!.startsWith("--")) {
+        throw new Error("--fishc requires a path argument");
+      }
+      fishc = args[i + 1]!.clone();
+      i++;
+    } else if (arg === "--only") {
+      if (i + 1 >= args.length || args[i + 1]!.startsWith("--")) {
+        throw new Error("--only requires a benchmark name");
+      }
+      only = args[i + 1]!.clone();
+      i++;
+    } else if (arg === "--check") {
+      check = true;
+    } else if (arg === "--json") {
+      json = true;
+    } else if (arg === "--release") {
+      release = true;
+    } else if (arg === "--no-corpus") {
+      noCorpus = true;
+    } else {
+      throw new Error(`unknown argument '${arg}'`);
+    }
+  }
+
+  return { fishc, only, check, json, release, noCorpus };
 }
 
 export function countLines(text: string): i64 {

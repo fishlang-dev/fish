@@ -30,6 +30,7 @@ import {
   type BudgetViolation,
   type CaseMeasurement,
   type CaseResult,
+  type CompileBenchOptions,
   type GeneratedFile,
   type SuiteReport,
 } from "./compile_bench_lib.fsh";
@@ -50,15 +51,13 @@ function runTimedCommand(
   fishc: string,
   subArgs: string[],
   cwd: string,
-  logPath: string,
-): RunStats throws IoError | Error {
+): RunStats throws Error {
   const started = performance.now();
-  const cmd = `/usr/bin/time ${timeFlag(process.platform)} "$@" 2> "${logPath}" > /dev/null`;
-  let shArgs: string[] = ["-c", cmd, "compile_bench", fishc];
-  for (const a of subArgs) shArgs.push(a);
-  const r = spawnSync("sh", shArgs, { cwd });
+  let timeArgs: string[] = [timeFlag(process.platform), fishc];
+  for (const a of subArgs) timeArgs.push(a);
+  const r = spawnSync("/usr/bin/time", timeArgs, { cwd });
   const elapsedMs = performance.now() - started;
-  const err = existsSync(logPath) ? readFileSync(logPath, "utf8") : "";
+  const err = new TextDecoder().decode(r.stderr);
   if (r.status !== 0) {
     throw new Error(
       `command '${fishc} ${subArgs.join(" ")}' exited with ${r.status ?? -1}:\n${err.slice(-2000)}`,
@@ -117,20 +116,17 @@ function measureCase(
     cwd = dirname(entryPath);
   }
 
-  const checkLog = join(caseDir, "check.stderr.txt");
   const checkStats = runTimedCommand(
     fishc,
     ["check", entryPath, "--timings"],
     cwd,
-    checkLog,
   );
   const checkTimings = parseTimingsOutput(checkStats.stderr);
 
   const outBin = join(caseDir, "out.bin");
   let buildArgs: string[] = ["build", entryPath, "--timings", "-o", outBin];
   if (release) buildArgs.push("--release");
-  const buildLog = join(caseDir, "build.stderr.txt");
-  const buildStats = runTimedCommand(fishc, buildArgs, cwd, buildLog);
+  const buildStats = runTimedCommand(fishc, buildArgs, cwd);
   const buildTimings = parseTimingsOutput(buildStats.stderr);
 
   const peakMb =
@@ -157,7 +153,12 @@ function measureCase(
 
 function main(): void throws IoError | Error {
   const args = process.argv.slice(2);
-  const opts = parseCompileBenchArgs(args);
+  let opts: CompileBenchOptions;
+  try {
+    opts = parseCompileBenchArgs(args);
+  } catch (e) {
+    return fail(e.message);
+  }
   const root = join(import.meta.dir, "..");
 
   const os = process.platform;

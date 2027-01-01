@@ -75,32 +75,56 @@ function checkGeneratedFiles(
 }
 
 test("parseCompileBenchArgs handles defaults and explicit flags", () => {
-  const empty: string[] = [];
-  const def = parseCompileBenchArgs(empty);
-  assert(def.fishc === undefined, "fishc defaults to undefined");
-  assert(def.only === undefined, "only defaults to undefined");
-  assert(!def.check, "check defaults to false");
-  assert(!def.json, "json defaults to false");
-  assert(!def.release, "release defaults to false");
-  assert(!def.noCorpus, "noCorpus defaults to false");
+  try {
+    const empty: string[] = [];
+    const def = parseCompileBenchArgs(empty);
+    assert(def.fishc === undefined, "fishc defaults to undefined");
+    assert(def.only === undefined, "only defaults to undefined");
+    assert(!def.check, "check defaults to false");
+    assert(!def.json, "json defaults to false");
+    assert(!def.release, "release defaults to false");
+    assert(!def.noCorpus, "noCorpus defaults to false");
 
-  const args = [
-    "--fishc",
-    "/tmp/fishc",
-    "--only",
-    "small",
-    "--check",
-    "--json",
-    "--release",
-    "--no-corpus",
+    const args = [
+      "--fishc",
+      "/tmp/fishc",
+      "--only",
+      "small",
+      "--check",
+      "--json",
+      "--release",
+      "--no-corpus",
+    ];
+    const parsed = parseCompileBenchArgs(args);
+    assert(parsed.fishc === "/tmp/fishc", "fishc flag parsed");
+    assert(parsed.only === "small", "only flag parsed");
+    assert(parsed.check, "check flag parsed");
+    assert(parsed.json, "json flag parsed");
+    assert(parsed.release, "release flag parsed");
+    assert(parsed.noCorpus, "noCorpus flag parsed");
+  } catch (e) {
+    assert(false, `unexpected parse error: ${e.message}`);
+  }
+});
+
+test("parseCompileBenchArgs rejects unknown flags and missing values", () => {
+  const badCases: string[][] = [
+    ["--chekc"],
+    ["unexpected"],
+    ["--only"],
+    ["--fishc"],
+    ["--only", "--check"],
+    ["--fishc", "--json"],
   ];
-  const parsed = parseCompileBenchArgs(args);
-  assert(parsed.fishc === "/tmp/fishc", "fishc flag parsed");
-  assert(parsed.only === "small", "only flag parsed");
-  assert(parsed.check, "check flag parsed");
-  assert(parsed.json, "json flag parsed");
-  assert(parsed.release, "release flag parsed");
-  assert(parsed.noCorpus, "noCorpus flag parsed");
+  for (let i: usize = 0; i < badCases.length; i++) {
+    let threw = false;
+    try {
+      parseCompileBenchArgs(badCases[i]!);
+    } catch (_e) {
+      threw = true;
+    }
+    assert(threw, `expected error for args '${badCases[i]!.join(" ")}'`);
+  }
 });
 
 test("all 5 synthetic generators are deterministic and sized appropriately", () => {
