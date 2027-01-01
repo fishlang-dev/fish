@@ -1,13 +1,14 @@
-import type { Expr, Span, Stmt } from "./parser.fsh";
+import type { Expr, Pattern, Span, Stmt, TypeNode } from "./parser.fsh";
 import {
   forEachChild,
   pausesHere,
+  renumberExpr,
   walk,
   walkWhile,
   type AnyNode,
 } from "./nodes.fsh";
 import { innerOf, partOf } from "./places.fsh";
-import { cloneExpr } from "./rebuild.fsh";
+import { cloneExpr, cloneStmt, cloneTypeNode } from "./rebuild.fsh";
 import { assignedIn, namesOwn } from "./flow.fsh";
 
 // The pauses inside a statement's expressions, awaits in an async function and yields in a
@@ -58,11 +59,21 @@ export type EarlyRead = {
   last: usize;
   pause: Span;
 };
-export type Early = { kind: "pause"; e: Expr } | EarlyRead;
+export type EarlyEffect = {
+  kind: "effect";
+  e: Expr;
+  discard: boolean;
+};
+export type EarlyBranch = {
+  kind: "branch";
+  e: Expr;
+  discard: boolean;
+};
+export type Early =
+  { kind: "pause"; e: Expr } | EarlyRead | EarlyEffect | EarlyBranch;
 
 type Found = {
   early: Early[];
-  effects: boolean;
   awaits: boolean;
   yields: boolean;
   stopping: Set<usize>;
@@ -78,7 +89,6 @@ export function pausesBefore(
   if (pipeOf(s) !== undefined) return [];
   let found: Found = {
     early: [],
-    effects: false,
     awaits,
     yields,
     stopping: stopping.clone(),
@@ -88,27 +98,26 @@ export function pausesBefore(
     for (const d of s.declarations) {
       if (d.init === undefined) continue;
       const stays = pause(found, d.init!);
-      root(found, d.init!, stays);
+      root(found, d.init!, stays, false);
     }
   } else if (s.kind === "return") {
-    if (s.value !== undefined) root(found, s.value!, awaited(s.value!));
-  } else if (s.kind === "throw") root(found, s.value, false);
-  else if (s.kind === "if") root(found, s.cond, false);
-  else if (s.kind === "switch") root(found, s.discriminant, false);
-  else if (s.kind === "forOf" && !s.await) root(found, s.right, false);
+    if (s.value !== undefined) root(found, s.value!, awaited(s.value!), false);
+  } else if (s.kind === "throw") root(found, s.value, false, false);
+  else if (s.kind === "if") root(found, s.cond, false, false);
+  else if (s.kind === "switch") root(found, s.discriminant, false, false);
+  else if (s.kind === "forOf" && !s.await) root(found, s.right, false, false);
   const out = beforePauses(found.early);
   let first: Early[] = [];
   for (const t of topics) {
     let before: Found = {
       early: [],
-      effects: false,
       awaits,
       yields,
       stopping: stopping.clone(),
     };
     reads(before, t, "topic");
     for (const x of out)
-      if (x.kind === "pause" && x.e.end <= t.start)
+      if ((x.kind === "pause" || x.kind === "branch") && x.e.end <= t.start)
         before.early.push({ kind: "pause", e: cloneExpr(x.e) });
     if (before.early.length > 1) {
       let read = beforePauses(before.early);
@@ -118,14 +127,17 @@ export function pausesBefore(
   if (first.length === 0) return out;
   const kept = new Set<usize>(first.map((x) => x.e.id));
   for (const x of out)
-    if (x.kind === "pause" || !kept.has(x.e.id)) first.push(copyOf(x));
+    if (x.kind !== "read" || !kept.has(x.e.id)) first.push(copyOf(x));
   return first;
 }
 
 function copyOf(x: Ref<Early>): Early {
-  return x.kind === "pause"
-    ? { kind: "pause", e: cloneExpr(x.e) }
-    : copyEarly(x);
+  if (x.kind === "pause") return { kind: "pause", e: cloneExpr(x.e) };
+  if (x.kind === "effect")
+    return { kind: "effect", e: cloneExpr(x.e), discard: x.discard };
+  if (x.kind === "branch")
+    return { kind: "branch", e: cloneExpr(x.e), discard: x.discard };
+  return copyEarly(x);
 }
 
 export function copyEarly(x: Ref<EarlyRead>): EarlyRead {
@@ -180,6 +192,627 @@ function pausesInside(e: Ref<Expr>): boolean {
   return found;
 }
 
+// Whether `e` has an await (when `awaits`) or a non-delegating yield (when `yields`), outside
+// nested functions, arrows, classes and comptime blocks.
+export function hasPause(
+  e: Ref<Expr>,
+  awaits: boolean,
+  yields: boolean,
+): boolean {
+  let found = false;
+  walkWhile({ of: "expr", node: e }, (n) => {
+    if (n.of === "stmt" && n.node.kind === "function") return false;
+    if (
+      n.of === "expr" &&
+      (n.node.kind === "arrow" ||
+        n.node.kind === "function" ||
+        n.node.kind === "class" ||
+        n.node.kind === "comptime")
+    )
+      return false;
+    if (
+      n.of === "expr" &&
+      ((awaits && n.node.kind === "unary" && n.node.op === "await") ||
+        (yields && n.node.kind === "yield" && !n.node.delegate))
+    )
+      found = true;
+    return !found;
+  });
+  return found;
+}
+
+function stmtHasPause(s: Ref<Stmt>, awaits: boolean, yields: boolean): boolean {
+  let found = false;
+  walkWhile({ of: "stmt", node: s }, (n) => {
+    if (n.of === "stmt" && n.node.kind === "function") return false;
+    if (
+      n.of === "expr" &&
+      (n.node.kind === "arrow" ||
+        n.node.kind === "function" ||
+        n.node.kind === "class" ||
+        n.node.kind === "comptime")
+    )
+      return false;
+    if (
+      n.of === "expr" &&
+      ((awaits && n.node.kind === "unary" && n.node.op === "await") ||
+        (yields && n.node.kind === "yield" && !n.node.delegate))
+    )
+      found = true;
+    return !found;
+  });
+  return found;
+}
+
+// Lowers a `while`, `do ... while`, or `for` loop (optionally labeled) whose head, condition, or
+// update contains a pause into `while (true)` with the condition/update inside the loop body so
+// `pausesApart` can split them while preserving `break`, `continue`, and labels.
+export function lowerPausingLoop(
+  s: Ref<Stmt>,
+  awaits: boolean,
+  yields: boolean,
+  freshId: () => usize,
+): { stmt: Stmt; assigned: string[] } | undefined {
+  let labels: { label: string; start: usize; end: usize }[] = [];
+  let cur: Stmt = cloneStmt(s);
+  while (cur.kind === "labeled") {
+    labels.push({ label: cur.label, start: cur.start, end: cur.end });
+    cur = cloneStmt(cur.body);
+  }
+  const wrapLabels = (inner: Stmt): Stmt => {
+    let out = inner;
+    for (let k = labels.length; k > 0; k--) {
+      const l: Ref<{ label: string; start: usize; end: usize }> =
+        labels[k - 1]!;
+      out = {
+        id: freshId(),
+        kind: "labeled",
+        label: l.label.clone(),
+        body: out,
+        start: l.start,
+        end: l.end,
+      };
+    }
+    return out;
+  };
+  const guardBreak = (cond: Ref<Expr>): Stmt => {
+    const at = { start: cond.start, end: cond.end };
+    const brk: Stmt = {
+      id: freshId(),
+      kind: "break",
+      label: undefined,
+      ...at,
+    };
+    return {
+      id: freshId(),
+      kind: "if",
+      cond: cloneExpr(cond),
+      then: [],
+      else: [brk],
+      ...at,
+    };
+  };
+  const boolLit = (value: boolean, at: Ref<Span>): Expr => ({
+    id: freshId(),
+    kind: "bool",
+    value,
+    start: at.start,
+    end: at.end,
+  });
+  const identExpr = (name: string, at: Ref<Span>): Expr => ({
+    id: freshId(),
+    kind: "ident",
+    name,
+    start: at.start,
+    end: at.end,
+  });
+  const letDecl = (
+    keyword: "let" | "const",
+    name: string,
+    init: Expr | undefined,
+    at: Ref<Span>,
+  ): Stmt => {
+    const target: Pattern = {
+      id: freshId(),
+      kind: "ident",
+      name,
+      start: at.start,
+      end: at.end,
+    };
+    return {
+      id: freshId(),
+      kind: "let",
+      keyword,
+      declarations: [
+        {
+          id: freshId(),
+          target,
+          type: undefined,
+          init,
+          start: at.start,
+          end: at.end,
+        },
+      ],
+      start: at.start,
+      end: at.end,
+    };
+  };
+  const assignStmt = (name: string, value: Expr, at: Ref<Span>): Stmt => ({
+    id: freshId(),
+    kind: "expr",
+    expr: {
+      id: freshId(),
+      kind: "assign",
+      op: "=",
+      target: identExpr(name, at),
+      value,
+      start: at.start,
+      end: at.end,
+    },
+    start: at.start,
+    end: at.end,
+  });
+
+  if (cur.kind === "while") {
+    if (!hasPause(cur.cond, awaits, yields)) return undefined;
+    const at = { start: cur.start, end: cur.end };
+    let body: Stmt[] = [guardBreak(cur.cond)];
+    for (const b of cur.body) body.push(cloneStmt(b));
+    const loop: Stmt = {
+      id: freshId(),
+      kind: "while",
+      cond: boolLit(true, { start: cur.cond.start, end: cur.cond.end }),
+      body,
+      ...at,
+    };
+    return { stmt: wrapLabels(loop), assigned: [] };
+  }
+
+  if (cur.kind === "doWhile") {
+    if (!hasPause(cur.cond, awaits, yields)) return undefined;
+    const at = { start: cur.start, end: cur.end };
+    const condAt = { start: cur.cond.start, end: cur.cond.end };
+    const flag = `first ${cur.id}`;
+    const check: Stmt = {
+      id: freshId(),
+      kind: "if",
+      cond: identExpr(flag, condAt),
+      then: [assignStmt(flag, boolLit(false, condAt), condAt)],
+      else: [guardBreak(cur.cond)],
+      ...condAt,
+    };
+    let innerBody: Stmt[] = [];
+    for (const b of cur.body) innerBody.push(cloneStmt(b));
+    const bodyBlock: Stmt = {
+      id: freshId(),
+      kind: "block",
+      body: innerBody,
+      ...at,
+    };
+    const loop: Stmt = {
+      id: freshId(),
+      kind: "while",
+      cond: boolLit(true, condAt),
+      body: [check, bodyBlock],
+      ...at,
+    };
+    const outer: Stmt = {
+      id: freshId(),
+      kind: "block",
+      body: [letDecl("let", flag, boolLit(true, at), at), wrapLabels(loop)],
+      ...at,
+    };
+    return { stmt: outer, assigned: [flag] };
+  }
+
+  if (cur.kind === "for") {
+    if (
+      cur.init !== undefined &&
+      cur.init.kind === "let" &&
+      (cur.init.keyword === "using" || cur.init.keyword === "await using")
+    )
+      return undefined;
+    const initPauses =
+      cur.init !== undefined && stmtHasPause(cur.init, awaits, yields);
+    const testPauses =
+      cur.test !== undefined && hasPause(cur.test, awaits, yields);
+    const updatePauses =
+      cur.update !== undefined && hasPause(cur.update, awaits, yields);
+    if (!initPauses && !testPauses && !updatePauses) return undefined;
+    const at = { start: cur.start, end: cur.end };
+    let outerBody: Stmt[] = [];
+    let assigned: string[] = [];
+    if (cur.init !== undefined) outerBody.push(cloneStmt(cur.init));
+    let loopBody: Stmt[] = [];
+    if (cur.update !== undefined) {
+      const updAt = { start: cur.update.start, end: cur.update.end };
+      const flag = `first ${cur.id}`;
+      assigned.push(flag);
+      outerBody.push(letDecl("let", flag, boolLit(true, updAt), updAt));
+      let updStmts: Stmt[] = [];
+      if (cur.update.kind === "sequence") {
+        for (const part of cur.update.exprs) {
+          updStmts.push({
+            id: freshId(),
+            kind: "expr",
+            expr: cloneExpr(part),
+            start: part.start,
+            end: part.end,
+          });
+        }
+      } else {
+        updStmts.push({
+          id: freshId(),
+          kind: "expr",
+          expr: cloneExpr(cur.update),
+          ...updAt,
+        });
+      }
+      loopBody.push({
+        id: freshId(),
+        kind: "if",
+        cond: identExpr(flag, updAt),
+        then: [assignStmt(flag, boolLit(false, updAt), updAt)],
+        else: updStmts,
+        ...updAt,
+      });
+    }
+    if (cur.test !== undefined) loopBody.push(guardBreak(cur.test));
+    let innerBody: Stmt[] = [];
+    for (const b of cur.body) innerBody.push(cloneStmt(b));
+    loopBody.push({
+      id: freshId(),
+      kind: "block",
+      body: innerBody,
+      ...at,
+    });
+    const loop: Stmt = {
+      id: freshId(),
+      kind: "while",
+      cond: boolLit(true, at),
+      body: loopBody,
+      ...at,
+    };
+    outerBody.push(wrapLabels(loop));
+    const outer: Stmt = {
+      id: freshId(),
+      kind: "block",
+      body: outerBody,
+      ...at,
+    };
+    return { stmt: outer, assigned };
+  }
+
+  return undefined;
+}
+
+// Lowers a short-circuiting expression (`&&`, `||`, `??`, `?:`, optional chain `?.`, or logical
+// assignment `&&=`, `||=`, `??=`) whose conditional/right part pauses into `if`/`else` statements
+// so the pausing part runs only when reached.
+export function lowerBranch(
+  e: Ref<Expr>,
+  discard: boolean,
+  freshId: () => usize,
+): {
+  stmts: Stmt[];
+  result: string | undefined;
+  assigned: string[];
+  madeUp: [string, string][];
+} {
+  const at = { start: e.start, end: e.end };
+  const identExpr = (name: string, span: Ref<Span>): Expr => ({
+    id: freshId(),
+    kind: "ident",
+    name,
+    start: span.start,
+    end: span.end,
+  });
+  const letDecl = (
+    keyword: "let" | "const",
+    name: string,
+    init: Expr | undefined,
+    span: Ref<Span>,
+  ): Stmt => {
+    const target: Pattern = {
+      id: freshId(),
+      kind: "ident",
+      name,
+      start: span.start,
+      end: span.end,
+    };
+    return {
+      id: freshId(),
+      kind: "let",
+      keyword,
+      declarations: [
+        {
+          id: freshId(),
+          target,
+          type: undefined,
+          init,
+          start: span.start,
+          end: span.end,
+        },
+      ],
+      start: span.start,
+      end: span.end,
+    };
+  };
+  const exprStmt = (expr: Expr, span: Ref<Span>): Stmt => ({
+    id: freshId(),
+    kind: "expr",
+    expr,
+    start: span.start,
+    end: span.end,
+  });
+  const assignChoice = (name: string, value: Expr, span: Ref<Span>): Stmt =>
+    exprStmt(
+      {
+        id: freshId(),
+        kind: "assign",
+        op: "=",
+        target: identExpr(name, span),
+        value,
+        start: span.start,
+        end: span.end,
+      },
+      span,
+    );
+  const notNullCond = (expr: Expr, span: Ref<Span>): Expr => ({
+    id: freshId(),
+    kind: "binary",
+    op: "!==",
+    left: expr,
+    right: { id: freshId(), kind: "null", start: span.start, end: span.end },
+    start: span.start,
+    end: span.end,
+  });
+  const freshCopy = (expr: Ref<Expr>): Expr =>
+    renumberExpr(cloneExpr(expr), () => freshId());
+
+  const choiceName = `choice ${e.id}`;
+  let stmts: Stmt[] = [];
+  let assigned: string[] = [];
+  let madeUp: [string, string][] = [];
+
+  if (e.kind === "binary" && (e.op === "&&" || e.op === "||")) {
+    const rightAt = { start: e.right.start, end: e.right.end };
+    const isAnd = e.op === "&&";
+    if (discard) {
+      let thenBody: Stmt[] = [];
+      let elseBody: Stmt[] | undefined = undefined;
+      if (isAnd) thenBody.push(exprStmt(cloneExpr(e.right), rightAt));
+      else elseBody = [exprStmt(cloneExpr(e.right), rightAt)];
+      stmts.push({
+        id: freshId(),
+        kind: "if",
+        cond: cloneExpr(e.left),
+        then: thenBody,
+        else: elseBody,
+        ...at,
+      });
+      return { stmts, result: undefined, assigned, madeUp };
+    }
+    const initBool: Expr = {
+      id: freshId(),
+      kind: "bool",
+      value: e.op === "||",
+      ...at,
+    };
+    stmts.push(letDecl("let", choiceName, initBool, at));
+    assigned.push(choiceName);
+    madeUp.push([choiceName, "this expression"]);
+    let thenBody: Stmt[] = [];
+    let elseBody: Stmt[] | undefined = undefined;
+    if (isAnd)
+      thenBody.push(assignChoice(choiceName, cloneExpr(e.right), rightAt));
+    else elseBody = [assignChoice(choiceName, cloneExpr(e.right), rightAt)];
+    stmts.push({
+      id: freshId(),
+      kind: "if",
+      cond: cloneExpr(e.left),
+      then: thenBody,
+      else: elseBody,
+      ...at,
+    });
+    return { stmts, result: choiceName, assigned, madeUp };
+  }
+
+  if (e.kind === "binary" && e.op === "??") {
+    const leftAt = { start: e.left.start, end: e.left.end };
+    const rightAt = { start: e.right.start, end: e.right.end };
+    const reuse = purePlace(e.left);
+    const leftName = `left ${e.id}`;
+    if (!reuse) {
+      stmts.push(letDecl("const", leftName, cloneExpr(e.left), leftAt));
+      madeUp.push([leftName, "this expression"]);
+    }
+    const leftRef = () =>
+      reuse ? freshCopy(e.left) : identExpr(leftName, leftAt);
+    if (discard) {
+      stmts.push({
+        id: freshId(),
+        kind: "if",
+        cond: notNullCond(leftRef(), leftAt),
+        then: [],
+        else: [exprStmt(cloneExpr(e.right), rightAt)],
+        ...at,
+      });
+      return { stmts, result: undefined, assigned, madeUp };
+    }
+    stmts.push(letDecl("let", choiceName, undefined, at));
+    assigned.push(choiceName);
+    madeUp.push([choiceName, "this expression"]);
+    stmts.push({
+      id: freshId(),
+      kind: "if",
+      cond: notNullCond(leftRef(), leftAt),
+      then: [assignChoice(choiceName, leftRef(), leftAt)],
+      else: [assignChoice(choiceName, cloneExpr(e.right), rightAt)],
+      ...at,
+    });
+    return { stmts, result: choiceName, assigned, madeUp };
+  }
+
+  if (e.kind === "conditional") {
+    const thenAt = { start: e.then.start, end: e.then.end };
+    const elseAt = { start: e.else.start, end: e.else.end };
+    if (discard) {
+      stmts.push({
+        id: freshId(),
+        kind: "if",
+        cond: cloneExpr(e.cond),
+        then: [exprStmt(cloneExpr(e.then), thenAt)],
+        else: [exprStmt(cloneExpr(e.else), elseAt)],
+        ...at,
+      });
+      return { stmts, result: undefined, assigned, madeUp };
+    }
+    stmts.push(letDecl("let", choiceName, undefined, at));
+    assigned.push(choiceName);
+    madeUp.push([choiceName, "this expression"]);
+    stmts.push({
+      id: freshId(),
+      kind: "if",
+      cond: cloneExpr(e.cond),
+      then: [assignChoice(choiceName, cloneExpr(e.then), thenAt)],
+      else: [assignChoice(choiceName, cloneExpr(e.else), elseAt)],
+      ...at,
+    });
+    return { stmts, result: choiceName, assigned, madeUp };
+  }
+
+  if (
+    e.kind === "assign" &&
+    (e.op === "&&=" || e.op === "||=" || e.op === "??=")
+  ) {
+    const targetAt = { start: e.target.start, end: e.target.end };
+    const makeAssign = (): Stmt =>
+      exprStmt(
+        {
+          id: freshId(),
+          kind: "assign",
+          op: "=",
+          target: freshCopy(e.target),
+          value: cloneExpr(e.value),
+          ...at,
+        },
+        at,
+      );
+    const cond: Expr =
+      e.op === "??="
+        ? notNullCond(freshCopy(e.target), targetAt)
+        : freshCopy(e.target);
+    const isAnd = e.op === "&&=";
+    if (discard) {
+      let thenBody: Stmt[] = [];
+      let elseBody: Stmt[] | undefined = undefined;
+      if (isAnd) thenBody.push(makeAssign());
+      else elseBody = [makeAssign()];
+      stmts.push({
+        id: freshId(),
+        kind: "if",
+        cond,
+        then: thenBody,
+        else: elseBody,
+        ...at,
+      });
+      return { stmts, result: undefined, assigned, madeUp };
+    }
+    stmts.push(letDecl("let", choiceName, undefined, at));
+    assigned.push(choiceName);
+    madeUp.push([choiceName, "this expression"]);
+    const makeRead = (): Stmt =>
+      assignChoice(choiceName, freshCopy(e.target), targetAt);
+    stmts.push({
+      id: freshId(),
+      kind: "if",
+      cond,
+      then: isAnd ? [makeAssign(), makeRead()] : [makeRead()],
+      else: isAnd ? [makeRead()] : [makeAssign(), makeRead()],
+      ...at,
+    });
+    return { stmts, result: choiceName, assigned, madeUp };
+  }
+
+  // Optional chain (`?.`): peel the leftmost optional link.
+  const base = splitOptionalBase(e);
+  const baseAt = { start: base.start, end: base.end };
+  const reuse = purePlace(base);
+  const baseName = `base ${e.id}`;
+  if (!reuse) {
+    stmts.push(letDecl("const", baseName, cloneExpr(base), baseAt));
+    madeUp.push([baseName, "this expression"]);
+  }
+  const baseRef = () => (reuse ? freshCopy(base) : identExpr(baseName, baseAt));
+  const tail = stripFirstOptional(e, baseRef(), () => freshId());
+  if (discard) {
+    stmts.push({
+      id: freshId(),
+      kind: "if",
+      cond: notNullCond(baseRef(), baseAt),
+      then: [exprStmt(tail, at)],
+      else: undefined,
+      ...at,
+    });
+    return { stmts, result: undefined, assigned, madeUp };
+  }
+  stmts.push(letDecl("let", choiceName, undefined, at));
+  assigned.push(choiceName);
+  madeUp.push([choiceName, "this expression"]);
+  stmts.push({
+    id: freshId(),
+    kind: "if",
+    cond: notNullCond(baseRef(), baseAt),
+    then: [assignChoice(choiceName, tail, at)],
+    else: [assignChoice(choiceName, identExpr("undefined", at), at)],
+    ...at,
+  });
+  return { stmts, result: choiceName, assigned, madeUp };
+}
+
+// Whether `e` is a simple variable or non-optional member chain on one, so testing it directly
+// narrows it without moving out of it.
+function purePlace(e: Ref<Expr>): boolean {
+  if (e.kind === "ident" || e.kind === "this") return true;
+  if (e.kind === "member" && !e.optional) return purePlace(e.object);
+  return false;
+}
+
+// Collects the names, assignments, and assigned fields referenced inside an expression.
+function collectEffects(
+  e: Ref<Expr>,
+  names: Mut<Set<string>>,
+  assigned: Mut<Set<string>>,
+  assignedFields: Mut<Set<string>>,
+): void {
+  let used = new Set<string>();
+  let declared = new Set<string>();
+  walk({ of: "expr", node: e }, (n) => {
+    if (n.of === "pattern" && n.node.kind === "ident")
+      declared.add(n.node.name);
+    if (n.of === "stmt" && n.node.kind === "function")
+      declared.add(n.node.name);
+    if (n.of === "objectProp" && n.node.kind === "shorthand")
+      used.add(n.node.name);
+    if (n.of !== "expr") return;
+    if (n.node.kind === "ident") used.add(n.node.name);
+    if (n.node.kind === "this" || n.node.kind === "super") names.add("this");
+    if (n.node.kind === "assign" && n.node.target.kind === "member") {
+      const root = memberRoot(n.node.target.object);
+      if (root !== "") assignedFields.add(`${root}.${n.node.target.name}`);
+    }
+  });
+  // A closure's own variable may share its name with one outside it.
+  for (const name of used)
+    if (!declared.has(name) || namesOwn(e, name)) names.add(name);
+  // What a destructuring assigns is named in its pattern alone.
+  for (const name of assignedIn(e)) {
+    names.add(name);
+    assigned.add(name);
+  }
+}
+
 // Those of `early` that come before its last pause, each read knowing the pauses after it.
 function beforePauses(early: Ref<Early[]>): Early[] {
   let out: Early[] = [];
@@ -190,38 +823,18 @@ function beforePauses(early: Ref<Early[]>): Early[] {
   let pause: Span = { start: 0, end: 0 };
   for (let k = early.length; k > 0; k--) {
     const x: Ref<Early> = early[k - 1]!;
-    if (x.kind === "pause") {
+    if (x.kind === "pause" || x.kind === "branch") {
       if (last === undefined) {
         last = x.e.id;
         pause = { start: x.e.start, end: x.e.end };
       }
-      let used = new Set<string>();
-      let declared = new Set<string>();
-      walk({ of: "expr", node: x.e }, (n) => {
-        if (n.of === "pattern" && n.node.kind === "ident")
-          declared.add(n.node.name);
-        if (n.of === "stmt" && n.node.kind === "function")
-          declared.add(n.node.name);
-        if (n.of === "objectProp" && n.node.kind === "shorthand")
-          used.add(n.node.name);
-        if (n.of !== "expr") return;
-        if (n.node.kind === "ident") used.add(n.node.name);
-        if (n.node.kind === "this" || n.node.kind === "super")
-          names.add("this");
-        if (n.node.kind === "assign" && n.node.target.kind === "member") {
-          const root = memberRoot(n.node.target.object);
-          if (root !== "") assignedFields.add(`${root}.${n.node.target.name}`);
-        }
-      });
-      // A closure's own variable may share its name with one outside it.
-      for (const name of used)
-        if (!declared.has(name) || namesOwn(x.e, name)) names.add(name);
-      // What a destructuring assigns is named in its pattern alone.
-      for (const name of assignedIn(x.e)) {
-        names.add(name);
-        assigned.add(name);
+      collectEffects(x.e, names, assigned, assignedFields);
+      out.push(copyOf(x));
+    } else if (x.kind === "effect") {
+      if (last !== undefined) {
+        collectEffects(x.e, names, assigned, assignedFields);
+        out.push(copyOf(x));
       }
-      out.push({ kind: "pause", e: cloneExpr(x.e) });
     } else if (last !== undefined) {
       out.push({
         kind: "read",
@@ -253,9 +866,7 @@ function pure(e: Ref<Expr>, stopping: Ref<Set<usize>>): boolean {
     case "null":
       return true;
     case "unary":
-      return (
-        e.op !== "await" && e.op !== "delete" && pure(e.operand, stopping)
-      );
+      return e.op !== "await" && e.op !== "delete" && pure(e.operand, stopping);
     case "member":
       return pure(e.object, stopping);
     case "index":
@@ -355,7 +966,8 @@ function assigned(found: Mut<Found>, e: Ref<Expr>): void {
   } else if (e.kind === "nonNull") assigned(found, e.expr);
   else if (e.kind === "as") {
     assigned(found, e.expr);
-    if (found.stopping.has(e.id)) found.effects = true;
+    if (found.stopping.has(e.id))
+      found.early.push({ kind: "effect", e: cloneExpr(e), discard: false });
   } else if (e.kind === "satisfies") assigned(found, e.expr);
   else visitExpr(found, e, "value");
 }
@@ -366,18 +978,22 @@ function visitExpr(
   use: ReadUse,
   method?: string,
 ): void {
-  if (use !== "value" && picks(e, found.stopping)) reads(found, e, pickedAs(use));
-  else if ((e.kind === "member" || e.kind === "index") && pure(e, found.stopping)) {
+  if (use !== "value" && picks(e, found.stopping))
+    reads(found, e, pickedAs(use));
+  else if (
+    (e.kind === "member" || e.kind === "index") &&
+    pure(e, found.stopping)
+  ) {
     indexes(found, e);
     reads(found, e, use, undefined, method);
   } else if (e.kind === "ident") reads(found, e, use, undefined, method);
   else if (e.kind === "nonNull") visitExpr(found, e.expr, use, method);
   else if (e.kind === "as") {
     if (found.stopping.has(e.id))
-      visit(found, { of: "expr", node: e }, undefined);
+      visit(found, { of: "expr", node: e }, undefined, false);
     else visitExpr(found, e.expr, use, method);
   } else if (e.kind === "satisfies") visitExpr(found, e.expr, use, method);
-  else visit(found, { of: "expr", node: e }, undefined);
+  else visit(found, { of: "expr", node: e }, undefined, false);
 }
 
 // The indexes a path is read with, each before what it is read from is used: a pause may change one
@@ -427,9 +1043,12 @@ function picks(e: Ref<Expr>, stopping: Ref<Set<usize>>): boolean {
 
 // A call borrows a copy of what a choice picks, but for `c ? a : b`, which lends it `a` or `b`.
 function argument(found: Mut<Found>, e: Ref<Expr>): void {
-  if (unwrapped(e, found.stopping).kind !== "conditional" && picks(e, found.stopping))
+  if (
+    unwrapped(e, found.stopping).kind !== "conditional" &&
+    picks(e, found.stopping)
+  )
     reads(found, e, "picked");
-  else visit(found, { of: "expr", node: e }, undefined);
+  else visit(found, { of: "expr", node: e }, undefined, false);
 }
 
 // An expression statement: `x = await e` stops where it is, as a bare `await e` does.
@@ -441,15 +1060,20 @@ function statementExpr(found: Mut<Found>, e: Ref<Expr>): void {
     rooted(e.target)
   ) {
     assigned(found, e.target);
-    root(found, e.value, true);
+    root(found, e.value, true, false);
   } else {
     const stays = pause(found, e);
-    root(found, e, stays);
+    root(found, e, stays, true);
   }
 }
 
-function root(found: Mut<Found>, e: Ref<Expr>, stays: boolean): void {
-  visit(found, { of: "expr", node: e }, stays ? e.id : undefined);
+function root(
+  found: Mut<Found>,
+  e: Ref<Expr>,
+  stays: boolean,
+  discard: boolean,
+): void {
+  visit(found, { of: "expr", node: e }, stays ? e.id : undefined, discard);
 }
 
 const awaited = (e: Ref<Expr>) => e.kind === "unary" && e.op === "await";
@@ -489,17 +1113,140 @@ function linkOf(e: Ref<Expr>): Ref<Expr> | undefined {
   return undefined;
 }
 
-function visit(found: Mut<Found>, n: AnyNode, stays: usize | undefined): void {
+// Whether an optional chain has a pause in any link at or after its leftmost `?.` (excluding the
+// base evaluated before that `?.`).
+function chainPausesAfterOptional(
+  e: Ref<Expr>,
+  awaits: boolean,
+  yields: boolean,
+): boolean {
+  let chain: Ref<Expr>[] = [];
+  let cur: Ref<Expr> | undefined = e;
+  while (cur !== undefined) {
+    const link: Ref<Expr> = cur!;
+    chain.push(link);
+    if (
+      link.kind !== "member" &&
+      link.kind !== "index" &&
+      link.kind !== "call" &&
+      link.kind !== "nonNull"
+    )
+      break;
+    cur = linkOf(link);
+  }
+  // Walk from innermost to outermost; once we hit the first `?.`, check index/args on it and all
+  // outer links.
+  let pastOpt = false;
+  for (let k = chain.length; k > 0; k--) {
+    const link = chain[k - 1]!;
+    if (optional(link)) pastOpt = true;
+    if (!pastOpt) continue;
+    if (link.kind === "index" && hasPause(link.index, awaits, yields))
+      return true;
+    if (link.kind === "call") {
+      for (const a of link.args) if (hasPause(a, awaits, yields)) return true;
+    }
+  }
+  return false;
+}
+
+// The base expression immediately before the leftmost `?.` in an optional chain.
+function splitOptionalBase<A extends Lifetime>(e: Ref<Expr, A>): Ref<Expr, A> {
+  const next = linkOf(e);
+  if (next !== undefined && chained(next)) return splitOptionalBase(next);
+  return linkOf(e)!;
+}
+
+// Rebuilds an optional chain with its leftmost `?.` turned into a non-optional link whose base is
+// replaced by `base`.
+function stripFirstOptional(
+  e: Ref<Expr>,
+  base: Expr,
+  freshId: () => usize,
+): Expr {
+  const next = linkOf(e);
+  const deeper = next !== undefined && chained(next);
+  if (e.kind === "member") {
+    return {
+      id: freshId(),
+      kind: "member",
+      object: deeper ? stripFirstOptional(e.object, base, freshId) : base,
+      name: e.name,
+      optional: deeper ? e.optional : false,
+      start: e.start,
+      end: e.end,
+    };
+  }
+  if (e.kind === "index") {
+    return {
+      id: freshId(),
+      kind: "index",
+      object: deeper ? stripFirstOptional(e.object, base, freshId) : base,
+      index: cloneExpr(e.index),
+      optional: deeper ? e.optional : false,
+      start: e.start,
+      end: e.end,
+    };
+  }
+  if (e.kind === "call") {
+    let typeArgs: TypeNode[] = [];
+    for (const t of e.typeArgs) typeArgs.push(cloneTypeNode(t));
+    let args: Expr[] = [];
+    for (const a of e.args) args.push(cloneExpr(a));
+    return {
+      id: freshId(),
+      kind: "call",
+      callee: deeper ? stripFirstOptional(e.callee, base, freshId) : base,
+      typeArgs,
+      args,
+      optional: deeper ? e.optional : false,
+      start: e.start,
+      end: e.end,
+    };
+  }
+  if (e.kind === "nonNull") {
+    return {
+      id: freshId(),
+      kind: "nonNull",
+      expr: deeper ? stripFirstOptional(e.expr, base, freshId) : base,
+      start: e.start,
+      end: e.end,
+    };
+  }
+  return base;
+}
+
+function visit(
+  found: Mut<Found>,
+  n: AnyNode,
+  stays: usize | undefined,
+  topDiscard: boolean,
+): void {
   if (n.of === "stmt" || n.of === "stmts") return;
   if (n.of === "objectProp" && n.node.kind === "spread") {
     visitExpr(found, n.node.value, "fields");
     return;
   }
   if (n.of !== "expr") {
-    forEachChild(n, (c) => visit(found, c, undefined));
+    forEachChild(n, (c) => visit(found, c, undefined, false));
     return;
   }
   const e = n.node;
+  if (
+    (e.kind === "member" ||
+      e.kind === "index" ||
+      e.kind === "call" ||
+      e.kind === "nonNull") &&
+    chained(e) &&
+    chainPausesAfterOptional(e, found.awaits, found.yields)
+  ) {
+    found.early.push({
+      kind: "branch",
+      e: cloneExpr(e),
+      discard: topDiscard,
+    });
+    return;
+  }
   switch (e.kind) {
     case "function":
     case "arrow":
@@ -517,27 +1264,24 @@ function visit(found: Mut<Found>, n: AnyNode, stays: usize | undefined): void {
           return;
         }
         if (e.kind === "unary") break;
-        forEachChild(n, (c) => visit(found, c, undefined));
-        found.effects = true;
+        forEachChild(n, (c) => visit(found, c, undefined, false));
+        found.early.push({ kind: "effect", e: cloneExpr(e), discard: false });
         return;
       }
       if (e.id === stays) {
-        forEachChild(n, (c) => visit(found, c, undefined));
+        forEachChild(n, (c) => visit(found, c, undefined, false));
         return;
       }
-      // Past an effect, pausing first would reorder the statement, so the pause is left to be
-      // refused.
-      if (found.effects) return;
       const outside = found.early.length;
-      forEachChild(n, (c) => visit(found, c, undefined));
-      // What it reads itself, after any pause inside it, is read as it starts.
+      forEachChild(n, (c) => visit(found, c, undefined, false));
+      // What it reads or runs itself, after any pause inside it, runs as it starts.
       while (
         found.early.length > outside &&
-        found.early[found.early.length - 1]!.kind === "read"
+        (found.early[found.early.length - 1]!.kind === "read" ||
+          found.early[found.early.length - 1]!.kind === "effect")
       )
         found.early.pop();
       found.early.push({ kind: "pause", e: cloneExpr(e) });
-      found.effects = false;
       return;
     case "binary":
       if (tests(e, found.stopping)) {
@@ -545,25 +1289,51 @@ function visit(found: Mut<Found>, n: AnyNode, stays: usize | undefined): void {
         return;
       }
       if (e.op !== "&&" && e.op !== "||" && e.op !== "??") break;
+      if (hasPause(e.right, found.awaits, found.yields)) {
+        found.early.push({
+          kind: "branch",
+          e: cloneExpr(e),
+          discard: topDiscard,
+        });
+        return;
+      }
       if (!pauses(e)) reads(found, e, "value");
-      else visit(found, { of: "expr", node: e.left }, undefined);
+      else visit(found, { of: "expr", node: e.left }, undefined, false);
       return;
     case "conditional":
+      if (
+        hasPause(e.then, found.awaits, found.yields) ||
+        hasPause(e.else, found.awaits, found.yields)
+      ) {
+        found.early.push({
+          kind: "branch",
+          e: cloneExpr(e),
+          discard: topDiscard,
+        });
+        return;
+      }
       if (!(fixed(e.then) && fixed(e.else)) && !pauses(e))
         reads(found, e, "value");
-      else visit(found, { of: "expr", node: e.cond }, undefined);
+      else visit(found, { of: "expr", node: e.cond }, undefined, false);
       return;
     case "pipe":
       if (!pausesInside(e.body)) break;
-      if (found.effects) return;
       found.early.push({ kind: "pause", e: cloneExpr(e) });
       return;
     case "ident":
       reads(found, e, "value");
       return;
     case "as":
-      visit(found, { of: "expr", node: e.expr }, undefined);
-      if (found.stopping.has(e.id)) found.effects = true;
+      if (
+        found.stopping.has(e.id) &&
+        !hasPause(e, found.awaits, found.yields)
+      ) {
+        found.early.push({ kind: "effect", e: cloneExpr(e), discard: false });
+        return;
+      }
+      visit(found, { of: "expr", node: e.expr }, undefined, false);
+      if (found.stopping.has(e.id))
+        found.early.push({ kind: "effect", e: cloneExpr(e), discard: false });
       return;
     case "member":
       if (picks(e, found.stopping)) reads(found, e, "value");
@@ -580,7 +1350,8 @@ function visit(found: Mut<Found>, n: AnyNode, stays: usize | undefined): void {
         return;
       }
       visitExpr(found, e.object, "object");
-      if (!chained(e)) visit(found, { of: "expr", node: e.index }, undefined);
+      if (!chained(e))
+        visit(found, { of: "expr", node: e.index }, undefined, false);
       return;
     case "spread":
       visitExpr(found, e.value, "elements");
@@ -603,10 +1374,14 @@ function visit(found: Mut<Found>, n: AnyNode, stays: usize | undefined): void {
             "value",
             cloneExpr(e),
           );
-        else visit(found, { of: "objectProp", node: p }, undefined);
+        else visit(found, { of: "objectProp", node: p }, undefined, false);
       }
       return;
     case "call":
+      if (!hasPause(e, found.awaits, found.yields)) {
+        found.early.push({ kind: "effect", e: cloneExpr(e), discard: false });
+        return;
+      }
       // A function called by name isn't kept, so it is read only to see whether a pause gives
       // the name another. A method's object is reached as it is.
       if (e.callee.kind === "member") {
@@ -614,33 +1389,73 @@ function visit(found: Mut<Found>, n: AnyNode, stays: usize | undefined): void {
         if (pure(e.callee, found.stopping)) reads(found, e.callee, "callee");
       } else if (e.callee.kind === "index") assigned(found, e.callee);
       else if (e.callee.kind === "ident") reads(found, e.callee, "callee");
-      else visit(found, { of: "expr", node: e.callee }, undefined);
+      else visit(found, { of: "expr", node: e.callee }, undefined, false);
       if (!chained(e)) for (const a of e.args) argument(found, a);
-      found.effects = true;
+      found.early.push({ kind: "effect", e: cloneExpr(e), discard: false });
       return;
     case "assign":
+      if (
+        (e.op === "&&=" || e.op === "||=" || e.op === "??=") &&
+        hasPause(e.value, found.awaits, found.yields)
+      ) {
+        assigned(found, e.target);
+        found.early.push({
+          kind: "branch",
+          e: cloneExpr(e),
+          discard: topDiscard,
+        });
+        return;
+      }
+      if (!hasPause(e, found.awaits, found.yields)) {
+        found.early.push({ kind: "effect", e: cloneExpr(e), discard: false });
+        return;
+      }
       assigned(found, e.target);
       if (e.op !== "&&=" && e.op !== "||=" && e.op !== "??=") {
         if (e.op !== "=") reads(found, e.target, "update", cloneExpr(e));
-        visit(found, { of: "expr", node: e.value }, undefined);
+        visit(found, { of: "expr", node: e.value }, undefined, false);
       }
-      found.effects = true;
+      found.early.push({ kind: "effect", e: cloneExpr(e), discard: false });
       return;
     case "new":
-      visit(found, { of: "expr", node: e.callee }, undefined);
+      if (!hasPause(e, found.awaits, found.yields)) {
+        found.early.push({ kind: "effect", e: cloneExpr(e), discard: false });
+        return;
+      }
+      visit(found, { of: "expr", node: e.callee }, undefined, false);
       if (e.args !== undefined) for (const a of e.args) argument(found, a);
-      found.effects = true;
+      found.early.push({ kind: "effect", e: cloneExpr(e), discard: false });
       return;
     case "tagged":
     case "update":
     case "destructure":
-      forEachChild(n, (c) => visit(found, c, undefined));
-      found.effects = true;
+      if (!hasPause(e, found.awaits, found.yields)) {
+        found.early.push({ kind: "effect", e: cloneExpr(e), discard: false });
+        return;
+      }
+      forEachChild(n, (c) => visit(found, c, undefined, false));
+      found.early.push({ kind: "effect", e: cloneExpr(e), discard: false });
+      return;
+    case "sequence":
+      for (let idx: usize = 0; idx < e.exprs.length; idx++) {
+        const part: Ref<Expr> = e.exprs[idx]!;
+        if (idx + 1 < e.exprs.length) {
+          if (!hasPause(part, found.awaits, found.yields))
+            found.early.push({
+              kind: "effect",
+              e: cloneExpr(part),
+              discard: true,
+            });
+          else visit(found, { of: "expr", node: part }, undefined, true);
+        } else {
+          visit(found, { of: "expr", node: part }, undefined, topDiscard);
+        }
+      }
       return;
     default:
       break;
   }
-  forEachChild(n, (c) => visit(found, c, undefined));
+  forEachChild(n, (c) => visit(found, c, undefined, false));
 }
 
 // The root variable name (or "this") of a member assignment target, or "".

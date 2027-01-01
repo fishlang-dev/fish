@@ -22,6 +22,8 @@ import {
 } from "./nodes.fsh";
 import {
   copyEarly,
+  lowerBranch,
+  lowerPausingLoop,
   pausesBefore,
   pipeOf,
   type EarlyRead,
@@ -689,7 +691,18 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     for (let k = list.length; k > 0; k--) {
       const i = k - 1;
       const peeked = this.host.cx.tables.rewrites.getStmt(list[i]!.id);
-      const s: Ref<Stmt> = peeked !== undefined ? peeked : list[i]!;
+      const s = cloneStmt(peeked !== undefined ? peeked : list[i]!);
+      const loweredLoop = lowerPausingLoop(s, awaits, yields, () =>
+        nextId(this.host.cx.tables.ids),
+      );
+      if (loweredLoop !== undefined) {
+        for (const name of loweredLoop.assigned) {
+          this.host.state.assigned.add(name);
+          this.host.cx.tables.names.madeUp.set(name, "this loop");
+        }
+        list.splice(i as i64, 1, loweredLoop.stmt);
+        continue;
+      }
       let parts: Stmt[] = [];
       let pausedBy = new Map<usize, usize>();
       let stopping = new Set<usize>();
@@ -720,10 +733,16 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       // them, but for one in a closure, whose list is copied again from the arrow as written.
       const again = found.some(
         (x) =>
-          x.kind === "pause" &&
-          list.some((o) => declares(o, this.pausedName(x.e))),
+          (x.kind === "pause" &&
+            list.some((o) => declares(o, this.pausedName(x.e)))) ||
+          (x.kind === "branch" &&
+            list.some((o) => declares(o, `choice ${x.e.id}`))) ||
+          (x.kind === "effect" &&
+            !x.discard &&
+            list.some((o) => declares(o, `effect ${x.e.id}`))),
       );
       if (again) continue;
+      let discardStmt = false;
       for (const x of found) {
         const a: Ref<Expr> = x.e;
         const at = { start: a.start, end: a.end };
@@ -736,12 +755,86 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
           parts.push(kept);
           continue;
         }
+        if (x.kind === "effect") {
+          const rebuilt = rebuiltExpr(
+            cloneExpr(a),
+            this.host.cx.tables.rewrites,
+          );
+          const init = withIdExpr(rebuilt, nextId(this.host.cx.tables.ids), 0);
+          if (x.discard) {
+            parts.push({
+              id: nextId(this.host.cx.tables.ids),
+              kind: "expr",
+              expr: init,
+              ...at,
+            });
+            this.host.cx.tables.rewrites.replaceAt(a.id, {
+              id: a.id,
+              kind: "ident",
+              name: "undefined",
+              ...at,
+            });
+          } else {
+            const name = `effect ${a.id}`;
+            this.host.cx.tables.names.madeUp.set(name, "this expression");
+            parts.push(
+              this.keptBinding(
+                mutated.has(a.id) ? "let" : "const",
+                name,
+                init,
+                at,
+              ),
+            );
+            this.host.cx.tables.rewrites.replaceAt(a.id, {
+              id: a.id,
+              kind: "ident",
+              name,
+              ...at,
+            });
+          }
+          continue;
+        }
+        if (x.kind === "branch") {
+          const rebuilt = rebuiltExpr(
+            cloneExpr(a),
+            this.host.cx.tables.rewrites,
+          );
+          const lowered = lowerBranch(rebuilt, x.discard, () =>
+            nextId(this.host.cx.tables.ids),
+          );
+          for (const name of lowered.assigned)
+            this.host.state.assigned.add(name);
+          for (const pair of lowered.madeUp)
+            this.host.cx.tables.names.madeUp.set(pair[0], pair[1]);
+          let branchStmts = lowered.stmts;
+          const emptyTopics: Expr[] = [];
+          this.pausesApart(branchStmts, emptyTopics);
+          while (branchStmts.length > 0) parts.push(branchStmts.shift()!);
+          if (parts.length > 0) pausedBy.set(a.id, parts[parts.length - 1]!.id);
+          if (x.discard) {
+            if (s.kind === "expr" && a.id === s.expr.id) {
+              discardStmt = true;
+            } else {
+              this.host.cx.tables.rewrites.replaceAt(a.id, {
+                id: a.id,
+                kind: "ident",
+                name: "undefined",
+                ...at,
+              });
+            }
+          } else if (lowered.result !== undefined) {
+            this.host.cx.tables.rewrites.replaceAt(a.id, {
+              id: a.id,
+              kind: "ident",
+              name: lowered.result,
+              ...at,
+            });
+          }
+          continue;
+        }
         const name = this.pausedName(a);
-        const init = withIdExpr(
-          cloneExpr(a),
-          nextId(this.host.cx.tables.ids),
-          0,
-        );
+        const rebuilt = rebuiltExpr(cloneExpr(a), this.host.cx.tables.rewrites);
+        const init = withIdExpr(rebuilt, nextId(this.host.cx.tables.ids), 0);
         this.host.cx.tables.names.madeUp.set(
           name,
           name.startsWith("yielded ") ? "what was yielded" : "what was awaited",
@@ -763,6 +856,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         const last = pausedBy.get(early.last) ?? 0;
         this.host.cx.tables.earlyReads.set(p.id, { ...copyEarly(early), last });
       }
+      if (discardStmt) list.splice(i as i64, 1);
       let at = i;
       while (parts.length > 0) list.splice(at++ as i64, 0, parts.shift()!);
     }
@@ -3967,11 +4061,7 @@ function assignsField(
     if (n.node.target.kind !== "member" || n.node.target.name !== field) return;
     const root = rootOf(n.node.target);
     const name =
-      root.kind === "ident"
-        ? root.name
-        : root.kind === "this"
-          ? "this"
-          : "";
+      root.kind === "ident" ? root.name : root.kind === "this" ? "this" : "";
     if (name === rootName) found = true;
   });
   return found;

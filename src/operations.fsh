@@ -452,8 +452,7 @@ export class Operations<C extends Context> {
       this.ctx.tables().topKeys !== undefined
     )
       return this.ctx.tables().topKeys!.read(leaf);
-    if (t === "symbol")
-      throw unknownKey(leaf, "keys.dynamicSymbol", []);
+    if (t === "symbol") throw unknownKey(leaf, "keys.dynamicSymbol", []);
     throw unknownKey(leaf, "keys.ofType", [this.typing().show(t)]);
   }
 
@@ -1635,10 +1634,27 @@ export class Operations<C extends Context> {
     this.coercion().setterRaises(e, e.target);
     const untyped = op === "=" ? this.ctx.untyped(place) : undefined;
     if (untyped?.waiting === true) return this.typesFirst(e, place);
+    const isChoiceTemp =
+      untyped !== undefined &&
+      place.kind === "ident" &&
+      place.name.startsWith("choice ");
+    if (isChoiceTemp && target === "never") {
+      if (untyped!.type !== undefined) this.ctx.expect(e.value, untyped!.type!);
+      return this.typesFirst(e, place);
+    }
     if (op === "=") this.ctx.expect(e.value, target);
     const assigned =
       op === "=" ? this.ctx.value(e.value) : this.ctx.read(e.value);
     if (op === "=") this.ctx.readOnlySubarray(e.value);
+    if (
+      isChoiceTemp &&
+      assigned !== "never" &&
+      !this.ctx.tables().typing.fits(assigned, target)
+    ) {
+      const widened = this.typing().widenLet(assigned);
+      this.ctx.typedFirst(place, widened);
+      return widened;
+    }
     // A variable whose type is still open takes the numeric type assigned to it.
     if (
       op === "=" &&
@@ -1942,8 +1958,7 @@ export class Operations<C extends Context> {
         ? this.pointee(this.ctx.held().types.get(place.object) ?? "void")
         : "void";
     const isDynMember =
-      place.kind === "member" &&
-      isDyn(this.ctx.tables().typing, objPointee);
+      place.kind === "member" && isDyn(this.ctx.tables().typing, objPointee);
     if (isSetter || isJs || isDynMember) {
       if (
         !this.typing().isCopy(result) &&
