@@ -394,6 +394,7 @@ export function runInputsOf(p: Ref<Program>): string {
     `env:${directive(p.src, "env").join("\0")}`,
     `allocs:${directive(p.src, "allocs").join("\0")}`,
     `abort:${p.src.includes("// mode: abort") ? "1" : "0"}`,
+    `sim:${directive(p.src, "mode").some((m) => m.trim() === "sim") ? "1" : "0"}`,
     `manifest:${manifest === "" ? "" : sha(manifest)}`,
   ];
   return parts.join("\n");

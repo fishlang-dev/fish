@@ -1,4 +1,5 @@
 // case: timeout_order
+// mode: sim
 // expect: main done
 // expect: a 10
 // expect: b 20
@@ -21,6 +22,7 @@ async function main(): Promise<void> {
   console.log("main done");
 }
 // case: timeout_callbacks
+// mode: sim
 // expect: captured
 // expect: tick
 // expect: local
@@ -52,6 +54,7 @@ async function main(): Promise<void> { setTimeout(() => { console.log("x"); }, "
 // error: 'setTimeout' takes the function to run, then the milliseconds to wait
 async function main(): Promise<void> { setTimeout(); }
 // case: timeout_clear_null
+// mode: sim
 // expect: done
 async function main(): Promise<void> {
   clearTimeout(null);
@@ -62,6 +65,7 @@ async function main(): Promise<void> {
   console.log("done");
 }
 // case: interval_cleared_inside
+// mode: sim
 // expect: set
 // expect: tick 1
 // expect: tick 2
@@ -81,6 +85,7 @@ async function main(): Promise<void> {
   console.log("set");
 }
 // case: interval_cleared_outside
+// mode: sim
 // expect: every
 // expect: every
 // expect: stop
@@ -100,6 +105,7 @@ async function main(): Promise<void> {
   }, 100));
 }
 // case: timeout_arguments_and_async
+// mode: sim
 // expect: named 1
 // expect: arrow lit
 // expect: untyped 3 -4
@@ -142,6 +148,7 @@ async function main(): Promise<void> { setTimeout(f, 1, g()); }
 function f(a: i64): void {}
 async function main(): Promise<void> { setTimeout(f, 1, "s"); }
 // case: timers_sync_main
+// mode: sim
 // expect: main returns
 // expect: tick
 // expect: tick
@@ -158,17 +165,20 @@ function main(): void {
   console.log("main returns");
 }
 // case: timers_sync_main_no_type
+// mode: sim
 // expect: done
 function main() {
   setTimeout(() => { console.log("done"); }, 1);
 }
 // case: timeout_async_arrow_captures
+// mode: sim
 // expect: 2
 async function main(): Promise<void> {
   const xs = [1, 2];
   setTimeout(async () => { await sleep(1); console.log(xs.length); }, 1);
 }
 // case: timeout_generic_passed
+// mode: sim
 // expect: 5
 // expect: true
 function later<T>(x: T): void {
@@ -179,6 +189,7 @@ async function main(): Promise<void> {
   later(true);
 }
 // case: timeout_gives_promise
+// mode: sim
 // expect: arrow start
 // expect: arrow end
 // expect: fn start
@@ -191,6 +202,7 @@ async function main(): Promise<void> {
   setTimeout(viaPromise, 200);
 }
 // case: interval_passed_copies
+// mode: sim
 // expect: 3
 // expect: 3
 // expect: stop
@@ -221,6 +233,7 @@ async function main(): Promise<void> {
   }
 }
 // case: timers_const
+// mode: sim
 // expect: main number
 // expect: top
 // A const setting a timer sets it as the program starts, as comptime can't.
@@ -231,6 +244,7 @@ async function main(): Promise<void> {
   console.log("main", typeof t);
 }
 // case: timeout_async_arrow_forms
+// mode: sim
 // expect: x 4
 // expect: ok
 async function main(): Promise<void> {
@@ -239,6 +253,7 @@ async function main(): Promise<void> {
   setTimeout(() => { console.log("ok"); }, 10);
 }
 // case: timeout_block_gives_promise
+// mode: sim
 // expect: block start
 // expect: block end
 async function slow(label: string): Promise<void> { console.log(label, "start"); await sleep(5); console.log(label, "end"); }
@@ -246,6 +261,7 @@ async function main(): Promise<void> {
   setTimeout(() => { return slow("block"); }, 1);
 }
 // case: timeout_async_awaits_timer
+// mode: sim
 // expect: main done
 // expect: callback start
 // expect: callback end
@@ -260,6 +276,7 @@ async function main(): Promise<void> {
   console.log("main done");
 }
 // case: timeout_async_ties_in_order
+// mode: sim
 // expect: a
 // expect: b
 // expect: c
@@ -272,6 +289,7 @@ async function main(): Promise<void> {
   setTimeout(() => { console.log("d"); }, 0);
 }
 // case: runs_past_the_default_limit
+// mode: sim
 // timeout: 20
 // expect: woke
 // A program giving itself 20 seconds runs past the runner's default 10 and isn't killed.
@@ -280,6 +298,7 @@ async function main(): Promise<void> {
   console.log("woke");
 }
 // case: interval_unref
+// mode: sim
 // expect: true
 // expect: true
 // expect: false
@@ -300,6 +319,7 @@ async function main(): Promise<void> {
   console.log("main done");
 }
 // case: timeout_unref_chained
+// mode: sim
 // expect: done
 async function main(): Promise<void> {
   const t = setTimeout(() => {
@@ -308,6 +328,7 @@ async function main(): Promise<void> {
   console.log(t.hasRef() ? "held" : "done");
 }
 // case: timeout_ref_again
+// mode: sim
 // expect: true
 // expect: ran
 // expect: false
@@ -322,6 +343,7 @@ async function main(): Promise<void> {
   }, 20);
 }
 // case: timeout_has_ref_cleared
+// mode: sim
 // expect: false
 async function main(): Promise<void> {
   const t = setTimeout(() => {
@@ -331,6 +353,7 @@ async function main(): Promise<void> {
   console.log(t.hasRef());
 }
 // case: timeout_async_panic_ends
+// mode: sim
 // A panic in an async callback ends its task alone, and the program doesn't wait for it any longer.
 // expect: end
 // stderr: index out of bounds: the len is 1 but the index is 3
