@@ -1566,7 +1566,8 @@ export class Transfers<H extends CodegenHost> {
     const name = `fsh_s${this.host.cStructs.size}`;
     this.host.cStructs.set(t, name);
     const kind = r.cUnion === true ? "union" : "struct";
-    const tAlign = r.align !== undefined ? `_Alignas(${r.align}) ` : "";
+    const tAlign =
+      r.align !== undefined ? `__attribute__((aligned(${r.align}))) ` : "";
     this.host.cLines.push(
       `typedef ${kind} ${tAlign}${name} { ${fields.length === 0 ? "char f0;" : fields.join(" ")} } ${name};`,
     );

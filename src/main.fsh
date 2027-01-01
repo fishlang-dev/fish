@@ -2067,7 +2067,8 @@ function declareType(
     const fAlign = f.align !== undefined ? `_Alignas(${f.align}) ` : "";
     fields.push(`  ${fAlign}${c}${c.endsWith("*") ? "" : " "}${field}${dims};`);
   }
-  const tAlign = r.align !== undefined ? `_Alignas(${r.align}) ` : "";
+  const tAlign =
+    r.align !== undefined ? `__attribute__((aligned(${r.align}))) ` : "";
   for (const l of [`${kw} ${tAlign}${named} {`, ...fields, "};", ""])
     types.push(l);
 }

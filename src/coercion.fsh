@@ -2249,6 +2249,13 @@ export class Coercion<C extends Context> {
           p.end,
         );
       }
+      if (held.kind === "class" && held.cUnion === true) {
+        this.expecting().needsUnsafe(
+          `spreading @c union '${held.name}'`,
+          p,
+          "the compiler can't know which field of a C union was last written",
+        );
+      }
       if (this.typing().holdsRef(heldType))
         throw unsupported("unsupported.spreadsValuesHoldingReferences", p);
       if (rustClassOf(this.ctx.tables().typing, heldType) !== undefined)

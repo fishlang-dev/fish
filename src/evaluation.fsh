@@ -1255,13 +1255,29 @@ export class Evaluation<H extends CodegenHost> {
         );
         whole = read;
       }
+      const isCUnion =
+        this.host.tables.typing.kindOf(source) === "class" &&
+        this.host.tables.typing.rec(source as ClassType).cUnion === true;
+      let unionSlot: string | undefined = undefined;
+      if (isCUnion) {
+        unionSlot = this.host.allocaOf(source);
+        this.host.emit(
+          `store ${this.host.llvm(source)} ${whole}, ptr ${unionSlot}`,
+        );
+      }
       for (const f of this.spreadFields(source)) {
         const dead = lastRequired.has(f.name) && lastRequired.get(f.name)! > pi;
         if (!taken && dead) continue;
         const v = this.host.temp();
-        this.host.emit(
-          `${v} = extractvalue ${this.host.llvm(source)} ${whole}, ${this.host.tables.typing.fieldPath(source, f.name).join(", ")}`,
-        );
+        if (unionSlot !== undefined) {
+          this.host.emit(
+            `${v} = load ${this.host.llvm(f.type)}, ptr ${unionSlot}`,
+          );
+        } else {
+          this.host.emit(
+            `${v} = extractvalue ${this.host.llvm(source)} ${whole}, ${this.host.tables.typing.fieldPath(source, f.name).join(", ")}`,
+          );
+        }
         const shown =
           this.host.tables.typing.kindOf(source) !== "class" ||
           (f.access ?? "public") === "public";

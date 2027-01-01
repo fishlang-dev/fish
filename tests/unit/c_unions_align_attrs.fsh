@@ -460,4 +460,147 @@ test("@c union enforces unsafe on field reads and rejects non-C fields and metho
     withoutC !== undefined && withoutC.code === "E1104",
     `expected E1104 for union without @c, got ${withoutC?.code ?? "none"}`,
   );
+
+  const destructureOutsideUnsafe = checkError(
+    [
+      "@c",
+      "union Bits { f: f32; u: u32; }",
+      "function main() {",
+      "  let b = new Bits();",
+      "  b.f = 1.0 as f32;",
+      "  const { u } = b;",
+      "  console.log(u);",
+      "}",
+    ].join("\n"),
+  );
+  assert(
+    destructureOutsideUnsafe !== undefined &&
+      destructureOutsideUnsafe.code === "E1001",
+    `expected E1001 destructuring @c union outside unsafe, got ${destructureOutsideUnsafe?.code ?? "none"}`,
+  );
+
+  const restOutsideUnsafe = checkError(
+    [
+      "@c",
+      "union Bits { f: f32; u: u32; }",
+      "function main() {",
+      "  let b = new Bits();",
+      "  b.f = 1.0 as f32;",
+      "  const { ...rest } = b;",
+      "  console.log(rest.u);",
+      "}",
+    ].join("\n"),
+  );
+  assert(
+    restOutsideUnsafe !== undefined && restOutsideUnsafe.code === "E1001",
+    `expected E1001 rest-destructuring @c union outside unsafe, got ${restOutsideUnsafe?.code ?? "none"}`,
+  );
+
+  const spreadOutsideUnsafe = checkError(
+    [
+      "@c",
+      "union Bits { f: f32; u: u32; }",
+      "function main() {",
+      "  let b = new Bits();",
+      "  b.f = 1.0 as f32;",
+      "  const copy = { ...b };",
+      "  console.log(copy.u);",
+      "}",
+    ].join("\n"),
+  );
+  assert(
+    spreadOutsideUnsafe !== undefined && spreadOutsideUnsafe.code === "E1001",
+    `expected E1001 spreading @c union outside unsafe, got ${spreadOutsideUnsafe?.code ?? "none"}`,
+  );
+});
+
+test("@c union destructuring and object spread execute cleanly inside unsafe", () => {
+  const src = [
+    "@c",
+    "union FloatBits {",
+    "  f: f32;",
+    "  u: u32;",
+    "}",
+    "function main() {",
+    "  let b = new FloatBits();",
+    "  b.f = 1.0 as f32;",
+    "  let u1: u32 = 0;",
+    "  let u2: u32 = 0;",
+    "  let u3: u32 = 0;",
+    "  unsafe {",
+    "    const { u } = b;",
+    "    u1 = u;",
+    "    const { ...rest } = b;",
+    "    u2 = rest.u;",
+    "    const spread = { ...b };",
+    "    u3 = spread.u;",
+    "  }",
+    "  console.log(u1, u2, u3);",
+    "}",
+  ].join("\n");
+
+  const out = compileAndRun(src, false);
+  assert(
+    out.trim() === "1065353216 1065353216 1065353216",
+    `unexpected destructured/spread @c union output: ${out}`,
+  );
+});
+
+test("emitted C FFI glue for @align(16) @c struct and @c union passes clang -std=c11 -fsyntax-only", () => {
+  const src = [
+    "@c",
+    "@align(16)",
+    "class AlignedBlock {",
+    "  tag: u8 = 0;",
+    "  @align(8)",
+    "  value: u32 = 0;",
+    "}",
+    "@c",
+    "@align(16)",
+    "union AlignedUnion {",
+    "  i: i32;",
+    "  f: f32;",
+    "}",
+    "declare function c_take_block(b: AlignedBlock): AlignedUnion;",
+    "function main() {",
+    "  let b = new AlignedBlock();",
+    "  unsafe {",
+    "    const u = c_take_block(b);",
+    "    console.log(u.i);",
+    "  }",
+    "}",
+  ].join("\n");
+
+  const ir = emitIr(src, false);
+  let cLines: string[] = [];
+  for (const line of ir.split("\n")) {
+    if (line.startsWith("; fsh.c ")) cLines.push(line.slice(8));
+  }
+  assert(cLines.length > 0, `expected ; fsh.c shim lines in IR`);
+  const cGlue = cLines.join("\n");
+  assert(
+    cGlue.includes("__attribute__((aligned(16)))") &&
+      cGlue.includes("_Alignas(8)") &&
+      cGlue.includes("typedef union "),
+    `expected aligned struct/union C glue:\n${cGlue}`,
+  );
+  const dir = scratch("fish-c-glue-c11-");
+  try {
+    const cPath = join(dir, "glue.c");
+    try {
+      writeFileSync(
+        cPath,
+        `#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n${cGlue}\n`,
+      );
+    } catch (e) {
+      assert(false, `write c glue failed: ${e.message}`);
+    }
+    const cc = spawnSync("clang", ["-x", "c", "-std=c11", "-fsyntax-only", cPath]);
+    assert(
+      cc.status === 0,
+      `clang -std=c11 -fsyntax-only failed on emitted C glue:\n${new TextDecoder().decode(cc.stderr)}\n--- C glue ---\n${cGlue}`,
+    );
+  } finally {
+    removed(dir);
+  }
 });

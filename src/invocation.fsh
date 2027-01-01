@@ -668,14 +668,20 @@ export class Invocation<H extends CodegenHost> {
     const box = new Conversions(this.host).linkedAs(own, this.host.typeAt(e)!);
     if (box !== undefined) {
       const base = this.host.receiver(e.object, false);
-      const at = this.host.temp();
-      const path = this.host.tables.typing
-        .fieldPath(object, e.name)
-        .map((i) => `i32 ${i}`)
-        .join(", ");
-      this.host.emit(
-        `${at} = getelementptr ${this.host.llvm(object)}, ptr ${base}, i32 0, ${path}`,
-      );
+      const isCUnion =
+        this.host.tables.typing.kindOf(object) === "class" &&
+        this.host.tables.typing.rec(object as ClassType).cUnion === true;
+      let at = base;
+      if (!isCUnion) {
+        at = this.host.temp();
+        const path = this.host.tables.typing
+          .fieldPath(object, e.name)
+          .map((i) => `i32 ${i}`)
+          .join(", ");
+        this.host.emit(
+          `${at} = getelementptr ${this.host.llvm(object)}, ptr ${base}, i32 0, ${path}`,
+        );
+      }
       return this.host.convert(at, box, this.host.typeAt(e)!);
     }
     let result = this.host.temp();

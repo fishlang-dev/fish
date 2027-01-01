@@ -2372,6 +2372,24 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
             p.end,
           );
         taken.add(key);
+        if (this.host.exprsState.unsafeDepth === 0) {
+          for (const m of members) {
+            if (typeof m === "string") continue;
+            const mr = this.host.cx.tables.typing.recRef(m);
+            if (mr.kind === "class" && mr.cUnion === true) {
+              throw catalogued(
+                "E1001",
+                "expr.needsUnsafe",
+                [
+                  `reading field '${key}' of @c union '${mr.name}'`,
+                  "the compiler can't know which field of a C union was last written",
+                ],
+                p.start,
+                p.end,
+              );
+            }
+          }
+        }
         const object = this.partFrom(source, indexes, held, {
           start: p.start,
           end: p.end,
@@ -2411,6 +2429,22 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         (w?.kind === "object" || w?.kind === "class")
       ) {
         const rest: Ref<Pattern> = pattern.rest!;
+        if (
+          w.kind === "class" &&
+          w.cUnion === true &&
+          this.host.exprsState.unsafeDepth === 0
+        ) {
+          throw catalogued(
+            "E1001",
+            "expr.needsUnsafe",
+            [
+              `reading fields of @c union '${w.name}'`,
+              "the compiler can't know which field of a C union was last written",
+            ],
+            rest.start,
+            rest.end,
+          );
+        }
         const fields =
           w.kind === "class"
             ? this.host.cx.tables.typing.allFields(whole as ClassType)

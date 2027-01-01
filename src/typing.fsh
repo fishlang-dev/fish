@@ -141,6 +141,7 @@ export function copyField(f: Ref<Field>): Field {
   if (f.access !== undefined) out.access = f.access;
   if (f.readonly !== undefined) out.readonly = f.readonly;
   if (f.optional !== undefined) out.optional = f.optional;
+  if (f.align !== undefined) out.align = f.align;
   return out;
 }
 
