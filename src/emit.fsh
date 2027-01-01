@@ -1622,6 +1622,7 @@ export type Options = {
   ownership?: boolean;
   profile?: boolean | "heap" | "trace" | "copies";
   debug?: boolean;
+  sampleProfile?: boolean;
   coverage?: boolean;
   failed?: string[];
   prior?: Emitted;

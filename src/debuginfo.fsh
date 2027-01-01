@@ -16,6 +16,7 @@ import {
 } from "./diag.fsh";
 import { readText } from "std:comptime";
 import { quoted as escapedName } from "./emit.fsh";
+import { withSampleProfileAttr } from "./sample_pprof.fsh";
 
 // DWARF member layouts that `debugType` in `src/emit.fsh` writes for strings, arrays and unions,
 // and the heap `fsh_str` field offsets from `src/runtime/prelude.c`. `scripts/lldbgen.fsh` reads
@@ -147,12 +148,16 @@ function fromHere(dir: string): string {
 }
 
 // `ir` with the line tables its marks call for, and the marks gone. `optimized` for a release build.
+// `lineTablesOnly` emits `LineTablesOnly` without `@llvm.dbg.declare` variable info.
+// `sampleProfile` attaches `"use-sample-profile"` to every marked function definition.
 export function withDebugInfo(
   ir: string,
   src: string,
   file: string,
   sources: Source[],
   optimized: boolean,
+  lineTablesOnly: boolean = false,
+  sampleProfile: boolean = false,
 ): string {
   const regions = placing(src, file, sources);
   const place = (made: usize): { file: string; line: usize; col: usize } => {
@@ -175,8 +180,9 @@ export function withDebugInfo(
   const fileText = (path: string): string =>
     `!DIFile(filename: ${quoted(basename(path))}, directory: ${quoted(fromHere(dirname(path)))})`;
   // The unit, its module flags, the one signature every subprogram has, and the entry's file.
+  const emissionKind = lineTablesOnly ? "LineTablesOnly" : "FullDebug";
   let meta: string[] = [
-    `distinct !DICompileUnit(language: DW_LANG_C, file: !4, producer: "fishc", isOptimized: ${optimized}, runtimeVersion: 0, emissionKind: FullDebug)`,
+    `distinct !DICompileUnit(language: DW_LANG_C, file: !4, producer: "fishc", isOptimized: ${optimized}, runtimeVersion: 0, emissionKind: ${emissionKind})`,
     '!{i32 7, !"Dwarf Version", i32 4}',
     '!{i32 2, !"Debug Info Version", i32 3}',
     "!DISubroutineType(types: !{})",
@@ -234,7 +240,10 @@ export function withDebugInfo(
         home = start.file;
         fnLine = start.line;
         here = at(start.line, start.col, subprogram);
-        result.push(header.replace(/ \{$/, ` !dbg ${subprogram} {`));
+        const markedHeader = sampleProfile
+          ? withSampleProfileAttr(header)
+          : header;
+        result.push(markedHeader.replace(/ \{$/, ` !dbg ${subprogram} {`));
         result.push(label);
       }
       [header, label] = ["", ""];
@@ -244,6 +253,7 @@ export function withDebugInfo(
     } else if (BRANCH.test(line)) {
       continue;
     } else if (VAR.test(line)) {
+      if (lineTablesOnly) continue;
       const v = VAR.exec(line)!;
       // A variable declared in another file, as a default value's can be, gets its function's line.
       const where = v[1]! === "-" ? undefined : place(Number(v[1]!)! as usize);

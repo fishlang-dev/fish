@@ -555,7 +555,7 @@ class Codegen implements PrintHost, CodegenHost {
     this.keepsCheck = options.keep === true;
     this.records = options.records === true;
     this.defines = new Functions(options.holds ?? 0);
-    this.debug = options.debug ?? false;
+    this.debug = (options.debug ?? false) || (options.sampleProfile ?? false);
     this.collecting = options.failed !== undefined;
     const none: string[] = [];
     this.failed = options.failed ?? none;
