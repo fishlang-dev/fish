@@ -1016,5 +1016,77 @@ test("C-ABI nested union lookahead, dry-run activation, and note memoization", (
     assert(om === -1, "outer settles");
     assert((fsh_rt_json_close(nr) as usize) === 0, "nested union close ok");
     fsh_rt_str_release(nestedInput);
+
+    // Discriminated object union with boolean/null literal discriminants:
+    // Member 0: { ok: true }, Member 1: { ok: false }, Member 2: { ok: null }
+    let litDesc: FixedArray<u8, 47> = [
+      3, 1, 13, 1, 80, 1, 1, 2, 111, 107, 16, 4, 116, 114, 117, 101, 1, 14, 1,
+      80, 1, 1, 2, 111, 107, 16, 5, 102, 97, 108, 115, 101, 1, 13, 1, 96, 1, 1,
+      2, 111, 107, 32, 4, 110, 117, 108, 108,
+    ];
+    let litU: FixedArray<u8, 144> = [
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ];
+    const trueIn = toRuntimeFshStr('{"ok":true}');
+    const tr = fsh_rt_json_in(trueIn);
+    assert(
+      fsh_rt_json_union(
+        tr,
+        mutPtrOf(litU[0]),
+        ptrOf(litDesc[0]),
+        cString("T | F | N"),
+      ) === 0,
+      "ok:true selects member 0",
+    );
+    assert(fsh_rt_json_skip(tr) === 1, "skip ok:true");
+    assert(
+      fsh_rt_json_won(tr, mutPtrOf(litU[0]), ptrOf(litDesc[0])) === -1,
+      "ok:true settles",
+    );
+    assert((fsh_rt_json_close(tr) as usize) === 0, "ok:true close ok");
+    fsh_rt_str_release(trueIn);
+
+    const falseIn = toRuntimeFshStr('{"ok":false}');
+    const fr = fsh_rt_json_in(falseIn);
+    assert(
+      fsh_rt_json_union(
+        fr,
+        mutPtrOf(litU[0]),
+        ptrOf(litDesc[0]),
+        cString("T | F | N"),
+      ) === 1,
+      "ok:false selects member 1",
+    );
+    assert(fsh_rt_json_skip(fr) === 1, "skip ok:false");
+    assert(
+      fsh_rt_json_won(fr, mutPtrOf(litU[0]), ptrOf(litDesc[0])) === -1,
+      "ok:false settles",
+    );
+    assert((fsh_rt_json_close(fr) as usize) === 0, "ok:false close ok");
+    fsh_rt_str_release(falseIn);
+
+    const nullIn = toRuntimeFshStr('{"ok":null}');
+    const nulr = fsh_rt_json_in(nullIn);
+    assert(
+      fsh_rt_json_union(
+        nulr,
+        mutPtrOf(litU[0]),
+        ptrOf(litDesc[0]),
+        cString("T | F | N"),
+      ) === 2,
+      "ok:null selects member 2",
+    );
+    assert(fsh_rt_json_skip(nulr) === 1, "skip ok:null");
+    assert(
+      fsh_rt_json_won(nulr, mutPtrOf(litU[0]), ptrOf(litDesc[0])) === -1,
+      "ok:null settles",
+    );
+    assert((fsh_rt_json_close(nulr) as usize) === 0, "ok:null close ok");
+    fsh_rt_str_release(nullIn);
   }
 });

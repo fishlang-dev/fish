@@ -1884,17 +1884,20 @@ function matchLookLiteral(
   kind: i32,
 ): boolean {
   unsafe {
+    const nullCStr = cString("null");
+    const trueCStr = cString("true");
+    const falseCStr = cString("false");
     let block: MutPtr<u8> = nullPtr<u8>() as MutPtr<u8>;
     let text: Ptr<u8> = nullPtr<u8>();
     let length: i64 = 0;
     setI64(r, R_AT, i);
     let numBlock: MutPtr<u8> = nullPtr<u8>() as MutPtr<u8>;
     if (kind === FSH_JSON_NULL) {
-      text = cString("null");
+      text = nullCStr;
       length = 4;
     } else if (kind === FSH_JSON_BOOL) {
       const isTrue = (getPtr(r, R_P).offset(i).read() as i32) === 116;
-      text = isTrue ? cString("true") : cString("false");
+      text = isTrue ? trueCStr : falseCStr;
       length = isTrue ? 4 : 5;
     } else if (kind === FSH_JSON_STRING) {
       text = decodeLookString(
