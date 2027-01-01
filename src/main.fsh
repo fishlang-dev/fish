@@ -8,6 +8,7 @@ import {
   readFileSync,
   readSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -2903,7 +2904,16 @@ function readied(
         .digest("hex")
         .slice(0, 16);
       const profPath = join(pgoDir, `${digest}.sample.prof`);
-      writeFileSync(profPath, sampleRes.profileText);
+      if (!existsSync(profPath)) {
+        const tmpPath = `${profPath}.${process.pid}.${Date.now()}.tmp`;
+        try {
+          writeFileSync(tmpPath, sampleRes.profileText);
+          renameSync(tmpPath, profPath);
+        } catch (e) {
+          rmSync(tmpPath, { force: true });
+          throw e;
+        }
+      }
       sampleTarget = withFlags(copyTarget(target), [
         `-fprofile-sample-use=${profPath}`,
         "-Wno-backend-plugin",
