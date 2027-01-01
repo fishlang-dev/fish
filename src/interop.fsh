@@ -422,7 +422,7 @@ export class Interop<C extends Context> {
       start: e.start,
       end: e.end,
     };
-    return this.callingArrow(
+    const made = this.callingArrow(
       e.id,
       { start: e.start, end: e.end },
       written,
@@ -432,6 +432,8 @@ export class Interop<C extends Context> {
       false,
       undefined,
     );
+    if (made !== undefined) this.ctx.tables().fnValueBodies.setId(made.id, fId);
+    return made;
   }
 
   // A class named as a value, `Dog`, becomes `(name) => new Dog(name)`, its parameters and their

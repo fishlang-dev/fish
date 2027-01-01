@@ -3596,6 +3596,9 @@ export class Expecting<C extends Context> {
     });
     this.ctx.tables().madeArrows.addId(arrow.id);
     this.ctx.tables().arrowNames.setId(arrow.id, e.name);
+    const declaredId = this.ctx.byName().get(name!);
+    if (declaredId !== undefined)
+      this.ctx.tables().fnValueBodies.setId(arrow.id, declaredId);
     return arrow;
   }
 

@@ -1701,6 +1701,25 @@ export class Expressions<C extends Context> implements Union<C> {
         what: "'blackBox'",
       };
     }
+    // std's `__fnId(f)`: the u64 identity of a closure or stored callable, readable only by std.
+    if (
+      callee.kind === "ident" &&
+      callee.name === "__fnId" &&
+      (e.start >= STD_BASE ||
+        stdModuleAt(this.ctx.tables().files, e.start) !== undefined) &&
+      e.args.length === 1
+    ) {
+      const a: Ref<Expr> = e.args[0]!;
+      const t = this.value(a);
+      if (!isRefType(this.typing(), t)) {
+        const lent = this.ctx.tables().typing.refType(t, false);
+        this.coerce(a, t, lent, "");
+      }
+      return {
+        type: "u64",
+        what: "'__fnId'",
+      };
+    }
     // The literal classes a program's JSX writes, checked against the stylesheet fish.toml names.
     if (
       callee.kind === "ident" &&

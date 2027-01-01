@@ -780,18 +780,20 @@ export class Invocation<H extends CodegenHost> {
   }
 
   // A closure's environment, from the bindings standing here for what it captures, in order:
-  // where each lives, or a copy, or the value moved in.
+  // where each lives, or a copy, or the value moved in, followed by its identity word.
   environment(
     this: Mut<this>,
     inner: InstanceId,
     froms: Ref<(LocalId | "this")[]>,
+    fnId: string = "0",
   ): string {
+    const closure = this.host.inst(inner).closure!;
+    const ll = this.host.llvm(closure);
     let result = "undef";
     let iAt: usize = 0;
     for (const id of froms) {
       const i = iAt;
       iAt++;
-      const closure = this.host.inst(inner).closure!;
       const type =
         this.host.tables.typing.rec(closure).fields[i as usize]!.type;
       let part = id === "this" ? "%this" : this.host.slot(id);
@@ -808,12 +810,15 @@ export class Invocation<H extends CodegenHost> {
         }
       }
       const next = this.host.temp();
-      const part2 = this.host.inst(inner).closure!;
-      const line3 = `${next} = insertvalue ${this.host.llvm(part2)} ${result}, ${this.host.llvm(type)} ${part}, ${this.host.tables.typing.fieldSlot(part2, i as usize)}`;
+      const line3 = `${next} = insertvalue ${ll} ${result}, ${this.host.llvm(type)} ${part}, ${this.host.tables.typing.fieldSlot(closure, i as usize)}`;
       this.host.emit(line3);
       result = next;
     }
-    return froms.length === 0 ? "zeroinitializer" : result;
+    const withId = this.host.temp();
+    this.host.emit(
+      `${withId} = insertvalue ${ll} ${result}, i64 ${fnId}, ${froms.length}`,
+    );
+    return withId;
   }
 
   // `write`, before a tuple's first element after its rest, only when an element came before it:

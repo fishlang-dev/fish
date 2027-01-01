@@ -1,6 +1,7 @@
 import {
   bodyOf,
   type Arenas,
+  type BodyId,
   type InstanceId,
   type LocalId,
   type Instance,
@@ -202,6 +203,7 @@ export interface CodegenHost extends PrintHost {
   vtables: Map<string, string>;
   // Each vtable's slots by its name, so a call through a Dyn whose vtable is known calls its slot.
   vtableSlots: Map<string, string[]>;
+  fnIdentityGlobal(this: Mut<this>, bodyId: BodyId): string;
   // The value and vtable of the Dyn last boxed, and the vtable each `const` Dyn was declared with
   // a value boxed in place, in the function being compiled.
   boxed: { dyn: string; vtable: string } | undefined;

@@ -966,6 +966,7 @@ export function layoutOf(typing: Ref<Typing>, t: Type): string {
   } else {
     for (const f of typing.storedFields(t)) parts.push(llvmOf(typing, f.type));
   }
+  if (r.kind === "closure") parts.push("i64");
   return parts.length === 0 ? "{}" : `{ ${parts.join(", ")} }`;
 }
 
