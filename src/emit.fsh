@@ -251,6 +251,8 @@ export interface CodegenHost extends PrintHost {
   // A function's symbol as code that reaches it other than by a direct call names it: the entry
   // taking every value as one, made for it when its body takes some through pointers.
   valueSymbol(this: Mut<this>, i: InstanceId): string;
+  // The mutable global function-pointer slot for `i` when hot-patching is active, or undefined.
+  hotPatchSlot(this: Mut<this>, i: InstanceId): string | undefined;
   // What of a function goes through pointers: nothing for C and Rust functions, generators and
   // futures, comptime parameters or closures a shared body is given as pairs.
   pointers(this: Mut<this>, i: InstanceId): Pointers;
@@ -1623,6 +1625,7 @@ export type Options = {
   records?: boolean;
   holds?: usize;
   target?: string;
+  hotPatch?: boolean;
 };
 
 // The owner a generated symbol is made for, when that is a type.

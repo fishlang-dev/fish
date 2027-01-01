@@ -11,6 +11,7 @@ import { benchOf } from "./benches.fsh";
 import { fuzzOf } from "./fuzz.fsh";
 import { groupOf, hasNodeTest, hookOf, testOf } from "./tests.fsh";
 import type { Emitted } from "./emit.fsh";
+import type { HotPatchSnapshot } from "./hotpatch.fsh";
 
 // What `fishc watch` keeps from one build for the next: the checked program, what its checker held
 // besides its tables, the files it was loaded from, and each file a build of it reads or looked
@@ -29,6 +30,7 @@ export type Kept = {
   emitted?: Emitted;
   rechecked?: Set<InstanceId>;
   units?: Map<string, string[]>;
+  hotPatchSnapshot?: HotPatchSnapshot;
 };
 
 // The text each of the program's own files was loaded with, by path, then each other file in

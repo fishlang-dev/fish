@@ -2875,10 +2875,21 @@ export class Transfers<H extends CodegenHost> {
       this.host.bodyAt(target).variadic === true
         ? ` (${this.host.cParams(target)})`
         : "";
+    const hpSlot =
+      via === undefined && pointed === undefined
+        ? this.host.hotPatchSlot(target)
+        : undefined;
+    let callee = via ?? this.host.valueSymbol(target);
+    if (hpSlot !== undefined) {
+      callee = this.host.temp();
+      this.host.emit(
+        `${callee} = load atomic ptr, ptr ${hpSlot} acquire, align 8`,
+      );
+    }
     const call =
       pointed !== undefined
         ? pointed.call
-        : `call ${this.host.bodyAt(target).foreign === true ? crossed(this.host.tables.typing, type) : this.host.resultType(target)}${variadic} ${via ?? this.host.valueSymbol(target)}(${passed.join(", ")})`;
+        : `call ${this.host.bodyAt(target).foreign === true ? crossed(this.host.tables.typing, type) : this.host.resultType(target)}${variadic} ${callee}(${passed.join(", ")})`;
     if (type === "void" && this.host.inst(target).throws === undefined) {
       this.unwindingWith(call, undefined, hooks);
       this.errnoKept(target);
