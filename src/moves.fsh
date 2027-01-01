@@ -5670,34 +5670,56 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       if (e.args.length === 2) {
         const opts: Ref<Expr> = e.args[1]!;
         if (opts.kind === "object") {
+          // Pass 1: evaluate all explicit input expressions before any output is written.
           for (const p of opts.props) {
-            if (p.kind !== "property" || typeof p.key !== "string") continue;
-            if (p.key === "in" && p.value.kind === "array") {
-              for (const entry of p.value.elements) {
-                if (
-                  entry !== undefined &&
-                  entry.kind === "array" &&
-                  entry.elements.length === 2 &&
-                  entry.elements[1] !== undefined
-                )
-                  this.expr(cx, entry.elements[1]!);
+            if (p.kind !== "property" || p.key !== "in" || p.value.kind !== "array")
+              continue;
+            for (const entry of p.value.elements) {
+              if (
+                entry !== undefined &&
+                entry.kind === "array" &&
+                entry.elements.length === 2 &&
+                entry.elements[1] !== undefined
+              )
+                this.expr(cx, entry.elements[1]!);
+            }
+          }
+          // Pass 2: read `+` output targets (and evaluate index expressions for `=` targets).
+          for (const p of opts.props) {
+            if (p.kind !== "property" || p.key !== "out" || p.value.kind !== "array")
+              continue;
+            for (const entry of p.value.elements) {
+              if (
+                entry !== undefined &&
+                entry.kind === "array" &&
+                entry.elements.length === 2 &&
+                entry.elements[0] !== undefined &&
+                entry.elements[1] !== undefined
+              ) {
+                const cExpr: Ref<Expr> = entry.elements[0]!;
+                const tExpr: Ref<Expr> = entry.elements[1]!;
+                const reads = cExpr.kind === "string" && cExpr.value.startsWith("+");
+                if (reads) this.expr(cx, tExpr);
+                else this.indexes(cx, tExpr);
               }
-            } else if (p.key === "out" && p.value.kind === "array") {
-              for (const entry of p.value.elements) {
-                if (
-                  entry !== undefined &&
-                  entry.kind === "array" &&
-                  entry.elements.length === 2 &&
-                  entry.elements[0] !== undefined &&
-                  entry.elements[1] !== undefined
-                ) {
-                  const cExpr: Ref<Expr> = entry.elements[0]!;
-                  const tExpr: Ref<Expr> = entry.elements[1]!;
-                  if (cExpr.kind === "string" && cExpr.value.startsWith("+"))
-                    this.expr(cx, tExpr);
-                  this.indexes(cx, tExpr);
-                  this.assign(cx, tExpr, e.end, false);
-                }
+            }
+          }
+          // Pass 3: record assignments to all output targets.
+          for (const p of opts.props) {
+            if (p.kind !== "property" || p.key !== "out" || p.value.kind !== "array")
+              continue;
+            for (const entry of p.value.elements) {
+              if (
+                entry !== undefined &&
+                entry.kind === "array" &&
+                entry.elements.length === 2 &&
+                entry.elements[0] !== undefined &&
+                entry.elements[1] !== undefined
+              ) {
+                const cExpr: Ref<Expr> = entry.elements[0]!;
+                const tExpr: Ref<Expr> = entry.elements[1]!;
+                const reads = cExpr.kind === "string" && cExpr.value.startsWith("+");
+                this.assign(cx, tExpr, e.end, reads);
               }
             }
           }

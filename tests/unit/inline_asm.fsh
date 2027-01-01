@@ -205,6 +205,24 @@ test("asm rejects non-scalar types and immutable output targets", () => {
   );
 });
 
+test("asm enforces definite initialization order when out appears before in", () => {
+  const uninitRead = checkError(
+    'function main() { let x: i64; unsafe { asm("mov $0, $1", { out: [["=r", x]], in: [["r", x]] }); } }',
+  );
+  assert(
+    uninitRead !== undefined,
+    "expected use-before-assignment error when uninitialized x is read in 'in' after 'out'",
+  );
+
+  const initByOut = checkError(
+    'function main() { let x: i64; unsafe { asm("mov $0, #42", { out: [["=r", x]] }); const _y = x; } }',
+  );
+  assert(
+    initByOut === undefined,
+    `expected output target to initialize x, got error: ${initByOut !== undefined ? initByOut!.message : ""}`,
+  );
+});
+
 test("asm identifier remains contextual and does not break local bindings named asm", () => {
   const err = checkError(
     'function main() { const asm = 41; const _y = asm + 1; }',
@@ -310,6 +328,11 @@ test("inlineasm helpers validate constraints, clobbers, templates and LLVM escap
   assert(validateAsmTemplate("add $0, $1, $$42", 2) === undefined, "$$42 escaped");
   assert(validateAsmTemplate("add ${0:w}, $1", 2) === undefined, "${0:w} valid");
   assert(validateAsmTemplate("add $0, $2", 2) === "2", "$2 out of bounds");
+  assert(
+    validateAsmTemplate("add $0, $9999999999999999999999999", 2) ===
+      "9999999999999999999999999",
+    "huge operand index rejected without overflow",
+  );
   assert(escapeLlvmAsmString('a\nb\tc"d\\e') === "a\\0Ab\\09c\\22d\\5Ce", "escaping");
 });
 

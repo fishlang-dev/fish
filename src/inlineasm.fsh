@@ -104,8 +104,16 @@ export function validateAsmTemplate(
           if (d < 48 || d > 57) break;
           num = num * 10 + ((d - 48) as usize);
           k++;
+          if (num >= operandCount) {
+            while (
+              k < len &&
+              template.charCodeAt(k) >= 48 &&
+              template.charCodeAt(k) <= 57
+            )
+              k++;
+            return template.slice(j as i64, k as i64);
+          }
         }
-        if (num >= operandCount) return `${num}`;
         i = k;
         continue;
       }
