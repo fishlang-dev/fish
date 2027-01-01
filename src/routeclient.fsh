@@ -1157,6 +1157,7 @@ function segmentsOf(path: string): string[] {
 class RouteWalker {
   helpers: Map<string, Helper>;
   topArrays: Map<string, ConstVal>;
+  routerProducers: Set<string>;
   routers: RouterInfo[] = [];
   nextBranchId: usize = 1;
   activeCalls = new Set<string>();
@@ -1164,6 +1165,7 @@ class RouteWalker {
   constructor(helpers: Map<string, Helper>, topArrays: Map<string, ConstVal>) {
     this.helpers = helpers;
     this.topArrays = topArrays;
+    this.routerProducers = computeRouterProducers(helpers);
   }
 
   run(this: Mut<this>, body: Ref<Stmt[]>, stopAt: usize | undefined): void {
@@ -1964,7 +1966,12 @@ class RouteWalker {
         break;
       }
     }
-    if (!takesRouter && !wantReturn) return undefined;
+    if (
+      !takesRouter &&
+      (!wantReturn ||
+        (!localHelpers.has(name) && !this.routerProducers.has(name)))
+    )
+      return undefined;
     const helper = cloneHelper(found!);
     let calleeRouters = new Map<string, usize>();
     let calleeEnv = new Map<string, ConstVal>();
@@ -2199,6 +2206,7 @@ export function routeTables(program: Ref<Stmt[]>): RouteRow[] {
   eachBody(program, (_n, body) => {
     if (found.length > 0) return;
     if (body.length === 0) return;
+    if (!bodyMayMakeRouter(body, walker.routerProducers)) return;
     walker.run(body, undefined);
     for (const r of walker.routers) {
       if (!r.owned) continue;
@@ -2288,4 +2296,59 @@ function declaresClient(s: Ref<Stmt>): boolean {
       (d) => d.target.kind === "ident" && d.target.name === "client",
     );
   return false;
+}
+
+function bodyMayMakeRouter(
+  body: Ref<Stmt[]>,
+  producers: Ref<Set<string>>,
+): boolean {
+  return someNode({ of: "stmts", node: body }, (n) => {
+    if (n.of !== "expr") return false;
+    if (routerMade(n.node) !== undefined) return true;
+    return (
+      n.node.kind === "call" &&
+      n.node.callee.kind === "ident" &&
+      producers.has(n.node.callee.name)
+    );
+  });
+}
+
+function computeRouterProducers(
+  helpers: Ref<Map<string, Helper>>,
+): Set<string> {
+  let producers = new Set<string>();
+  let calls = new Map<string, string[]>();
+  for (const [name, helper] of helpers.entries()) {
+    let direct = false;
+    let callees: string[] = [];
+    walk({ of: "stmts", node: helper.body }, (n) => {
+      if (n.of !== "expr") return;
+      if (routerMade(n.node) !== undefined) {
+        direct = true;
+      } else if (
+        n.node.kind === "call" &&
+        n.node.callee.kind === "ident" &&
+        helpers.has(n.node.callee.name)
+      ) {
+        callees.push(n.node.callee.name);
+      }
+    });
+    if (direct) producers.add(name);
+    else if (callees.length > 0) calls.set(name, callees);
+  }
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [name, callees] of calls.entries()) {
+      if (producers.has(name)) continue;
+      for (const c of callees) {
+        if (producers.has(c)) {
+          producers.add(name);
+          changed = true;
+          break;
+        }
+      }
+    }
+  }
+  return producers;
 }
