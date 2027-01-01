@@ -426,12 +426,7 @@ export type Narrowing = {
 };
 
 export type DropKind =
-  | "scope"
-  | "return"
-  | "throw"
-  | "break"
-  | "continue"
-  | "overwrite";
+  "scope" | "return" | "throw" | "break" | "continue" | "overwrite";
 
 export type DropPoint = {
   at: usize;
@@ -612,6 +607,7 @@ export type Instance = {
     loops: NodeMap<Stmt, usize>;
     awaits: NodeMap<Expr, usize>;
     matches: NodeMap<Expr, usize>;
+    finallies: NodeMap<Stmt, usize>;
     copies: Map<LocalId, usize>;
     // The buffer keeping each copy lent across a pause, by the node id of the expression lent.
     lent: Map<usize, usize>;
@@ -895,12 +891,7 @@ export type DynNarrower = {
 // an error, a RawJSON, or an object/class carrying specific fields.
 export type DynField = { name: string; literal?: LiteralValue };
 export type DynTestKind =
-  | ClassType
-  | "Map"
-  | "Set"
-  | "Error"
-  | "RawJSON"
-  | { fields: DynField[] };
+  ClassType | "Map" | "Set" | "Error" | "RawJSON" | { fields: DynField[] };
 
 export type DynTest = {
   dyn: DynType;
