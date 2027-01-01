@@ -1108,8 +1108,16 @@ export class Invocation<H extends CodegenHost> {
         ? this.host.alloca(pointers.result)
         : undefined;
     if (sret !== undefined) sent.unshift(`ptr ${sret}`);
+    const hpSlot = this.host.hotPatchSlot(target);
+    let callee = pointerSymbol(this.host.symbol(target));
+    if (hpSlot !== undefined) {
+      callee = this.host.temp();
+      this.host.emit(
+        `${callee} = load atomic ptr, ptr ${hpSlot} acquire, align 8`,
+      );
+    }
     return {
-      call: `call ${sret !== undefined ? "void" : this.host.resultType(target)} ${pointerSymbol(this.host.symbol(target))}(${sent.join(", ")})`,
+      call: `call ${sret !== undefined ? "void" : this.host.resultType(target)} ${callee}(${sent.join(", ")})`,
       sret,
     };
   }
