@@ -4,7 +4,8 @@
 // edit keeps every line where it was, as a panic's location is rightly its line.
 import { mkdirSync, writeFileSync } from "std:fs";
 import { dirname, join } from "std:path";
-import { fishc, removed, scratch } from "./support.fsh";
+import { compileFileInProcess } from "./inprocess.fsh";
+import { removed, scratch } from "./support.fsh";
 
 function write(path: string, contents: string): void {
   try {
@@ -40,10 +41,11 @@ function functions(ir: string): Map<string, string> {
 
 // The program's IR, built in `dir` from `main.fsh`.
 function irOf(dir: string, src: string): Map<string, string> {
-  write(join(dir, "main.fsh"), src);
-  const built = fishc(dir, ["build", "main.fsh", "--emit-llvm"]);
-  assert(built.code === 0, `the build failed:\n${built.err}`);
-  return functions(built.out);
+  const file = join(dir, "main.fsh");
+  write(file, src);
+  const built = compileFileInProcess(file);
+  assert(built.ok, `the build failed:\n${built.errorText}`);
+  return functions(built.ir);
 }
 
 // The functions named in `names` whose IR differs between `before` and `after`, said for a failure.

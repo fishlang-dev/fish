@@ -2,7 +2,8 @@
 // while an unannotated binding triggers W0025.
 import { readFileSync, writeFileSync } from "std:fs";
 import { join } from "std:path";
-import { fishc, removed, scratch } from "./support.fsh";
+import { checkFileInProcess, compileFileInProcess } from "./inprocess.fsh";
+import { removed, scratch } from "./support.fsh";
 
 function read(path: string): string {
   try {
@@ -98,16 +99,16 @@ function main() {
 }
 `,
     );
-    const checked = fishc(dir, ["check", file]);
-    assert(checked.code === 0, `check failed:\n${checked.err}`);
+    const checked = checkFileInProcess(file);
+    assert(checked.ok, `check failed:\n${checked.errorText}`);
     assert(
-      !checked.err.includes("W0025") && !checked.out.includes("W0025"),
-      `unexpected W0025 on Ref<Table> binding:\n${checked.err}\n${checked.out}`,
+      !checked.warningText.includes("W0025"),
+      `unexpected W0025 on Ref<Table> binding:\n${checked.warningText}`,
     );
 
-    const built = fishc(dir, ["build", file, "--emit-llvm"]);
-    assert(built.code === 0, `build --emit-llvm failed:\n${built.err}`);
-    const body = functionBody(built.out, "readTableBorrowed");
+    const built = compileFileInProcess(file);
+    assert(built.ok, `build --emit-llvm failed:\n${built.errorText}`);
+    const body = functionBody(built.ir, "readTableBorrowed");
     assert(body.length > 0, "expected readTableBorrowed in emitted LLVM IR");
     assert(
       !body.includes("clone") && !body.includes("fish_array_clone"),
@@ -174,12 +175,12 @@ function main() {
 }
 `,
     );
-    const checked = fishc(dir, ["check", file]);
-    assert(checked.code === 0, `check failed:\n${checked.err}`);
-    const combined = `${checked.out}\n${checked.err}`;
+    const checked = checkFileInProcess(file);
+    assert(checked.ok, `check failed:\n${checked.errorText}`);
     assert(
-      combined.includes("W0025") && combined.includes("deep-copies 'Table'"),
-      `expected W0025 deep-copy warning for unannotated Table binding, got:\n${combined}`,
+      checked.warningText.includes("W0025") &&
+        checked.warningText.includes("deep-copies 'Table'"),
+      `expected W0025 deep-copy warning for unannotated Table binding, got:\n${checked.warningText}`,
     );
   } finally {
     removed(dir);
