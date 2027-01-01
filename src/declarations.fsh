@@ -8,6 +8,7 @@ import {
   documentedArrow,
   NEST_BODY,
   documentedThrows,
+  isInitMark,
   isModifier,
   isWeakMark,
   modifierOf,
@@ -216,9 +217,12 @@ export function classNode(
     if (c.peek().kind === "eof") throw c.error("parser.expected", ["}"]);
     if (!c.eat(";")) members.push(classMember(c));
   }
-  for (const d of decorators)
+  for (const d of decorators) {
     if (isWeakMark(d))
       throw catalogued("E1104", "parser.weak", [], d.start, d.end);
+    if (isInitMark(d))
+      throw catalogued("E1104", "parser.init", [], d.start, d.end);
+  }
   const { macros, marks } = splitMarks(c, decorators);
   const badBudget = budgetExpr(marks);
   if (badBudget !== undefined)
@@ -269,9 +273,12 @@ function classMember(c: Mut<Cursor>): ClassMember {
   const start = c.peek().start;
   const jsdoc = c.doc();
   const written = decoratorList(c);
-  for (const d of written)
+  for (const d of written) {
     if (isWeakMark(d))
       throw catalogued("E1104", "parser.weak", [], d.start, d.end);
+    if (isInitMark(d))
+      throw catalogued("E1104", "parser.init", [], d.start, d.end);
+  }
   const { macros: decorators, marks } = splitMarks(c, written);
   const startsName = (t: Ref<Token>) =>
     ["ident", "string", "int", "float", "bigint", "private"].includes(t.kind) ||

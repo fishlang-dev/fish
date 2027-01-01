@@ -132,6 +132,7 @@ function marksOf(f: Ref<Func>): string[] {
   let marks: string[] = f.blocking === true ? ["@blocking"] : [];
   if (f.noPanic === true) marks.push("@noPanic");
   if (f.weak === true) marks.push("@weak");
+  if (f.init === true) marks.push("@init");
   if (f.hints !== undefined)
     for (const h of f.hints) marks.push(words.get(h) ?? h);
   return marks;
@@ -7582,6 +7583,7 @@ class Printer {
           bare.blocking = undefined;
           bare.noPanic = undefined;
           bare.weak = undefined;
+          bare.init = undefined;
           bare.hints = undefined;
           const unmarked: Stmt = bare;
           const plain: At<"stmt"> = {

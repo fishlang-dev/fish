@@ -13,7 +13,7 @@ export const COMMANDS: Command[] = [
     summary:
       "compile a program, a library, a Node addon, a Python module or a mobile module",
     usage: [
-      "fishc build [<file.fsh>] [-p <member>] [-o <out>] [--release[=size]] [--opt=0|1|2|3|s|z] [--target-cpu native|<cpu>] [--overflow-checks] [-g] [--locked] [--offline] [--panic=unwind|abort] [--link <library>]... [--lib[=static|shared]] [--target <triple>] [--sysroot <dir>] [--arena <bytes>] [--static [--dockerfile [--expose <port>]... [--ca-certs]]] [--leaks | --copies] [--timings[=functions]] [--error-format human|github] [--explain] [--emit-llvm | --emit-asm | --emit-obj] [--sbom] [--sign [<key>] [--sign-out <path>]] [--attest [<path>] [--sign-key <key>]] [--json] [--deny-warnings] [--profile] [--heap-profile] [--trace-runtime] [--sanitize address|thread|undefined|memory|ownership] [--allocator mimalloc|jemalloc] [--pgo-instrument | --pgo <profile>...] [--linker system|lld|mold] [--backend native|llvm] [--timings-json <path>] [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--trace-comptime [--trace-format tree|json] [--trace-filter <name>]] [--flag <name>[=<value>]]...",
+      "fishc build [<file.fsh>] [-p <member>] [-o <out>] [--release[=size]] [--opt=0|1|2|3|s|z] [--target-cpu native|<cpu>] [--overflow-checks] [-g] [--locked] [--offline] [--panic=unwind|abort] [--link <library>]... [--lib[=static|shared]] [--target <triple>] [--sysroot <dir>] [--arena <bytes>] [--static [--dockerfile [--expose <port>]... [--ca-certs]]] [--leaks | --copies] [--timings[=functions]] [--error-format human|github] [--explain] [--emit-llvm | --emit-asm | --emit-obj] [--sbom] [--sign [<key>] [--sign-out <path>]] [--attest [<path>] [--sign-key <key>]] [--json] [--deny-warnings] [--profile] [--heap-profile] [--trace-runtime] [--sanitize address|thread|undefined|memory|ownership] [--allocator mimalloc|jemalloc] [--pgo-instrument | --pgo <profile>...] [--linker system|lld|mold] [--backend native|llvm] [--runtime-unit <unit>=<c|fish>]... [--timings-json <path>] [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--trace-comptime [--trace-format tree|json] [--trace-filter <name>]] [--flag <name>[=<value>]]...",
       "fishc build --addon <file.fsh> [-o <out.node>] [--release] [-g]",
       "fishc build --addon <file.fsh> --cache [--release]",
       "fishc build --npm [<file.fsh>] [-o <dir>] [--release] [-g] [--npm-name <name>] [--npm-version <version>] [--npm-platform-pkg]",
@@ -27,7 +27,7 @@ export const COMMANDS: Command[] = [
     summary:
       "check a program without building it, or each file of a package against a baseline",
     usage: [
-      "fishc check [<file.fsh>] [-p <member>] [--json] [--portable] [--offline] [--timings[=functions]] [--timings-json <path>] [--no-check-cache] [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--flag <name>[=<value>]]...",
+      "fishc check [<file.fsh>] [-p <member>] [--json] [--portable] [--offline] [--timings[=functions]] [--timings-json <path>] [--no-check-cache] [--runtime-unit <unit>=<c|fish>]... [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--flag <name>[=<value>]]...",
       "fishc check --files [<dir>] [--update]",
     ],
   },
@@ -35,7 +35,7 @@ export const COMMANDS: Command[] = [
     name: "run",
     summary: "build a program and run it, or run a script fish.toml names",
     usage: [
-      "fishc run [<file.fsh>] [--interpret] [--release] [--overflow-checks] [-g] [--offline] [--leaks] [--profile] [--heap-profile] [--trace-runtime] [--linker system|lld|mold] [--backend native|llvm] [--timings[=functions]] [--timings-json <path>] [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--flag <name>[=<value>]]... [-- <args>...]",
+      "fishc run [<file.fsh>] [--interpret] [--release] [--overflow-checks] [-g] [--offline] [--leaks] [--profile] [--heap-profile] [--trace-runtime] [--linker system|lld|mold] [--backend native|llvm] [--runtime-unit <unit>=<c|fish>]... [--timings[=functions]] [--timings-json <path>] [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--flag <name>[=<value>]]... [-- <args>...]",
       "fishc run -e '<code>' [-- <args>...]",
       "fishc run <script> [<args>...]",
     ],
@@ -231,7 +231,7 @@ export const COMMANDS: Command[] = [
     name: "test",
     summary: "run a package's test blocks",
     usage: [
-      "fishc test [<file> | <filter>] [-p <member>] [--release] [--offline] [--timeout <ms>] [--jobs <n>] [--shard <i>/<n>] [--repeat <n>] [--failed] [--fail-on-skip] [--bail] [--shuffle] [-u | --update] [--no-doc] [--seed <n>] [--sim [--seed <n>] [--seeds <count>]] [--show-output] [--reporter junit|json|github] [--since <commit>] [--comptime-steps <n>] [--comptime-depth <n>] [--target <triple> [--sysroot <dir>]] [--watch | --interpret | --check-unsafe | --coverage [--coverage-reporter text|lcov] [--min <percent>] | --mutate]",
+      "fishc test [<file> | <filter>] [-p <member>] [--release] [--offline] [--timeout <ms>] [--jobs <n>] [--shard <i>/<n>] [--repeat <n>] [--failed] [--fail-on-skip] [--bail] [--shuffle] [-u | --update] [--no-doc] [--seed <n>] [--sim [--seed <n>] [--seeds <count>]] [--show-output] [--reporter junit|json|github] [--since <commit>] [--comptime-steps <n>] [--comptime-depth <n>] [--runtime-unit <unit>=<c|fish>]... [--target <triple> [--sysroot <dir>]] [--watch | --interpret | --check-unsafe | --coverage [--coverage-reporter text|lcov] [--min <percent>] | --mutate]",
       "fishc test [<file> | <filter>] -g -o <out> [--release]",
       "fishc test [<file> | <filter>] --list [--shard <i>/<n>] [--no-doc]",
     ],

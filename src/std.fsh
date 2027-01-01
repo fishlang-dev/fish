@@ -26,7 +26,7 @@ import {
   type TypeNode,
 } from "./parser.fsh";
 import { SIMD_MASKS, SIMD_TYPES, TYPED_ARRAY_NAMES } from "./typing.fsh";
-import { readText } from "std:comptime";
+import { readBytes, readText } from "std:comptime";
 
 // Fish's std library, as Fish source checked with each program. Its text is in src/std, read into
 // fishc as it is compiled, and std:'s modules in src/std/modules. The prelude goes into every
@@ -585,6 +585,14 @@ const PUNYCODE_MOD =
       )
     : PUNYCODE_MOD_RAW;
 
+// The RFC 7932 static dictionary embedded at comptime for the pure-Fish Brotli decoder.
+export const BROTLI_DICT = readBytes("src/std/brotli-dict.bin");
+
+const BROTLI_DECODE = readText("src/std/modules/brotli_decode.fsh").replaceAll(
+  "export ",
+  "",
+);
+
 const BUN_PASSWORD_RAW = readText("src/std/modules/bun-password.fsh");
 const LLM = readText("src/std/modules/llm.fsh");
 const FLAGS = readText("src/std/modules/flags.fsh");
@@ -656,9 +664,10 @@ export const STD_MODULES: Record<string, string> = {
   // as node:dns and node:dns/promises. A lookup call naming all: true is linked to lookupAll.
   dns: readText("src/std/modules/dns.fsh"),
   "dns/promises": readText("src/std/modules/dns-promises.fsh"),
-  // Whole-buffer compression and decompression over the system zlib, which links into a program
-  // only when it calls these. The async forms run the sync ones on the blocking pool.
-  zlib: readText("src/std/modules/zlib.fsh"),
+  // Whole-buffer compression and decompression: Brotli decoding runs in pure Fish with the
+  // RFC 7932 static dictionary embedded at comptime, while zlib, zstd and Brotli compression call
+  // the system libraries, which link into a program only when it calls them.
+  zlib: BROTLI_DECODE + "\n" + readText("src/std/modules/zlib.fsh"),
   // Response compression for a Router, imported as std:compress: br, gzip or deflate as a
   // request's Accept-Encoding prefers, over the system zlib and libbrotli.
   compress: readText("src/std/modules/compress.fsh"),

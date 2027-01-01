@@ -20,6 +20,7 @@ import { runBuildScript } from "./buildscript.fsh";
 import { newSession, stopAfter, type Session } from "./compilation.fsh";
 import { structCost } from "./layout.fsh";
 import { joinBuilds } from "./objectcache.fsh";
+import { runtimeUnitCacheKey } from "./runtime_units.fsh";
 import { seedFromBundled } from "./runtimeseed.fsh";
 import { cacheDir, vendoredFlags } from "./target.fsh";
 
@@ -129,8 +130,14 @@ export const unitText = (u: Ref<Unit>): string =>
 // than for clang.
 export const NATIVE_UNIT = "--fish-native";
 
+// A unit whose first arg is this compiles a Fish runtime port `.fsh` file via `fishc build --emit-obj`.
+export const FISH_RUNTIME_UNIT = "--fish-runtime-unit";
+
 const isNative = (u: Ref<Unit>): boolean =>
   u.args.length === 1 && u.args[0]! === NATIVE_UNIT;
+
+const isFishRuntime = (u: Ref<Unit>): boolean =>
+  u.args.length >= 2 && u.args[0]! === FISH_RUNTIME_UNIT;
 
 // A session that builds objects as well as compiling, with the caches only building reads.
 // `clang`: `clang --version`, which names the target as well as the compiler.
@@ -217,8 +224,12 @@ export function objectPath(session: Mut<BuildSession>, u: Ref<Unit>): string {
     .update("\0");
   if (session.layoutSeed !== undefined)
     hash.update(`layout-seed:${session.layoutSeed!}\0`);
-  // A native object is this fishc's, so a fishc built again makes its objects again.
-  if (isNative(u)) {
+  if (session.runtimeUnits !== undefined) {
+    const unitKey = runtimeUnitCacheKey(session.runtimeUnits!);
+    if (unitKey !== "") hash.update(`runtime-units:${unitKey}\0`);
+  }
+  // A native object or Fish runtime port object is this fishc's, so a fishc built again makes it again.
+  if (isNative(u) || isFishRuntime(u)) {
     const { size, mtimeMs } = statSync(process.execPath);
     hash.update(`${process.execPath}:${size}:${mtimeMs}`).update("\0");
   }
@@ -414,7 +425,7 @@ function finish(
   if (code !== 0) {
     rmSync(temp, { force: true });
     throw new Error(
-      `${isNative(u) ? "the native backend" : "clang"} failed building ${u.name}:\n${stderr}`,
+      `${isNative(u) ? "the native backend" : isFishRuntime(u) ? "fishc" : "clang"} failed building ${u.name}:\n${stderr}`,
     );
   }
   renameSync(temp, out);
@@ -423,7 +434,16 @@ function finish(
 const command = (cc: string, u: Ref<Unit>, temp: string): string[] =>
   isNative(u)
     ? [process.execPath, "native-object", "-o", temp]
-    : [cc, ...u.args, "-c", "-o", temp];
+    : isFishRuntime(u)
+      ? [
+          process.execPath,
+          "build",
+          ...u.args.slice(1),
+          "--emit-obj",
+          "-o",
+          temp,
+        ]
+      : [cc, ...u.args, "-c", "-o", temp];
 /** @throws {IoError} */
 const input = (u: Ref<Unit>): Uint8Array | undefined =>
   u.stdin === undefined && u.kept === undefined
@@ -565,7 +585,7 @@ function compiledTogether(
         ? readFileSync(`${at}.err`, "utf8")
         : "";
       if (failed === undefined)
-        failed = `${isNative(units[wanted[k]!]!) ? "the native backend" : "clang"} failed building ${units[wanted[k]!]!.name}:\n${stderr}`;
+        failed = `${isNative(units[wanted[k]!]!) ? "the native backend" : isFishRuntime(units[wanted[k]!]!) ? "fishc" : "clang"} failed building ${units[wanted[k]!]!.name}:\n${stderr}`;
     }
     if (failed !== undefined) throw new Error(failed!);
   } finally {

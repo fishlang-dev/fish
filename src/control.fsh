@@ -1411,6 +1411,8 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       case "function": {
         if (s.weak === true)
           throw catalogued("E1104", "parser.weak", [], s.start, s.end);
+        if (s.init === true)
+          throw catalogued("E1104", "parser.init", [], s.start, s.end);
         if (s.body === undefined)
           throw unsupported("unsupported.nestedFunctionsWithoutBody", s);
         // Functions calling one another are lifted out of the body together.

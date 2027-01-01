@@ -21,7 +21,7 @@ import { fileAt, stdModuleAt } from "./program.fsh";
 import { traceAt, traceEnter, traceExit, traceOn } from "./comptrace.fsh";
 import { readable } from "./reads.fsh";
 import { sizeOf } from "./sizes.fsh";
-import { STD_BASE } from "./std.fsh";
+import { BROTLI_DICT, STD_BASE } from "./std.fsh";
 import { built, quoted, type Builder } from "./quote.fsh";
 import type { Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
 import {
@@ -1102,6 +1102,16 @@ class Interpreter<H extends ComptimeHost> {
     const written = given.length > 0 ? given.shift()! : undefined;
     if (typeof written !== "string")
       throw stopped("comptime.readPath", [name], span(at));
+    if (
+      name === "readBytes" &&
+      written === "src/std/brotli-dict.bin" &&
+      (at.start >= STD_BASE ||
+        stdModuleAt(this.host.tables.files, at.start) !== undefined)
+    ) {
+      let items: Value[] = [];
+      for (const b of BROTLI_DICT) items.push(BigInt(b));
+      return { kind: "array", items };
+    }
     const reads = readsFor(this.host.tables, at.start);
     if (reads === undefined)
       throw stopped("comptime.readsNone", [name, written], span(at));
