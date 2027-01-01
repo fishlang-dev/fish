@@ -145,9 +145,9 @@ static void *fsh_hotpatch_watcher(void *unused) {
     if (fsh_hotpatch_read_file(fsh_hotpatch_control, current, sizeof current)) {
       if (strcmp(current, last) != 0) {
         int32_t count = fsh_rt_hotpatch_apply(current);
+        strncpy(last, current, sizeof last - 1);
+        last[sizeof last - 1] = '\0';
         if (count >= 0) {
-          strncpy(last, current, sizeof last - 1);
-          last[sizeof last - 1] = '\0';
           fsh_hotpatch_write_ack(fsh_hotpatch_control, last);
         }
       }

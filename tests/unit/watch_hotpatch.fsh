@@ -552,3 +552,62 @@ test(
   },
   { timeout: 180_000 },
 );
+
+test(
+  "hot-patch mode strips alwaysinline on @inline(\"always\") functions and builds cleanly",
+  () => {
+    const dir = scratch("fish-hotpatch-inline-");
+    const srcFile = join(dir, "inlined.fsh");
+    const binFile = join(dir, "inlined_app");
+    const suffix = process.platform === "darwin" ? "dylib" : "so";
+    try {
+      write(
+        srcFile,
+        [
+          '@inline("always")',
+          "function fastAdd(x: i64): i64 { return x + 1; }",
+          "function main() { console.log(fastAdd(41)); }",
+        ].join("\n"),
+      );
+      const snap1 = compileAndSnapshot(srcFile);
+      const fullIr1 = snap1.ir.join("\n");
+      assert(
+        !fullIr1.includes("alwaysinline noinline"),
+        "IR must not combine alwaysinline and noinline on hot-patchable functions",
+      );
+      buildHotPatchBinary(srcFile, binFile);
+
+      // Edit the @inline("always") function body and verify patch compilation succeeds.
+      write(
+        srcFile,
+        [
+          '@inline("always")',
+          "function fastAdd(x: i64): i64 { return x + 10; }",
+          "function main() { console.log(fastAdd(41)); }",
+        ].join("\n"),
+      );
+      const snap2 = compileAndSnapshot(srcFile);
+      const decision = classifyHotPatch(snap1.snapshot, snap2.snapshot);
+      assert(
+        decision.kind === "patch",
+        `expected patch decision for @inline("always") body edit, got ${decision.kind}`,
+      );
+      if (decision.kind === "patch") {
+        assert(
+          decision.names.length === 1 && decision.names[0] === "fastAdd",
+          `expected ["fastAdd"], got ${JSON.stringify(decision.names)}`,
+        );
+        const patchIr = buildPatchIr(snap2.ir, decision.symbols);
+        assert(patchIr !== undefined, "buildPatchIr returned undefined");
+        assert(
+          !patchIr!.includes("alwaysinline noinline"),
+          "patch IR must not combine alwaysinline and noinline",
+        );
+        compilePatchOrFail(patchIr!, join(dir, `patch-inline.${suffix}`));
+      }
+    } finally {
+      removed(dir);
+    }
+  },
+  { timeout: 120_000 },
+);

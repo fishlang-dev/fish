@@ -2876,7 +2876,9 @@ export class Transfers<H extends CodegenHost> {
         ? ` (${this.host.cParams(target)})`
         : "";
     const hpSlot =
-      via === undefined && pointed === undefined
+      via === undefined &&
+      pointed === undefined &&
+      !this.host.pointers(target).any
         ? this.host.hotPatchSlot(target)
         : undefined;
     let callee = via ?? this.host.valueSymbol(target);

@@ -1481,7 +1481,10 @@ class Codegen implements PrintHost, CodegenHost {
           this.bodyAt(instance).weak === true ? "weak" : "internal";
         const patchable = this.isHotPatchable(instance);
         if (patchable) this.hotPatchSlot(instance);
-        const hinted = this.hinted(instance);
+        const rawHinted = this.hinted(instance);
+        const hinted = patchable
+          ? rawHinted.replace("alwaysinline ", "")
+          : rawHinted;
         const noinlineAttr =
           patchable && !hinted.includes("noinline") ? "noinline " : "";
         const line7 = `define ${linkage} ${gives} ${named}(${params.join(", ")}) ${hinted}${noinlineAttr}${this.featureAttrs()}${this.unwinds} {`;
