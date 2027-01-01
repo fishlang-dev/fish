@@ -1392,7 +1392,7 @@ async function main(): Promise<void> throws IoError {
           const plan = planFileBatches(programs);
           for (const b of plan.batches)
             work.push({
-              batchFile: b.fileName.clone(),
+              batchFile: `${b.fileName}.${b.isAsync ? "async" : "sync"}`,
               programIndices: b.programIndices.clone(),
             });
           for (const idx of plan.singles)

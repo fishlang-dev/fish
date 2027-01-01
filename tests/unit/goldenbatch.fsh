@@ -15,7 +15,9 @@ import {
   caseFileName,
   caseLocalName,
   generateBatchDispatcher,
+  hasOnlyPureTopLevel,
   isBatchEligible,
+  isValidModuleLabel,
   keepBatchBuild,
   keptBatchBinary,
   planFileBatches,
@@ -163,6 +165,37 @@ test("isBatchEligible accepts plain output-only cases and rejects special direct
   );
   assert(
     !isBatchEligible(
+      makeCase(
+        "feature.fsh",
+        "named_argv_import",
+        `import { argv } from "node:process";\nfunction main(): void {\n  console.log(argv.length);\n}\n`,
+      ),
+    ),
+    "case importing argv from node:process is ineligible",
+  );
+  assert(
+    !isBatchEligible(
+      makeCase(
+        "feature.fsh",
+        "std_argv_import",
+        `import { argv } from "std:process";\nfunction main(): void {\n  console.log(argv.length);\n}\n`,
+      ),
+    ),
+    "case importing argv from std:process is ineligible",
+  );
+  assert(
+    !isBatchEligible(makeCase("feature.fsh", "batch_main", PLAIN_SYNC)),
+    "case named batch_main collides with dispatcher and is ineligible",
+  );
+  assert(
+    !isValidModuleLabel("../escape.fsh") &&
+      !isValidModuleLabel("sub/a.fsh") &&
+      !isValidModuleLabel("batch_main.fsh") &&
+      isValidModuleLabel("ok_case-1.fsh"),
+    "isValidModuleLabel enforces safe module filenames",
+  );
+  assert(
+    !isBatchEligible(
       makeCase("feature.fsh", "no_main", `console.log("hi");\n`),
     ),
     "case without top-level main is ineligible",
@@ -177,6 +210,77 @@ test("isBatchEligible accepts plain output-only cases and rejects special direct
     ),
     "case with recursive main() call is ineligible",
   );
+  assert(
+    !isBatchEligible(
+      makeCase(
+        "feature.fsh",
+        "exit_code_sync",
+        `function main(): i32 {\n  return 3;\n}\n`,
+      ),
+    ),
+    "main returning i32 is ineligible",
+  );
+  assert(
+    !isBatchEligible(
+      makeCase(
+        "feature.fsh",
+        "exit_code_async",
+        `async function main(): Promise<i32> {\n  return 3;\n}\n`,
+      ),
+    ),
+    "async main returning Promise<i32> is ineligible",
+  );
+  assert(
+    !isBatchEligible(
+      makeCase(
+        "feature.fsh",
+        "main_with_param",
+        `function main(x: i64): void {\n  console.log(x);\n}\n`,
+      ),
+    ),
+    "main taking parameters is ineligible",
+  );
+});
+
+test("hasOnlyPureTopLevel rejects top-level runtime statements, @init, and impure consts", () => {
+  const pureSrc = `// expect: 42
+import { add32 } from "std:math";
+type Pair =
+  | { a: i64 }
+  | { b: i64 };
+interface Named { name: string; }
+enum Color { Red, Blue }
+const LIMIT: i64 = 42;
+function helper(): i64 {
+  return add32(LIMIT, 0);
+}
+function main(): void {
+  console.log(helper());
+}
+`;
+  assert(hasOnlyPureTopLevel(pureSrc), "pure top-level declarations pass");
+
+  const impureCases: string[] = [
+    `console.log("startup");\nfunction main(): void {}\n`,
+    `async function two(): Promise<i64> { return 2; }\nawait two();\nfunction main(): void {}\n`,
+    `let counter = 0;\nfunction main(): void { console.log(counter); }\n`,
+    `using h = openThing();\nfunction main(): void {}\n`,
+    `@init\nfunction setup(): void {}\nfunction main(): void {}\n`,
+    `function init(): i64 { return 1; }\nconst val = init();\nfunction main(): void { console.log(val); }\n`,
+    `const envVal = process.env.FOO ?? "x";\nfunction main(): void { console.log(envVal); }\n`,
+    `const held = { id: 1 };\nfunction main(): void { console.log(held.id); }\n`,
+    `function setup(): void {} setup();\nfunction main(): void {}\n`,
+  ];
+  for (const src of impureCases) {
+    assert(
+      !hasOnlyPureTopLevel(src),
+      `impure top-level code must be rejected:\n${src}`,
+    );
+    assert(
+      !isBatchEligible(makeCase("startup.fsh", "impure", src)),
+      `impure case must not be batch-eligible:\n${src}`,
+    );
+  }
 });
 
 test("caseFileName and caseLocalName split multi-case names cleanly", () => {
@@ -188,26 +292,39 @@ test("caseFileName and caseLocalName split multi-case names cleanly", () => {
   assert(caseLocalName(s) === "", "single file has empty caseLocalName");
 });
 
-test("planFileBatches groups 2+ eligible cases per file and leaves others as singles", () => {
+test("planFileBatches partitions by (file, isAsync) and sorts cases deterministically", () => {
   const programs: Program[] = [
-    makeCase("alpha.fsh", "c1", PLAIN_SYNC),
-    makeCase("alpha.fsh", "c2", PLAIN_ASYNC),
+    makeCase("alpha.fsh", "c_sync_b", PLAIN_SYNC),
+    makeCase("alpha.fsh", "c_async_b", PLAIN_ASYNC),
     makeCase("alpha.fsh", "c_err", `// error: oops\n${PLAIN_SYNC}`),
-    makeCase("beta.fsh", "only_one", PLAIN_SYNC),
+    makeCase("beta.fsh", "only_sync", PLAIN_SYNC),
+    makeCase("beta.fsh", "only_async", PLAIN_ASYNC),
     makeSingle("gamma.fsh", PLAIN_SYNC),
-    makeCase("alpha.fsh", "c3", PLAIN_THROWS),
+    makeCase("alpha.fsh", "c_sync_a", PLAIN_THROWS),
+    makeCase("alpha.fsh", "c_async_a", PLAIN_ASYNC),
   ];
   const plan = planFileBatches(programs);
-  assert(plan.batches.length === 1, "only alpha.fsh has 2+ eligible cases");
-  assert(plan.batches[0]!.fileName === "alpha.fsh", "batch is for alpha.fsh");
   assert(
-    plan.batches[0]!.programIndices.length === 3 &&
-      plan.batches[0]!.programIndices[0]! === 0 &&
-      plan.batches[0]!.programIndices[1]! === 1 &&
-      plan.batches[0]!.programIndices[2]! === 5,
-    "batch contains indices 0, 1, 5 in order",
+    plan.batches.length === 2,
+    "alpha.fsh splits into 1 sync batch and 1 async batch; beta.fsh stays single",
   );
-  assert(plan.singles.length === 3, "three remaining programs are singles");
+  const syncBatch = plan.batches.find((b) => !b.isAsync)!;
+  const asyncBatch = plan.batches.find((b) => b.isAsync)!;
+  assert(syncBatch.fileName === "alpha.fsh", "sync batch is for alpha.fsh");
+  assert(asyncBatch.fileName === "alpha.fsh", "async batch is for alpha.fsh");
+  assert(
+    syncBatch.programIndices.length === 2 &&
+      syncBatch.programIndices[0]! === 6 &&
+      syncBatch.programIndices[1]! === 0,
+    "sync batch indices are sorted by case name",
+  );
+  assert(
+    asyncBatch.programIndices.length === 2 &&
+      asyncBatch.programIndices[0]! === 7 &&
+      asyncBatch.programIndices[1]! === 1,
+    "async batch indices are sorted by case name",
+  );
+  assert(plan.singles.length === 4, "four remaining programs are singles");
   let seen = new Set<usize>();
   for (const b of plan.batches) {
     for (const idx of b.programIndices) seen.add(idx);
@@ -217,6 +334,54 @@ test("planFileBatches groups 2+ eligible cases per file and leaves others as sin
     seen.size === programs.length,
     "every program index is accounted for exactly once",
   );
+
+  // Reordering input programs produces the exact same sorted batch order and cache key.
+  const orderA: Program[] = [
+    makeCase("alpha.fsh", "c_sync_b", PLAIN_SYNC),
+    makeCase("alpha.fsh", "c_sync_a", PLAIN_THROWS),
+  ];
+  const orderB: Program[] = [
+    makeCase("alpha.fsh", "c_sync_a", PLAIN_THROWS),
+    makeCase("alpha.fsh", "c_sync_b", PLAIN_SYNC),
+  ];
+  const planA = planFileBatches(orderA);
+  const planB = planFileBatches(orderB);
+  const noFlags: string[] = [];
+  let progsA: Program[] = [];
+  for (const idx of planA.batches[0]!.programIndices)
+    progsA.push(orderA[idx]!.clone());
+  let progsB: Program[] = [];
+  for (const idx of planB.batches[0]!.programIndices)
+    progsB.push(orderB[idx]!.clone());
+  assert(
+    batchBuildKey("alpha.fsh", noFlags, progsA) ===
+      batchBuildKey("alpha.fsh", noFlags, progsB),
+    "batchBuildKey is invariant to input program ordering",
+  );
+
+  // writeBatchFiles rejects duplicate module filenames and invalid module labels.
+  try {
+    const dir = mkdtempSync(join(tmpdir(), "fishc-batch-dup-"));
+    assert(
+      writeBatchFiles(dir, [
+        makeCase("alpha.fsh", "dup", PLAIN_SYNC),
+        makeCase("alpha.fsh", "dup", PLAIN_SYNC),
+      ]) === undefined,
+      "writeBatchFiles rejects duplicate module filenames",
+    );
+    assert(
+      writeBatchFiles(dir, [
+        {
+          ...makeCase("alpha.fsh", "bad", PLAIN_SYNC),
+          label: "batch_main.fsh",
+        },
+      ]) === undefined,
+      "writeBatchFiles rejects batch_main.fsh label",
+    );
+    rmSync(dir, { recursive: true, force: true });
+  } catch (e) {
+    assert(false, e.message);
+  }
 });
 
 test("rewriteCaseModule preserves line numbers and analyzeCaseMain detects async/throws", () => {

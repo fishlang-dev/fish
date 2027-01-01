@@ -21,7 +21,7 @@ import {
   type Program,
 } from "./harness.fsh";
 
-const BATCH_FORMAT = "batch-1";
+const BATCH_FORMAT = "batch-2";
 const MAX_TIMEOUT: i64 = 120;
 const SYSTEMS = ["linux", "darwin"];
 
@@ -46,8 +46,10 @@ const DISALLOWED_DIRECTIVES = [
   "ir-not",
 ];
 
-const MAIN_DECL_RE = /^(?:export\s+)?(?:async\s+)?function\s+main\s*\(/;
+const MAIN_DECL_RE = /^(?:export\s+)?(?:async\s+)?function\s+main\s*\(\s*\)/;
 const MAIN_CALL_RE = /\bmain\s*\(/;
+const MODULE_LABEL_RE = /^[\w-]+\.fsh$/;
+const ARGV_RE = /\bargv\b/;
 
 // Details extracted from a case's top-level `main` declaration.
 export type CaseMainInfo = {
@@ -66,10 +68,11 @@ export type BatchCase = {
   throwsClause: boolean;
 };
 
-// A group of eligible cases from one multi-case file, referenced by their indices in the
-// caller's program list.
+// A group of eligible cases from one multi-case file (partitioned by sync/async), referenced by
+// their indices in the caller's program list.
 export type FileBatch = {
   fileName: string;
+  isAsync: boolean;
   programIndices: usize[];
 };
 
@@ -105,12 +108,18 @@ export function caseLocalName(p: Ref<Program>): string {
   return at > 0 ? p.name.slice(at + 3) : "";
 }
 
-// Inspects a case source for a single top-level `main` declaration with no recursive `main(...)`
-// calls elsewhere in the file.
+// Returns whether a case's module filename is safe and cannot collide with `batch_main.fsh`.
+export function isValidModuleLabel(label: string): boolean {
+  return MODULE_LABEL_RE.test(label) && label !== "batch_main.fsh";
+}
+
+// Inspects a case source for a single top-level `main()` declaration with empty parameters,
+// void (or Promise<void> for async) return type, and no recursive `main(...)` calls elsewhere.
 export function analyzeCaseMain(src: string): CaseMainInfo | undefined {
   const lines = src.split("\n");
   let foundLine: i64 = -1;
   let isAsync = false;
+  let afterParams = "";
   for (let i: usize = 0; i < lines.length; i++) {
     const line = lines[i]!;
     const m = MAIN_DECL_RE.exec(line);
@@ -118,25 +127,233 @@ export function analyzeCaseMain(src: string): CaseMainInfo | undefined {
       if (foundLine >= 0) return undefined;
       foundLine = i as i64;
       isAsync = m[0]!.includes("async");
-      const rest = line.slice(m[0]!.length as i64);
-      if (MAIN_CALL_RE.test(rest)) return undefined;
+      afterParams = line.slice(m[0]!.length as i64);
+      if (MAIN_CALL_RE.test(afterParams)) return undefined;
     } else if (MAIN_CALL_RE.test(line)) {
       return undefined;
     }
   }
   if (foundLine < 0) return undefined;
   let header = "";
+  let foundBrace = false;
   for (let i: usize = foundLine as usize; i < lines.length; i++) {
-    const line = lines[i]!;
-    const brace = line.indexOf("{");
+    const seg = i === (foundLine as usize) ? afterParams : lines[i]!;
+    const brace = seg.indexOf("{");
     if (brace >= 0) {
-      header += line.slice(0, brace);
+      header += seg.slice(0, brace);
+      foundBrace = true;
       break;
     }
-    header += line + "\n";
+    header += seg + "\n";
   }
-  const throwsClause = /\bthrows\b/.test(header);
+  if (!foundBrace) return undefined;
+  const throwsMatch = /\bthrows\b/.exec(header);
+  const throwsClause = throwsMatch !== null;
+  const beforeThrows =
+    throwsMatch !== null ? header.slice(0, header.indexOf("throws")) : header;
+  const retPart = beforeThrows.trim();
+  if (retPart !== "") {
+    if (!retPart.startsWith(":")) return undefined;
+    const retType = retPart.slice(1).trim();
+    if (isAsync) {
+      if (retType !== "Promise<void>") return undefined;
+    } else {
+      if (retType !== "void") return undefined;
+    }
+  }
   return { lineIndex: foundLine as usize, isAsync, throwsClause };
+}
+
+function isPureConstLine(trimmed: string): boolean {
+  const eq = trimmed.indexOf("=");
+  if (eq < 0) return false;
+  const rhs = trimmed.slice(eq + 1).trim();
+  if (rhs === "") return false;
+  // Reject any initializer that can invoke functions, construct structs/disposers,
+  // inspect runtime state, or await at module startup.
+  if (
+    rhs.includes("(") ||
+    rhs.includes("{") ||
+    rhs.includes("=>") ||
+    rhs.includes("${") ||
+    /\b(new|await|process|Bun|Symbol|throw|comptime)\b/.test(rhs)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+// Conservatively checks that a case contains only pure top-level declarations (no top-level
+// executable statements, `let`/`var`/`using`, `@init`, top-level `await`, or runtime `const`
+// initializers/disposers that would execute across all cases in a batch).
+export function hasOnlyPureTopLevel(src: string): boolean {
+  const lines = src.split("\n");
+  let braceDepth: i64 = 0;
+  let parenDepth: i64 = 0;
+  let bracketDepth: i64 = 0;
+  let inBlockComment = false;
+  let inImport = false;
+  let inTypeDecl = false;
+
+  for (let li: usize = 0; li < lines.length; li++) {
+    const line = lines[li]!;
+    const atTop =
+      !inBlockComment &&
+      braceDepth === 0 &&
+      parenDepth === 0 &&
+      bracketDepth === 0;
+    if (atTop) {
+      const trimmed = line.trim();
+      if (
+        trimmed !== "" &&
+        !trimmed.startsWith("//") &&
+        !trimmed.startsWith("/*")
+      ) {
+        if (/^@init\b/.test(trimmed)) return false;
+        if (trimmed.startsWith("@")) {
+          // Non-@init decorator line; declaration follows on a later line.
+        } else if (/^import\s+(?:type\s+)?[\{*A-Za-z_]/.test(trimmed)) {
+          inImport = true;
+          inTypeDecl = false;
+        } else if (
+          /^(?:export\s+)?(?:declare\s+)?(?:abstract\s+)?(?:type|interface|enum|class|namespace)\b/.test(
+            trimmed,
+          )
+        ) {
+          inImport = false;
+          inTypeDecl = /^(?:export\s+)?(?:declare\s+)?type\b/.test(trimmed);
+        } else if (
+          /^(?:export\s+)?(?:declare\s+)?(?:async\s+)?function\b/.test(trimmed)
+        ) {
+          inImport = false;
+          inTypeDecl = false;
+        } else if (/^export\s+(?:\{|type\b)/.test(trimmed)) {
+          inImport = false;
+          inTypeDecl = false;
+        } else if (/^(?:export\s+)?const\b/.test(trimmed)) {
+          inImport = false;
+          inTypeDecl = false;
+          if (!isPureConstLine(trimmed)) return false;
+        } else if (
+          inTypeDecl &&
+          (trimmed.startsWith("|") || trimmed.startsWith("&"))
+        ) {
+          // Continuation of a multi-line union or intersection type alias.
+        } else {
+          return false;
+        }
+      }
+    }
+
+    // Scan characters to track nesting and block comments, and reject trailing top-level
+    // statements placed on the same line after a closing `}`.
+    let i: usize = 0;
+    const n = line.length;
+    let inSingle = false;
+    let inDouble = false;
+    let inTemplate = false;
+    let closedTopBrace = false;
+    while (i < n) {
+      const ch = line.slice(i as i64, (i + 1) as i64);
+      const next = i + 1 < n ? line.slice((i + 1) as i64, (i + 2) as i64) : "";
+      if (inBlockComment) {
+        if (ch === "*" && next === "/") {
+          inBlockComment = false;
+          i += 2;
+        } else {
+          i++;
+        }
+        continue;
+      }
+      if (inSingle) {
+        if (ch === "\\") i += 2;
+        else {
+          if (ch === "'") inSingle = false;
+          i++;
+        }
+        continue;
+      }
+      if (inDouble) {
+        if (ch === "\\") i += 2;
+        else {
+          if (ch === '"') inDouble = false;
+          i++;
+        }
+        continue;
+      }
+      if (inTemplate) {
+        if (ch === "\\") i += 2;
+        else {
+          if (ch === "`") inTemplate = false;
+          i++;
+        }
+        continue;
+      }
+      if (ch === "/" && next === "/") break;
+      if (ch === "/" && next === "*") {
+        inBlockComment = true;
+        i += 2;
+        continue;
+      }
+      if (ch === "'") {
+        inSingle = true;
+        i++;
+        continue;
+      }
+      if (ch === '"') {
+        inDouble = true;
+        i++;
+        continue;
+      }
+      if (ch === "`") {
+        inTemplate = true;
+        i++;
+        continue;
+      }
+      if (closedTopBrace) {
+        if (ch !== " " && ch !== "\t" && ch !== ";") {
+          const rest = line.slice(i as i64).trim();
+          if (inImport && rest.startsWith("from ")) {
+            inImport = false;
+            break;
+          }
+          return false;
+        }
+      }
+      if (ch === "{") braceDepth++;
+      else if (ch === "}") {
+        braceDepth--;
+        if (braceDepth < 0) return false;
+        if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+          closedTopBrace = true;
+        }
+      } else if (ch === "(") parenDepth++;
+      else if (ch === ")") {
+        parenDepth--;
+        if (parenDepth < 0) return false;
+      } else if (ch === "[") bracketDepth++;
+      else if (ch === "]") {
+        bracketDepth--;
+        if (bracketDepth < 0) return false;
+      }
+      i++;
+    }
+    if (
+      !inBlockComment &&
+      braceDepth === 0 &&
+      parenDepth === 0 &&
+      bracketDepth === 0
+    ) {
+      if (inImport && line.includes(" from ")) inImport = false;
+      if (inTypeDecl && line.trim().endsWith(";")) inTypeDecl = false;
+    }
+  }
+  return (
+    !inBlockComment &&
+    braceDepth === 0 &&
+    parenDepth === 0 &&
+    bracketDepth === 0
+  );
 }
 
 function hasValidOs(src: string): boolean {
@@ -157,11 +374,11 @@ function hasValidTimeout(src: string): boolean {
 
 // Whether a golden program is eligible to be compiled into its file's shared batch binary:
 // a valid multi-case output-only program with no special mode, flag, error, diagnostic, runtime
-// input, non-zero exit code, relative import, or argv inspection.
+// input, non-zero exit code, relative import, argv inspection, or top-level runtime code.
 export function isBatchEligible(p: Ref<Program>): boolean {
   if (p.problem !== "") return false;
   if (!p.name.includes(" > ")) return false;
-  if (p.label === "" || !p.label.endsWith(".fsh")) return false;
+  if (!isValidModuleLabel(p.label)) return false;
   const src = p.src;
   for (const key of DISALLOWED_DIRECTIVES) {
     if (directive(src, key).length > 0) return false;
@@ -172,7 +389,8 @@ export function isBatchEligible(p: Ref<Program>): boolean {
   if (!hasValidOs(src)) return false;
   if (!hasValidTimeout(src)) return false;
   if (!cacheable(src)) return false;
-  if (src.includes("process.argv") || src.includes("Bun.argv")) return false;
+  if (ARGV_RE.test(src)) return false;
+  if (!hasOnlyPureTopLevel(src)) return false;
   return analyzeCaseMain(src) !== undefined;
 }
 
@@ -190,8 +408,8 @@ export function rewriteCaseModule(
   const m = MAIN_DECL_RE.exec(line);
   if (m === null) return undefined;
   const prefix = info.isAsync
-    ? `export async function ${entryName}(`
-    : `export function ${entryName}(`;
+    ? `export async function ${entryName}()`
+    : `export function ${entryName}()`;
   lines[info.lineIndex] = prefix + line.slice(m[0]!.length as i64);
   return lines.join("\n");
 }
@@ -246,12 +464,13 @@ export function generateBatchDispatcher(cases: Ref<BatchCase[]>): string {
   return out.join("\n");
 }
 
-// Partitions `programs` into file batches (for files with 2+ eligible cases) and standalone
-// singles (single-case files, directory programs, ineligible cases, and files with only 1 eligible
-// case). Every index 0..programs.length-1 appears in either one batch or `singles`.
+// Partitions `programs` into file batches (grouped by file and sync/async, with 2+ eligible cases
+// each, sorted deterministically by case name) and standalone singles. Every index
+// 0..programs.length-1 appears in either one batch or `singles`.
 export function planFileBatches(programs: Ref<Program[]>): BatchPlan {
-  let byFile = new Map<string, usize[]>();
-  let fileOrder: string[] = [];
+  let byGroup = new Map<string, usize[]>();
+  let groupMeta = new Map<string, { fileName: string; isAsync: boolean }>();
+  let groupOrder: string[] = [];
   let singles: usize[] = [];
   for (let i: usize = 0; i < programs.length; i++) {
     const p = programs[i]!.clone();
@@ -259,24 +478,37 @@ export function planFileBatches(programs: Ref<Program[]>): BatchPlan {
       singles.push(i);
       continue;
     }
+    const info = analyzeCaseMain(p.src);
+    if (info === undefined) {
+      singles.push(i);
+      continue;
+    }
     const file = caseFileName(p);
-    let group = byFile.get(file);
+    const key = `${file}\0${info!.isAsync ? "async" : "sync"}`;
+    let group = byGroup.get(key);
     if (group === undefined) {
-      fileOrder.push(file.clone());
-      byFile.set(file, [i]);
+      groupOrder.push(key.clone());
+      groupMeta.set(key.clone(), { fileName: file, isAsync: info!.isAsync });
+      byGroup.set(key, [i]);
     } else {
       let next = group!.clone();
       next.push(i);
-      byFile.set(file, next);
+      byGroup.set(key, next);
     }
   }
   let batches: FileBatch[] = [];
-  for (const file of fileOrder) {
-    const indices = byFile.get(file)!;
+  for (const key of groupOrder) {
+    let indices = byGroup.get(key)!.clone();
     if (indices.length < 2) {
       for (const idx of indices) singles.push(idx);
       continue;
     }
+    // Sort deterministically by case name so timing-driven execution order never thrashes cache keys.
+    indices.sort((a, b) => {
+      const na = programs[a]!.name;
+      const nb = programs[b]!.name;
+      return na < nb ? -1 : na > nb ? 1 : 0;
+    });
     // Guard against duplicate module filenames within a batch.
     let seenLabels = new Set<string>();
     let unique = true;
@@ -292,7 +524,12 @@ export function planFileBatches(programs: Ref<Program[]>): BatchPlan {
       for (const idx of indices) singles.push(idx);
       continue;
     }
-    batches.push({ fileName: file.clone(), programIndices: indices.clone() });
+    const meta = groupMeta.get(key)!;
+    batches.push({
+      fileName: meta.fileName.clone(),
+      isAsync: meta.isAsync,
+      programIndices: indices,
+    });
   }
   return { batches, singles };
 }
@@ -303,11 +540,14 @@ export function writeBatchFiles(
   batchDir: string,
   programs: Ref<Program[]>,
 ): MaterializedBatch | undefined throws IoError {
-  mkdirSync(batchDir, { recursive: true });
   let cases: BatchCase[] = [];
   let rewrittenSources: string[] = [];
+  let seenFiles = new Set<string>();
   for (let i: usize = 0; i < programs.length; i++) {
     const p = programs[i]!.clone();
+    if (!isValidModuleLabel(p.label)) return undefined;
+    if (seenFiles.has(p.label)) return undefined;
+    seenFiles.add(p.label.clone());
     const info = analyzeCaseMain(p.src);
     if (info === undefined) return undefined;
     const entryName = `case_${i}_main`;
@@ -323,6 +563,7 @@ export function writeBatchFiles(
       throwsClause: info!.throwsClause,
     });
   }
+  mkdirSync(batchDir, { recursive: true });
   for (let i: usize = 0; i < programs.length; i++) {
     writeFileSync(join(batchDir, cases[i]!.moduleFile), rewrittenSources[i]!);
   }
