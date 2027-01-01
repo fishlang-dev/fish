@@ -1252,7 +1252,7 @@ export class StdCalls<H extends CodegenHost> {
                   this.host.emit(`${narrow} = trunc i8 ${v} to i1`);
                   v = narrow;
                 }
-                this.host.store(tExpr, v);
+                this.host.store(tExpr, v, undefined);
                 outSlot++;
               }
             }

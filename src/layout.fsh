@@ -2060,10 +2060,10 @@ export class Conversions<H extends Slots> {
     const hr = this.host.tables.typing.recRef(holder);
     if (hr.kind === "class" && hr.cUnion === true) {
       const [, align] = sizeOf(this.host.tables.typing, holder);
-      const slot = this.host.alloca(
-        this.ll(member),
-        align > llvmAlignOf(this.host.tables.typing, holder) ? align : undefined,
-      );
+      const slot =
+        align > llvmAlignOf(this.host.tables.typing, holder)
+          ? this.host.allocaAligned(this.ll(member), align)
+          : this.host.alloca(this.ll(member));
       this.host.emit(`store ${this.ll(member)} ${part}, ptr ${slot}`);
       const value = this.host.temp();
       this.host.emit(`${value} = load ${this.ll(type)}, ptr ${slot}`);

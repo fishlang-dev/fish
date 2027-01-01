@@ -364,7 +364,6 @@ function runMoveBatch(
         );
         out.push(new MoveWorkerOutcome(job.index, job.instanceId, moved, undefined));
       } catch (e) {
-        if (!(e instanceof CompileError)) throw e;
         out.push(new MoveWorkerOutcome(job.index, job.instanceId, undefined, e));
       }
     }

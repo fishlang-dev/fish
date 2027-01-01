@@ -3636,10 +3636,16 @@ class Codegen implements PrintHost, CodegenHost {
     return align > llvmAlignOf(this.tables.typing, t) ? align : undefined;
   }
 
-  alloca(this: Mut<this>, type: string, align?: usize): string {
+  alloca(this: Mut<this>, type: string): string {
+    const slot = this.leavingNow ? `${this.temp()}.left` : this.temp();
+    this.allocas.push(`  ${slot} = alloca ${type}`);
+    return slot;
+  }
+
+  allocaAligned(this: Mut<this>, type: string, align: usize): string {
     const slot = this.leavingNow ? `${this.temp()}.left` : this.temp();
     this.allocas.push(
-      align !== undefined && align > 1
+      align > 1
         ? `  ${slot} = alloca ${type}, align ${align}`
         : `  ${slot} = alloca ${type}`,
     );
@@ -3647,7 +3653,10 @@ class Codegen implements PrintHost, CodegenHost {
   }
 
   allocaOf(this: Mut<this>, t: Type): string {
-    return this.alloca(this.llvm(t), this.alignOf(t));
+    const align = this.alignOf(t);
+    return align !== undefined
+      ? this.allocaAligned(this.llvm(t), align)
+      : this.alloca(this.llvm(t));
   }
 
   temp(this: Mut<this>): string {

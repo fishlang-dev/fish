@@ -2749,7 +2749,8 @@ export class Transfers<H extends CodegenHost> {
       this.host.label(),
       this.host.label(),
     ];
-    const line = `br i1 ${new Conversions(this.host).holds(raw, option, ["null"])}, label %${none}, label %${some}`;
+    const nulls: Type[] = ["null"];
+    const line = `br i1 ${new Conversions(this.host).holds(raw, option, nulls)}, label %${none}, label %${some}`;
     this.host.emit(line);
     this.host.startBlock(some);
     const mark = this.host.pending.length;
