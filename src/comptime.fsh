@@ -3386,6 +3386,17 @@ class Interpreter {
     )
       return this.nullPointer(type);
     if (
+      target === undefined &&
+      callee.kind === "ident" &&
+      (callee.name === "uninitialized" ||
+        callee.name === "uninitializedArray" ||
+        callee.name === "assumeInitialized" ||
+        callee.name === "dataPtr" ||
+        callee.name === "mutDataPtr") &&
+      !this.inst(f).types.has(callee)
+    )
+      return this.unsupported("comptime.unsupportedCalling", e, [callee.name]);
+    if (
       this.checkingUnsafe &&
       target === undefined &&
       callee.kind === "ident" &&

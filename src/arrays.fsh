@@ -393,7 +393,7 @@ export class Arrays<H extends CodegenHost> {
   }
 
   // Ensures a u8[] array's buffer is heap-allocated and writable before in-place mutation.
-  private detach(this: Mut<this>, at: string, type: ArrayType): void {
+  detach(this: Mut<this>, at: string, type: ArrayType): void {
     if (this.host.tables.typing.rec(type).element !== "u8" || this.isHalf(type))
       return;
     const [capAt, cap, isStatic] = [

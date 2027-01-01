@@ -278,6 +278,28 @@ export function needsDrop(
   return partsOf(typing, type).some(([t]) => needsDrop(typing, t));
 }
 
+// Whether a value of `type` is plain data that may be created uninitialized inside `unsafe`
+// without risking a drop of an uninitialized managed pointer or resource handle.
+export function isUninitPod(typing: Ref<Typing>, type: Type): boolean {
+  if (typeof type === "string") return isNumeric(type) || type === "boolean";
+  const r = typing.recRef(type);
+  if (r.kind === "pointer") return true;
+  if (r.kind === "brand") return isUninitPod(typing, r.base);
+  if (r.kind === "fixed") return isUninitPod(typing, r.element);
+  if (r.kind === "param")
+    return r.concrete !== undefined && isUninitPod(typing, r.concrete);
+  if (r.kind === "class")
+    return (
+      r.c === true &&
+      r.abstract !== true &&
+      r.disposes !== true &&
+      r.rust === undefined &&
+      (r.base === undefined || isUninitPod(typing, r.base)) &&
+      r.fields.every((f) => isUninitPod(typing, f.type))
+    );
+  return false;
+}
+
 // Whether converting a value reads some of it out of a recursive type's block.
 export function unboxes(typing: Mut<Typing>, from: Type, to: Type): boolean {
   return opened(typing, from, to).length > 0;

@@ -767,6 +767,27 @@ export class StdCalls<H extends CodegenHost> {
           (e.callee.name === "__blackBoxAddress" && e.start >= STD_BASE))
       )
         return this.host.value(e.args[0]!, false);
+      // `dataPtr(arr)` and `mutDataPtr(arr)`: backing buffer pointer of an array.
+      if (
+        e.callee.kind === "ident" &&
+        (e.callee.name === "dataPtr" || e.callee.name === "mutDataPtr") &&
+        this.host.callOf(e) === undefined &&
+        !this.host.typed(e.callee)
+      ) {
+        const at = this.host.value(e.args[0]!, false);
+        if (e.callee.name === "mutDataPtr") {
+          const arrType = this.host.tables.typing.unfold(
+            this.host.referent(this.host.valueType(e.args[0]!)),
+          ) as ArrayType;
+          this.arrays().detach(at, arrType);
+        }
+        const [dataAt, data] = [this.host.temp(), this.host.temp()];
+        this.host.emit(
+          `${dataAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 0`,
+        );
+        this.host.emit(`${data} = load ptr, ptr ${dataAt}`);
+        return data;
+      }
       // std's `__fnId(f)`: the u64 identity of a closure or stored callable.
       if (
         e.callee.kind === "ident" &&
@@ -810,6 +831,95 @@ export class StdCalls<H extends CodegenHost> {
       }
       if (e.callee.kind === "ident" && e.callee.name === "nullPtr")
         return "null";
+      if (
+        e.callee.kind === "ident" &&
+        e.callee.name === "uninitialized" &&
+        this.host.callOf(e) === undefined &&
+        !this.host.typed(e.callee)
+      )
+        return "undef";
+      if (
+        e.callee.kind === "ident" &&
+        e.callee.name === "uninitializedArray" &&
+        this.host.callOf(e) === undefined &&
+        !this.host.typed(e.callee)
+      ) {
+        const array = this.host.tables.typing.unfold(
+          this.host.valueType(e),
+        ) as ArrayType;
+        const cap = this.host.value(e.args[0]!, false);
+        this.host.intrinsics.add(
+          "declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)",
+        );
+        const elemSize = this.arrays().storageBytes(array, "1");
+        const [neg, mulPair, bytes, ovf, bad, fail, ok] = [
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+          this.host.label(),
+          this.host.label(),
+        ];
+        this.host.emit(`${neg} = icmp slt i64 ${cap}, 0`);
+        this.host.emit(
+          `${mulPair} = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 ${cap}, i64 ${elemSize})`,
+        );
+        this.host.emit(`${bytes} = extractvalue { i64, i1 } ${mulPair}, 0`);
+        this.host.emit(`${ovf} = extractvalue { i64, i1 } ${mulPair}, 1`);
+        this.host.emit(`${bad} = or i1 ${neg}, ${ovf}`);
+        this.host.emit(`br i1 ${bad}, label %${fail}, label %${ok}`);
+        this.host.startBlock(fail);
+        const panicPlace = this.host.where({ start: e.start, end: e.end });
+        const line = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${panicPlace}:\ninvalid uninitializedArray capacity\n`)})`;
+        this.transfers().unwinding(line);
+        this.host.emit("unreachable");
+        this.host.startBlock(ok);
+        const data = this.host.temp();
+        this.host.emit(`${data} = call ptr @fsh_rt_array_alloc(i64 ${bytes})`);
+        const made = this.arrays().built(data, "0", cap);
+        if (!this.host.typed(e))
+          this.host.pending.push({ v: made, type: array });
+        return made;
+      }
+      if (
+        e.callee.kind === "ident" &&
+        e.callee.name === "assumeInitialized" &&
+        this.host.callOf(e) === undefined &&
+        !this.host.typed(e.callee)
+      ) {
+        const at = this.host.value(e.args[0]!, false);
+        const count = this.host.value(e.args[1]!, false);
+        const [capAt, cap, neg, over, bad, fail, ok, lenAt] = [
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+          this.host.label(),
+          this.host.label(),
+          this.host.temp(),
+        ];
+        this.host.emit(
+          `${capAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 2`,
+        );
+        this.host.emit(`${cap} = load i64, ptr ${capAt}`);
+        this.host.emit(`${neg} = icmp slt i64 ${count}, 0`);
+        this.host.emit(`${over} = icmp sgt i64 ${count}, ${cap}`);
+        this.host.emit(`${bad} = or i1 ${neg}, ${over}`);
+        this.host.emit(`br i1 ${bad}, label %${fail}, label %${ok}`);
+        this.host.startBlock(fail);
+        const panicPlace = this.host.where({ start: e.start, end: e.end });
+        const line = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${panicPlace}:\nassumeInitialized length out of capacity bounds\n`)})`;
+        this.transfers().unwinding(line);
+        this.host.emit("unreachable");
+        this.host.startBlock(ok);
+        this.host.emit(
+          `${lenAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 1`,
+        );
+        this.host.emit(`store i64 ${count}, ptr ${lenAt}`);
+        return undefined;
+      }
       if (
         e.callee.kind === "ident" &&
         (e.callee.name === "volatileRead" ||
