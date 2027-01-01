@@ -230,8 +230,6 @@ export interface CodegenHost extends PrintHost {
   main: InstanceId;
   start: string[];
   filled: string[];
-  // Comptime runs on the checked program, every function of which is checked already.
-  ensureChecked(_id: InstanceId): boolean;
   // An instance by its id, and the one being emitted.
   inst(id: InstanceId): Ref<Instance>;
   bodyAt(id: InstanceId): Ref<Body>;

@@ -9,9 +9,8 @@ import {
   WASM_NESTING,
   WORKER_NESTING,
   WORKER_STACK,
-  type Tables,
 } from "../../src/compilation.fsh";
-import { runMain, stackFloor } from "../../src/comptime.fsh";
+import { ComptimeHost, runMain, stackFloor } from "../../src/comptime.fsh";
 import { MEMORY } from "../../src/modules.fsh";
 import { NATIVE } from "../../src/native.fsh";
 import { answer, type Answer } from "../../src/playground.fsh";
@@ -24,16 +23,6 @@ import {
   scratch,
   text,
 } from "./support.fsh";
-
-class Interpreted {
-  tables: Tables;
-  constructor(tables: Tables) {
-    this.tables = tables;
-  }
-  ensureChecked(this: Mut<this>, _id: InstanceId): boolean {
-    return true;
-  }
-}
 
 function checkedAs(src: string): ReturnType<typeof analyze> throws Error {
   try {
@@ -167,7 +156,7 @@ test("a recursion too deep for the thread's stack is stopped with a note, on a w
       if (made.checked.tables.arenas.instanceOf(id).symbol === "main")
         main = id;
     made.checked.tables.comptimeFloor = stackFloor(nesting);
-    let host = new Interpreted(made.checked.tables);
+    let host = new ComptimeHost(made.checked.tables);
     const run = runMain(host, main!);
     assert(run.printed.length === 1, `it printed ${run.printed.length} lines`);
     const said = run.failure!.message;

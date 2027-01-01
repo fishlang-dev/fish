@@ -258,31 +258,41 @@ type Frame = {
   serial: usize;
 };
 
+// What the checker lends to comptime so calls to functions not yet checked can pause for them.
+export type CheckingHost = {
+  done: Ref<Set<InstanceId>>;
+  inProgress: Ref<Set<InstanceId>>;
+};
+
 // What runs comptime code: the compilation's tables, and checking a function before comptime
-// runs it, as a comptime argument may call one the checker hasn't reached yet.
-export interface ComptimeHost {
-  tables: Tables;
-  /** @throws {CompileError} */
-  ensureChecked(this: Mut<this>, id: InstanceId): boolean;
-}
-
-// The host of a checked program, every function of which comptime may run.
-export class CheckedHost<T extends Tables> {
+// runs it, as a comptime argument may call one the checker hasn't reached yet. When `checking`
+// is omitted, every function is already checked.
+export class ComptimeHost<T extends Tables> {
   tables: Mut<T>;
+  private checking: CheckingHost | undefined;
+  needCheck: InstanceId | undefined = undefined;
 
-  constructor(tables: Mut<T>) {
+  constructor(tables: Mut<T>, checking?: CheckingHost) {
     this.tables = tables;
+    this.checking = checking;
   }
 
-  ensureChecked(_id: InstanceId): boolean {
+  /** @throws {CompileError} */
+  ensureChecked(this: Mut<this>, id: InstanceId): boolean {
+    if (this.checking === undefined) return true;
+    if (this.checking!.inProgress.has(id)) return false;
+    if (!this.checking!.done.has(id)) {
+      this.needCheck = id;
+      throw new CompileError("E1101", "need check", 0, 0);
+    }
     return true;
   }
 }
 
 // The value of `comptime expr`, written in `instance`.
 /** @throws {CompileError} */
-export function comptimeValue<H extends ComptimeHost>(
-  host: Mut<H>,
+export function comptimeValue(
+  host: Mut<ComptimeHost<Tables>>,
   instance: InstanceId,
   site: Ref<Extract<Expr, { kind: "comptime" }>>,
 ): Value {
@@ -305,8 +315,8 @@ export function comptimeValue<H extends ComptimeHost>(
 
 // Runs a `comptime { }` block written in `instance`, for what it checks.
 /** @throws {CompileError} */
-export function comptimeBlock<H extends ComptimeHost>(
-  host: Mut<H>,
+export function comptimeBlock(
+  host: Mut<ComptimeHost<Tables>>,
   instance: InstanceId,
   site: Ref<Extract<Stmt, { kind: "comptime" }>>,
 ) {
@@ -336,8 +346,8 @@ function kept<S extends Span>(
 
 // A comptime parameter's argument at a call written in `instance`.
 /** @throws {CompileError} */
-export function comptimeArgument<H extends ComptimeHost>(
-  host: Mut<H>,
+export function comptimeArgument(
+  host: Mut<ComptimeHost<Tables>>,
   instance: InstanceId,
   arg: Ref<Expr>,
 ): Value {
@@ -395,8 +405,8 @@ function renamed(
 // The value of `call`, written in `instance`, when the interpreter can run it within `steps`, or
 // undefined when it refuses, panics, throws or runs out: a release build folds a call this way
 // and emits the call itself otherwise, so whatever the call would do at run time still happens.
-export function comptimeFold<H extends ComptimeHost>(
-  host: Mut<H>,
+export function comptimeFold(
+  host: Mut<ComptimeHost<Tables>>,
   instance: InstanceId,
   call: Ref<Expr>,
   steps: i64,
@@ -418,8 +428,8 @@ export function comptimeFold<H extends ComptimeHost>(
 // A function run while compiling with the given arguments, as a macro runs on a declaration;
 // a failure is reported at `site`.
 /** @throws {CompileError} */
-export function comptimeCall<H extends ComptimeHost>(
-  host: Mut<H>,
+export function comptimeCall(
+  host: Mut<ComptimeHost<Tables>>,
   instance: InstanceId,
   args: Value[],
   site: Ref<Span>,
@@ -444,8 +454,8 @@ export type TestRun =
 
 // Runs the test function `instance`, which takes no arguments, as `fishc test --interpret` does;
 // with `checkUnsafe`, as `--check-unsafe` does, running its `unsafe` code with raw pointers checked.
-export function comptimeTest<H extends ComptimeHost>(
-  host: Mut<H>,
+export function comptimeTest(
+  host: Mut<ComptimeHost<Tables>>,
   instance: InstanceId,
   site: Ref<Span>,
   checkUnsafe = false,
@@ -687,8 +697,8 @@ function known(
 
 // A top-level const's value, or a `comptime { }` block run at the top level: its body.
 /** @throws {CompileError} */
-export function comptimeBody<H extends ComptimeHost>(
-  host: Mut<H>,
+export function comptimeBody(
+  host: Mut<ComptimeHost<Tables>>,
   instance: InstanceId,
 ): Value {
   if (host.tables.constants.has(instance))
@@ -739,8 +749,8 @@ export type ProgramRun =
 // and `std:path`, and simple `async`/`await` execute directly; unsupported constructs such as
 // `unsafe`, C/Rust FFI, or native sockets/threads return `{ kind: "fallback", reason }` so the
 // caller can seamlessly compile and run natively.
-export function runProgram<H extends ComptimeHost>(
-  host: Mut<H>,
+export function runProgram(
+  host: Mut<ComptimeHost<Tables>>,
   instance: InstanceId,
   options: InterpretOptions,
 ): ProgramRun {
@@ -845,8 +855,8 @@ export function runProgram<H extends ComptimeHost>(
 
 // Runs the function `instance`, which takes no arguments, as a program's `main()` would run: what
 // it printed, in order, and the failure that stopped it, if one did.
-export function runMain<H extends ComptimeHost>(
-  host: Mut<H>,
+export function runMain(
+  host: Mut<ComptimeHost<Tables>>,
   instance: InstanceId,
 ): { printed: [Value, Type][][]; failure?: CompileError } {
   const body = bodyOf(
@@ -873,8 +883,8 @@ const constName = (arenas: Ref<Arenas>, c: InstanceId) =>
 // What comptime code may throw out of a run.
 type Failure = CompileError | Stop | Return | Jump | Thrown;
 
-class Interpreter<H extends ComptimeHost> {
-  host: Mut<H>;
+class Interpreter {
+  host: Mut<ComptimeHost<Tables>>;
   // When set, `console.*` calls are kept here, each its arguments' values and types, rather than
   // refused: how the playground runs `main()`.
   printing = false;
@@ -906,7 +916,7 @@ class Interpreter<H extends ComptimeHost> {
   private floor: usize;
   private outermost: boolean;
 
-  constructor(host: Mut<H>) {
+  constructor(host: Mut<ComptimeHost<Tables>>) {
     const outermost = host.tables.comptimeFloor === undefined;
     const floor = host.tables.comptimeFloor ?? stackFloor(NESTING);
     host.tables.comptimeFloor = floor;

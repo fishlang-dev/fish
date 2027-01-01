@@ -4,8 +4,8 @@
 //                               [--wine <llvm-mingw>] [--fail-fast] [--no-retry] [--slowest [<n>]]
 //                               [--no-cache] [--offline] [--remote-cache <url>]
 //                               [--remote-cache-key <pem-or-path>] [--update] [--spec] [--release]
-//                               [--batch-files | --no-batch-files]
-//                               [--diff-runtime <unit>] [<pattern>]
+//                               [--batch-files | --no-batch-files] [--interpret]
+//                               [--interpret-stats] [--diff-runtime <unit>] [<pattern>]
 //
 // Each program states its expectations in comments:
 //   // expect: <line>   the next line of stdout, in order
@@ -130,6 +130,18 @@ import {
   planFileBatches,
   writeBatchFiles,
 } from "./goldenbatch.fsh";
+import {
+  buildInterpretArgs,
+  caseArgsOf,
+  classifyProgramsForInterpret,
+  emptyInterpretStats,
+  formatInterpretScanReport,
+  formatInterpretSummary,
+  isInterpretEligible,
+  isRunnableCase,
+  verifyInterpretOutcome,
+  type InterpretStats,
+} from "./goldeninterpret.fsh";
 import {
   defaultTarget,
   fetchMissingEntries,
@@ -565,6 +577,29 @@ async function outcome(
   }
 }
 
+// Runs an eligible golden program via `fishc run --interpret`, which executes pure cases in the
+// comptime interpreter and falls back to native compilation automatically when needed.
+async function interpretOutcome(
+  fishc: string,
+  tmp: string,
+  p: Program,
+  timeoutMs: i64,
+): Promise<Outcome> {
+  try {
+    const caseArgs = caseArgsOf(p.src);
+    const cmd = buildInterpretArgs(fishc, p.file, caseArgs);
+    let env = environment("FISH_LEAKS");
+    env["FISH_CRASH_DIR"] = tmp;
+    return await ran(cmd, process.cwd(), env, null, timeoutMs);
+  } catch (e) {
+    return {
+      ...nothing(),
+      failed: true,
+      printed: `the runner failed: ${e.message}`,
+    };
+  }
+}
+
 // Escapes nothing: texts are compared literally, each found after the last.
 function inOrder(text: string, parts: Ref<string[]>): boolean {
   let at = 0;
@@ -786,6 +821,7 @@ type Queue = {
   update: boolean;
   spec: boolean;
   release: boolean;
+  interpret: boolean;
   diffRuntime: string;
   stop: Atomic<i64>;
   started: Atomic<i64>;
@@ -806,6 +842,7 @@ type Seen = {
   primaryHits: i64;
   irHits: i64;
   builtCount: i64;
+  interpretStats: InterpretStats;
 };
 
 // More failures than this are no accident of timing, and running each again alone would take longer
@@ -846,13 +883,15 @@ function finishOutcome(
   }
 }
 
+type SingleRun = { cacheKind: i64; interpretKind: i64 };
+
 async function runSingle(
   q: shared<Queue>,
   progIdx: usize,
   failed: Mut<i64[]>,
   times: Mut<Timed[]>,
   updates: Mut<Update[]>,
-): Promise<i64> {
+): Promise<SingleRun> {
   q.started.add(1);
   const p = q.programs[progIdx]!.clone();
   const began = performance.now();
@@ -868,6 +907,7 @@ async function runSingle(
     q.spec,
     q.release,
     q.diffRuntime,
+    q.interpret,
   );
   finishOutcome(
     q.clone(),
@@ -880,7 +920,7 @@ async function runSingle(
     times,
     updates,
   );
-  return seen.cacheKind;
+  return { cacheKind: seen.cacheKind, interpretKind: seen.interpretKind };
 }
 
 async function worker(q: shared<Queue>): Promise<Seen> {
@@ -890,24 +930,48 @@ async function worker(q: shared<Queue>): Promise<Seen> {
   let primaryHits: i64 = 0;
   let irHits: i64 = 0;
   let builtCount: i64 = 0;
+  let interpretStats = emptyInterpretStats();
   while (true) {
     if (q.stop.load() === 1)
-      return { failed, times, updates, primaryHits, irHits, builtCount };
+      return {
+        failed,
+        times,
+        updates,
+        primaryHits,
+        irHits,
+        builtCount,
+        interpretStats,
+      };
     const wi = q.next.add(1);
     if (wi >= (q.work.length as i64))
-      return { failed, times, updates, primaryHits, irHits, builtCount };
+      return {
+        failed,
+        times,
+        updates,
+        primaryHits,
+        irHits,
+        builtCount,
+        interpretStats,
+      };
     const item = q.work[wi as usize]!.clone();
     if (item.batchFile === "") {
-      const kind = await runSingle(
+      const res = await runSingle(
         q.clone(),
         item.programIndices[0]!,
         failed,
         times,
         updates,
       );
-      if (kind === 1) primaryHits++;
-      else if (kind === 2) irHits++;
-      else if (kind === 0) builtCount++;
+      if (res.cacheKind === 1) primaryHits++;
+      else if (res.cacheKind === 2) irHits++;
+      else if (res.cacheKind === 0) builtCount++;
+      if (res.interpretKind === 1) {
+        interpretStats.totalRunnable++;
+        interpretStats.interpretedCount++;
+      } else if (res.interpretKind === 2) {
+        interpretStats.totalRunnable++;
+        interpretStats.ineligibleCount++;
+      }
       continue;
     }
     let batchPrograms: Program[] = [];
@@ -984,10 +1048,10 @@ async function worker(q: shared<Queue>): Promise<Seen> {
       // fails only that case while the other cases in the file still pass.
       for (const idx of item.programIndices) {
         if (q.stop.load() === 1) break;
-        const kind = await runSingle(q.clone(), idx, failed, times, updates);
-        if (kind === 1) primaryHits++;
-        else if (kind === 2) irHits++;
-        else if (kind === 0) builtCount++;
+        const res = await runSingle(q.clone(), idx, failed, times, updates);
+        if (res.cacheKind === 1) primaryHits++;
+        else if (res.cacheKind === 2) irHits++;
+        else if (res.cacheKind === 0) builtCount++;
       }
       continue;
     }
@@ -1035,7 +1099,12 @@ async function worker(q: shared<Queue>): Promise<Seen> {
 }
 
 // Why a program fails, or "" when it passes, what its run gave, and how the cache handled it.
-type Checked = { why: string; run: Outcome; cacheKind: i64 };
+type Checked = {
+  why: string;
+  run: Outcome;
+  cacheKind: i64;
+  interpretKind: i64;
+};
 
 // Whether a program uses timers, timeouts, or network servers that can miss a deadline under load.
 function retryable(p: Ref<Program>): boolean {
@@ -1061,17 +1130,29 @@ async function checked(
   spec: boolean,
   release: boolean,
   diffRuntime = "",
+  interpret = false,
 ): Promise<Checked> {
   if (p.problem !== "")
-    return { why: p.problem, run: nothing(), cacheKind: -1 };
+    return { why: p.problem, run: nothing(), cacheKind: -1, interpretKind: 0 };
   const mode = modeProblem(p.src);
-  if (mode !== "") return { why: mode, run: nothing(), cacheKind: -1 };
+  if (mode !== "")
+    return { why: mode, run: nothing(), cacheKind: -1, interpretKind: 0 };
   const timing = timeoutProblem(p.src);
-  if (timing !== "") return { why: timing, run: nothing(), cacheKind: -1 };
+  if (timing !== "")
+    return { why: timing, run: nothing(), cacheKind: -1, interpretKind: 0 };
   const os = osProblem(p.src);
-  if (os !== "") return { why: os, run: nothing(), cacheKind: -1 };
+  if (os !== "")
+    return { why: os, run: nothing(), cacheKind: -1, interpretKind: 0 };
   const allocs = allocsProblem(p.src);
-  if (allocs !== "") return { why: allocs, run: nothing(), cacheKind: -1 };
+  if (allocs !== "")
+    return { why: allocs, run: nothing(), cacheKind: -1, interpretKind: 0 };
+  if (interpret && isInterpretEligible(p)) {
+    const timeoutMs = 300000 + limit(p);
+    const run = await interpretOutcome(fishc, tmp, p.clone(), timeoutMs);
+    const why = verifyInterpretOutcome(p, run, spec, timeoutMs);
+    return { why, run, cacheKind: -1, interpretKind: 1 };
+  }
+  const interpretKind: i64 = interpret && isRunnableCase(p) ? 2 : 0;
   if (
     diffRuntime !== "" &&
     !p.src.includes("// mode: parse") &&
@@ -1096,6 +1177,7 @@ async function checked(
         why: `[${diffRuntime}=c] ${cWhy}`,
         run: cRes.run,
         cacheKind: cRes.cacheKind,
+        interpretKind,
       };
     const fishRes = await outcome(
       fishc,
@@ -1111,15 +1193,26 @@ async function checked(
     );
     const diff = diffVerdict(diffRuntime, cRes.run, fishRes.run);
     if (diff !== "")
-      return { why: diff, run: fishRes.run, cacheKind: fishRes.cacheKind };
+      return {
+        why: diff,
+        run: fishRes.run,
+        cacheKind: fishRes.cacheKind,
+        interpretKind,
+      };
     const fishWhy = verdict(p.clone(), fishRes.run.clone(), spec);
     if (fishWhy !== "")
       return {
         why: `[${diffRuntime}=fish] ${fishWhy}`,
         run: fishRes.run,
         cacheKind: fishRes.cacheKind,
+        interpretKind,
       };
-    return { why: "", run: fishRes.run, cacheKind: fishRes.cacheKind };
+    return {
+      why: "",
+      run: fishRes.run,
+      cacheKind: fishRes.cacheKind,
+      interpretKind,
+    };
   }
   const res = await outcome(
     fishc,
@@ -1148,7 +1241,7 @@ async function checked(
       p,
     );
   }
-  return { why, run: res.run, cacheKind: res.cacheKind };
+  return { why, run: res.run, cacheKind: res.cacheKind, interpretKind };
 }
 
 // Why a program fails, or "" when it passes.
@@ -1164,6 +1257,7 @@ async function failure(
   spec: boolean,
   release: boolean,
   diffRuntime = "",
+  interpret = false,
 ): Promise<string> {
   const seen = await checked(
     fishc,
@@ -1177,6 +1271,7 @@ async function failure(
     spec,
     release,
     diffRuntime,
+    interpret,
   );
   return seen.why;
 }
@@ -1227,6 +1322,8 @@ async function main(): Promise<void> throws IoError {
   let spec = false;
   let release = false;
   let batchFiles = true;
+  let interpret = false;
+  let interpretStats = false;
   let diffRuntime = "";
   let shard: Shard | undefined = undefined;
   const args = process.argv.slice(2);
@@ -1300,6 +1397,8 @@ async function main(): Promise<void> throws IoError {
     else if (a === "--release") release = true;
     else if (a === "--batch-files") batchFiles = true;
     else if (a === "--no-batch-files") batchFiles = false;
+    else if (a === "--interpret") interpret = true;
+    else if (a === "--interpret-stats") interpretStats = true;
     else if (a === "--diff-runtime" || a.startsWith("--diff-runtime=")) {
       const raw =
         a === "--diff-runtime"
@@ -1331,6 +1430,23 @@ async function main(): Promise<void> throws IoError {
     console.error("--update cannot be combined with --diff-runtime");
     process.exit(2);
   }
+  if (interpret && diffRuntime !== "") {
+    console.error("--interpret cannot be combined with --diff-runtime");
+    process.exit(2);
+  }
+  if (interpret && release) {
+    console.error("--interpret cannot be combined with --release");
+    process.exit(2);
+  }
+  if (interpret && wine !== "") {
+    console.error("--interpret cannot be combined with --wine");
+    process.exit(2);
+  }
+  if (interpret && update) {
+    console.error("--interpret cannot be combined with --update");
+    process.exit(2);
+  }
+  if (interpret) batchFiles = false;
   if (update) retry = false;
   const dir = join(import.meta.dir, "programs");
   const tmp = mkdtempSync(join(tmpdir(), "fishc-"));
@@ -1351,7 +1467,7 @@ async function main(): Promise<void> throws IoError {
     const matched = programs.length;
     const timingsDir = cacheRoot();
     const savedTimings =
-      shard !== undefined || !list
+      shard !== undefined || (!list && !interpretStats)
         ? readTimings(timingsDir)
         : new Map<string, f64>();
     if (shard !== undefined && matched > 0) {
@@ -1367,7 +1483,14 @@ async function main(): Promise<void> throws IoError {
       for (const idx of picked) sliced.push(programs[idx]!.clone());
       programs = sliced;
     }
-    if (list) {
+    if (interpretStats) {
+      const report = classifyProgramsForInterpret(programs);
+      console.log(formatInterpretScanReport(report));
+      if (pattern !== "" && matched === 0) {
+        console.error(`no programs matched '${pattern}'`);
+        exitCode = 1;
+      }
+    } else if (list) {
       for (const p of programs) console.log(p.name);
       if (pattern !== "" && matched === 0) {
         console.error(`no programs matched '${pattern}'`);
@@ -1482,6 +1605,7 @@ async function main(): Promise<void> throws IoError {
           update,
           spec,
           release,
+          interpret,
           diffRuntime,
           stop: new Atomic(0),
           started: new Atomic(0),
@@ -1494,6 +1618,7 @@ async function main(): Promise<void> throws IoError {
         let primaryHits: i64 = 0;
         let irHits: i64 = 0;
         let builtCount: i64 = 0;
+        let totalInterpretStats = emptyInterpretStats();
         while (workers.length > 0) {
           const w = workers.pop()!;
           const saw = await w;
@@ -1503,6 +1628,13 @@ async function main(): Promise<void> throws IoError {
           primaryHits += saw.primaryHits;
           irHits += saw.irHits;
           builtCount += saw.builtCount;
+          totalInterpretStats.interpretedCount +=
+            saw.interpretStats.interpretedCount;
+          totalInterpretStats.nativeFallbackCount +=
+            saw.interpretStats.nativeFallbackCount;
+          totalInterpretStats.ineligibleCount +=
+            saw.interpretStats.ineligibleCount;
+          totalInterpretStats.totalRunnable += saw.interpretStats.totalRunnable;
         }
         // Only a whole run writes timings; a shard run leaves them untouched so sibling shards
         // sharing the same cache compute the exact same partition.
@@ -1542,6 +1674,7 @@ async function main(): Promise<void> throws IoError {
               spec,
               release,
               diffRuntime,
+              interpret,
             );
             if (why === "") {
               failed--;
@@ -1585,6 +1718,9 @@ async function main(): Promise<void> throws IoError {
         console.log(
           `${total - failed - skipped} pass${seconds}, ${failed} fail${unrun}${away}${rewrote}, ${total + (elsewhere.length as i64)} programs${cacheNote} in ${((performance.now() - started) / 1000).toFixed(0)}s`,
         );
+        if (interpret) {
+          console.log(formatInterpretSummary(totalInterpretStats));
+        }
         if (failed > 0 || ((process.env.CI ?? "") !== "" && second > 0))
           exitCode = 1;
       }
