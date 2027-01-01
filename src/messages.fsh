@@ -217,11 +217,33 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' isn't Copy, so it can't be bound by '@' and by names inside the pattern both; match a reference to it, or bind only one",
   "expr.atLeastArgs": "expected at least {0} arguments, but got {1}",
   "expr.atLeastOneArg": "expected at least {0} argument, but got {1}",
+  "expr.atomicFenceTypeArgs": "'atomicFence' takes no type arguments",
   "expr.atomicInteger": "'{0}' needs an integer 'Atomic', not '{1}'",
   "expr.atomicIntegerOrBoolean":
     "'{0}' needs an integer or boolean 'Atomic', not '{1}'",
   "expr.atomicNoMethod":
     "'Atomic' has no method '{0}'; it has 'load', 'store', 'add', 'sub', 'max', 'min', 'and', 'or', 'xor', 'exchange' and 'compareExchange'",
+  "expr.atomicOrderFailure":
+    "'{0}' cannot use '{1}' as its failure ordering; failure orderings allow 'relaxed', 'acquire' or 'seq_cst'",
+  "expr.atomicOrderFailureStronger":
+    "'{0}' failure ordering '{1}' cannot be stronger than success ordering '{2}'",
+  "expr.atomicOrderFence":
+    "'{0}' cannot use '{1}' ordering; fences allow 'acquire', 'release', 'acq_rel' or 'seq_cst'",
+  "expr.atomicOrderLiteral":
+    "'{0}' needs a string literal memory ordering ('relaxed', 'acquire', 'release', 'acq_rel' or 'seq_cst')",
+  "expr.atomicOrderLoad":
+    "'{0}' cannot use '{1}' ordering; atomic loads allow 'relaxed', 'acquire' or 'seq_cst'",
+  "expr.atomicOrderStore":
+    "'{0}' cannot use '{1}' ordering; atomic stores allow 'relaxed', 'release' or 'seq_cst'",
+  "expr.atomicOrderUnknown":
+    "unknown memory ordering '{0}'; expected 'relaxed', 'acquire', 'release', 'acq_rel' or 'seq_cst'",
+  "expr.atomicRawInteger": "'{0}' needs an integer pointer target, not '{1}'",
+  "expr.atomicRawIntegerOrBoolean":
+    "'{0}' needs an integer or boolean pointer target, not '{1}'",
+  "expr.atomicRawKind":
+    "'{0}' needs an integer, boolean or pointer target, not '{1}'",
+  "expr.atomicRawNeedsPtr": "'{0}' takes a raw pointer, not '{1}'",
+  "expr.atomicRawWide": "'{0}' does not support 128-bit integer '{1}'",
   "expr.awaitHere":
     "'await' isn't supported here yet: past a '&&', '||', '??', '?:' or '?.', in a loop's condition or a match, or after a call or an assignment in the same statement; give its value a name first, as in 'const x = await ...;'",
   "expr.awaitNothing":
@@ -1636,6 +1658,7 @@ export const ENGLISH: Record<string, string> = {
   "expr.takesArgOr": "'{0}' takes {1} or {2} argument",
   "expr.takesArgs": "'{0}' takes {1} arguments",
   "expr.takesArgsOr": "'{0}' takes {1} or {2} arguments",
+  "expr.takesRange": "'{0}' takes {1} to {2} arguments",
   "expr.takesPath": "'{0}' takes a path",
   "expr.takesPathAndBytes": "'{0}' takes a path and the bytes",
   "expr.takesStrings": "'{2}' takes strings, not '{0}'",

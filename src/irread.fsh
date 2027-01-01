@@ -1586,6 +1586,7 @@ export class Ir {
       const v = this.typed();
       ty = this.f.ot[v as usize]!;
       this.ordering();
+      this.tail();
     } else if (this.eat("cmpxchg")) {
       op = I_CMPXCHG;
       this.eat("weak");
@@ -1597,6 +1598,7 @@ export class Ir {
       this.typed();
       this.ordering();
       this.ordering();
+      this.tail();
       const t = this.f.ot[v as usize]!;
       ty = this.layout([t, T_I1], false);
     } else if (this.eat("fence")) {

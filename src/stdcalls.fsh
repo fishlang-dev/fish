@@ -35,7 +35,15 @@ import {
   type Type,
   shortened,
 } from "./typing.fsh";
-import { isArray, isDyn } from "./context.fsh";
+import {
+  RAW_ATOMIC_FETCH,
+  RAW_ATOMIC_NAMES,
+  atomicOrderAt,
+  defaultFailureOrder,
+  isArray,
+  isDyn,
+  llvmOrdering,
+} from "./context.fsh";
 import {
   type CodegenHost,
   Emitted,
@@ -822,6 +830,94 @@ export class StdCalls<H extends CodegenHost> {
         const val = this.host.value(e.args[1]!, false);
         this.host.emit(`store volatile ${llvmTy} ${val}, ptr ${at}`);
         return undefined;
+      }
+      if (
+        e.callee.kind === "ident" &&
+        e.callee.name === "atomicFence" &&
+        this.host.callOf(e) === undefined &&
+        !this.host.typed(e.callee)
+      ) {
+        const ord = llvmOrdering(atomicOrderAt(e.args, 0, "seq_cst"));
+        this.host.emit(`fence ${ord}`);
+        return undefined;
+      }
+      if (
+        e.callee.kind === "ident" &&
+        RAW_ATOMIC_NAMES.has(e.callee.name) &&
+        this.host.callOf(e) === undefined &&
+        !this.host.typed(e.callee)
+      ) {
+        const name = e.callee.name;
+        const p = this.host.tables.typing.unfold(
+          this.host.valueType(e.args[0]!),
+        ) as PointerType;
+        const at = this.host.value(e.args[0]!, false);
+        const pointee = this.host.tables.typing.rec(p).to;
+        const lowered = this.host.tables.typing.lower(pointee);
+        const isBool = lowered === "boolean";
+        const ty = isBool ? "i8" : this.host.llvm(pointee);
+        const align = `align ${ty === "i8" ? 1 : ty === "i16" ? 2 : ty === "i32" ? 4 : 8}`;
+        const result = this.host.temp();
+        if (name === "atomicLoad") {
+          const ord = llvmOrdering(atomicOrderAt(e.args, 1, "seq_cst"));
+          this.host.emit(
+            `${result} = load atomic ${ty}, ptr ${at} ${ord}, ${align}`,
+          );
+        } else if (name === "atomicStore") {
+          let val = this.host.value(e.args[1]!, false);
+          if (isBool) {
+            const wide = this.host.temp();
+            this.host.emit(`${wide} = zext i1 ${val} to i8`);
+            val = wide;
+          }
+          const ord = llvmOrdering(atomicOrderAt(e.args, 2, "seq_cst"));
+          this.host.emit(
+            `store atomic ${ty} ${val}, ptr ${at} ${ord}, ${align}`,
+          );
+          return undefined;
+        } else if (name === "atomicCompareExchange") {
+          let exp = this.host.value(e.args[1]!, false);
+          if (isBool) {
+            const wide = this.host.temp();
+            this.host.emit(`${wide} = zext i1 ${exp} to i8`);
+            exp = wide;
+          }
+          let des = this.host.value(e.args[2]!, false);
+          if (isBool) {
+            const wide = this.host.temp();
+            this.host.emit(`${wide} = zext i1 ${des} to i8`);
+            des = wide;
+          }
+          const succRaw = atomicOrderAt(e.args, 3, "seq_cst");
+          const failRaw = atomicOrderAt(
+            e.args,
+            4,
+            defaultFailureOrder(succRaw),
+          );
+          const succ = llvmOrdering(succRaw);
+          const fail = llvmOrdering(failRaw);
+          const pair = this.host.temp();
+          this.host.emit(
+            `${pair} = cmpxchg ptr ${at}, ${ty} ${exp}, ${ty} ${des} ${succ} ${fail}, ${align}`,
+          );
+          this.host.emit(`${result} = extractvalue { ${ty}, i1 } ${pair}, 0`);
+        } else {
+          let val = this.host.value(e.args[1]!, false);
+          if (isBool) {
+            const wide = this.host.temp();
+            this.host.emit(`${wide} = zext i1 ${val} to i8`);
+            val = wide;
+          }
+          const ord = llvmOrdering(atomicOrderAt(e.args, 2, "seq_cst"));
+          const rmwOp = RAW_ATOMIC_FETCH.get(name) ?? "xchg";
+          this.host.emit(
+            `${result} = atomicrmw ${rmwOp} ptr ${at}, ${ty} ${val} ${ord}, ${align}`,
+          );
+        }
+        if (!isBool) return result;
+        const narrow = this.host.temp();
+        this.host.emit(`${narrow} = trunc i8 ${result} to i1`);
+        return narrow;
       }
       if (
         e.callee.kind === "ident" &&
