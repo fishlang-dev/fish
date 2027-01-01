@@ -25,6 +25,8 @@
 //   fishc run scripts/budget.fsh -- --loop [--fishc <path>] [--update | --record]
 //     [--json] [--machine <name>]
 //   fishc run scripts/budget.fsh -- --suites [--fishc <path>] [--suite golden|unit] [--update]
+//   fishc run scripts/budget.fsh -- --compare-allocators [--system-fishc <path>]
+//     [--mimalloc-fishc <path>] [--workload build|check|both] [--build dev|release] [--json]
 import { spawnSync } from "std:child_process";
 import {
   existsSync,
@@ -37,6 +39,15 @@ import {
 } from "std:fs";
 import { availableParallelism, tmpdir } from "std:os";
 import { join, resolve } from "std:path";
+import {
+  DEFAULT_ALLOCATOR_GUARD,
+  decideAllocator,
+  formatAllocatorJson,
+  formatAllocatorTable,
+  parseAllocatorBenchArgs,
+  type AllocatorBenchOptions,
+  type AllocatorSample,
+} from "./allocator_bench.fsh";
 import {
   appendHistory,
   readAllHistories,
@@ -721,8 +732,105 @@ function runSuites(
   process.exit(1);
 }
 
+function runCompareAllocators(
+  allocOpts: Ref<AllocatorBenchOptions>,
+  opts: Ref<BudgetOptions>,
+  root: string,
+): void throws IoError | Error | JsonError {
+  const systemFishc = resolve(
+    allocOpts.systemFishc ?? join(root, "build", "fishc-system"),
+  );
+  const mimallocFishc = resolve(
+    allocOpts.mimallocFishc ?? join(root, "build", "fishc-mimalloc"),
+  );
+  if (!existsSync(systemFishc))
+    fail(
+      `no system-allocator fishc at ${systemFishc}; build it with 'fishc run scripts/build.fsh -- --allocator=system -o ${systemFishc}' or pass --system-fishc <path>`,
+    );
+  if (!existsSync(mimallocFishc))
+    fail(
+      `no mimalloc fishc at ${mimallocFishc}; build it with 'fishc run scripts/build.fsh -- --allocator=mimalloc -o ${mimallocFishc}' or pass --mimalloc-fishc <path>`,
+    );
+  const buildKind = opts.build ?? "release";
+  if (!KINDS.includes(buildKind))
+    fail(`--build takes dev or release, not '${buildKind}'`);
+  const src = join(root, "src");
+  let systemSamples: AllocatorSample[] = [];
+  let mimallocSamples: AllocatorSample[] = [];
+
+  if (allocOpts.workload === "check" || allocOpts.workload === "both") {
+    const sysCheck = measuredCheck(systemFishc, src, allocOpts.json);
+    systemSamples.push({
+      allocator: "system",
+      workload: "check",
+      wall: sysCheck.wall,
+      cpu: sysCheck.cpu,
+      peak: sysCheck.peak,
+      footprint: sysCheck.footprint,
+      size: -1,
+    });
+    const miCheck = measuredCheck(mimallocFishc, src, allocOpts.json);
+    mimallocSamples.push({
+      allocator: "mimalloc",
+      workload: "check",
+      wall: miCheck.wall,
+      cpu: miCheck.cpu,
+      peak: miCheck.peak,
+      footprint: miCheck.footprint,
+      size: -1,
+    });
+  }
+
+  if (allocOpts.workload === "build" || allocOpts.workload === "both") {
+    const sysBuild = measured(systemFishc, src, buildKind, false);
+    systemSamples.push({
+      allocator: "system",
+      workload: `build-${buildKind}`,
+      wall: sysBuild.wall,
+      cpu: sysBuild.cpu,
+      peak: sysBuild.peak,
+      footprint: sysBuild.footprint,
+      size: sysBuild.size,
+    });
+    const miBuild = measured(mimallocFishc, src, buildKind, false);
+    mimallocSamples.push({
+      allocator: "mimalloc",
+      workload: `build-${buildKind}`,
+      wall: miBuild.wall,
+      cpu: miBuild.cpu,
+      peak: miBuild.peak,
+      footprint: miBuild.footprint,
+      size: miBuild.size,
+    });
+  }
+
+  const decision = decideAllocator(
+    systemSamples,
+    mimallocSamples,
+    DEFAULT_ALLOCATOR_GUARD,
+  );
+  if (allocOpts.json) {
+    console.log(formatAllocatorJson(decision));
+  } else {
+    console.log(formatAllocatorTable(decision));
+  }
+}
+
 function main(): void throws IoError | Error | JsonError {
   const args = process.argv.slice(2);
+  let allocOpts: AllocatorBenchOptions = {
+    compareAllocators: false,
+    allocator: undefined,
+    systemFishc: undefined,
+    mimallocFishc: undefined,
+    workload: "both",
+    json: false,
+  };
+  try {
+    allocOpts = parseAllocatorBenchArgs(args);
+  } catch (e) {
+    fail(e.message);
+  }
   const opts = parseLoopArgs(args);
   const suiteOpts = parseSuitesArgs(args);
   const root = join(import.meta.dir, "..");
@@ -741,6 +849,13 @@ function main(): void throws IoError | Error | JsonError {
     fail(
       "the budget reads GNU time's -v report, and /usr/bin/time isn't GNU time; install it, as in 'sudo apt install time'",
     );
+  if (allocOpts.compareAllocators) {
+    runCompareAllocators(allocOpts, opts, root);
+    return;
+  }
+  if (allocOpts.allocator !== undefined && !opts.json) {
+    console.log(`allocator: ${allocOpts.allocator!}`);
+  }
   const fishc = resolve(opts.fishc ?? join(root, "build", "fishc"));
   if (!existsSync(fishc))
     fail(
@@ -794,11 +909,7 @@ function main(): void throws IoError | Error | JsonError {
         if (!builds.some((b) => b.kind === x.kind)) kept.push(x.clone());
     for (const b of builds) kept.push(b.clone());
     const commit = output("git", ["rev-parse", "--short", "HEAD"], root);
-    const branch = output(
-      "git",
-      ["rev-parse", "--abbrev-ref", "HEAD"],
-      root,
-    );
+    const branch = output("git", ["rev-parse", "--abbrev-ref", "HEAD"], root);
     const message = output("git", ["log", "-1", "--format=%s"], root);
     const recorded = new Date().toISOString();
     let others: Baseline[] = all.filter((b) => b.os !== os);
