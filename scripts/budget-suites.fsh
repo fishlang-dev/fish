@@ -400,5 +400,5 @@ export function suiteShellCommand(suite: string, platform: string): string {
   if (suite === "golden") {
     return `/usr/bin/time ${flag} "$0" run tests/run.fsh -- --fishc "$0" --no-cache 2> "$1" > "$2"`;
   }
-  return `FISHC="$0" /usr/bin/time ${flag} "$0" test --release 2> "$1" > "$2"`;
+  return `FISHC="$0" /usr/bin/time ${flag} "$0" test 2> "$1" > "$2"`;
 }

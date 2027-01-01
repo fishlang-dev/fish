@@ -453,6 +453,7 @@ import {
   harnessImports,
   harnessMain,
   liftTests,
+  partitionReleaseTests,
   profilesOf,
   runDefaults,
   runTests,
@@ -460,10 +461,12 @@ import {
   stopTests,
   testFunctions,
   testNamesIn,
+  testReleasesIn,
   withoutExpected,
   type ExpectedError,
   testsListedIn,
   type Outcome,
+  type ReleaseRuns,
   type RunOptions,
   type Test,
 } from "./tests.fsh";
@@ -4437,7 +4440,7 @@ async function testFiles(
       ? expectedErrors(fresh.clone(), dir, files, options.quiet === true)
       : { checked: 0 as usize, failed: 0 as usize };
   const code = await testsBuilt(
-    fresh(),
+    fresh,
     dir,
     out,
     files,
@@ -4449,10 +4452,22 @@ async function testFiles(
   return code === 0 && expected.failed > 0 ? 1 : code;
 }
 
+// Whether every file in `files` with runnable tests declares only `{ release: true }` tests, so a
+// dev-mode run can build once in release mode directly instead of building both.
+function onlyReleaseFiles(files: Ref<string[]>): boolean {
+  let sawRelease = false;
+  for (const f of files) {
+    const info = testReleasesIn(f);
+    if (info === undefined || info.hasDev) return false;
+    if (info.hasRelease) sawRelease = true;
+  }
+  return sawRelease;
+}
+
 // `testFiles`' build and run; `expecting` says comments were checked, so no test is still something.
 /** @throws {Error | IoError | JsonError} */
 async function testsBuilt(
-  session: BuildSession,
+  fresh: () => BuildSession,
   dir: string,
   out: string,
   files: Ref<string[]>,
@@ -4463,12 +4478,13 @@ async function testsBuilt(
 ): Promise<i64> {
   let running = new Set<i32>();
   try {
+    const effectiveRelease = release || onlyReleaseFiles(files);
     const built = buildTests(
-      session,
+      fresh(),
       dir,
       files,
       out,
-      release,
+      effectiveRelease,
       options.interpret,
       wanted,
       options.docs,
@@ -4538,6 +4554,39 @@ async function testsBuilt(
         }
       }
       stageSnapshots(snapshotsOf(out), chosen);
+      let releaseRuns: ReleaseRuns | undefined = undefined;
+      if (!effectiveRelease) {
+        const part = partitionReleaseTests(chosen, false);
+        if (part.releaseFiles.length > 0) {
+          const releaseOut = `${out}-release`;
+          const relBuilt = buildTests(
+            fresh(),
+            dir,
+            part.releaseFiles,
+            releaseOut,
+            true,
+            false,
+            wanted,
+            options.docs,
+            options.coverage !== undefined,
+            false,
+            options.target === undefined
+              ? hostTarget()
+              : copyTarget(options.target!),
+            undefined,
+            options.checkUnsafe,
+          );
+          let indices = new Map<usize, usize>();
+          for (const t of chosen) {
+            if (t.release !== true || t.mark !== undefined) continue;
+            const match = relBuilt.tests.find(
+              (r) => r.module.path === t.module.path && r.name === t.name,
+            );
+            if (match !== undefined) indices.set(t.index, match.index);
+          }
+          releaseRuns = { binary: releaseOut, indices };
+        }
+      }
       const order = startOrder(dir, chosen);
       const code = await Promise.race([
         runTests(
@@ -4552,6 +4601,7 @@ async function testsBuilt(
           failing,
           savedSeeds,
           failingSeeds,
+          releaseRuns,
         ),
         signalled("SIGINT", 130),
         signalled("SIGTERM", 143),
