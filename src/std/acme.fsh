@@ -77,6 +77,7 @@ const __ACME_DEFAULT_POLL_INTERVAL_MS: i64 = 1000;
 const __ACME_DEFAULT_MAX_POLL_ATTEMPTS: i64 = 30;
 const __ACME_DEFAULT_RETRY_BASE_MS: i64 = 5000;
 const __ACME_DEFAULT_RETRY_MAX_MS: i64 = 3600000;
+const __ACME_MAX_RESPONSE_BYTES: i64 = 1048576;
 
 class AcmeError extends Error {
   problemType: string;
@@ -1125,6 +1126,29 @@ class __AcmeClient {
     return undefined;
   }
 
+  #validateEndpointUrl(url: Ref<string>, label: string): void throws AcmeError {
+    if (url.length === 0) {
+      throw new AcmeError("ACME " + label + " URL is empty");
+    }
+    for (let i: usize = 0; i < url.length; i++) {
+      const c = url.charCodeAt(i) as i64;
+      if (c <= 0x20 || c >= 0x7f) {
+        throw new AcmeError(
+          "ACME " + label + " URL contains invalid characters",
+        );
+      }
+    }
+    if (this.#directoryUrl.startsWith("https://")) {
+      if (!url.startsWith("https://")) {
+        throw new AcmeError("ACME " + label + " URL must use https://: " + url);
+      }
+    } else if (!url.startsWith("https://") && !url.startsWith("http://")) {
+      throw new AcmeError(
+        "ACME " + label + " URL must use http:// or https://: " + url,
+      );
+    }
+  }
+
   async discover(
     signal?: AbortSignal,
   ): Promise<__AcmeDirectory> throws AcmeError {
@@ -1139,12 +1163,15 @@ class __AcmeClient {
       };
     });
     if (cached !== null) return cached;
+    this.#validateEndpointUrl(this.#directoryUrl, "directory");
     let res: Response;
     try {
       res = await fetch(this.#directoryUrl.clone(), {
         method: "GET",
         headers: { accept: "application/json" },
         tls: this.#tlsInit(),
+        redirect: "error",
+        maxResponseBytes: __ACME_MAX_RESPONSE_BYTES,
         signal:
           signal !== null && signal !== undefined ? signal.clone() : undefined,
       });
@@ -1154,6 +1181,9 @@ class __AcmeClient {
     const nonce = res.headers.get("replay-nonce");
     if (nonce !== null && nonce.length > 0) this.#pushNonce(nonce);
     const body = await res.text();
+    if ((body.length as i64) > __ACME_MAX_RESPONSE_BYTES) {
+      throw new AcmeError("ACME directory response exceeds 1 MiB limit");
+    }
     if (res.status < 200 || res.status >= 300) {
       throw new AcmeError(
         "ACME directory returned HTTP " + String(res.status) + ": " + body,
@@ -1175,6 +1205,23 @@ class __AcmeClient {
       throw new AcmeError(
         "ACME directory is missing required endpoints (newNonce, newAccount, newOrder)",
       );
+    }
+    this.#validateEndpointUrl(dir.newNonce, "newNonce");
+    this.#validateEndpointUrl(dir.newAccount, "newAccount");
+    this.#validateEndpointUrl(dir.newOrder, "newOrder");
+    if (
+      dir.revokeCert !== null &&
+      dir.revokeCert !== undefined &&
+      dir.revokeCert.length > 0
+    ) {
+      this.#validateEndpointUrl(dir.revokeCert, "revokeCert");
+    }
+    if (
+      dir.keyChange !== null &&
+      dir.keyChange !== undefined &&
+      dir.keyChange.length > 0
+    ) {
+      this.#validateEndpointUrl(dir.keyChange, "keyChange");
     }
     this.#directory.update((slot) => {
       slot.value = {
@@ -1205,11 +1252,14 @@ class __AcmeClient {
     const dir = await this.discover(
       signal !== null && signal !== undefined ? signal.clone() : undefined,
     );
+    this.#validateEndpointUrl(dir.newNonce, "newNonce");
     let res: Response;
     try {
       res = await fetch(dir.newNonce.clone(), {
         method: "HEAD",
         tls: this.#tlsInit(),
+        redirect: "error",
+        maxResponseBytes: __ACME_MAX_RESPONSE_BYTES,
         signal:
           signal !== null && signal !== undefined ? signal.clone() : undefined,
       });
@@ -1302,6 +1352,7 @@ class __AcmeClient {
         res.status,
       );
     }
+    this.#validateEndpointUrl(res.location, "account Location");
     const record: AcmeAccountRecord = {
       accountUrl: res.location,
       privateKeyPem: privateKeyPem,
@@ -1333,6 +1384,7 @@ class __AcmeClient {
     accept: string,
     signal?: AbortSignal,
   ): Promise<__AcmeSignedResponse> throws AcmeError {
+    this.#validateEndpointUrl(url, "request");
     for (let attempt: i64 = 0; attempt < 2; attempt++) {
       const nonce = await this.#nextNonce(
         signal !== null && signal !== undefined ? signal.clone() : undefined,
@@ -1391,6 +1443,8 @@ class __AcmeClient {
           },
           body: jwsBody,
           tls: this.#tlsInit(),
+          redirect: "error",
+          maxResponseBytes: __ACME_MAX_RESPONSE_BYTES,
           signal:
             signal !== null && signal !== undefined
               ? signal.clone()
@@ -1404,6 +1458,9 @@ class __AcmeClient {
       if (nextNonce.length > 0) this.#pushNonce(nextNonce.clone());
       const location = res.headers.get("location") ?? "";
       const body = await res.text();
+      if ((body.length as i64) > __ACME_MAX_RESPONSE_BYTES) {
+        throw new AcmeError("ACME response exceeds 1 MiB limit");
+      }
 
       if (res.status === 400 && attempt === 0) {
         let isBadNonce = false;
@@ -1469,7 +1526,7 @@ class __AcmeClient {
       domain: string,
       certPem: string,
       keyPem: string,
-    ) => Promise<void>,
+    ) => Promise<string | null>,
     clearTlsAlpn01: () => void,
     signal?: AbortSignal,
   ): Promise<AcmeCertRecord> throws AcmeError {
@@ -1503,6 +1560,11 @@ class __AcmeClient {
     }
     const orderUrl =
       orderRes.location.length > 0 ? orderRes.location : dir.newOrder.clone();
+    this.#validateEndpointUrl(orderUrl, "order Location");
+    this.#validateEndpointUrl(order.finalize, "order finalize");
+    for (const aUrl of order.authorizations) {
+      this.#validateEndpointUrl(aUrl, "authorization");
+    }
 
     for (const authzUrl of order.authorizations) {
       const authzRes = await this.#signedPost(
@@ -1558,11 +1620,14 @@ class __AcmeClient {
           token.clone(),
           thumbprint.clone(),
         );
-        await onTlsAlpn01(
+        const alpnErr = await onTlsAlpn01(
           domainName.clone(),
           alpnCert.certPem,
           alpnCert.keyPem,
         );
+        if (alpnErr !== null) {
+          throw new AcmeError(alpnErr);
+        }
       }
 
       try {
@@ -2112,9 +2177,30 @@ class __AcmeManager {
     const alpnInner = this.#inner.clone();
     const clearInner = this.#inner.clone();
     let alpnListeners: TlsListener[] = [];
+    let clearListeners: TlsListener[] = [];
     if (listeners !== null && listeners !== undefined) {
-      for (const l of listeners) alpnListeners.push(l.clone());
+      for (const l of listeners) {
+        alpnListeners.push(l.clone());
+        clearListeners.push(l.clone());
+      }
     }
+    let prevCertPem = "";
+    let prevKeyPem = "";
+    if (
+      challengeType === "tls-alpn-01" &&
+      (alpnPort === null || alpnPort === undefined) &&
+      alpnListeners.length > 0
+    ) {
+      const dirUrl = __acmeResolveDirectory(this.#inner.options.directory);
+      const certKey = __acmeCertStoreKey(dirUrl, this.#inner.options.domains);
+      const existing = await this.#inner.store.getCertificate(certKey);
+      if (existing !== null && !(existing instanceof Error)) {
+        prevCertPem = existing.certPem;
+        prevKeyPem = existing.keyPem;
+      }
+    }
+    const alpnSwapped = shared({ flag: new Atomic<i64>(0) });
+    const alpnSwappedClear = alpnSwapped.clone();
 
     try {
       const record = await client.obtainCertificate(
@@ -2130,7 +2216,11 @@ class __AcmeManager {
             m.delete(token);
           });
         },
-        async (_domain: string, certPem: string, keyPem: string) => {
+        async (
+          _domain: string,
+          certPem: string,
+          keyPem: string,
+        ): Promise<string | null> => {
           if (alpnPort !== null && alpnPort !== undefined) {
             const stopper = new AbortController();
             const sig = stopper.signal.clone();
@@ -2146,14 +2236,36 @@ class __AcmeManager {
                 keyPem,
               );
               spawn(__acmeRunAlpnAccept(tl, sig));
-            } catch (_e) {}
+            } catch (e) {
+              alpnInner.alpnStopper.update((slot) => {
+                if (slot.value !== null) {
+                  slot.value.abort();
+                  slot.value = null;
+                }
+              });
+              return (
+                "failed to bind TLS-ALPN-01 challenge listener on " +
+                alpnHost +
+                ":" +
+                String(alpnPort) +
+                ": " +
+                e.message
+              );
+            }
           } else if (alpnListeners.length > 0) {
             for (const l of alpnListeners) {
               try {
                 l.reload(certPem.clone(), keyPem.clone());
-              } catch (_e) {}
+              } catch (e) {
+                return (
+                  "failed to load TLS-ALPN-01 validation certificate: " +
+                  e.message
+                );
+              }
             }
+            alpnSwapped.flag.store(1);
           }
+          return null;
         },
         () => {
           clearInner.alpnStopper.update((slot) => {
@@ -2162,6 +2274,17 @@ class __AcmeManager {
               slot.value = null;
             }
           });
+          if (
+            alpnSwappedClear.flag.exchange(0) === 1 &&
+            prevCertPem.length > 0 &&
+            prevKeyPem.length > 0
+          ) {
+            for (const l of clearListeners) {
+              try {
+                l.reload(prevCertPem.clone(), prevKeyPem.clone());
+              } catch (_e) {}
+            }
+          }
         },
         signal,
       );
@@ -2392,4 +2515,8 @@ function __acmeCloneHandle(handle: Ref<__AcmeHandle>): __AcmeHandle {
 
 function __acmeHandleStatus(handle: Ref<__AcmeHandle>): AcmeStatus {
   return handle.manager.status();
+}
+
+function __acmeStopHandle(handle: Ref<__AcmeHandle>): void {
+  handle.manager.stop();
 }

@@ -49,3 +49,5 @@ function __acmeHandleStatus(_handle: Ref<__AcmeHandle>): AcmeStatus {
     failures: 0,
   };
 }
+
+function __acmeStopHandle(_handle: Ref<__AcmeHandle>): void {}

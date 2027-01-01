@@ -3152,28 +3152,59 @@ async function serve(
         );
       }
     }
-    ca = __tlsCaPem(tls.ca);
-    clientAuthMode = __tlsClientAuthMode(
-      tls.clientAuth,
-      tls.requestCert,
-      tls.rejectUnauthorized,
-      ca,
-    );
   }
   let unixIno: i64[] | null = null;
-  if (ready !== null) {
-    listeners.push(ready);
-    names.push(hostname);
-  } else if (addresses !== null) {
-    for (const a of addresses) {
-      const name = a.hostname ?? "0.0.0.0";
-      const targetPort = a.port ?? 8000;
-      if (reusePort) __serveReusePort();
+  try {
+    if (tls !== null) {
+      ca = __tlsCaPem(tls.ca);
+      clientAuthMode = __tlsClientAuthMode(
+        tls.clientAuth,
+        tls.requestCert,
+        tls.rejectUnauthorized,
+        ca,
+      );
+    }
+    if (ready !== null) {
+      listeners.push(ready);
+      names.push(hostname);
+    } else if (addresses !== null) {
+      for (const a of addresses) {
+        const name = a.hostname ?? "0.0.0.0";
+        const targetPort = a.port ?? 8000;
+        if (reusePort) __serveReusePort();
+        let made: TcpListener;
+        try {
+          made = await TcpListener.bind(name, targetPort);
+        } catch (e) {
+          throw __listenBindError(name, targetPort, e);
+        }
+        listeners.push(
+          __serveTls(
+            made,
+            cert.clone(),
+            key.clone(),
+            ca.clone(),
+            clientAuthMode.clone(),
+          ),
+        );
+        names.push(name);
+      }
+    } else {
       let made: TcpListener;
-      try {
-        made = await TcpListener.bind(name, targetPort);
-      } catch (e) {
-        throw __listenBindError(name, targetPort, e);
+      if (unix !== null) {
+        made = await TcpListener.unix(unix);
+        let stat: i64[] = [0, 0];
+        if (
+          unsafe { fsh_rt_unix_inode(cString(unix), mutPtrOf(stat[0])) } !== 0
+        )
+          unixIno = stat;
+      } else {
+        if (reusePort) __serveReusePort();
+        try {
+          made = await TcpListener.bind(hostname, port);
+        } catch (e) {
+          throw __listenBindError(hostname, port, e);
+        }
       }
       listeners.push(
         __serveTls(
@@ -3184,33 +3215,11 @@ async function serve(
           clientAuthMode.clone(),
         ),
       );
-      names.push(name);
+      names.push(hostname);
     }
-  } else {
-    let made: TcpListener;
-    if (unix !== null) {
-      made = await TcpListener.unix(unix);
-      let stat: i64[] = [0, 0];
-      if (unsafe { fsh_rt_unix_inode(cString(unix), mutPtrOf(stat[0])) } !== 0)
-        unixIno = stat;
-    } else {
-      if (reusePort) __serveReusePort();
-      try {
-        made = await TcpListener.bind(hostname, port);
-      } catch (e) {
-        throw __listenBindError(hostname, port, e);
-      }
-    }
-    listeners.push(
-      __serveTls(
-        made,
-        cert.clone(),
-        key.clone(),
-        ca.clone(),
-        clientAuthMode.clone(),
-      ),
-    );
-    names.push(hostname);
+  } catch (e) {
+    if (acmeHandle !== null) __acmeStopHandle(acmeHandle);
+    throw e;
   }
   let serverListeners: TlsListener[] = [];
   for (const l of listeners) serverListeners.push(l.clone());
