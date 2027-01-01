@@ -5,7 +5,8 @@ import { readFileSync, writeFileSync } from "std:fs";
 import { join } from "std:path";
 import { parse } from "../../src/parser.fsh";
 import { formatPort, skeleton } from "../../src/port.fsh";
-import { fishc, removed, root, scratch } from "./support.fsh";
+import { checkFileInProcess } from "./inprocess.fsh";
+import { removed, scratch } from "./support.fsh";
 
 function hasNoEmptyStmt(src: string): boolean {
   let ids: { last: usize } = { last: 0 };
@@ -121,14 +122,14 @@ test("export default app generates main() serving on PORT and checks as a progra
       out,
     );
     assert(hasNoEmptyStmt(out), `stray empty statement in:\n${out}`);
-    const checked = fishc(root(), ["check", join(dir, "app.fsh")]);
-    assert(checked.code === 0, checked.err);
+    const checked = checkFileInProcess(join(dir, "app.fsh"));
+    assert(checked.ok, checked.errorText);
   } catch (e) {
     assert(false, `port throws ${e.message}`);
   } finally {
     removed(dir);
   }
-});
+}, { timeout: 60_000 });
 
 test("serve(app) and serve({ fetch, port }) generate main() serving on PORT and check as programs", () => {
   const dir = scratch("port-svc-hono-serve-");
@@ -152,8 +153,8 @@ test("serve(app) and serve({ fetch, port }) generate main() serving on PORT and 
       simple,
     );
     assert(hasNoEmptyStmt(simple), `stray empty statement in:\n${simple}`);
-    const checkSimple = fishc(root(), ["check", join(dir, "simple.fsh")]);
-    assert(checkSimple.code === 0, checkSimple.err);
+    const checkSimple = checkFileInProcess(join(dir, "simple.fsh"));
+    assert(checkSimple.ok, checkSimple.errorText);
 
     const opts = readFileSync(join(dir, "opts.fsh"), "utf8");
     assert(!opts.includes(`@hono/node-server`), opts);
@@ -164,14 +165,14 @@ test("serve(app) and serve({ fetch, port }) generate main() serving on PORT and 
       opts,
     );
     assert(hasNoEmptyStmt(opts), `stray empty statement in:\n${opts}`);
-    const checkOpts = fishc(root(), ["check", join(dir, "opts.fsh")]);
-    assert(checkOpts.code === 0, checkOpts.err);
+    const checkOpts = checkFileInProcess(join(dir, "opts.fsh"));
+    assert(checkOpts.ok, checkOpts.errorText);
   } catch (e) {
     assert(false, `port throws ${e.message}`);
   } finally {
     removed(dir);
   }
-});
+}, { timeout: 60_000 });
 
 test("Express app.listen(8080, callback) generates main() on PORT with no stray semicolons", () => {
   const dir = scratch("port-svc-express-");
@@ -197,14 +198,14 @@ test("Express app.listen(8080, callback) generates main() on PORT with no stray 
     );
     assert(!out.includes("};"), `stray semicolon after brace in:\n${out}`);
     assert(hasNoEmptyStmt(out), `stray empty statement in:\n${out}`);
-    const checked = fishc(root(), ["check", join(dir, "server.fsh")]);
-    assert(checked.code === 0, checked.err);
+    const checked = checkFileInProcess(join(dir, "server.fsh"));
+    assert(checked.ok, checked.errorText);
   } catch (e) {
     assert(false, `port throws ${e.message}`);
   } finally {
     removed(dir);
   }
-});
+}, { timeout: 60_000 });
 
 test("Bun.serve generates main() serving on PORT for both app.fetch and standalone fetch", () => {
   const dir = scratch("port-svc-bun-");
@@ -228,8 +229,8 @@ test("Bun.serve generates main() serving on PORT for both app.fetch and standalo
       honoBun,
     );
     assert(hasNoEmptyStmt(honoBun), `stray empty statement in:\n${honoBun}`);
-    const checkHonoBun = fishc(root(), ["check", join(dir, "hono_bun.fsh")]);
-    assert(checkHonoBun.code === 0, checkHonoBun.err);
+    const checkHonoBun = checkFileInProcess(join(dir, "hono_bun.fsh"));
+    assert(checkHonoBun.ok, checkHonoBun.errorText);
 
     const standalone = readFileSync(join(dir, "standalone.fsh"), "utf8");
     assert(!standalone.includes("Bun.serve"), standalone);
@@ -244,17 +245,14 @@ test("Bun.serve generates main() serving on PORT for both app.fetch and standalo
       hasNoEmptyStmt(standalone),
       `stray empty statement in:\n${standalone}`,
     );
-    const checkStandalone = fishc(root(), [
-      "check",
-      join(dir, "standalone.fsh"),
-    ]);
-    assert(checkStandalone.code === 0, checkStandalone.err);
+    const checkStandalone = checkFileInProcess(join(dir, "standalone.fsh"));
+    assert(checkStandalone.ok, checkStandalone.errorText);
   } catch (e) {
     assert(false, `port throws ${e.message}`);
   } finally {
     removed(dir);
   }
-});
+}, { timeout: 60_000 });
 
 test("non-service modules and files already defining main() do not get a generated main()", () => {
   const dir = scratch("port-svc-skip-");

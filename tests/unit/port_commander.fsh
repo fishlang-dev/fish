@@ -2,7 +2,8 @@
 import { readFileSync, writeFileSync } from "std:fs";
 import { join } from "std:path";
 import { formatPort, skeleton } from "../../src/port.fsh";
-import { fishc, removed, root, scratch } from "./support.fsh";
+import { checkFileInProcess } from "./inprocess.fsh";
+import { removed, scratch } from "./support.fsh";
 
 const COMMANDER_BASIC = `import { Command } from "commander";
 
@@ -192,8 +193,8 @@ test("commander options, short flags, defaults, arguments, and action port to pa
       ),
       out,
     );
-    const checked = fishc(root(), ["check", join(dir, "cli.fsh")]);
-    assert(checked.code === 0, checked.err);
+    const checked = checkFileInProcess(join(dir, "cli.fsh"));
+    assert(checked.ok, checked.errorText);
   } catch (e) {
     assert(false, `port throws ${e.message}`);
   } finally {
@@ -225,8 +226,8 @@ test("commander subcommands port to a discriminated Command union read by parseA
     assert(out.includes(`else if (args.command === "serve")`), out);
     assert(out.includes(`args.out ?? "dist"`), out);
     assert(out.includes(`args.port ?? 8080`), out);
-    const checked = fishc(root(), ["check", join(dir, "tool.fsh")]);
-    assert(checked.code === 0, checked.err);
+    const checked = checkFileInProcess(join(dir, "tool.fsh"));
+    assert(checked.ok, checked.errorText);
   } catch (e) {
     assert(false, `port throws ${e.message}`);
   } finally {
@@ -256,8 +257,8 @@ test("commander unsupported methods become explicit TODO(port) comments without 
     assert(out.includes(`// TODO(port): commander .addHelpText()`), out);
     assert(out.includes(`const args = parseArgs<Args>();`), out);
     assert(out.includes(`console.log("deploying", opts.tag);`), out);
-    const checked = fishc(root(), ["check", join(dir, "deploy.fsh")]);
-    assert(checked.code === 0, checked.err);
+    const checked = checkFileInProcess(join(dir, "deploy.fsh"));
+    assert(checked.ok, checked.errorText);
   } catch (e) {
     assert(false, `port throws ${e.message}`);
   } finally {
@@ -281,8 +282,8 @@ test("commander program.opts() style ports top-level statements into main()", ()
     assert(out.includes(`const args = parseArgs<Args>();`), out);
     assert(out.includes(`args.name ?? "world"`), out);
     assert(out.includes(`console.log(opts.name, opts.upper);`), out);
-    const checked = fishc(root(), ["check", join(dir, "greet.fsh")]);
-    assert(checked.code === 0, checked.err);
+    const checked = checkFileInProcess(join(dir, "greet.fsh"));
+    assert(checked.ok, checked.errorText);
   } catch (e) {
     assert(false, `port throws ${e.message}`);
   } finally {
@@ -319,8 +320,8 @@ test("yargs options and subcommands port to parseArgs<T>() with TODO comments fo
       basic.includes(`console.log(argv.name, argv.times, argv.loud);`),
       basic,
     );
-    const checkBasic = fishc(root(), ["check", join(dir, "basic.fsh")]);
-    assert(checkBasic.code === 0, checkBasic.err);
+    const checkBasic = checkFileInProcess(join(dir, "basic.fsh"));
+    assert(checkBasic.ok, checkBasic.errorText);
 
     const sub = readFileSync(join(dir, "sub.fsh"), "utf8");
     assert(!sub.includes(`from "yargs"`), sub);
@@ -333,8 +334,8 @@ test("yargs options and subcommands port to parseArgs<T>() with TODO comments fo
     assert(sub.includes(`const args = parseArgs<Command>();`), sub);
     assert(sub.includes(`if (args.command === "serve")`), sub);
     assert(sub.includes(`else if (args.command === "clean")`), sub);
-    const checkSub = fishc(root(), ["check", join(dir, "sub.fsh")]);
-    assert(checkSub.code === 0, checkSub.err);
+    const checkSub = checkFileInProcess(join(dir, "sub.fsh"));
+    assert(checkSub.ok, checkSub.errorText);
   } catch (e) {
     assert(false, `port throws ${e.message}`);
   } finally {
@@ -386,8 +387,8 @@ test("const args binding collision and program.args without .argument() emit par
     assert(cmdOut.includes("positionals: string[];"), cmdOut);
     assert(cmdOut.includes("const parsedArgs = parseArgs<Args>();"), cmdOut);
     assert(cmdOut.includes("const args = parsedArgs.positionals;"), cmdOut);
-    const checkCmd = fishc(root(), ["check", join(dir, "cmd_args.fsh")]);
-    assert(checkCmd.code === 0, checkCmd.err);
+    const checkCmd = checkFileInProcess(join(dir, "cmd_args.fsh"));
+    assert(checkCmd.ok, checkCmd.errorText);
 
     const yargsOut = readFileSync(join(dir, "yargs_args.fsh"), "utf8");
     assert(
@@ -396,8 +397,8 @@ test("const args binding collision and program.args without .argument() emit par
     );
     assert(yargsOut.includes("const args = {"), yargsOut);
     assert(yargsOut.includes("parsedArgs.rate ?? 0.5"), yargsOut);
-    const checkYargs = fishc(root(), ["check", join(dir, "yargs_args.fsh")]);
-    assert(checkYargs.code === 0, checkYargs.err);
+    const checkYargs = checkFileInProcess(join(dir, "yargs_args.fsh"));
+    assert(checkYargs.ok, checkYargs.errorText);
   } catch (e) {
     assert(false, `port throws ${e.message}`);
   } finally {
