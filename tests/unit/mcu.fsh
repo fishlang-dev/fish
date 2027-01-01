@@ -34,11 +34,11 @@ test("the board file and linker script place each target's memory", () => {
     "the ESP32-C3 script runs code from internal SRAM",
   );
   assert(
-    !boardSource(undefined).startsWith("#define FSH_ARENA_BYTES"),
+    !boardSource(undefined).startsWith("const FSH_ARENA_BYTES"),
     "no arena unless one is declared",
   );
   assert(
-    boardSource(4096).startsWith("#define FSH_ARENA_BYTES 4096\n"),
+    boardSource(4096).startsWith("const FSH_ARENA_BYTES: usize = 4096;\n"),
     "a declared arena's size",
   );
 });
