@@ -155,25 +155,20 @@ export class MirUnit {
 export function buildMirUnit(text: string): MirUnit {
   let ir = new Ir(new TextEncoder().encode(text));
   ir.softRefuse = true;
-  const lines = ir.scan();
   let funcs: Func[] = [];
   let globals: Global[] = [];
-  if (ir.refusal === "") {
+  let refusal = "";
+  try {
+    const lines = ir.scanThrowing();
     for (const d of lines.defines) {
-      ir.func(d);
-      if (ir.refusal !== "") break;
+      ir.funcThrowing(d);
       funcs.push(ir.f);
       ir.f = new Func();
     }
+    for (const line of lines.globals) globals.push(ir.globalThrowing(line));
+  } catch (e) {
+    refusal = e.message;
   }
-  if (ir.refusal === "") {
-    for (const line of lines.globals) {
-      const g = ir.global(line);
-      if (ir.refusal !== "") break;
-      globals.push(g);
-    }
-  }
-  const refusal = ir.refusal;
   ir.src = [];
   return new MirUnit(ir, funcs, globals, text, refusal === "", refusal);
 }

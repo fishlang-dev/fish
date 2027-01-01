@@ -70,16 +70,19 @@ function main() {
 test("compiled Fish program MIR matches irread and yields byte-identical IR and Mach-O object", () => {
   const dir = scratch("fish-mir-");
   const file = join(dir, "sample.fsh");
+  let irText = "";
   try {
-    writeFileSync(file, SAMPLE_FISH);
-  } catch (e) {
+    try {
+      writeFileSync(file, SAMPLE_FISH);
+    } catch (e) {
+      assert(false, `can't write ${file}: ${e.message}`);
+    }
+    const emitted = fishc(dir, ["build", file, "--emit-llvm"]);
+    assert(emitted.code === 0, `emit-llvm failed: ${emitted.err}`);
+    irText = emitted.out;
+  } finally {
     removed(dir);
-    assert(false, `can't write ${file}: ${e.message}`);
   }
-  const emitted = fishc(dir, ["build", file, "--emit-llvm"]);
-  removed(dir);
-  assert(emitted.code === 0, `emit-llvm failed: ${emitted.err}`);
-  const irText = emitted.out;
   assert(irText.includes("define "), "expected LLVM IR definitions");
 
   const mir = buildMirUnit(irText);
@@ -256,30 +259,134 @@ test("MirBuilder builds MIR in memory, prints valid LLVM IR, and lowers to execu
     const cPath = join(dir, "driver.c");
     const exePath = join(dir, "driver");
     try {
-      writeFileSync(objPath, directObj);
-      writeFileSync(
-        cPath,
-        [
-          "#include <stdint.h>",
-          "#include <stdio.h>",
-          "extern int64_t mir_add_mul(int64_t, int64_t);",
-          "extern int64_t mir_clamp_pos(int64_t);",
-          "int main(void) {",
-          "  printf(\"%lld %lld %lld\\n\", (long long)mir_add_mul(4, 5), (long long)mir_clamp_pos(12), (long long)mir_clamp_pos(-7));",
-          "  return 0;",
-          "}",
-          "",
-        ].join("\n"),
-      );
-    } catch (e) {
+      try {
+        writeFileSync(objPath, directObj);
+        writeFileSync(
+          cPath,
+          [
+            "#include <stdint.h>",
+            "#include <stdio.h>",
+            "extern int64_t mir_add_mul(int64_t, int64_t);",
+            "extern int64_t mir_clamp_pos(int64_t);",
+            "int main(void) {",
+            "  printf(\"%lld %lld %lld\\n\", (long long)mir_add_mul(4, 5), (long long)mir_clamp_pos(12), (long long)mir_clamp_pos(-7));",
+            "  return 0;",
+            "}",
+            "",
+          ].join("\n"),
+        );
+      } catch (e) {
+        assert(false, `can't write driver files: ${e.message}`);
+      }
+      const link = spawnSync("clang", [cPath, objPath, "-o", exePath]);
+      assert(link.status === 0, `clang link failed: ${text(link.stderr)}`);
+      const run = spawnSync(exePath, []);
+      assert(run.status === 0, `driver exited with ${run.status ?? -1}`);
+      same(text(run.stdout), "27 12 0\n", "executed MirBuilder Mach-O output");
+    } finally {
       removed(dir);
-      assert(false, `can't write driver files: ${e.message}`);
     }
-    const link = spawnSync("clang", [cPath, objPath, "-o", exePath]);
-    assert(link.status === 0, `clang link failed: ${text(link.stderr)}`);
-    const run = spawnSync(exePath, []);
-    removed(dir);
-    assert(run.status === 0, `driver exited with ${run.status ?? -1}`);
-    same(text(run.stdout), "27 12 0\n", "executed MirBuilder Mach-O output");
+  }
+});
+
+test("irread refusals unwind cleanly via NativeRefusal without crashing or exiting", () => {
+  const cases: [string, string, string][] = [
+    [
+      "undefined named type",
+      ["define void @f(%undef_ty %x) {", "entry:", "  ret void", "}", ""].join(
+        "\n",
+      ),
+      "a named type with no definition",
+    ],
+    [
+      "unknown instruction",
+      [
+        "define i64 @f(ptr %p) {",
+        "entry:",
+        "  %v = va_arg ptr %p, i64",
+        "  ret i64 %v",
+        "}",
+        "",
+      ].join("\n"),
+      "an instruction the native backend doesn't read",
+    ],
+    [
+      "byval parameter attribute",
+      [
+        "define void @f(ptr byval(i64) %p) {",
+        "entry:",
+        "  ret void",
+        "}",
+        "",
+      ].join("\n"),
+      "an attribute the native backend doesn't read",
+    ],
+  ];
+  for (const [label, irText, expected] of cases) {
+    const mir = buildMirUnit(irText);
+    assert(!mir.supported, `${label}: expected unsupported MIR`);
+    assert(
+      mir.refusal.includes(expected),
+      `${label}: expected '${expected}' in '${mir.refusal}'`,
+    );
+    same(printMir(mir), irText, `${label}: preserves exact IR text for clang`);
+    const res = tryObjectOfMirUnit(mir);
+    assert(!res.ok, `${label}: tryObjectOfMirUnit should fail cleanly`);
+    assert(
+      res.refusal.includes(expected),
+      `${label}: expected '${expected}' in '${res.refusal}'`,
+    );
+  }
+});
+
+test("arm64 and macho lowering refusals unwind cleanly via NativeRefusal without exiting", () => {
+  const cases: [string, string, string][] = [
+    [
+      "variadic aggregate call",
+      [
+        "declare void @varfn(i64, ...)",
+        "define void @f({ i64, i64 } %s) {",
+        "entry:",
+        "  call void (i64, ...) @varfn(i64 1, { i64, i64 } %s)",
+        "  ret void",
+        "}",
+        "",
+      ].join("\n"),
+      "an aggregate passed to a variadic function",
+    ],
+    [
+      "array of i128 by value",
+      [
+        "define void @f([2 x i128] %a) {",
+        "entry:",
+        "  ret void",
+        "}",
+        "",
+      ].join("\n"),
+      "an array of i128 passed by value",
+    ],
+    [
+      "thread-local initialized with address",
+      [
+        "@g = global i64 1, align 8",
+        "@t = thread_local global ptr @g, align 8",
+        "define void @f() {",
+        "entry:",
+        "  ret void",
+        "}",
+        "",
+      ].join("\n"),
+      "a thread-local global initialized with an address",
+    ],
+  ];
+  for (const [label, irText, expected] of cases) {
+    const mir = buildMirUnit(irText);
+    assert(mir.supported, `${label}: expected MIR build to succeed`);
+    const res = tryObjectOfMirUnit(mir);
+    assert(!res.ok, `${label}: tryObjectOfMirUnit should refuse cleanly`);
+    assert(
+      res.refusal.includes(expected),
+      `${label}: expected '${expected}' in '${res.refusal}'`,
+    );
   }
 });

@@ -79,6 +79,7 @@ import {
   K_INT,
   K_PTR,
   K_STRUCT,
+  NativeRefusal,
   O_BLOB,
   O_INT,
   O_LABEL,
@@ -255,12 +256,9 @@ export class Lowering {
     this.ir = ir;
   }
 
-  private fail(this: Mut<this>, message: string): void {
-    if (this.ir.softRefuse) {
-      if (this.ir.refusal === "") this.ir.refusal = message;
-      return;
-    }
-    refuse(message);
+  private fail(message: string): never throws NativeRefusal {
+    if (this.ir.softRefuse) throw new NativeRefusal(message);
+    return refuse(message);
   }
 
   // ---- emitting
@@ -357,7 +355,7 @@ export class Lowering {
   }
 
   // rd = rn + imm for any imm; rn may be sp. Uses rd for a large constant, so rd mustn't be rn then.
-  addImm(this: Mut<this>, rd: i64, rn: i64, imm: i64): void {
+  addImm(this: Mut<this>, rd: i64, rn: i64, imm: i64): void throws NativeRefusal {
     if (imm === 0) {
       if (rd !== rn) this.addImm12(rd, rn, 0, false, false);
       return;
@@ -373,10 +371,8 @@ export class Lowering {
       if ((a & 4095) !== 0) this.addImm12(rd, rd, a & 4095, false, sub);
       return;
     }
-    if (rd === rn) {
+    if (rd === rn)
       this.fail("an offset past 16 MB from a register it replaces");
-      return;
-    }
     this.movImm(rd, imm);
     // add rd, rn, rd (extended register, so rn may be sp)
     this.emit(0x8b206000 | (rd << 16) | (rn << 5) | rd);
@@ -481,7 +477,7 @@ export class Lowering {
 
   // A load or store of `rt` at `rn + off`, scaled when it can be, unscaled when that reaches, and
   // through x17 otherwise.
-  mem(this: Mut<this>, op: i64, rt: i64, rn: i64, off: i64): void {
+  mem(this: Mut<this>, op: i64, rt: i64, rn: i64, off: i64): void throws NativeRefusal {
     const log = (op >> 30) & 3;
     const size: i64 = 1 << log;
     if (off >= 0 && (off & (size - 1)) === 0 && off >> log < 4096) {
@@ -577,9 +573,9 @@ export class Lowering {
     );
   }
 
-  slotOf(v: i64): i64 {
+  slotOf(v: i64): i64 throws NativeRefusal {
     const s = this.slot[v as usize]!;
-    if (s < 0) refuse("a value with no slot");
+    if (s < 0) this.fail("a value with no slot");
     return s;
   }
 
@@ -612,13 +608,13 @@ export class Lowering {
 
   // Refuses a type that isn't a scalar of up to 64 bits where one register would hold it, so an
   // operation with no lowering for an i128 never works on its low word alone.
-  oneWord(t: i64): void {
+  oneWord(t: i64): void throws NativeRefusal {
     if (t === T_I128 || this.isAgg(t))
-      refuse("an i128 or an aggregate where one register holds the value");
+      this.fail("an i128 or an aggregate where one register holds the value");
   }
 
   // A scalar operand of up to 64 bits into `rd`, zero-extended past its width; a float's bits.
-  value(this: Mut<this>, o: i64, rd: i64): void {
+  value(this: Mut<this>, o: i64, rd: i64): void throws NativeRefusal {
     const k = this.opKind(o);
     this.oneWord(this.opType(o));
     if (k === O_LOCAL) {
@@ -637,17 +633,15 @@ export class Lowering {
     else if (k === O_SYM) {
       // Finding a thread-local clobbers x0 and x16, so only an instruction's own address, read
       // into x16 before anything else, may be one.
-      if (rd !== X16 && this.ir.symTls[this.opValue(o) as usize]!) {
+      if (rd !== X16 && this.ir.symTls[this.opValue(o) as usize]!)
         this.fail("a thread-local's address as a value");
-        return;
-      }
       this.symbolAddress(rd, this.opValue(o));
       if (this.opExtra(o) !== 0) this.addImm(rd, rd, this.opExtra(o));
     } else this.fail("a constant aggregate where a scalar was expected");
   }
 
   // An i128 operand into two registers.
-  pair(this: Mut<this>, o: i64, lo: i64, hi: i64): void {
+  pair(this: Mut<this>, o: i64, lo: i64, hi: i64): void throws NativeRefusal {
     const k = this.opKind(o);
     if (k === O_LOCAL) {
       const s = this.slotOf(this.opValue(o));
@@ -663,7 +657,7 @@ export class Lowering {
   }
 
   // A float operand into a d or s register.
-  fvalue(this: Mut<this>, o: i64, d: i64, single: boolean): void {
+  fvalue(this: Mut<this>, o: i64, d: i64, single: boolean): void throws NativeRefusal {
     const k = this.opKind(o);
     if (k === O_LOCAL) {
       const g = this.reg[this.opValue(o) as usize]!;
@@ -680,7 +674,7 @@ export class Lowering {
   }
 
   // A scalar's word from `r` into value `v`'s register or slot; a float's bits go to its d register.
-  store(this: Mut<this>, v: i64, r: i64): void {
+  store(this: Mut<this>, v: i64, r: i64): void throws NativeRefusal {
     if (v < 0) return;
     this.oneWord(this.ir.f.vty[v as usize]!);
     const g = this.reg[v as usize]!;
@@ -696,14 +690,14 @@ export class Lowering {
     return this.kind(this.ir.f.vty[v as usize]!) === K_FLOAT;
   }
 
-  storePair(this: Mut<this>, v: i64, lo: i64, hi: i64): void {
+  storePair(this: Mut<this>, v: i64, lo: i64, hi: i64): void throws NativeRefusal {
     if (v < 0) return;
     const s = this.slotOf(v);
     this.mem(STRX, lo, SP, s);
     this.mem(STRX, hi, SP, s + 8);
   }
 
-  fstore(this: Mut<this>, v: i64, d: i64, single: boolean): void {
+  fstore(this: Mut<this>, v: i64, d: i64, single: boolean): void throws NativeRefusal {
     if (v < 0) return;
     const g = this.reg[v as usize]!;
     if (g < 0) this.mem(single ? STRS : STRD, d, SP, this.slotOf(v));
@@ -732,7 +726,7 @@ export class Lowering {
 
   // Where an aggregate operand's bytes are: its slot, or a temporary written from its constant.
   // Gives the offset from sp.
-  aggregate(this: Mut<this>, o: i64): i64 {
+  aggregate(this: Mut<this>, o: i64): i64 throws NativeRefusal {
     const k = this.opKind(o);
     if (k === O_LOCAL) return this.slotOf(this.opValue(o));
     const t = this.opType(o);
@@ -742,7 +736,7 @@ export class Lowering {
   }
 
   // An aggregate constant (or zero) written at `base + off`.
-  constantAt(this: Mut<this>, o: i64, base: i64, off: i64): void {
+  constantAt(this: Mut<this>, o: i64, base: i64, off: i64): void throws NativeRefusal {
     const t = this.opType(o);
     const size = this.size(t);
     if (this.opKind(o) !== O_BLOB) {
@@ -776,7 +770,7 @@ export class Lowering {
     }
   }
 
-  zero(this: Mut<this>, base: i64, off: i64, size: i64): void {
+  zero(this: Mut<this>, base: i64, off: i64, size: i64): void throws NativeRefusal {
     let k: i64 = 0;
     while (k < size) {
       const chunk: i64 =
@@ -794,7 +788,7 @@ export class Lowering {
     sb: i64,
     soff: i64,
     size: i64,
-  ): void {
+  ): void throws NativeRefusal {
     let k: i64 = 0;
     while (k < size) {
       const chunk: i64 =
@@ -806,7 +800,7 @@ export class Lowering {
   }
 
   // An operand of any type copied into `base + off` as it lies in memory.
-  put(this: Mut<this>, o: i64, base: i64, off: i64): void {
+  put(this: Mut<this>, o: i64, base: i64, off: i64): void throws NativeRefusal {
     const t = this.opType(o);
     if (this.isAgg(t)) {
       if (this.opKind(o) === O_LOCAL)
@@ -825,7 +819,7 @@ export class Lowering {
   }
 
   // A value of type `t` read from `base + off` into value `v`'s slot.
-  take(this: Mut<this>, v: i64, t: i64, base: i64, off: i64): void {
+  take(this: Mut<this>, v: i64, t: i64, base: i64, off: i64): void throws NativeRefusal {
     if (v < 0) return;
     if (this.isAgg(t) || t === T_I128) {
       this.copy(SP, this.slotOf(v), base, off, this.size(t));
@@ -836,7 +830,7 @@ export class Lowering {
   }
 
   // A pointer operand as a base and offset: an alloca's slot, or the pointer in x16.
-  address(this: Mut<this>, o: i64): i64[] {
+  address(this: Mut<this>, o: i64): i64[] throws NativeRefusal {
     if (this.isAlloca(o)) return [SP, this.slotOf(this.opValue(o))];
     this.value(o, X16);
     return [X16, 0];
@@ -845,7 +839,7 @@ export class Lowering {
   // ---- functions
 
   // The function the reader holds, lowered.
-  func(this: Mut<this>): void {
+  func(this: Mut<this>): void throws NativeRefusal {
     const words = this.code.words.length;
     const relocs = this.code.relAt.length;
     this.far = false;
@@ -858,10 +852,8 @@ export class Lowering {
         this.code.relType.pop();
       }
       this.far = true;
-      if (!this.body() && this.ir.refusal === "")
-        this.fail("a branch that doesn't reach");
+      if (!this.body()) this.fail("a branch that doesn't reach");
     }
-    if (this.ir.refusal !== "") return;
     this.code.funcSym.push(this.ir.f.symbol);
     this.code.funcStart.push(this.start * 4);
     this.code.funcLength.push((this.here() - this.start) * 4);
@@ -873,7 +865,7 @@ export class Lowering {
   }
 
   // The function's code; false when a conditional branch is too far for its 19 bits.
-  body(this: Mut<this>): boolean {
+  body(this: Mut<this>): boolean throws NativeRefusal {
     const ir: Ref<Ir> = this.ir;
     const n = ir.f.iop.length;
     const values = ir.f.vty.length;
@@ -1023,10 +1015,7 @@ export class Lowering {
       }
     }
     const frame = ((this.scratchEnd + 15) / 16) * 16;
-    if (frame >= 16777216) {
-      this.fail("a frame past 16 MB");
-      return true;
-    }
+    if (frame >= 16777216) this.fail("a frame past 16 MB");
     this.code.words[sizing as usize] =
       0xd1000000 | (1 << 22) | ((frame >> 12) << 10) | (SP << 5) | SP;
     this.code.words[(sizing + 1) as usize] =
@@ -1034,10 +1023,7 @@ export class Lowering {
     for (let k: usize = 0; k < this.fixAt.length; k++) {
       const at = this.fixAt[k]!;
       const target = this.labelAt[this.fixLabel[k]! as usize]!;
-      if (target < 0) {
-        this.fail("a branch to a block that isn't there");
-        return true;
-      }
+      if (target < 0) this.fail("a branch to a block that isn't there");
       const delta = target - at;
       const w = this.code.words[at as usize]!;
       if (this.fixWide[k]!)
@@ -1051,10 +1037,7 @@ export class Lowering {
       const at = this.jtAt[k]!;
       const base = this.jtBase[k]!;
       const target = this.labelAt[this.jtLabel[k]! as usize]!;
-      if (target < 0) {
-        this.fail("a jump table target that isn't there");
-        return true;
-      }
+      if (target < 0) this.fail("a jump table target that isn't there");
       this.code.words[at as usize] = ((target - base) * 4) & 0xffffffff;
     }
     return true;
@@ -1375,7 +1358,7 @@ export class Lowering {
   }
 
   // An operand into a slot at `off`, as a slot holds it.
-  toSlot(this: Mut<this>, o: i64, off: i64): void {
+  toSlot(this: Mut<this>, o: i64, off: i64): void throws NativeRefusal {
     const t = this.opType(o);
     if (this.isAgg(t)) {
       this.put(o, SP, off);
@@ -1416,10 +1399,10 @@ export class Lowering {
 
   // Each parameter from its registers or the caller's stack into its home: an aggregate leaf by
   // leaf into its slot, as `places` lays them out.
-  parameters(this: Mut<this>): void {
+  parameters(this: Mut<this>): void throws NativeRefusal {
     let types: i64[] = [];
     for (const v of this.ir.f.params) types.push(this.ir.f.vty[v as usize]!);
-    const pl = this.places(types, -1);
+    const pl = this.placesThrowing(types, -1);
     for (let j: usize = 0; j < pl.at.length; j++) {
       const v = this.ir.f.params[pl.arg[j]! as usize]!;
       const t = this.ir.f.vty[v as usize]!;
@@ -1444,7 +1427,7 @@ export class Lowering {
 
   // A leaf of type `t` from its register `at` (0-7 x, from x`at` and the next for an i128; 32-39
   // d) stored at `base + off`.
-  leafFrom(this: Mut<this>, t: i64, at: i64, base: i64, off: i64): void {
+  leafFrom(this: Mut<this>, t: i64, at: i64, base: i64, off: i64): void throws NativeRefusal {
     if (at >= 32)
       this.mem(this.kind(t) === K_FLOAT ? STRS : STRD, at - 32, base, off);
     else if (t === T_I128) {
@@ -1454,7 +1437,7 @@ export class Lowering {
   }
 
   // A leaf of type `t` loaded from `base + off` into its register `at`, zero-extended.
-  leafTo(this: Mut<this>, t: i64, at: i64, base: i64, off: i64): void {
+  leafTo(this: Mut<this>, t: i64, at: i64, base: i64, off: i64): void throws NativeRefusal {
     if (at >= 32)
       this.mem(this.kind(t) === K_FLOAT ? LDRS : LDRD, at - 32, base, off);
     else if (t === T_I128) {
@@ -1503,7 +1486,7 @@ export class Lowering {
 
   // An aggregate of type `t` at `base + off` moved between memory and the return registers, leaf by
   // leaf: loaded into them when `load`, else stored from them.
-  returned(this: Mut<this>, t: i64, base: i64, off: i64, load: boolean): void {
+  returned(this: Mut<this>, t: i64, base: i64, off: i64, load: boolean): void throws NativeRefusal {
     let ls: i64[] = [];
     this.leaves(t, 0, ls);
     let ngrn: i64 = 0;
@@ -1529,6 +1512,14 @@ export class Lowering {
   // of i64s, pointers, floats or doubles alone goes whole into consecutive registers, or else all
   // onto the stack with no register of its kind left for later arguments.
   places(types: Ref<i64[]>, fixed: i64): Places {
+    try {
+      return this.placesThrowing(types, fixed);
+    } catch (e) {
+      return refuse(e.message);
+    }
+  }
+
+  placesThrowing(types: Ref<i64[]>, fixed: i64): Places throws NativeRefusal {
     let pl = new Places();
     let ngrn: i64 = 0;
     let nsrn: i64 = 0;
@@ -1536,7 +1527,7 @@ export class Lowering {
     for (let k: usize = 0; k < types.length; k++) {
       const t = types[k]!;
       if (fixed >= 0 && (k as i64) >= fixed) {
-        if (this.isAgg(t)) refuse("an aggregate passed to a variadic function");
+        if (this.isAgg(t)) this.fail("an aggregate passed to a variadic function");
         const a: i64 = t === T_I128 ? 16 : 8;
         stack = ((stack + a - 1) / a) * a;
         pl.add(k as i64, 0, t, 64 + stack);
@@ -1600,7 +1591,7 @@ export class Lowering {
 
   // For an array argument whose leaves are all of one kind LLVM keeps together, that kind: 1 for
   // i64s and pointers, 2 for floats or doubles; else 0.
-  blockKind(t: i64, ls: Ref<i64[]>): i64 {
+  blockKind(t: i64, ls: Ref<i64[]>): i64 throws NativeRefusal {
     if (this.kind(t) !== K_ARRAY || ls.length === 0) return 0;
     const first = ls[1]!;
     for (let j: usize = 1; j < ls.length; j += 2) {
@@ -1611,21 +1602,21 @@ export class Lowering {
           (first === T_I64 || first === T_PTR));
       if (!same) return 0;
     }
-    if (first === T_I128) refuse("an array of i128 passed by value");
+    if (first === T_I128) this.fail("an array of i128 passed by value");
     if (first === T_I64 || first === T_PTR) return 1;
     return first === T_FLOAT || first === T_DOUBLE ? 2 : 0;
   }
 
   // The places of call `i`'s arguments.
-  arguments(i: i64): Places {
+  arguments(i: i64): Places throws NativeRefusal {
     let types: i64[] = [];
     for (let k: i64 = 0; k < this.callArgs(i); k++)
       types.push(this.opType(this.operandOf(i, k + 1)));
-    return this.places(types, this.ir.f.iaux2[i as usize]!);
+    return this.placesThrowing(types, this.ir.f.iaux2[i as usize]!);
   }
 
   // The stack bytes a call's arguments take.
-  argumentBytes(i: i64): i64 {
+  argumentBytes(i: i64): i64 throws NativeRefusal {
     return this.arguments(i).stack;
   }
 
@@ -1637,7 +1628,7 @@ export class Lowering {
 
   // ---- instructions
 
-  instruction(this: Mut<this>, i: i64): void {
+  instruction(this: Mut<this>, i: i64): void throws NativeRefusal {
     const op = this.ir.f.iop[i as usize]!;
     const res = this.ir.f.ires[i as usize]!;
     const ty = this.ir.f.ity[i as usize]!;
@@ -1743,7 +1734,6 @@ export class Lowering {
         return;
       case I_PHI:
         this.fail("a phi after a block's first instructions");
-        return;
       case I_CALL:
       case I_INVOKE:
         this.call(i);
@@ -1803,7 +1793,6 @@ export class Lowering {
         return;
       default:
         this.fail(`opcode ${op} has no lowering`);
-        return;
     }
   }
 
@@ -1814,7 +1803,7 @@ export class Lowering {
     return 3;
   }
 
-  gep(this: Mut<this>, i: i64): void {
+  gep(this: Mut<this>, i: i64): void throws NativeRefusal {
     const o0 = this.operandOf(i, 0);
     const res = this.ir.f.ires[i as usize]!;
     let t = this.ir.f.iaux2[i as usize]!;
@@ -1854,7 +1843,7 @@ export class Lowering {
   }
 
   // x9 += c for any c, through x17.
-  addSigned(this: Mut<this>, r: i64, c: i64): void {
+  addSigned(this: Mut<this>, r: i64, c: i64): void throws NativeRefusal {
     if (c > -16777216 && c < 16777216) {
       this.addImm(r, r, c);
       return;
@@ -1864,7 +1853,7 @@ export class Lowering {
     this.r3(0x8b000000, r, r, X17);
   }
 
-  binary(this: Mut<this>, op: i64, ty: i64, o0: i64, res: i64): void {
+  binary(this: Mut<this>, op: i64, ty: i64, o0: i64, res: i64): void throws NativeRefusal {
     if (this.isFloat(ty)) {
       const single = this.kind(ty) === K_FLOAT;
       if (op === B_FREM) {
@@ -1940,7 +1929,6 @@ export class Lowering {
         break;
       default:
         this.fail(`binary operator ${op} has no lowering`);
-        return;
     }
     this.zeroExtend(X9, X9, bits);
     this.store(res, X9);
@@ -1948,7 +1936,7 @@ export class Lowering {
 
   // i128 arithmetic: add, sub, mul and the bitwise ones inline, shifts and division by the
   // compiler runtime's helpers.
-  wideBinary(this: Mut<this>, op: i64, o0: i64, res: i64): void {
+  wideBinary(this: Mut<this>, op: i64, o0: i64, res: i64): void throws NativeRefusal {
     if (op === B_SHL || op === B_LSHR || op === B_ASHR) {
       this.pair(o0, X0, X1);
       this.pair(o0 + 1, X2, X9);
@@ -2006,12 +1994,11 @@ export class Lowering {
         break;
       default:
         this.fail(`i128 operator ${op} has no lowering`);
-        return;
     }
     this.storePair(res, X9, X10);
   }
 
-  icmp(this: Mut<this>, pred: i64, o0: i64, res: i64): void {
+  icmp(this: Mut<this>, pred: i64, o0: i64, res: i64): void throws NativeRefusal {
     const t = this.opType(o0);
     if (t === T_I128) {
       this.wideCompare(pred, o0, res);
@@ -2031,7 +2018,7 @@ export class Lowering {
     this.store(res, X9);
   }
 
-  wideCompare(this: Mut<this>, pred: i64, o0: i64, res: i64): void {
+  wideCompare(this: Mut<this>, pred: i64, o0: i64, res: i64): void throws NativeRefusal {
     this.pair(o0, X9, X10);
     this.pair(o0 + 1, X11, X12);
     if (pred === P_EQ || pred === P_NE) {
@@ -2062,7 +2049,7 @@ export class Lowering {
     this.store(res, X9);
   }
 
-  fcmp(this: Mut<this>, pred: i64, o0: i64, res: i64): void {
+  fcmp(this: Mut<this>, pred: i64, o0: i64, res: i64): void throws NativeRefusal {
     const t = this.opType(o0);
     const single = this.kind(t) === K_FLOAT;
     if (pred === F_FALSE || pred === F_TRUE) {
@@ -2081,7 +2068,7 @@ export class Lowering {
     this.store(res, X9);
   }
 
-  cast(this: Mut<this>, k: i64, o0: i64, to: i64, res: i64): void {
+  cast(this: Mut<this>, k: i64, o0: i64, to: i64, res: i64): void throws NativeRefusal {
     const from = this.opType(o0);
     if ((k === C_FPTOSI || k === C_FPTOUI) && to === T_I128) {
       this.wideFromFloat(k === C_FPTOSI, o0, res, false);
@@ -2177,7 +2164,7 @@ export class Lowering {
     o: i64,
     res: i64,
     saturates: boolean,
-  ): void {
+  ): void throws NativeRefusal {
     const single = this.kind(this.opType(o)) === K_FLOAT;
     this.fvalue(o, 0, single);
     this.callNamed(
@@ -2224,7 +2211,7 @@ export class Lowering {
     this.emit(base | (d << 5) | rd);
   }
 
-  select(this: Mut<this>, o0: i64, ty: i64, res: i64): void {
+  select(this: Mut<this>, o0: i64, ty: i64, res: i64): void throws NativeRefusal {
     if (res < 0) return;
     if (this.isAgg(ty)) {
       const otherwise = this.newLabel();
@@ -2264,7 +2251,7 @@ export class Lowering {
   }
 
   // The copies on the edge from `from` into `to`'s phis' shadows.
-  edge(this: Mut<this>, from: i64, to: i64): void {
+  edge(this: Mut<this>, from: i64, to: i64): void throws NativeRefusal {
     const first = this.phiFirst[to as usize]!;
     const count = this.phiCount[to as usize]!;
     for (let k: i64 = 0; k < count; k++) {
@@ -2280,10 +2267,7 @@ export class Lowering {
           break;
         }
       }
-      if (found < 0) {
-        this.fail("a phi with no value for an edge");
-        return;
-      }
+      if (found < 0) this.fail("a phi with no value for an edge");
       if (this.shadow[r as usize]! >= 0)
         this.toSlot(found, this.shadow[r as usize]!);
       else {
@@ -2293,7 +2277,7 @@ export class Lowering {
     }
   }
 
-  jump(this: Mut<this>, to: i64): void {
+  jump(this: Mut<this>, to: i64): void throws NativeRefusal {
     if (this.hasPhis(to)) this.edge(this.current, to);
     this.b(to);
   }
@@ -2307,7 +2291,7 @@ export class Lowering {
     return l;
   }
 
-  stubs(this: Mut<this>, stubs: Ref<i64[]>): void {
+  stubs(this: Mut<this>, stubs: Ref<i64[]>): void throws NativeRefusal {
     for (let k: usize = 0; k < stubs.length; k += 2) {
       this.bind(stubs[k]!);
       this.edge(this.current, stubs[k + 1]!);
@@ -2315,7 +2299,7 @@ export class Lowering {
     }
   }
 
-  condbr(this: Mut<this>, o0: i64): void {
+  condbr(this: Mut<this>, o0: i64): void throws NativeRefusal {
     const yes = this.opValue(o0 + 1);
     const no = this.opValue(o0 + 2);
     let stubs: i64[] = [];
@@ -2331,7 +2315,7 @@ export class Lowering {
     this.stubs(stubs);
   }
 
-  switchOn(this: Mut<this>, i: i64, o0: i64): void {
+  switchOn(this: Mut<this>, i: i64, o0: i64): void throws NativeRefusal {
     const n = this.ir.f.icount[i as usize]!;
     const t = this.opType(o0);
     const bits = this.bits(t);
@@ -2411,7 +2395,7 @@ export class Lowering {
     this.stubs(stubs);
   }
 
-  ret(this: Mut<this>, o0: i64, ty: i64): void {
+  ret(this: Mut<this>, o0: i64, ty: i64): void throws NativeRefusal {
     if (ty !== T_VOID) {
       if (this.isAgg(ty) && this.sret >= 0) {
         this.mem(LDRX, X16, SP, this.sret);
@@ -2457,17 +2441,14 @@ export class Lowering {
 
   // ---- calls
 
-  call(this: Mut<this>, i: i64): void {
+  call(this: Mut<this>, i: i64): void throws NativeRefusal {
     const o0 = this.operandOf(i, 0);
     const res = this.ir.f.ires[i as usize]!;
     const ty = this.ir.f.ity[i as usize]!;
     const invoke = this.ir.f.iop[i as usize]! === I_INVOKE;
     const count = this.callArgs(i);
     if (this.opKind(o0) === O_SYM && this.ir.isIntrinsic(this.opValue(o0))) {
-      if (invoke) {
-        this.fail("an invoked intrinsic");
-        return;
-      }
+      if (invoke) this.fail("an invoked intrinsic");
       this.intrinsic(this.ir.symbolText(this.opValue(o0)), o0, res, ty);
       return;
     }
@@ -2476,10 +2457,8 @@ export class Lowering {
     // A tail call's callee has the caller's prototype, so its stack arguments replace the caller's
     // own, which `parameters` has already copied into this frame.
     const tail = this.ir.f.iaux[i as usize]! === 1;
-    if (tail && (this.isAgg(ty) || fixed >= 0)) {
+    if (tail && (this.isAgg(ty) || fixed >= 0))
       this.fail("a guaranteed tail call of this form");
-      return;
-    }
     const out = tail ? FP : SP;
     const outAt: i64 = tail ? 16 : 0;
     // Aggregate arguments made from constants get their temporaries first, then the stack
@@ -2574,10 +2553,8 @@ export class Lowering {
     }
     const after = o0 + 1 + count;
     if (invoke) {
-      if (this.hasPhis(this.opValue(after + 1))) {
+      if (this.hasPhis(this.opValue(after + 1)))
         this.fail("a phi in a landing pad's block");
-        return;
-      }
       this.siteAt.push(this.here() - 1);
       this.siteLabel.push(this.opValue(after + 1));
     }
@@ -2594,7 +2571,7 @@ export class Lowering {
     if (invoke) this.jump(this.opValue(after));
   }
 
-  intrinsic(this: Mut<this>, name: string, o0: i64, res: i64, ty: i64): void {
+  intrinsic(this: Mut<this>, name: string, o0: i64, res: i64, ty: i64): void throws NativeRefusal {
     if (
       name.startsWith("llvm.sadd.with.overflow.") ||
       name.startsWith("llvm.uadd.with.overflow.") ||
@@ -2882,7 +2859,7 @@ export class Lowering {
   }
 
   // `{ iN, i1 }` from the checked arithmetic intrinsics, for N up to 64.
-  overflow(this: Mut<this>, which: string, o0: i64, res: i64, ty: i64): void {
+  overflow(this: Mut<this>, which: string, o0: i64, res: i64, ty: i64): void throws NativeRefusal {
     const t = this.opType(o0 + 1);
     if (t === T_I128) {
       this.wideOverflow(which, o0);
@@ -2957,7 +2934,7 @@ export class Lowering {
   }
 
   // An i128 add, sub or mul with overflow: the result in x11 (low) and x13 (high), the flag in x12.
-  wideOverflow(this: Mut<this>, which: string, o0: i64): void {
+  wideOverflow(this: Mut<this>, which: string, o0: i64): void throws NativeRefusal {
     const s = which[0]! === "s";
     const kind = which.slice(1);
     if (kind === "mul") {
@@ -3020,7 +2997,7 @@ export class Lowering {
   }
 
   // `llvm.[su]{add,sub}.sat.iN`: the result clamped to the type's range.
-  saturate(this: Mut<this>, name: string, o0: i64, res: i64, ty: i64): void {
+  saturate(this: Mut<this>, name: string, o0: i64, res: i64, ty: i64): void throws NativeRefusal {
     const s = name[5]! === "s";
     const add = name.slice(6, 9) === "add";
     if (ty === T_I128) {
@@ -3089,7 +3066,7 @@ export class Lowering {
     this.store(res, X11);
   }
 
-  rmw(this: Mut<this>, op: i64, o0: i64, ty: i64, res: i64): void {
+  rmw(this: Mut<this>, op: i64, o0: i64, ty: i64, res: i64): void throws NativeRefusal {
     const a = this.address(o0);
     if (a[0]! === SP) this.addImm(X16, SP, a[1]!);
     this.value(o0 + 1, X10);
@@ -3120,10 +3097,8 @@ export class Lowering {
       if (op === R_SUB) this.r3(0xcb000000, X10, ZR, X10);
       // ldclr clears the bits set, so and takes the complement.
       if (op === R_AND) this.r3(0xaa200000, X10, ZR, X10);
-      if ((op === R_MAX || op === R_MIN) && log < 3) {
+      if ((op === R_MAX || op === R_MIN) && log < 3)
         this.fail("a narrow signed atomic min or max");
-        return;
-      }
       this.emit(base | sz | (X10 << 16) | (X16 << 5) | X9);
     }
     this.zeroExtend(X9, X9, this.bits(ty));
@@ -3134,20 +3109,33 @@ export class Lowering {
 
   // Every function in the unit, lowered.
   unit(this: Mut<this>, defines: Ref<usize[]>): void {
+    try {
+      this.unitThrowing(defines);
+    } catch (e) {
+      refuse(e.message);
+    }
+  }
+
+  unitThrowing(this: Mut<this>, defines: Ref<usize[]>): void throws NativeRefusal {
     for (const d of defines) {
-      if (this.ir.refusal !== "") return;
-      this.ir.func(d);
-      if (this.ir.refusal !== "") return;
+      this.ir.funcThrowing(d);
       this.func();
     }
   }
 
   // Every in-memory function in the unit, lowered without re-parsing IR text.
   unitFuncs(this: Mut<this>, funcs: Func[]): void {
+    try {
+      this.unitFuncsThrowing(funcs);
+    } catch (e) {
+      refuse(e.message);
+    }
+  }
+
+  unitFuncsThrowing(this: Mut<this>, funcs: Func[]): void throws NativeRefusal {
     let queue = funcs;
     queue.reverse();
     while (queue.length > 0) {
-      if (this.ir.refusal !== "") return;
       this.ir.f = queue.pop()!;
       this.func();
     }

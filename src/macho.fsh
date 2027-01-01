@@ -10,7 +10,14 @@ import {
   RELOC_PAGE21,
   RELOC_TLVP_PAGE21,
 } from "./arm64.fsh";
-import { type Func, type Global, Ir, refuse, writeWord } from "./irread.fsh";
+import {
+  type Func,
+  type Global,
+  Ir,
+  NativeRefusal,
+  refuse,
+  writeWord,
+} from "./irread.fsh";
 
 const S_TEXT: usize = 0;
 const S_CONST: usize = 1;
@@ -66,10 +73,15 @@ export function objectOfMir(
   funcs: Func[],
   globals: Ref<Global[]>,
 ): u8[] {
-  let low = new Lowering(ir);
+  let target = ir;
+  target.softRefuse = false;
+  let low = new Lowering(target);
   low.unitFuncs(funcs);
-  if (low.ir.refusal !== "") return [];
-  return writtenGlobals(low, globals);
+  try {
+    return writtenGlobals(low, globals);
+  } catch (e) {
+    return refuse(e.message);
+  }
 }
 
 // Lowers in-memory MIR records to a Mach-O object without exiting the process on a refusal.
@@ -81,13 +93,13 @@ export function tryObjectOfMir(
   let target = ir;
   target.softRefuse = true;
   let low = new Lowering(target);
-  low.unitFuncs(funcs);
-  if (low.ir.refusal !== "")
-    return { ok: false, bytes: [], refusal: low.ir.refusal };
-  const bytes = writtenGlobals(low, globals);
-  if (low.ir.refusal !== "")
-    return { ok: false, bytes: [], refusal: low.ir.refusal };
-  return { ok: true, bytes, refusal: "" };
+  try {
+    low.unitFuncsThrowing(funcs);
+    const bytes = writtenGlobals(low, globals);
+    return { ok: true, bytes, refusal: "" };
+  } catch (e) {
+    return { ok: false, bytes: [], refusal: e.message };
+  }
 }
 
 // Bytes, relocations and symbols per section, as they are laid out.
@@ -149,10 +161,17 @@ class Writer {
 function written(low: Mut<Lowering>, globals: Ref<usize[]>): u8[] {
   // Parse globals first so any symbols they reference are interned before `base` is fixed.
   let parsed = globals.map((line) => low.ir.global(line));
-  return writtenGlobals(low, parsed);
+  try {
+    return writtenGlobals(low, parsed);
+  } catch (e) {
+    return refuse(e.message);
+  }
 }
 
-function writtenGlobals(low: Mut<Lowering>, parsed: Ref<Global[]>): u8[] {
+function writtenGlobals(
+  low: Mut<Lowering>,
+  parsed: Ref<Global[]>,
+): u8[] throws NativeRefusal {
   const personality = low.ir.symbolNamed("__gcc_personality_v0");
   const tlvBootstrap = low.ir.symbolNamed("_tlv_bootstrap");
   const base = low.ir.symName.length as i64;
@@ -184,10 +203,10 @@ function writtenGlobals(low: Mut<Lowering>, parsed: Ref<Global[]>): u8[] {
     }
     if (low.ir.symTls[g.sym as usize]!) {
       if (g.data.relOff.length > 0) {
-        if (low.ir.softRefuse) {
-          low.ir.refusal = "a thread-local global initialized with an address";
-          return [];
-        }
+        if (low.ir.softRefuse)
+          throw new NativeRefusal(
+            "a thread-local global initialized with an address",
+          );
         refuse("a thread-local global initialized with an address");
       }
       const a = g.align > 16 ? 16 : g.align < 1 ? 1 : g.align;
