@@ -653,7 +653,7 @@ export function lentOnOf(
   closure: InstanceId,
   alias: LocalId,
 ): string[] {
-  const lent = arenas.instanceOf(closure).lentOn?.clone();
+  const lent = arenas.instanceOf(closure).lentOn === undefined ? undefined : arenas.instanceOf(closure).lentOn.clone();
   return lent !== undefined ? (lent.get(alias) ?? []) : [];
 }
 

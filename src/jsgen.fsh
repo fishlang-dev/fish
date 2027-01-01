@@ -1558,7 +1558,7 @@ class JsEmitter {
     let at = id;
     let holder = this.current;
     for (let depth = 0; depth < 64 && this.inUser() !== undefined; depth++) {
-      const captures = this.inst(holder).captures?.clone();
+      const captures = this.inst(holder).captures === undefined ? undefined : this.inst(holder).captures.clone();
       if (captures === undefined) break;
       const outer = captures!.get(at);
       if (outer === undefined || outer === "this") break;
@@ -4728,7 +4728,7 @@ class JsEmitter {
   // each is made of.
   keptBy(this: Mut<this>, id: InstanceId): [string, string][] {
     let out: [string, string][] = [];
-    const captures = this.inst(id).captures?.clone();
+    const captures = this.inst(id).captures === undefined ? undefined : this.inst(id).captures.clone();
     const type = this.inst(id).closure;
     if (captures === undefined || type === undefined) return out;
     const fields = this.checked.tables.typing

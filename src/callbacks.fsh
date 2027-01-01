@@ -282,7 +282,7 @@ function computedFrom(
 
 // Whether the closure `c` captures the binding `of` of the body it is written in.
 function captures(arenas: Ref<Arenas>, c: InstanceId, of: LocalId): boolean {
-  const held = arenas.instanceOf(c).captures?.clone();
+  const held = arenas.instanceOf(c).captures === undefined ? undefined : arenas.instanceOf(c).captures.clone();
   if (held === undefined) return false;
   for (const from of held.values())
     if (from !== "this" && from === of) return true;
