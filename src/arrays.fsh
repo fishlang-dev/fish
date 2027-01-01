@@ -349,8 +349,70 @@ export class Arrays<H extends CodegenHost> {
         cg.droppedAt(at, old, element);
       });
     }
-    this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
+    if (element === "u8" && !this.isHalf(type)) {
+      const cap = this.host.temp();
+      this.host.emit(`${cap} = extractvalue ${ARRAY} %v, 2`);
+      this.freeIfOwned(data, cap);
+    } else {
+      this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
+    }
     return "%v";
+  }
+
+  // Frees an array's buffer, skipping static read-only u8[] buffers (capacity < 0).
+  freeBuffer(
+    this: Mut<this>,
+    type: ArrayType,
+    whole: string,
+    data: string,
+  ): void {
+    if (
+      this.host.tables.typing.rec(type).element === "u8" &&
+      !this.isHalf(type)
+    ) {
+      const cap = this.host.temp();
+      this.host.emit(`${cap} = extractvalue ${ARRAY} ${whole}, 2`);
+      this.freeIfOwned(data, cap);
+    } else {
+      this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
+    }
+  }
+
+  // Frees an array's buffer unless it points to static read-only data (capacity < 0).
+  private freeIfOwned(this: Mut<this>, data: string, cap: string): void {
+    const isStatic = this.host.temp();
+    const [freeBlock, doneBlock] = [this.host.label(), this.host.label()];
+    this.host.emit(`${isStatic} = icmp slt i64 ${cap}, 0`);
+    this.host.emit(
+      `br i1 ${isStatic}, label %${doneBlock}, label %${freeBlock}`,
+    );
+    this.host.startBlock(freeBlock);
+    this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
+    this.host.emit(`br label %${doneBlock}`);
+    this.host.startBlock(doneBlock);
+  }
+
+  // Ensures a u8[] array's buffer is heap-allocated and writable before in-place mutation.
+  private detach(this: Mut<this>, at: string, type: ArrayType): void {
+    if (this.host.tables.typing.rec(type).element !== "u8" || this.isHalf(type))
+      return;
+    const [capAt, cap, isStatic] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
+    const [doDetach, ready] = [this.host.label(), this.host.label()];
+    this.host.emit(
+      `${capAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 2`,
+    );
+    this.host.emit(`${cap} = load i64, ptr ${capAt}`);
+    this.host.emit(`${isStatic} = icmp slt i64 ${cap}, 0`);
+    this.host.emit(`br i1 ${isStatic}, label %${doDetach}, label %${ready}`);
+    this.host.startBlock(doDetach);
+    const size = this.storageBytes(type, "1");
+    this.host.emit(`call void @fsh_rt_array_detach(ptr ${at}, i64 ${size})`);
+    this.host.emit(`br label %${ready}`);
+    this.host.startBlock(ready);
   }
 
   // The call dropping the element at an address through its type's drop helper.
@@ -485,7 +547,15 @@ export class Arrays<H extends CodegenHost> {
         },
         fromHalf,
       );
-      if (taken) this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
+      if (taken) {
+        if (from === "u8" && !fromHalf) {
+          const cap = this.host.temp();
+          this.host.emit(`${cap} = extractvalue ${ARRAY} ${whole}, 2`);
+          this.freeIfOwned(data, cap);
+        } else {
+          this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
+        }
+      }
     }
     const v = this.host.temp();
     this.host.emit(`${v} = load ${ARRAY}, ptr ${out}`);
@@ -1278,6 +1348,7 @@ export class Arrays<H extends CodegenHost> {
         ["ptr %a", "ptr %b"],
       );
     } else through = this.order(element, half);
+    this.detach(at, array);
     const [lengthAt, dataAt, length, data] = [
       this.host.temp(),
       this.host.temp(),
@@ -1645,6 +1716,7 @@ export class Arrays<H extends CodegenHost> {
     this.transfers().unpend(held.v, held.type);
     if (given !== undefined) this.transfers().unpend(given, element);
     if (index !== undefined) {
+      this.detach(copy, array);
       const [dataAt, data, slot, old] = [
         this.host.temp(),
         this.host.temp(),
@@ -1814,10 +1886,12 @@ export class Arrays<H extends CodegenHost> {
       return v;
     }
     if (method === "copyWithin") {
+      this.detach(at, array);
       this.copiedWithin(args, element, length, at, half);
       return undefined;
     }
     // `fill`: a copy of the value in each slot of the range, then the value itself dropped.
+    this.detach(at, array);
     const given = args[0]!;
     this.host.pending.push({ v: given, type: element });
     const from = args.length > 1 ? this.position(args[1]!, length) : "0";
@@ -2504,7 +2578,13 @@ export class Arrays<H extends CodegenHost> {
         `call void @llvm.memcpy.p0.p0.i64(ptr ${to}, ptr ${data}, i64 ${moved}, i1 false)`,
       );
     }
-    this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
+    if (element === "u8" && !half) {
+      const cap = this.host.temp();
+      this.host.emit(`${cap} = extractvalue ${ARRAY} ${gathered}, 2`);
+      this.freeIfOwned(data, cap);
+    } else {
+      this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
+    }
     return undefined;
   }
 
@@ -2712,14 +2792,18 @@ export class Arrays<H extends CodegenHost> {
   // Where an element lives. The indexes of a path from a variable run first, outermost first, as in
   // JavaScript. `elementPlace` runs what any other path starts at before its indexes; the move
   // check keeps that where it is until the last index has run.
-  element(this: Mut<this>, e: Ref<Extract<Expr, { kind: "index" }>>): string {
+  element(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "index" }>>,
+    write = false,
+  ): string {
     if (
       this.host.fixed.has(e.index) ||
       this.host.places().pathStart(e.object) !== undefined ||
       this.indexesOf(e.object, false)[0].length === 0
     )
-      return this.elementPlace(e);
-    return this.fixing(e, false, (cg) => new Arrays(cg).elementPlace(e));
+      return this.elementPlace(e, write);
+    return this.fixing(e, false, (cg) => new Arrays(cg).elementPlace(e, write));
   }
 
   // An element's address, after the bounds check. An index already run is reused, with the bounds
@@ -2727,6 +2811,7 @@ export class Arrays<H extends CodegenHost> {
   private elementPlace(
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "index" }>>,
+    write = false,
   ): string {
     const held = this.host.typeAt(e.object)!;
     const inline = this.host.recOf(this.host.referent(held));
@@ -2743,11 +2828,21 @@ export class Arrays<H extends CodegenHost> {
     let home: string | undefined = undefined;
     if (!this.host.lendable(e.object, false)) home = this.host.placed(e.object);
     else if (first && !this.host.known.has(e.object)) {
-      const at = this.host.address(e.object);
+      const at = this.host.address(e.object, write);
       const stored = this.host.stored(e.object);
       home = new Conversions(this.host).lend(at, stored, type);
     }
-    if (home !== undefined) {
+    if (
+      write &&
+      this.host.tables.typing.rec(type).element === "u8" &&
+      !this.isHalf(type)
+    ) {
+      if (index === undefined) index = this.host.value(e.index, false);
+      if (home === undefined) home = this.host.receiver(e.object, false);
+      this.detach(home, type);
+      array = this.host.temp();
+      this.host.emit(`${array} = load ${ARRAY}, ptr ${home}`);
+    } else if (home !== undefined) {
       if (index === undefined) index = this.host.value(e.index, false);
       array = this.host.temp();
       this.host.emit(`${array} = load ${ARRAY}, ptr ${home}`);

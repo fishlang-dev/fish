@@ -100,6 +100,7 @@ export const RUNTIME = [
   "declare ptr @fsh_rt_map_copy(ptr)",
   "declare void @fsh_rt_map_copied(ptr, i64, i64)",
   "declare void @fsh_rt_map_keyed(ptr, ptr, ptr)",
+  "declare void @fsh_rt_array_detach(ptr, i64)",
   "declare void @fsh_rt_array_reserve(ptr, i64)",
   "declare void @fsh_rt_array_extend(ptr, ptr, i64)",
   "declare void @fsh_rt_array_grow(ptr, i64, i64, ptr)",

@@ -547,7 +547,7 @@ export class Invocation<H extends CodegenHost> {
     if (this.inBlock(e)) {
       const read = this.host.temp();
       const stored2 = this.host.stored(e);
-      const line = `${read} = load ${this.host.llvm(stored2)}, ptr ${this.host.address(e)}`;
+      const line = `${read} = load ${this.host.llvm(stored2)}, ptr ${this.host.address(e, false)}`;
       this.host.emit(line);
       const stored3 = this.host.stored(e);
       const get4 = this.host.typeAt(e)!;
@@ -565,7 +565,7 @@ export class Invocation<H extends CodegenHost> {
         return cg.value(e.object, false);
       const read = cg.temp();
       const stored4 = cg.stored(e.object);
-      const line2 = `${read} = load ${cg.llvm(stored4)}, ptr ${cg.address(e.object)}`;
+      const line2 = `${read} = load ${cg.llvm(stored4)}, ptr ${cg.address(e.object, false)}`;
       cg.emit(line2);
       return read;
     };
@@ -604,8 +604,25 @@ export class Invocation<H extends CodegenHost> {
       return this.host.convert(size, "usize", get7);
     }
     if (sharedRec?.kind === "array") {
+      const arr = whole(this.host);
+      if (e.name === "capacity") {
+        const [cap, len, isStatic, effective] = [
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+        ];
+        this.host.emit(`${cap} = extractvalue ${ARRAY} ${arr}, 2`);
+        this.host.emit(`${len} = extractvalue ${ARRAY} ${arr}, 1`);
+        this.host.emit(`${isStatic} = icmp slt i64 ${cap}, 0`);
+        this.host.emit(
+          `${effective} = select i1 ${isStatic}, i64 ${len}, i64 ${cap}`,
+        );
+        const get8 = this.host.typeAt(e)!;
+        return this.host.convert(effective, "usize", get8);
+      }
       const length = this.host.temp();
-      const line5 = `${length} = extractvalue ${ARRAY} ${whole(this.host)}, ${e.name === "capacity" ? 2 : 1}`;
+      const line5 = `${length} = extractvalue ${ARRAY} ${arr}, 1`;
       this.host.emit(line5);
       const get8 = this.host.typeAt(e)!;
       return this.host.convert(length, "usize", get8);

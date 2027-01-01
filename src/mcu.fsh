@@ -196,22 +196,29 @@ void *realloc(void *p, size_t size) {
 typedef struct { char *data; int64_t length; int64_t capacity; } fsh_array;
 
 static void fsh_array_resize(fsh_array *a, int64_t capacity, int64_t size) {
-  char *data = fsh_rt_alloc(capacity * size);
+  char *data = capacity ? fsh_rt_alloc(capacity * size) : NULL;
   if (a->length) memcpy(data, a->data, (size_t)(a->length * size));
-  fsh_rt_free(a->data);
+  if (a->capacity >= 0) fsh_rt_free(a->data);
   a->data = data;
   a->capacity = capacity;
 }
 
+void fsh_rt_array_detach(fsh_array *a, int64_t size) {
+  if (a->capacity >= 0) return;
+  fsh_array_resize(a, a->length, size);
+}
+
 void fsh_rt_array_reserve(fsh_array *a, int64_t size) {
   if (a->length < a->capacity) return;
-  fsh_array_resize(a, a->capacity ? a->capacity * 2 : 4, size);
+  int64_t cur = a->capacity < 0 ? a->length : a->capacity;
+  fsh_array_resize(a, cur ? cur * 2 : 4, size);
 }
 
 void fsh_rt_array_grow(fsh_array *a, int64_t more, int64_t size, const char *at) {
   if (more < 0 || more > INT64_MAX / (size ? size : 1) - a->length) fsh_rt_panic(at);
   if (a->length + more <= a->capacity) return;
-  fsh_array_resize(a, a->capacity * 2 > a->length + more ? a->capacity * 2 : a->length + more, size);
+  int64_t cur = a->capacity < 0 ? 0 : a->capacity;
+  fsh_array_resize(a, cur * 2 > a->length + more ? cur * 2 : a->length + more, size);
 }
 
 void *fsh_rt_array_alloc(int64_t bytes) {
@@ -281,6 +288,7 @@ const HEAP = [
   "fsh_rt_free",
   "fsh_rt_array_alloc",
   "fsh_rt_array_zeroed",
+  "fsh_rt_array_detach",
   "fsh_rt_array_reserve",
   "fsh_rt_array_grow",
   "fsh_rt_bytes_copy",
