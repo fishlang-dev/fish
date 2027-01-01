@@ -3277,3 +3277,507 @@ export async function connectDocument<D extends SyncDocument>(
   await client.start();
   return client;
 }
+
+// --- Browser and WebAssembly document sync bridge ---
+
+// Outcome of feeding one server WebSocket message into a SyncBridge.
+export type BrowserSyncEvent = {
+  kind: "delta" | "ack" | "error";
+  changed: boolean;
+  outgoing: string | null;
+  errorCode: string;
+  errorMessage: string;
+  deltaJson: string;
+};
+
+// Socket-free sync state machine for a @document, intended for WebAssembly components and
+// browser pages where JavaScript owns the WebSocket connection and IndexedDB persistence.
+export class SyncBridge<D extends SyncDocument> {
+  #doc: D;
+  #serverSeen: DocSeen | null;
+  #inFlight: boolean;
+  #connected: boolean;
+
+  constructor(doc: D) {
+    this.#doc = doc;
+    this.#serverSeen = null;
+    this.#inFlight = false;
+    this.#connected = false;
+  }
+
+  // Creates a SyncBridge with a fresh @document using the given replica or a random one.
+  static create<T extends SyncDocument>(
+    create: (replica: string) => T,
+    replica?: string,
+  ): SyncBridge<T> {
+    const id =
+      replica !== null && replica!.length > 0
+        ? replica!.clone()
+        : randomReplicaId();
+    return new SyncBridge<T>(create(id));
+  }
+
+  // Restores a SyncBridge from a persisted DocState JSON snapshot under the given replica id.
+  static fromSnapshot<T extends SyncDocument>(
+    create: (replica: string) => T,
+    replica: string,
+    snapshotJson: string,
+  ): SyncBridge<T> throws CrdtError | JsonError {
+    const id = replica.length > 0 ? replica.clone() : randomReplicaId();
+    let bridge = new SyncBridge<T>(create(id));
+    if (snapshotJson.length > 0) {
+      bridge.loadSnapshotJson(snapshotJson);
+    }
+    return bridge;
+  }
+
+  // Replica identifier of the wrapped @document.
+  get replica(): string {
+    return this.#doc.replica.clone();
+  }
+
+  // True while the host WebSocket is connected.
+  get connected(): boolean {
+    return this.#connected;
+  }
+
+  // True while an outgoing delta message is awaiting a server ack.
+  get inFlight(): boolean {
+    return this.#inFlight;
+  }
+
+  // True when connected, no delta is in flight, and the server has seen all local changes.
+  get synced(): boolean {
+    if (!this.#connected || this.#inFlight || this.#serverSeen === null) {
+      return false;
+    }
+    try {
+      return this.#doc.changes(this.#serverSeen!).fields.size === 0;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  // True when the local document holds changes not yet acknowledged by the server.
+  get hasPending(): boolean {
+    try {
+      if (this.#serverSeen === null) {
+        return this.#doc.changes().fields.size > 0;
+      }
+      return this.#doc.changes(this.#serverSeen!).fields.size > 0;
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  // Reads the local document without mutating it.
+  read<R>(fn: (doc: Ref<D>) => R): R {
+    return fn(this.#doc);
+  }
+
+  // Mutates the local document. Call pollOutgoing() afterwards to send deltas when connected.
+  update<R>(this: Mut<this>, fn: (doc: Mut<D>) => R): R {
+    return fn(this.#doc);
+  }
+
+  // Serializes the local seen summary as JSON.
+  seenJson(): string {
+    return JSON.stringify(this.#doc.seen());
+  }
+
+  // Serializes the full document state as JSON for IndexedDB or local snapshot storage.
+  snapshotJson(): string {
+    return JSON.stringify(this.#doc.state());
+  }
+
+  // Restores or merges a persisted DocState JSON snapshot into the local document.
+  loadSnapshotJson(
+    this: Mut<this>,
+    snapshotJson: string,
+  ): boolean throws CrdtError | JsonError {
+    const state = JSON.parse<DocState>(snapshotJson);
+    return this.#doc.apply(docStateToDelta(state));
+  }
+
+  // Serializes the last server-acknowledged seen summary, or null if not yet acknowledged.
+  serverSeenJson(): string | null {
+    if (this.#serverSeen === null) return null;
+    return JSON.stringify(this.#serverSeen!);
+  }
+
+  // Restores the last server-acknowledged seen summary (for stateless per-call wasm hosts).
+  restoreServerSeenJson(
+    this: Mut<this>,
+    seenJson: string | null,
+  ): void throws JsonError {
+    if (seenJson === null || seenJson!.length === 0) {
+      this.#serverSeen = null;
+      this.#connected = false;
+      this.#inFlight = false;
+      return;
+    }
+    this.#serverSeen = JSON.parse<DocSeen>(seenJson!);
+    this.#connected = true;
+    this.#inFlight = false;
+  }
+
+  // Exports unacknowledged local changes as a DocDelta JSON string, or null when none exist.
+  exportPendingDeltaJson(): string | null throws CrdtError {
+    const delta =
+      this.#serverSeen === null
+        ? this.#doc.changes()
+        : this.#doc.changes(this.#serverSeen!);
+    if (delta.fields.size === 0) return null;
+    return JSON.stringify(delta);
+  }
+
+  // Applies a serialized DocDelta JSON string (for example replaying offline edits on startup).
+  applyDeltaJson(
+    this: Mut<this>,
+    deltaJson: string,
+  ): boolean throws CrdtError | JsonError {
+    const delta = JSON.parse<DocDelta>(deltaJson);
+    return this.#doc.apply(delta);
+  }
+
+  // Called by the JS host when the WebSocket opens. Returns the JSON "hello" message to send.
+  onConnect(this: Mut<this>): string {
+    this.#connected = true;
+    this.#serverSeen = null;
+    this.#inFlight = false;
+    const hello: SyncClientMessage = {
+      type: "hello",
+      replica: this.#doc.replica.clone(),
+      seen: this.#doc.seen(),
+    };
+    return JSON.stringify(hello);
+  }
+
+  // Called by the JS host when the WebSocket closes.
+  onDisconnect(this: Mut<this>): void {
+    this.#connected = false;
+    this.#serverSeen = null;
+    this.#inFlight = false;
+  }
+
+  // Produces the next outgoing "delta" JSON message if connected, idle, and changes are pending.
+  pollOutgoing(this: Mut<this>): string | null {
+    if (!this.#connected || this.#inFlight || this.#serverSeen === null) {
+      return null;
+    }
+    let delta: DocDelta = { fields: new Map<string, FieldChange>() };
+    try {
+      delta = this.#doc.changes(this.#serverSeen!);
+    } catch (_e) {
+      return null;
+    }
+    if (delta.fields.size === 0) return null;
+    this.#inFlight = true;
+    const msg: SyncClientMessage = { type: "delta", delta };
+    return JSON.stringify(msg);
+  }
+
+  // Handles one JSON text frame received from SyncServer over the host WebSocket.
+  onMessage(this: Mut<this>, raw: string): BrowserSyncEvent {
+    let msg: SyncServerMessage;
+    try {
+      msg = JSON.parse<SyncServerMessage>(raw);
+    } catch (e) {
+      return {
+        kind: "error",
+        changed: false,
+        outgoing: null,
+        errorCode: "invalid_message",
+        errorMessage: e.message,
+        deltaJson: "",
+      };
+    }
+    if (msg.type === "delta") {
+      const incoming = msg.delta;
+      let changed = false;
+      try {
+        changed = this.#doc.apply(incoming);
+      } catch (e) {
+        return {
+          kind: "error",
+          changed: false,
+          outgoing: null,
+          errorCode: "apply_failed",
+          errorMessage: e.message,
+          deltaJson: "",
+        };
+      }
+      return {
+        kind: "delta",
+        changed,
+        outgoing: null,
+        errorCode: "",
+        errorMessage: "",
+        deltaJson: JSON.stringify(incoming),
+      };
+    }
+    if (msg.type === "ack") {
+      this.#connected = true;
+      this.#serverSeen = msg.seen.clone();
+      this.#inFlight = false;
+      const next = this.pollOutgoing();
+      return {
+        kind: "ack",
+        changed: false,
+        outgoing: next,
+        errorCode: "",
+        errorMessage: "",
+        deltaJson: "",
+      };
+    }
+    this.#inFlight = false;
+    return {
+      kind: "error",
+      changed: false,
+      outgoing: null,
+      errorCode: msg.code.clone(),
+      errorMessage: msg.message.clone(),
+      deltaJson: "",
+    };
+  }
+}
+
+// Stateless JSON command accepted by a browser wasm module or component using dispatchBrowserSync.
+export type BrowserSyncCommand = {
+  op: string;
+  replica: string;
+  snapshotJson?: string;
+  serverSeenJson?: string;
+  rawMessage?: string;
+  deltaJson?: string;
+  editJson?: string;
+};
+
+// Stateless JSON reply returned by dispatchBrowserSync to the JavaScript page loader.
+export type BrowserSyncReply = {
+  ok: boolean;
+  replica: string;
+  snapshotJson: string;
+  serverSeenJson: string;
+  outgoing: string;
+  pendingDeltaJson: string;
+  changed: boolean;
+  eventKind: string;
+  errorCode: string;
+  errorMessage: string;
+  valueJson: string;
+};
+
+function __emptyBrowserReply(replica: string): BrowserSyncReply {
+  return {
+    ok: true,
+    replica,
+    snapshotJson: "",
+    serverSeenJson: "",
+    outgoing: "",
+    pendingDeltaJson: "",
+    changed: false,
+    eventKind: "",
+    errorCode: "",
+    errorMessage: "",
+    valueJson: "",
+  };
+}
+
+function __errorBrowserReply(
+  replica: string,
+  code: string,
+  message: string,
+): string {
+  let reply = __emptyBrowserReply(replica);
+  reply.ok = false;
+  reply.errorCode = code;
+  reply.errorMessage = message;
+  return JSON.stringify(reply);
+}
+
+// Processes one BrowserSyncCommand JSON payload against a @document and returns a JSON
+// BrowserSyncReply. Suitable for both `--target browser` stdin/stdout modules and
+// `@component.export` wasm components.
+export function dispatchBrowserSync<D extends SyncDocument>(
+  create: (replica: string) => D,
+  cmdJson: string,
+  applyEdit?: (doc: Mut<D>, editJson: string) => void throws Error,
+  readValue?: (doc: Ref<D>) => string,
+): string {
+  let cmd: BrowserSyncCommand;
+  try {
+    cmd = JSON.parse<BrowserSyncCommand>(cmdJson);
+  } catch (e) {
+    return __errorBrowserReply("", "invalid_command", e.message);
+  }
+
+  const replica =
+    cmd.replica.length > 0 ? cmd.replica.clone() : randomReplicaId();
+  const snapshotIn = cmd.snapshotJson !== null ? cmd.snapshotJson! : "";
+
+  let bridge: SyncBridge<D>;
+  try {
+    bridge = SyncBridge.fromSnapshot<D>(create, replica.clone(), snapshotIn);
+    if (cmd.serverSeenJson !== null && cmd.serverSeenJson!.length > 0) {
+      bridge.restoreServerSeenJson(cmd.serverSeenJson!);
+    }
+  } catch (e) {
+    return __errorBrowserReply(replica, "restore_failed", e.message);
+  }
+
+  let reply = __emptyBrowserReply(bridge.replica);
+
+  if (cmd.op === "init" || cmd.op === "read") {
+    if (
+      cmd.op === "init" &&
+      cmd.deltaJson !== null &&
+      cmd.deltaJson!.length > 0
+    ) {
+      try {
+        reply.changed = bridge.applyDeltaJson(cmd.deltaJson!);
+      } catch (e) {
+        return __errorBrowserReply(bridge.replica, "apply_failed", e.message);
+      }
+    }
+    reply.snapshotJson = bridge.snapshotJson();
+    const seenOut = bridge.serverSeenJson();
+    if (seenOut !== null) reply.serverSeenJson = seenOut!;
+    if (readValue !== null) {
+      const reader = readValue!;
+      reply.valueJson = bridge.read((d) => reader(d));
+    }
+    return JSON.stringify(reply);
+  }
+
+  if (cmd.op === "hello") {
+    reply.outgoing = bridge.onConnect();
+    reply.snapshotJson = bridge.snapshotJson();
+    if (readValue !== null) {
+      const reader = readValue!;
+      reply.valueJson = bridge.read((d) => reader(d));
+    }
+    return JSON.stringify(reply);
+  }
+
+  if (cmd.op === "poll") {
+    const out = bridge.pollOutgoing();
+    if (out !== null) reply.outgoing = out!;
+    reply.snapshotJson = bridge.snapshotJson();
+    const seenOut = bridge.serverSeenJson();
+    if (seenOut !== null) reply.serverSeenJson = seenOut!;
+    if (readValue !== null) {
+      const reader = readValue!;
+      reply.valueJson = bridge.read((d) => reader(d));
+    }
+    return JSON.stringify(reply);
+  }
+
+  if (cmd.op === "merge") {
+    const deltaIn = cmd.deltaJson !== null ? cmd.deltaJson! : "";
+    if (deltaIn.length === 0) {
+      return __errorBrowserReply(
+        bridge.replica,
+        "missing_delta",
+        "merge requires deltaJson",
+      );
+    }
+    try {
+      reply.changed = bridge.applyDeltaJson(deltaIn);
+    } catch (e) {
+      return __errorBrowserReply(bridge.replica, "apply_failed", e.message);
+    }
+    reply.snapshotJson = bridge.snapshotJson();
+    const seenOut = bridge.serverSeenJson();
+    if (seenOut !== null) reply.serverSeenJson = seenOut!;
+    if (readValue !== null) {
+      const reader = readValue!;
+      reply.valueJson = bridge.read((d) => reader(d));
+    }
+    return JSON.stringify(reply);
+  }
+
+  if (cmd.op === "edit") {
+    if (applyEdit === null) {
+      return __errorBrowserReply(
+        bridge.replica,
+        "unsupported_op",
+        "no edit handler provided",
+      );
+    }
+    const beforeSeen = bridge.read((d) => d.seen());
+    const editText = cmd.editJson !== null ? cmd.editJson! : "";
+    const editor = applyEdit!;
+    let editErr = "";
+    bridge.update((d) => {
+      try {
+        editor(d, editText);
+      } catch (e) {
+        editErr = e.message;
+      }
+    });
+    if (editErr.length > 0) {
+      return __errorBrowserReply(bridge.replica, "edit_failed", editErr);
+    }
+    let deltaErr = "";
+    let pendingDelta = "";
+    bridge.read((d) => {
+      try {
+        const editDelta = d.changes(beforeSeen);
+        if (editDelta.fields.size > 0) {
+          pendingDelta = JSON.stringify(editDelta);
+        }
+      } catch (e) {
+        deltaErr = e.message;
+      }
+    });
+    if (deltaErr.length > 0) {
+      return __errorBrowserReply(bridge.replica, "delta_failed", deltaErr);
+    }
+    if (pendingDelta.length > 0) {
+      reply.pendingDeltaJson = pendingDelta;
+      reply.changed = true;
+    }
+    const out = bridge.pollOutgoing();
+    if (out !== null) reply.outgoing = out!;
+    reply.snapshotJson = bridge.snapshotJson();
+    const seenOut = bridge.serverSeenJson();
+    if (seenOut !== null) reply.serverSeenJson = seenOut!;
+    if (readValue !== null) {
+      const reader = readValue!;
+      reply.valueJson = bridge.read((d) => reader(d));
+    }
+    return JSON.stringify(reply);
+  }
+
+  if (cmd.op === "receive") {
+    const raw = cmd.rawMessage !== null ? cmd.rawMessage! : "";
+    if (raw.length === 0) {
+      return __errorBrowserReply(
+        bridge.replica,
+        "missing_message",
+        "receive requires rawMessage",
+      );
+    }
+    const ev = bridge.onMessage(raw);
+    reply.eventKind = ev.kind;
+    reply.changed = ev.changed;
+    reply.errorCode = ev.errorCode;
+    reply.errorMessage = ev.errorMessage;
+    if (ev.outgoing !== null) reply.outgoing = ev.outgoing!;
+    reply.snapshotJson = bridge.snapshotJson();
+    const seenOut = bridge.serverSeenJson();
+    if (seenOut !== null) reply.serverSeenJson = seenOut!;
+    if (readValue !== null) {
+      const reader = readValue!;
+      reply.valueJson = bridge.read((d) => reader(d));
+    }
+    return JSON.stringify(reply);
+  }
+
+  return __errorBrowserReply(
+    bridge.replica,
+    "unknown_op",
+    `unknown browser sync op '${cmd.op}'`,
+  );
+}
