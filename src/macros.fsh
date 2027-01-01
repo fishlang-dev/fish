@@ -2607,6 +2607,7 @@ function macroOf(d: Ref<Expr>, macros: Ref<Map<string, Func>>): Func {
           "noPanic",
           "probe",
           "weak",
+          "init",
           "budget",
         ]),
     );

@@ -5976,6 +5976,52 @@ class Checker
           main.end,
         );
     }
+    let initInstances = new Map<string, InstanceId>();
+    let initFallback: InstanceId[] = [];
+    for (const id of [...this.funcs]) {
+      const b = this.tables.arenas.bodyOf(id);
+      if (b.init !== true) continue;
+      const f = cloneSignature(b);
+      if (id === mainId || f.name === "main")
+        throw catalogued("E1104", "check.initMain", [], f.start, f.end);
+      if (f.typeParams !== undefined && f.typeParams!.length > 0)
+        throw catalogued("E1104", "check.initGeneric", [], f.start, f.end);
+      if (f.params.length > 0)
+        throw catalogued("E1104", "check.initParams", [], f.start, f.end);
+      if (f.async === true)
+        throw catalogued("E1104", "check.initAsync", [], f.start, f.end);
+      if (f.generator === true)
+        throw catalogued("E1104", "check.initGenerator", [], f.start, f.end);
+      if (f.throws !== undefined)
+        throw catalogued("E1104", "check.initThrows", [], f.start, f.end);
+      const inst = this.instanceOf(id);
+      const record = this.tables.arenas.instanceOf(inst);
+      if (record.throws !== undefined)
+        throw catalogued("E1104", "check.initThrows", [], f.start, f.end);
+      if (record.returns !== "void")
+        throw catalogued("E1104", "check.initReturns", [], f.start, f.end);
+      initInstances.set(f.name, inst);
+      initFallback.push(inst);
+    }
+    this.tables.inits = [];
+    if (this.tables.initOrder !== undefined) {
+      let seenInits = new Set<InstanceId>();
+      for (const name of this.tables.initOrder!) {
+        const inst = initInstances.get(name);
+        if (inst !== undefined && !seenInits.has(inst)) {
+          seenInits.add(inst);
+          this.tables.inits.push(inst);
+        }
+      }
+      for (const inst of initFallback) {
+        if (!seenInits.has(inst)) {
+          seenInits.add(inst);
+          this.tables.inits.push(inst);
+        }
+      }
+    } else {
+      this.tables.inits = initFallback;
+    }
     if (this.library && this.tables.moduleExports === undefined) {
       let exported: BodyId[] = [];
       for (const id of this.funcs)
@@ -6797,7 +6843,12 @@ class Checker
     b: Ref<Body>,
     signed: Ref<Set<string>>,
   ): boolean {
-    if (b.exported === true || b.accessor === true || b.signature === true)
+    if (
+      b.exported === true ||
+      b.init === true ||
+      b.accessor === true ||
+      b.signature === true
+    )
       return true;
     if (b.owner === undefined) return false;
     // A method's body is named for its class, as in `C.m`.

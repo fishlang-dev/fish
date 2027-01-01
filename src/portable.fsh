@@ -367,6 +367,7 @@ function statement(s: Ref<Stmt>, found: Mut<Found>): void {
         s.blocking === true ||
         s.noPanic === true ||
         s.weak === true ||
+        s.init === true ||
         s.hints !== undefined
       )
         refuse(found, "portable.decoratorPlace", [], s.start, s.start + 1);
