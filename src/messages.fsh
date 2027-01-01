@@ -2162,6 +2162,7 @@ export const ENGLISH: Record<string, string> = {
   "check.initGenerator": "'@init' function can't be a generator",
   "check.initThrows": "'@init' function can't throw",
   "check.initReturns": "'@init' function must return 'void'",
+  "check.initMain": "'@init' can't mark 'main'",
   "check.linkNoRoute":
     "the link to '{0}' reaches no route the program adds; link to a path one of its routes serves",
   "check.linkMethod":

@@ -5982,6 +5982,8 @@ class Checker
       const b = this.tables.arenas.bodyOf(id);
       if (b.init !== true) continue;
       const f = cloneSignature(b);
+      if (id === mainId || f.name === "main")
+        throw catalogued("E1104", "check.initMain", [], f.start, f.end);
       if (f.typeParams !== undefined && f.typeParams!.length > 0)
         throw catalogued("E1104", "check.initGeneric", [], f.start, f.end);
       if (f.params.length > 0)
@@ -6003,9 +6005,19 @@ class Checker
     }
     this.tables.inits = [];
     if (this.tables.initOrder !== undefined) {
+      let seenInits = new Set<InstanceId>();
       for (const name of this.tables.initOrder!) {
         const inst = initInstances.get(name);
-        if (inst !== undefined) this.tables.inits.push(inst);
+        if (inst !== undefined && !seenInits.has(inst)) {
+          seenInits.add(inst);
+          this.tables.inits.push(inst);
+        }
+      }
+      for (const inst of initFallback) {
+        if (!seenInits.has(inst)) {
+          seenInits.add(inst);
+          this.tables.inits.push(inst);
+        }
       }
     } else {
       this.tables.inits = initFallback;

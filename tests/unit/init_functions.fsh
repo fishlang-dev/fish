@@ -255,6 +255,73 @@ export function answer(): i64 {
   );
 });
 
+test("executable and library @init work with zero constant globals", () => {
+  const exeIr = compiledIr("zero_const_exe", [
+    [
+      "main.fsh",
+      `
+@init
+function emptyInit(): void {}
+
+function main(): void {}
+`,
+    ],
+  ]);
+  const exeInit = extractFunction(exeIr, 'define internal void @"fsh.init"()');
+  assert(
+    exeInit.includes('call void @"fsh.emptyInit"()'),
+    `expected emptyInit call in fsh.init:\n${exeInit}`,
+  );
+  const exeMain = extractFunction(exeIr, "define i32 @main(");
+  assert(
+    exeMain.includes('call void @"fsh.init"()'),
+    `expected fsh.init call in @main:\n${exeMain}`,
+  );
+
+  const libIr = compiledIr(
+    "zero_const_lib",
+    [
+      [
+        "lib.fsh",
+        `
+@init
+function emptyLibInit(): void {}
+
+export function answer(): i64 {
+  return 7;
+}
+`,
+      ],
+    ],
+    true,
+  );
+  const libInit = extractFunction(libIr, 'define internal void @"fsh.init"()');
+  assert(
+    libInit.includes('call void @"fsh.emptyLibInit"()'),
+    `expected emptyLibInit call in library fsh.init:\n${libInit}`,
+  );
+  assert(
+    libIr.includes("@llvm.global_ctors = appending global") &&
+      libIr.includes('ptr @"fsh.init"'),
+    `expected @llvm.global_ctors referencing fsh.init in zero-const library IR`,
+  );
+});
+
+test("program with no @init functions emits no fsh.init", () => {
+  const ir = compiledIr("no_init", [
+    [
+      "main.fsh",
+      `
+function main(): void {}
+`,
+    ],
+  ]);
+  assert(
+    !ir.includes('@"fsh.init"'),
+    `expected no fsh.init in IR when program has no @init functions`,
+  );
+});
+
 test("refuses @init on invalid targets and invalid signatures", () => {
   refuses(
     "init_params",
@@ -376,6 +443,15 @@ function bad(): void {}
 function main(): void {}
 `,
     "'@init' takes no arguments",
+  );
+
+  refuses(
+    "init_main",
+    `
+@init
+function main(): void {}
+`,
+    "'@init' can't mark 'main'",
   );
 });
 

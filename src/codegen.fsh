@@ -3196,7 +3196,15 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // The globals are filled before main; the runtime drops them at exit, before its leak check.
   /** @throws {CompileError} */
   fillConstants(this: Mut<this>): string[] {
-    if (this.constantGlobals.size === 0) return [];
+    if (this.constantGlobals.size === 0) {
+      const initDefs = this.initLines();
+      if (this.library && initDefs.length > 0)
+        return [
+          ...initDefs,
+          '@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @"fsh.init", ptr null }]',
+        ];
+      return initDefs;
+    }
     // Each constant's value, computed while compiling, before the filler that stores it.
     // In the order of their globals' names, whichever function asked for each first.
     const sorted = [...this.constantGlobals].toSorted((a, b) =>
