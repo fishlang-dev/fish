@@ -200,6 +200,12 @@ export const ENGLISH: Record<string, string> = {
     "can't assign to '{0}' through '{1}'; narrow it to one member first{2}",
   "expr.assignUsing":
     "cannot assign to '{0}': it is declared with 'using', which keeps its value until its scope ends; declare another 'using' for another value",
+  "expr.assumeInitializedNeedsArray":
+    "'assumeInitialized' needs an array, not '{0}'",
+  "expr.assumeInitializedNeedsMut":
+    "'assumeInitialized' needs a 'Mut' array reference or a mutable array",
+  "expr.assumeInitializedTypeArgs":
+    "'assumeInitialized' takes at most one type argument",
   "expr.asyncCapturesPinned":
     "this async function captures '{0}', which holds an Atomic, a Lock, a Semaphore or a JoinHandle; each call works on its own copy of what it captures, which would split that state, so capture a shared value holding it instead, like 'shared({ count: new Atomic(0) })'",
   "expr.asyncDisposeByHand":
@@ -561,6 +567,10 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' isn't a class the stylesheet '{1}' that fish.toml names under [jsx] defines",
   "expr.cssUnknownClassNear":
     "'{0}' isn't a class the stylesheet '{1}' that fish.toml names under [jsx] defines; did you mean '{2}'?",
+  "expr.dataPtrNeedsArray": "'{0}' needs an array, not '{1}'",
+  "expr.dataPtrNeedsMut":
+    "'mutDataPtr' needs a 'Mut' array reference or a mutable array",
+  "expr.dataPtrPlace": "'{0}' needs an array reference or an array variable",
   "expr.dbgArgs": "'dbg' takes the one value to show, as in 'dbg(x + 1)'",
   "expr.defaultArgs": "'default()' takes no arguments and is always there",
   "expr.defaultNotAssignable":
@@ -1794,6 +1804,12 @@ export const ENGLISH: Record<string, string> = {
     "'Uint8Array.fromHex' takes one string of hex digits",
   "expr.unaryOperand": "operator '{0}' cannot be applied to '{1}'",
   "expr.uncomparable": "values of type '{0}' can't be compared with '{1}': {2}",
+  "expr.uninitializedArgs":
+    "'uninitialized' takes one type argument and no arguments, like 'uninitialized<u8>()'",
+  "expr.uninitializedArrayArgs":
+    "'uninitializedArray' takes one type argument and a capacity, like 'uninitializedArray<u8>(64)'",
+  "expr.uninitializedNotPod":
+    "'{0}' only allows plain data types (numbers, booleans, raw pointers, FixedArray of plain data, or '@c' classes of plain data), not '{1}'",
   "expr.unionMemberChoice":
     "can't choose which member of '{0}' this object goes into: a member holding references is chosen by its literal fields, like 'of: \"a\"', so give each member one and write its value here as a literal",
   "expr.unixListenerNoMethod":

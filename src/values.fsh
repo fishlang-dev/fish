@@ -20,6 +20,7 @@ import type {
   TypeNode,
 } from "./parser.fsh";
 import { bindings, made } from "./match.fsh";
+import { isUninitPod } from "./places.fsh";
 import { fields } from "./resolve.fsh";
 import {
   ASYNC_ITERATOR,
@@ -1685,6 +1686,72 @@ export class Expressions<C extends Context> implements Union<C> {
         what: `'${callee.name}'`,
       };
     }
+    // `dataPtr(arr)` and `mutDataPtr(arr)`: a raw pointer to an array's backing buffer, even when
+    // its length is zero, so an uninitialized buffer can be filled before `assumeInitialized`.
+    if (
+      callee.kind === "ident" &&
+      (callee.name === "dataPtr" || callee.name === "mutDataPtr") &&
+      this.ctx.lookup(callee.name, undefined) === undefined &&
+      !this.ctx.byName().has(callee.name) &&
+      !this.ctx.byName().has(`const ${callee.name}`)
+    ) {
+      const mutable = callee.name === "mutDataPtr";
+      if (e.typeArgs.length > 0)
+        throw catalogued(
+          "E0504",
+          "expr.noTypeArgs",
+          [callee.name],
+          e.start,
+          e.end,
+        );
+      if (e.args.length !== 1)
+        throw catalogued("E0504", "expr.oneArg", [callee.name], e.start, e.end);
+      const a: Ref<Expr> = e.args[0]!;
+      const held = this.value(a);
+      if (isRefType(this.typing(), held)) {
+        if (mutable && !this.typing().rec(held).mutable)
+          throw catalogued("E1006", "expr.dataPtrNeedsMut", [], a.start, a.end);
+        const inner = this.typing().unfold(this.typing().rec(held).to);
+        const rec = recOf(this.typing(), inner);
+        if (rec?.kind !== "array")
+          throw catalogued(
+            "E1006",
+            "expr.dataPtrNeedsArray",
+            [callee.name, this.typing().show(held)],
+            a.start,
+            a.end,
+          );
+        return {
+          type: this.ctx.tables().typing.pointerType(rec.element, mutable),
+          what: `'${callee.name}'`,
+        };
+      }
+      const inner = this.typing().unfold(held);
+      const rec = recOf(this.typing(), inner);
+      if (rec?.kind !== "array")
+        throw catalogued(
+          "E1006",
+          "expr.dataPtrNeedsArray",
+          [callee.name, this.typing().show(held)],
+          a.start,
+          a.end,
+        );
+      if (!this.place(a))
+        throw catalogued(
+          "E1006",
+          "expr.dataPtrPlace",
+          [callee.name],
+          a.start,
+          a.end,
+        );
+      if (mutable) this.changeable(a, "point mutably at");
+      const lent = this.ctx.tables().typing.refType(held, mutable);
+      this.coerce(a, held, lent, "");
+      return {
+        type: this.ctx.tables().typing.pointerType(rec.element, mutable),
+        what: `'${callee.name}'`,
+      };
+    }
     // std's `blackBox` lends its parameter at its address, as `ptrOf` would, for the opaque call
     // that hides it from the optimizer. Its type may be a type parameter: each instance lends a
     // reference as itself and a value from its slot.
@@ -2411,6 +2478,187 @@ export class Expressions<C extends Context> implements Union<C> {
         type: this.ctx.tables().typing.pointerType(pointee, true),
         what: "'nullPtr'",
       };
+    }
+    // `uninitialized<T>()`: an uninitialized plain-data value inside `unsafe`, lowered to LLVM
+    // `undef` so a buffer or `@c` struct can be filled without zeroing it first.
+    if (
+      callee.kind === "ident" &&
+      callee.name === "uninitialized" &&
+      this.ctx.lookup(callee.name, undefined) === undefined &&
+      !this.ctx.byName().has(callee.name) &&
+      !this.ctx.byName().has("const uninitialized")
+    ) {
+      this.expecting().needsUnsafe("'uninitialized'", {
+        start: callee.start,
+        end: callee.end,
+      });
+      if (e.typeArgs.length !== 1 || e.args.length > 0)
+        throw catalogued("E1006", "expr.uninitializedArgs", [], e.start, e.end);
+      const target = this.ctx.resolveType(e.typeArgs[0]!);
+      if (!isUninitPod(this.typing(), target))
+        throw catalogued(
+          "E1006",
+          "expr.uninitializedNotPod",
+          ["uninitialized", this.typing().show(target)],
+          e.typeArgs[0]!.start,
+          e.typeArgs[0]!.end,
+        );
+      return { type: target, what: "'uninitialized'" };
+    }
+    // `uninitializedArray<T>(capacity)`: an array with `capacity` uninitialized slots and
+    // `length = 0`, allocated without zeroing, for plain-data element types inside `unsafe`.
+    if (
+      callee.kind === "ident" &&
+      callee.name === "uninitializedArray" &&
+      this.ctx.lookup(callee.name, undefined) === undefined &&
+      !this.ctx.byName().has(callee.name) &&
+      !this.ctx.byName().has("const uninitializedArray")
+    ) {
+      this.expecting().needsUnsafe("'uninitializedArray'", {
+        start: callee.start,
+        end: callee.end,
+      });
+      if (e.typeArgs.length !== 1)
+        throw catalogued(
+          "E1006",
+          "expr.uninitializedArrayArgs",
+          [],
+          e.start,
+          e.end,
+        );
+      if (e.args.length !== 1)
+        throw catalogued(
+          "E0504",
+          "expr.oneArg",
+          ["uninitializedArray"],
+          e.start,
+          e.end,
+        );
+      const elem = this.ctx.resolveType(e.typeArgs[0]!);
+      if (!isUninitPod(this.typing(), elem))
+        throw catalogued(
+          "E1006",
+          "expr.uninitializedNotPod",
+          ["uninitializedArray", this.typing().show(elem)],
+          e.typeArgs[0]!.start,
+          e.typeArgs[0]!.end,
+        );
+      const capArg: Ref<Expr> = e.args[0]!;
+      this.expect(capArg, "i64");
+      const capType = this.value(capArg);
+      this.coerceAs(capArg, capType, "i64", "expr.argumentNotAssignable", []);
+      return {
+        type: this.ctx.tables().typing.arrayType(elem),
+        what: "'uninitializedArray'",
+      };
+    }
+    // `assumeInitialized(arr, count)`: marks the first `count` elements of a mutable plain-data
+    // array initialized after checking `0 <= count <= capacity`, inside `unsafe`.
+    if (
+      callee.kind === "ident" &&
+      callee.name === "assumeInitialized" &&
+      this.ctx.lookup(callee.name, undefined) === undefined &&
+      !this.ctx.byName().has(callee.name) &&
+      !this.ctx.byName().has("const assumeInitialized")
+    ) {
+      this.expecting().needsUnsafe("'assumeInitialized'", {
+        start: callee.start,
+        end: callee.end,
+      });
+      if (e.typeArgs.length > 1)
+        throw catalogued(
+          "E0504",
+          "expr.assumeInitializedTypeArgs",
+          [],
+          e.start,
+          e.end,
+        );
+      if (e.args.length !== 2)
+        throw catalogued(
+          "E0504",
+          "expr.takesArgs",
+          ["assumeInitialized", "2"],
+          e.start,
+          e.end,
+        );
+      const givenType =
+        e.typeArgs.length === 1
+          ? this.ctx.resolveType(e.typeArgs[0]!)
+          : undefined;
+      const aArg: Ref<Expr> = e.args[0]!;
+      const aHeld = this.value(aArg);
+      let arrType: ArrayType;
+      if (isRefType(this.typing(), aHeld)) {
+        if (!this.typing().rec(aHeld).mutable)
+          throw catalogued(
+            "E1006",
+            "expr.assumeInitializedNeedsMut",
+            [],
+            aArg.start,
+            aArg.end,
+          );
+        const inner = this.typing().unfold(this.typing().rec(aHeld).to);
+        if (recOf(this.typing(), inner)?.kind !== "array")
+          throw catalogued(
+            "E1006",
+            "expr.assumeInitializedNeedsArray",
+            [this.typing().show(aHeld)],
+            aArg.start,
+            aArg.end,
+          );
+        arrType = inner as ArrayType;
+      } else {
+        const inner = this.typing().unfold(aHeld);
+        if (recOf(this.typing(), inner)?.kind !== "array")
+          throw catalogued(
+            "E1006",
+            "expr.assumeInitializedNeedsArray",
+            [this.typing().show(aHeld)],
+            aArg.start,
+            aArg.end,
+          );
+        if (!this.place(aArg))
+          throw catalogued(
+            "E1006",
+            "expr.assumeInitializedNeedsMut",
+            [],
+            aArg.start,
+            aArg.end,
+          );
+        this.changeable(aArg, "mark elements initialized in");
+        const lent = this.ctx.tables().typing.refType(aHeld, true);
+        this.coerce(aArg, aHeld, lent, "");
+        arrType = inner as ArrayType;
+      }
+      const elem = this.typing().rec(arrType).element;
+      if (
+        givenType !== undefined &&
+        this.typing().unfold(givenType) !== this.typing().unfold(elem)
+      )
+        throw catalogued(
+          "E0504",
+          "expr.volatileTypeMismatch",
+          [
+            "assumeInitialized",
+            this.typing().show(givenType),
+            this.typing().show(arrType),
+          ],
+          aArg.start,
+          aArg.end,
+        );
+      if (!isUninitPod(this.typing(), elem))
+        throw catalogued(
+          "E1006",
+          "expr.uninitializedNotPod",
+          ["assumeInitialized", this.typing().show(elem)],
+          aArg.start,
+          aArg.end,
+        );
+      const nArg: Ref<Expr> = e.args[1]!;
+      this.expect(nArg, "i64");
+      const nType = this.value(nArg);
+      this.coerceAs(nArg, nType, "i64", "expr.argumentNotAssignable", []);
+      return { type: "void", what: "'assumeInitialized'" };
     }
     // `volatileRead(p)` and `volatileWrite(p, v)`: volatile loads and stores through raw
     // pointers, never merged or removed by the optimizer, for signal handlers and shared memory.
