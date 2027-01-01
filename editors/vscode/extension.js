@@ -3,9 +3,9 @@ const vscode = require('vscode');
 const { LanguageClient } = require('vscode-languageclient/node');
 const { debugging } = require('./debug.js');
 const { testing } = require('./tests.js');
-const core = require('./dist/extension.core.mjs');
 
 let client;
+let core;
 
 function fishc() {
   return core.resolveFishcPath(vscode.workspace.getConfiguration('fsh').get('fishc.path') || '');
@@ -165,7 +165,12 @@ function documents() {
   });
 }
 
-function activate(context) {
+async function activate(context) {
+  const [extCore, debugCore] = await Promise.all([
+    import('./dist/extension.core.mjs'),
+    import('./dist/debug.core.mjs'),
+  ]);
+  core = extCore;
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration(configurationChanged),
     vscode.tasks.registerTaskProvider('fishc', tasks),
@@ -174,7 +179,7 @@ function activate(context) {
     vscode.commands.registerCommand('fsh.explainBorrows', explainBorrows),
     vscode.workspace.registerTextDocumentContentProvider(core.EXPLAIN_SCHEME, explanationsProvider),
     vscode.commands.registerCommand('fsh.explain', explainCode),
-    ...debugging(fishc, packageDir),
+    ...debugging(fishc, packageDir, debugCore),
     ...testing(fishc),
   );
   client = new LanguageClient(

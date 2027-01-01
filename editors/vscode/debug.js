@@ -7,7 +7,6 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const vscode = require('vscode');
-const core = require('./dist/debug.core.mjs');
 
 function fishcRun(fishc, args, cwd) {
   return new Promise((resolve) => {
@@ -16,14 +15,14 @@ function fishcRun(fishc, args, cwd) {
 }
 
 // Where a debug build of `file` goes, apart from the user's own build output.
-function outPath(file, suffix) {
+function outPath(core, file, suffix) {
   const dir = path.join(os.tmpdir(), 'fsh-debug');
   fs.mkdirSync(dir, { recursive: true });
   return path.join(dir, core.debugBinaryName(file, suffix));
 }
 
 // The launch configuration of whichever native debugger is installed, or undefined.
-function native(config, program, args, cwd) {
+function native(core, config, program, args, cwd) {
   const base = { name: config.name, request: 'launch', program, args, cwd, env: config.env ?? {} };
   const kind = core.nativeDebuggerKind(
     Boolean(vscode.extensions.getExtension(core.CODELLDB)),
@@ -37,7 +36,7 @@ function native(config, program, args, cwd) {
   return undefined;
 }
 
-function provider(fishc, packageDir) {
+function provider(core, fishc, packageDir) {
   return {
     provideDebugConfigurations() {
       return [core.defaultLaunchConfig()];
@@ -78,30 +77,30 @@ function provider(fishc, packageDir) {
           vscode.window.showErrorMessage(core.formatMissingPackage(file));
           return undefined;
         }
-        program = outPath(file, '-tests');
+        program = outPath(core, file, '-tests');
         const built = await fishcRun(fishc(), core.buildTestDebugArgs(test, program), dir);
-        if (!built.ok) return failed(built.stderr);
+        if (!built.ok) return failed(core, built.stderr);
         const index = core.findTestIndex(built.stdout, test);
-        if (index === '') return failed(core.formatMissingTest(test));
+        if (index === '') return failed(core, core.formatMissingTest(test));
         args = [index];
         cwd = substituted(config.cwd) ?? dir;
       } else {
-        program = outPath(file, '');
+        program = outPath(core, file, '');
         const built = await fishcRun(fishc(), core.buildDebugArgs(file, program), cwd);
-        if (!built.ok) return failed(built.stderr);
+        if (!built.ok) return failed(core, built.stderr);
       }
-      return native(config, program, args, cwd);
+      return native(core, config, program, args, cwd);
     },
   };
 }
 
-function failed(output) {
+function failed(core, output) {
   vscode.window.showErrorMessage(core.formatBuildFailure(output));
   return undefined;
 }
 
 // The debug configuration provider, and what the server's Debug lenses run.
-function debugging(fishc, packageDir) {
+function debugging(fishc, packageDir, core) {
   const start = (file, name, test) => {
     const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(file));
     const config = { type: 'fsh', request: 'launch', name, program: file };
@@ -109,7 +108,7 @@ function debugging(fishc, packageDir) {
     return vscode.debug.startDebugging(folder, config);
   };
   return [
-    vscode.debug.registerDebugConfigurationProvider('fsh', provider(fishc, packageDir)),
+    vscode.debug.registerDebugConfigurationProvider('fsh', provider(core, fishc, packageDir)),
     vscode.commands.registerCommand('fsh.debug', (file) => start(file, core.debugFileCommandName(file))),
     vscode.commands.registerCommand('fsh.debugTest', (file, name) => start(file, core.debugTestCommandName(name), name)),
   ];

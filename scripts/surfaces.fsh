@@ -51,14 +51,6 @@ function fail(message: string): never {
   return process.exit(1);
 }
 
-function readText(path: string): string {
-  try {
-    return readFileSync(path, "utf8");
-  } catch (e) {
-    fail(`couldn't read ${path}: ${e.message}`);
-  }
-}
-
 function dtsPathFor(jsPath: string): string {
   if (jsPath.endsWith(".mjs")) return `${jsPath.slice(0, -4)}.d.ts`;
   if (jsPath.endsWith(".js")) return `${jsPath.slice(0, -3)}.d.ts`;
@@ -106,6 +98,7 @@ function main(): void {
       } catch (e) {
         fail(`couldn't create temp dir: ${e.message}`);
       }
+      let failure = "";
       try {
         const out = join(dir, basename(s.out));
         const dts = dtsPathFor(out);
@@ -120,16 +113,25 @@ function main(): void {
         ]);
         if (r.status !== 0) {
           const err = new TextDecoder().decode(r.stderr).trim();
-          fail(`couldn't build ${s.src}: ${err}`);
+          failure = `couldn't build ${s.src}: ${err}`;
+        } else {
+          try {
+            const checkedJs = readFileSync(s.out, "utf8");
+            const builtJs = readFileSync(out, "utf8");
+            if (checkedJs !== builtJs) {
+              failure = `${s.out} is out of date; run scripts/surfaces.fsh`;
+            } else {
+              const checkedDtsPath = dtsPathFor(s.out);
+              const checkedDts = readFileSync(checkedDtsPath, "utf8");
+              const builtDts = readFileSync(dts, "utf8");
+              if (checkedDts !== builtDts) {
+                failure = `${checkedDtsPath} is out of date; run scripts/surfaces.fsh`;
+              }
+            }
+          } catch (e) {
+            failure = `couldn't read generated output for ${s.name}: ${e.message}`;
+          }
         }
-        if (readText(s.out) !== readText(out)) {
-          fail(`${s.out} is out of date; run scripts/surfaces.fsh`);
-        }
-        const checkedDts = dtsPathFor(s.out);
-        if (readText(checkedDts) !== readText(dts)) {
-          fail(`${checkedDts} is out of date; run scripts/surfaces.fsh`);
-        }
-        console.log(`ok ${s.name}`);
       } finally {
         try {
           rmSync(dir, { recursive: true, force: true });
@@ -137,6 +139,10 @@ function main(): void {
           // Best-effort cleanup.
         }
       }
+      if (failure !== "") {
+        fail(failure);
+      }
+      console.log(`ok ${s.name}`);
     }
   }
 }

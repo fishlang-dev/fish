@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
 
 import {
@@ -350,4 +351,83 @@ test("vscode extension core resolves package dirs, tasks, URIs, lenses, and sele
   });
   assert.equal(documentSelectors(true).length, 3);
   assert.equal(documentSelectors(false).length, 2);
+});
+
+test("vscode extension.js and debug.js load under --no-experimental-require-module and activate asynchronously", () => {
+  const probe = `
+    const Module = require('node:module');
+    const origLoad = Module._load;
+    const registered = [];
+    const vscodeStub = {
+      EventEmitter: class { constructor() { this.event = () => {}; } fire() {} },
+      Uri: { file: (p) => ({ fsPath: p, toString: () => 'file://' + p }), from: (o) => ({ ...o, toString: () => o.scheme + ':' + o.path }) },
+      ViewColumn: { Beside: 2 },
+      TaskGroup: { Build: 'build' },
+      TestRunProfileKind: { Run: 1 },
+      RelativePattern: class {},
+      Position: class {},
+      Range: class {},
+      Location: class {},
+      TestMessage: class {},
+      ProcessExecution: class {},
+      Task: class {},
+      workspace: {
+        workspaceFolders: [],
+        getConfiguration: () => ({ get: (_k, d) => d ?? '' }),
+        onDidChangeConfiguration: () => ({ dispose() {} }),
+        registerTextDocumentContentProvider: (s) => { registered.push('provider:' + s); return { dispose() {} }; },
+        createFileSystemWatcher: () => ({ onDidCreate: () => ({ dispose() {} }), onDidDelete: () => ({ dispose() {} }), onDidChange: () => ({ dispose() {} }), dispose() {} }),
+        onDidSaveTextDocument: () => ({ dispose() {} }),
+        onDidChangeWorkspaceFolders: () => ({ dispose() {} }),
+        findFiles: async () => [],
+      },
+      tasks: { registerTaskProvider: () => ({ dispose() {} }) },
+      commands: { registerCommand: (id) => { registered.push('cmd:' + id); return { dispose() {} }; } },
+      debug: { registerDebugConfigurationProvider: (t) => { registered.push('dbg:' + t); return { dispose() {} }; } },
+      tests: {
+        createTestController: () => ({
+          items: { replace() {}, forEach() {}, get() {}, add() {}, delete() {}, size: 0 },
+          createRunProfile: () => ({ dispose() {} }),
+          dispose() {},
+        }),
+      },
+    };
+    const lspStub = {
+      LanguageClient: class {
+        constructor(_id, _name, _server, clientOpts) { this.clientOpts = clientOpts; }
+        async start() { registered.push('lsp:started:' + this.clientOpts.documentSelector.length); }
+        async stop() {}
+      },
+    };
+    Module._load = function (request, parent, isMain) {
+      if (request === 'vscode') return vscodeStub;
+      if (request === 'vscode-languageclient/node') return lspStub;
+      return origLoad.call(this, request, parent, isMain);
+    };
+    const debugMod = require('./editors/vscode/debug.js');
+    const extMod = require('./editors/vscode/extension.js');
+    if (typeof debugMod.debugging !== 'function') throw new Error('missing debugging');
+    if (typeof extMod.activate !== 'function') throw new Error('missing activate');
+    const ctx = { subscriptions: [] };
+    extMod.activate(ctx).then(() => {
+      console.log(JSON.stringify({ subs: ctx.subscriptions.length, registered }));
+    }).catch((err) => {
+      console.error(err);
+      process.exit(1);
+    });
+  `;
+  const res = spawnSync(
+    process.execPath,
+    ["--no-experimental-require-module", "-e", probe],
+    { encoding: "utf8" },
+  );
+  assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+  const parsed = JSON.parse(res.stdout.trim());
+  assert.ok(parsed.subs > 0);
+  assert.ok(parsed.registered.includes("provider:fsh-borrows"));
+  assert.ok(parsed.registered.includes("provider:fsh-explain"));
+  assert.ok(parsed.registered.includes("dbg:fsh"));
+  assert.ok(parsed.registered.includes("cmd:fsh.debug"));
+  assert.ok(parsed.registered.includes("cmd:fsh.debugTest"));
+  assert.ok(parsed.registered.includes("lsp:started:3"));
 });
