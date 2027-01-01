@@ -1,5 +1,5 @@
 # fishc, the Fish Lang compiler, from its GitHub release. Named fishc because `fish` is the shell.
-# scripts/formula.sh points the urls and sha256s at each new release.
+# scripts/formula.fsh points the urls and sha256s at each new release.
 class Fishc < Formula
   desc "Compiler for Fish Lang: TypeScript syntax, Rust ownership, native binaries"
   homepage "https://github.com/fishlang-dev/fish"
