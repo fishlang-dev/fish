@@ -216,6 +216,7 @@ export interface CodegenHost extends PrintHost {
   cShims: Map<string, string[]>;
   cCallers: Set<string>;
   cGlobals: Set<string>;
+  threadLocalGlobal(this: Mut<this>, name: string): string;
   release: boolean;
   declaredRust: Set<string>;
   rustDrops: Set<string>;

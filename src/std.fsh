@@ -588,6 +588,11 @@ const PUNYCODE_MOD =
 // The RFC 7932 static dictionary embedded at comptime for the pure-Fish Brotli decoder.
 export const BROTLI_DICT = readBytes("src/std/brotli-dict.bin");
 
+const ZLIB_FISH = readText("src/std/modules/zlib_fish.fsh").replaceAll(
+  "export ",
+  "",
+);
+
 const BROTLI_DECODE = readText("src/std/modules/brotli_decode.fsh").replaceAll(
   "export ",
   "",
@@ -664,10 +669,15 @@ export const STD_MODULES: Record<string, string> = {
   // as node:dns and node:dns/promises. A lookup call naming all: true is linked to lookupAll.
   dns: readText("src/std/modules/dns.fsh"),
   "dns/promises": readText("src/std/modules/dns-promises.fsh"),
-  // Whole-buffer compression and decompression: Brotli decoding runs in pure Fish with the
-  // RFC 7932 static dictionary embedded at comptime, while zlib, zstd and Brotli compression call
-  // the system libraries, which link into a program only when it calls them.
-  zlib: BROTLI_DECODE + "\n" + readText("src/std/modules/zlib.fsh"),
+  // Whole-buffer compression and decompression: DEFLATE/zlib/gzip and Brotli decoding run in
+  // pure Fish, while zstd and Brotli compression call the system libraries, which link into a
+  // program only when it calls them.
+  zlib:
+    ZLIB_FISH +
+    "\n" +
+    BROTLI_DECODE +
+    "\n" +
+    readText("src/std/modules/zlib.fsh"),
   // Response compression for a Router, imported as std:compress: br, gzip or deflate as a
   // request's Accept-Encoding prefers, over the system zlib and libbrotli.
   compress: readText("src/std/modules/compress.fsh"),

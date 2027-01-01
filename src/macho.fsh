@@ -10,7 +10,7 @@ import {
   RELOC_PAGE21,
   RELOC_TLVP_PAGE21,
 } from "./arm64.fsh";
-import { Ir, writeWord } from "./irread.fsh";
+import { Ir, refuse, writeWord } from "./irread.fsh";
 
 const S_TEXT: usize = 0;
 const S_CONST: usize = 1;
@@ -19,7 +19,9 @@ const S_DCONST: usize = 3;
 const S_DATA: usize = 4;
 const S_INIT: usize = 5;
 const S_UNWIND: usize = 6;
-const SECTIONS: usize = 7;
+const S_THREAD_DATA: usize = 7;
+const S_THREAD_VARS: usize = 8;
+const SECTIONS: usize = 9;
 
 const NAMES = [
   "__text",
@@ -29,6 +31,8 @@ const NAMES = [
   "__data",
   "__mod_init_func",
   "__compact_unwind",
+  "__thread_data",
+  "__thread_vars",
 ];
 const SEGMENTS = [
   "__TEXT",
@@ -38,9 +42,11 @@ const SEGMENTS = [
   "__DATA",
   "__DATA",
   "__LD",
+  "__DATA",
+  "__DATA",
 ];
-const ALIGNS: i64[] = [2, 4, 2, 4, 4, 3, 3];
-const FLAGS: i64[] = [0x80000400, 0, 0, 0, 0, 0x9, 0x02000000];
+const ALIGNS: i64[] = [2, 4, 2, 4, 4, 3, 3, 4, 3];
+const FLAGS: i64[] = [0x80000400, 0, 0, 0, 0, 0x9, 0x02000000, 0x11, 0x13];
 
 const UNWIND_FRAME: i64 = 0x04000000;
 const UNWIND_HAS_LSDA: i64 = 0x40000000;
@@ -111,6 +117,9 @@ class Writer {
 }
 
 function written(low: Mut<Lowering>, globals: Ref<usize[]>): u8[] {
+  const personality = low.ir.symbolNamed("__gcc_personality_v0");
+  const tlvBootstrap = low.ir.symbolNamed("_tlv_bootstrap");
+  const base = low.ir.symName.length as i64;
   let w = new Writer(low.ir.symName.length);
   let code: Ref<Code> = low.code;
   // Text.
@@ -138,6 +147,30 @@ function written(low: Mut<Lowering>, globals: Ref<usize[]>): u8[] {
       }
       continue;
     }
+    if (low.ir.symTls[g.sym as usize]!) {
+      if (g.data.relOff.length > 0)
+        refuse("a thread-local global initialized with an address");
+      const a = g.align > 16 ? 16 : g.align < 1 ? 1 : g.align;
+      w.align(S_THREAD_DATA, a);
+      const dataAt = w.bytes[S_THREAD_DATA]!.length as i64;
+      for (const b of g.data.bytes) w.bytes[S_THREAD_DATA]!.push(b);
+      if (g.data.bytes.length === 0) w.bytes[S_THREAD_DATA]!.push(0);
+      const initSym = base + (w.extraNames.length as i64);
+      let initName = mangled(low.ir, g.sym as usize);
+      for (const b of new TextEncoder().encode("$tlv$init")) initName.push(b);
+      w.extraNames.push(initName);
+      w.mark(initSym);
+      w.symSect[initSym as usize] = S_THREAD_DATA as i64;
+      w.symOff[initSym as usize] = dataAt;
+      w.align(S_THREAD_VARS, 8);
+      const varAt = w.bytes[S_THREAD_VARS]!.length as i64;
+      w.symSect[g.sym as usize] = S_THREAD_VARS as i64;
+      w.symOff[g.sym as usize] = varAt;
+      w.pointer(S_THREAD_VARS, tlvBootstrap, 0);
+      for (let k: i64 = 0; k < 8; k++) w.bytes[S_THREAD_VARS]!.push(0);
+      w.pointer(S_THREAD_VARS, initSym, 0);
+      continue;
+    }
     const s = !g.constant
       ? S_DATA
       : g.data.relOff.length > 0
@@ -158,8 +191,6 @@ function written(low: Mut<Lowering>, globals: Ref<usize[]>): u8[] {
   }
   // LSDAs and compact unwind.
   for (const b of code.lsda) w.bytes[S_EXCEPT]!.push(b);
-  const personality = low.ir.symbolNamed("__gcc_personality_v0");
-  const base = low.ir.symName.length as i64;
   for (let k: usize = 0; k < code.funcSym.length; k++) {
     const at = w.bytes[S_UNWIND]!.length as i64;
     w.pointer(S_UNWIND, code.funcSym[k]!, 0);
@@ -218,10 +249,12 @@ function machO(ir: Ref<Ir>, w: Mut<Writer>): u8[] {
   for (let k: usize = 0; k < order.length; k++) index[order[k]!] = k as i64;
 
   // Section addresses and file offsets.
-  const commands = 72 + 80 * (SECTIONS as i64) + 24 + 24 + 80;
+  const active: usize =
+    w.bytes[S_THREAD_VARS]!.length > 0 ? SECTIONS : SECTIONS - 2;
+  const commands = 72 + 80 * (active as i64) + 24 + 24 + 80;
   let addr: i64[] = [];
   let at: i64 = 0;
-  for (let s: usize = 0; s < SECTIONS; s++) {
+  for (let s: usize = 0; s < active; s++) {
     const a: i64 = 1 << ALIGNS[s]!;
     at = ((at + a - 1) / a) * a;
     addr.push(at);
@@ -231,7 +264,7 @@ function machO(ir: Ref<Ir>, w: Mut<Writer>): u8[] {
   const segmentSize = at;
   let relocStart = ((dataStart + segmentSize + 7) / 8) * 8;
   let relOffsets: i64[] = [];
-  for (let s: usize = 0; s < SECTIONS; s++) {
+  for (let s: usize = 0; s < active; s++) {
     relOffsets.push(relocStart);
     relocStart += (w.relAt[s]!.length as i64) * 8;
   }
@@ -258,7 +291,7 @@ function machO(ir: Ref<Ir>, w: Mut<Writer>): u8[] {
   u32(out, 0);
   // LC_SEGMENT_64
   u32(out, 0x19);
-  u32(out, 72 + 80 * (SECTIONS as i64));
+  u32(out, 72 + 80 * (active as i64));
   fixed(out, "", 16);
   u64(out, 0);
   u64(out, segmentSize);
@@ -266,9 +299,9 @@ function machO(ir: Ref<Ir>, w: Mut<Writer>): u8[] {
   u64(out, segmentSize);
   u32(out, 7);
   u32(out, 7);
-  u32(out, SECTIONS as i64);
+  u32(out, active as i64);
   u32(out, 0);
-  for (let s: usize = 0; s < SECTIONS; s++) {
+  for (let s: usize = 0; s < active; s++) {
     fixed(out, NAMES[s]!, 16);
     fixed(out, SEGMENTS[s]!, 16);
     u64(out, addr[s]!);
@@ -307,13 +340,13 @@ function machO(ir: Ref<Ir>, w: Mut<Writer>): u8[] {
   u32(out, undefined.length as i64);
   for (let k = 0; k < 12; k++) u32(out, 0);
   // Section contents.
-  for (let s: usize = 0; s < SECTIONS; s++) {
+  for (let s: usize = 0; s < active; s++) {
     while ((out.length as i64) < dataStart + addr[s]!) out.push(0);
     for (const b of w.bytes[s]!) out.push(b);
   }
   while ((out.length as i64) < relOffsets[0]!) out.push(0);
   // Relocations.
-  for (let s: usize = 0; s < SECTIONS; s++) {
+  for (let s: usize = 0; s < active; s++) {
     for (let k: usize = 0; k < w.relAt[s]!.length; k++) {
       const type = w.relType[s]![k]!;
       const pcrel: i64 =

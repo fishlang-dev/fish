@@ -46,6 +46,17 @@ const FISH_GLOBALS = new Set<string>([
   "nullPtr",
   "volatileRead",
   "volatileWrite",
+  "atomicLoad",
+  "atomicStore",
+  "atomicSwap",
+  "atomicExchange",
+  "atomicCompareExchange",
+  "atomicFetchAdd",
+  "atomicFetchSub",
+  "atomicFetchAnd",
+  "atomicFetchOr",
+  "atomicFetchXor",
+  "atomicFence",
   "cString",
   "fromCString",
   "quote",
@@ -344,6 +355,10 @@ function statement(s: Ref<Stmt>, found: Mut<Found>): void {
     case "forOf":
       if (s.mutable === true)
         refuse(found, "portable.mutOf", [], s.start, s.end);
+      break;
+    case "let":
+      if (s.threadLocal === true)
+        refuse(found, "portable.decoratorPlace", [], s.start, s.start + 1);
       break;
     case "function":
       if (s.macro)

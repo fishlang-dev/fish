@@ -103,8 +103,12 @@ import {
   I64_MAX,
   MISMATCH,
   NUMBER_PREDICATES,
+  RAW_ATOMIC_FETCH,
+  RAW_ATOMIC_NAMES,
   TIMER_CALLS,
   TIMER_METHODS,
+  validateAtomicFailureOrder,
+  validateAtomicOrder,
   arity,
   binaryWith,
   bitShortIntrinsic,
@@ -2498,6 +2502,184 @@ export class Expressions<C extends Context> implements Union<C> {
       this.coerceAs(vArg, vt, to, "expr.argumentNotAssignable", []);
       return { type: "void", what: "'volatileWrite'" };
     }
+    // `atomicFence(order?)`: a memory fence with the requested (or seq_cst) ordering.
+    if (
+      callee.kind === "ident" &&
+      callee.name === "atomicFence" &&
+      this.ctx.lookup(callee.name, undefined) === undefined &&
+      !this.ctx.byName().has(callee.name) &&
+      !this.ctx.byName().has(`const ${callee.name}`)
+    ) {
+      if (e.typeArgs.length > 0)
+        throw catalogued(
+          "E0504",
+          "expr.atomicFenceTypeArgs",
+          [],
+          e.start,
+          e.end,
+        );
+      if (e.args.length > 1)
+        throw catalogued(
+          "E0504",
+          "expr.takesArgsOr",
+          ["atomicFence", "0", "1"],
+          e.start,
+          e.end,
+        );
+      if (e.args.length === 1) {
+        this.value(e.args[0]!);
+        validateAtomicOrder(e.args[0]!, "atomicFence", "fence");
+      }
+      return { type: "void", what: "'atomicFence'" };
+    }
+    // Raw-memory atomic intrinsics (`atomicLoad`, `atomicStore`, `atomicSwap`, `atomicExchange`,
+    // `atomicCompareExchange`, `atomicFetchAdd`/`Sub`/`And`/`Or`/`Xor`) on raw pointers inside
+    // `unsafe`, with optional explicit memory orderings.
+    if (
+      callee.kind === "ident" &&
+      RAW_ATOMIC_NAMES.has(callee.name) &&
+      this.ctx.lookup(callee.name, undefined) === undefined &&
+      !this.ctx.byName().has(callee.name) &&
+      !this.ctx.byName().has(`const ${callee.name}`)
+    ) {
+      const name = callee.name;
+      const isLoad = name === "atomicLoad";
+      const isStore = name === "atomicStore";
+      const isCas = name === "atomicCompareExchange";
+      const isFetch = RAW_ATOMIC_FETCH.has(name);
+      this.expecting().needsUnsafe(`'${name}'`, {
+        start: callee.start,
+        end: callee.end,
+      });
+      if (e.typeArgs.length > 1)
+        throw catalogued(
+          "E0504",
+          "expr.volatileTypeArgs",
+          [name],
+          e.start,
+          e.end,
+        );
+      const minArgs: usize = isLoad ? 1 : isCas ? 3 : 2;
+      const maxArgs: usize = isCas ? 5 : minArgs + 1;
+      if (e.args.length < minArgs || e.args.length > maxArgs)
+        throw catalogued(
+          "E0504",
+          isCas ? "expr.takesRange" : "expr.takesArgsOr",
+          [name, `${minArgs}`, `${maxArgs}`],
+          e.start,
+          e.end,
+        );
+      const givenType =
+        e.typeArgs.length === 1
+          ? this.ctx.resolveType(e.typeArgs[0]!)
+          : undefined;
+      const pArg: Ref<Expr> = e.args[0]!;
+      const pHeld = this.value(pArg);
+      const pRaw = isRefType(this.typing(), pHeld)
+        ? this.typing().rec(pHeld).to
+        : pHeld;
+      const pType = this.typing().unfold(pRaw);
+      const pRec = recOf(this.typing(), pType);
+      if (pRec?.kind !== "pointer")
+        throw catalogued(
+          "E1006",
+          "expr.atomicRawNeedsPtr",
+          [name, this.typing().show(pRaw)],
+          pArg.start,
+          pArg.end,
+        );
+      const ptr = pType as PointerType;
+      if (isRefType(this.typing(), pHeld)) this.ctx.coercions().set(pArg, ptr);
+      if (!isLoad && !pRec.mutable)
+        throw catalogued(
+          "E1006",
+          "expr.pointerNeedsMut",
+          [name],
+          pArg.start,
+          pArg.end,
+        );
+      const { to } = pRec;
+      if (
+        givenType !== undefined &&
+        this.typing().unfold(givenType) !== this.typing().unfold(to)
+      )
+        throw catalogued(
+          "E0504",
+          "expr.volatileTypeMismatch",
+          [name, this.typing().show(givenType), this.typing().show(pRaw)],
+          pArg.start,
+          pArg.end,
+        );
+      const lowered = this.ctx.tables().typing.lower(to);
+      if (lowered === "i128" || lowered === "u128")
+        throw catalogued(
+          "E1006",
+          "expr.atomicRawWide",
+          [name, this.typing().show(to)],
+          pArg.start,
+          pArg.end,
+        );
+      if (isFetch) {
+        const bitwise =
+          name === "atomicFetchAnd" ||
+          name === "atomicFetchOr" ||
+          name === "atomicFetchXor";
+        if (!isInteger(lowered) && !(bitwise && lowered === "boolean"))
+          throw catalogued(
+            "E0504",
+            bitwise
+              ? "expr.atomicRawIntegerOrBoolean"
+              : "expr.atomicRawInteger",
+            [name, this.typing().show(to)],
+            pArg.start,
+            pArg.end,
+          );
+      } else if (
+        !isInteger(lowered) &&
+        lowered !== "boolean" &&
+        kindOf(this.typing(), lowered) !== "pointer"
+      ) {
+        throw catalogued(
+          "E0504",
+          "expr.atomicRawKind",
+          [name, this.typing().show(to)],
+          pArg.start,
+          pArg.end,
+        );
+      }
+      for (let i: usize = 1; i < minArgs; i++) {
+        const vArg: Ref<Expr> = e.args[i]!;
+        this.expect(vArg, to);
+        const vt = this.value(vArg);
+        this.coerceAs(vArg, vt, to, "expr.argumentNotAssignable", []);
+      }
+      if (isCas) {
+        let succ = "seq_cst";
+        if (e.args.length >= 4) {
+          const succArg: Ref<Expr> = e.args[3]!;
+          this.value(succArg);
+          succ = validateAtomicOrder(succArg, name, "rmw");
+        }
+        if (e.args.length === 5) {
+          const failArg: Ref<Expr> = e.args[4]!;
+          this.value(failArg);
+          validateAtomicFailureOrder(failArg, name, succ);
+        }
+      } else if (e.args.length > minArgs) {
+        const orderArg: Ref<Expr> = e.args[minArgs]!;
+        this.value(orderArg);
+        const mode: "load" | "store" | "rmw" = isLoad
+          ? "load"
+          : isStore
+            ? "store"
+            : "rmw";
+        validateAtomicOrder(orderArg, name, mode);
+      }
+      return {
+        type: isStore ? "void" : to,
+        what: `'${name}'`,
+      };
+    }
     // `BigInt(x)`: an integer of any size as a bigint. A float is refused rather than checked
     // for a fraction while the program runs.
     if (
@@ -2623,6 +2805,15 @@ export class Expressions<C extends Context> implements Union<C> {
     writing: boolean,
   ): Type {
     return this.operations().cGlobal(e, writing);
+  }
+
+  /** @throws {CompileError} */
+  threadLocal(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "ident" }>>,
+    writing: boolean,
+  ): Type {
+    return this.operations().threadLocal(e, writing);
   }
 
   /** @throws {CompileError} */

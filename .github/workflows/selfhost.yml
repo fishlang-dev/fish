@@ -93,6 +93,25 @@ jobs:
           for p in array.fsh buffer.fsh drops.fsh closure.fsh rc.fsh arena.fsh channel.fsh union.fsh; do
             build/fishc run tests/run.fsh -- --fishc "$PWD/build/fishc" --release "$p"
           done
+      - name: Pack signed golden cache bundle
+        id: pack-golden-cache
+        env:
+          FISH_GOLDEN_CACHE_SIGNING_KEY: ${{ secrets.FISH_GOLDEN_CACHE_SIGNING_KEY }}
+        run: |
+          if [ -z "$FISH_GOLDEN_CACHE_SIGNING_KEY" ]; then
+            echo "packed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          build/fishc run scripts/goldencache_publish.fsh -- --fishc "$PWD/build/fishc" --out build/golden-cache-bundle
+          echo "packed=true" >> "$GITHUB_OUTPUT"
+      - name: Upload signed golden cache bundle
+        if: steps.pack-golden-cache.outputs.packed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-cache-${{ matrix.os }}
+          path: build/golden-cache-bundle
+          if-no-files-found: ignore
+          retention-days: 7
 
   unit-tests:
     # Runs the unit suite sharded across 4 jobs per OS, downloading the fishc artifact each OS's

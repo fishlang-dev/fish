@@ -3409,6 +3409,44 @@ class Interpreter {
       return undefined;
     }
     if (
+      this.checkingUnsafe &&
+      target === undefined &&
+      callee.kind === "ident" &&
+      callee.name === "atomicFence" &&
+      !this.inst(f).types.has(callee)
+    )
+      return undefined;
+    if (
+      this.checkingUnsafe &&
+      target === undefined &&
+      callee.kind === "ident" &&
+      (callee.name === "atomicLoad" ||
+        callee.name === "atomicStore" ||
+        callee.name === "atomicSwap" ||
+        callee.name === "atomicExchange") &&
+      !this.inst(f).types.has(callee)
+    ) {
+      const held = this.expr(f, e.args[0]!);
+      if (isShort(held)) return held;
+      if (!isPointer(held))
+        return this.unsupported("comptime.unsupportedCalling", e, [
+          callee.name,
+        ]);
+      if (callee.name === "atomicLoad") {
+        const at = this.followed(held, e);
+        return copyValue(this.readValue(at));
+      }
+      const v = this.expr(f, e.args[1]!);
+      if (isShort(v)) return v;
+      const at = this.followed(held, e);
+      const old =
+        callee.name === "atomicStore"
+          ? undefined
+          : copyValue(this.readValue(at));
+      this.write(at, copyValue(v));
+      return old;
+    }
+    if (
       target !== undefined &&
       (callee.kind === "super" ||
         (callee.kind === "member" && callee.object.kind === "super"))

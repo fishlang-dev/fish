@@ -7,6 +7,7 @@ import { quoteTree, type QuoteField, type QuoteValue } from "./walk.fsh";
 import {
   cloneExpr,
   cloneFunc,
+  cloneStmt,
   cloneInterface,
   cloneTypeMember,
 } from "./rebuild.fsh";
@@ -2937,6 +2938,7 @@ class Printer {
         return [this.expr(s.expr, "expression", path, src), ";"];
       case "let":
         return [
+          s.threadLocal === true ? ["@threadLocal", newHardline()] : "",
           this.declarations(s.keyword, s.declarations, path, src, false),
           ";",
         ];
@@ -7594,6 +7596,22 @@ class Printer {
           };
           return [
             marksOf(declared).map((m): Doc => [m, newHardline()]),
+            "export ",
+            this.statement(plain, src),
+          ];
+        }
+        if (declared.kind === "let" && declared.threadLocal === true) {
+          let bare = cloneStmt(declared);
+          if (bare.kind === "let") bare.threadLocal = undefined;
+          const plain: At<"stmt"> = {
+            sort: "stmt",
+            node: bare,
+            key: "declaration",
+            parent: upOf(path),
+          };
+          return [
+            "@threadLocal",
+            newHardline(),
             "export ",
             this.statement(plain, src),
           ];

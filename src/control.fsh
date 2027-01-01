@@ -1233,6 +1233,8 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           ? this.host.settles(assigned)
           : undefined;
       case "let": {
+        if (s.threadLocal === true)
+          throw catalogued("E1104", "parser.threadLocal", [], s.start, s.end);
         if (s.keyword === "var")
           throw catalogued("E0802", "control.var", [], s.start, s.start + 3);
         const first: Ref<Declarator> = s.declarations[0]!;

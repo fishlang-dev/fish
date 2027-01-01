@@ -1024,7 +1024,7 @@ function unquoteStmt_expr(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "
 
 /** @throws {Error} */
 function unquoteStmt_let(ids: Mut<Ids>, v: Ref<Value>): Extract<Stmt, { kind: "let" }> {
-  return { kind: "let", start: count(field(v, "start")), end: count(field(v, "end")), keyword: word7(field(v, "keyword")), declarations: itemsOf(field(v, "declarations")).map((x36): Declarator => unquoteDeclarator(ids, x36)), doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), id: nextId(ids) };
+  return { kind: "let", start: count(field(v, "start")), end: count(field(v, "end")), keyword: word7(field(v, "keyword")), declarations: itemsOf(field(v, "declarations")).map((x36): Declarator => unquoteDeclarator(ids, x36)), threadLocal: absent(field(v, "threadLocal")) ? undefined : true as const, doc: absent(field(v, "doc")) ? undefined : text(field(v, "doc")), id: nextId(ids) };
 }
 
 /** @throws {Error} */
