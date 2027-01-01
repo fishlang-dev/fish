@@ -96,6 +96,10 @@ export class Arenas {
     return this.classes.length;
   }
 
+  localCount(): usize {
+    return this.locals.length;
+  }
+
   instanceOf(id: InstanceId): Ref<Instance>;
   instanceOf(id: InstanceId | undefined): Ref<Instance> | undefined;
   instanceOf(id: InstanceId | undefined): Ref<Instance> | undefined {

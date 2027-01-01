@@ -262,6 +262,7 @@ type Frame = {
 export type CheckingHost = {
   done: Ref<Set<InstanceId>>;
   inProgress: Ref<Set<InstanceId>>;
+  deferred: Ref<Set<InstanceId>>;
 };
 
 // What runs comptime code: the compilation's tables, and checking a function before comptime
@@ -281,7 +282,7 @@ export class ComptimeHost<T extends Tables> {
   ensureChecked(this: Mut<this>, id: InstanceId): boolean {
     if (this.checking === undefined) return true;
     if (this.checking!.inProgress.has(id)) return false;
-    if (!this.checking!.done.has(id)) {
+    if (!this.checking!.done.has(id) || this.checking!.deferred.has(id)) {
       this.needCheck = id;
       throw new CompileError("E1101", "need check", 0, 0);
     }

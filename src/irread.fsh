@@ -232,6 +232,13 @@ function same(src: Ref<u8[]>, a: usize, b: usize, len: usize): boolean {
   return true;
 }
 
+// Raised when `softRefuse` is enabled and the native backend cannot read or lower a unit.
+export class NativeRefusal extends Error {
+  constructor(message: string) {
+    super(message);
+  }
+}
+
 // Stops the backend with why it can't read or lower the unit. The build sends the units to clang.
 export function refuse(message: string): never {
   console.error(`fishc native-object: ${message}`);
@@ -294,9 +301,21 @@ export class Data {
   relAdd: i64[] = [];
 }
 
+// One parsed or constructed global variable or constant.
+export type Global = {
+  sym: i64;
+  constant: boolean;
+  data: Data;
+  ctors: boolean;
+  skip: boolean;
+  align: i64;
+};
+
 export class Ir {
   src: u8[];
   pos: usize = 0;
+  // When true, refusals throw `NativeRefusal` instead of exiting the process.
+  softRefuse: boolean = false;
   // Types.
   tk: i64[] = [];
   tsize: i64[] = [];
@@ -387,11 +406,11 @@ export class Ir {
     return true;
   }
 
-  expect(this: Mut<this>, word: string): void {
+  expect(this: Mut<this>, word: string): void throws NativeRefusal {
     if (!this.eat(word)) this.fail(`expected '${word}'`);
   }
 
-  fail(message: string): never {
+  fail(message: string): never throws NativeRefusal {
     let end = this.pos;
     while (
       end < this.src.length &&
@@ -402,9 +421,9 @@ export class Ir {
     let start = this.pos;
     while (start > 0 && this.src[start - 1]! !== NL && this.pos - start < 80)
       start--;
-    return refuse(
-      `${message} at '${new TextDecoder().decode(this.src.slice(start as i64, end as i64))}'`,
-    );
+    const detail = `${message} at '${new TextDecoder().decode(this.src.slice(start as i64, end as i64))}'`;
+    if (this.softRefuse) throw new NativeRefusal(detail);
+    return refuse(detail);
   }
 
   // A word: letters, digits, `.`, `_`, `$`, `-`.
@@ -431,7 +450,7 @@ export class Ir {
     return start;
   }
 
-  integer(this: Mut<this>): i64 {
+  integer(this: Mut<this>): i64 throws NativeRefusal {
     this.spaces();
     let negative = false;
     if (this.at() === 45) {
@@ -506,7 +525,7 @@ export class Ir {
     return (this.tk.length - 1) as i64;
   }
 
-  type(this: Mut<this>): i64 {
+  type(this: Mut<this>): i64 throws NativeRefusal {
     this.spaces();
     const c = this.at();
     const start = this.pos;
@@ -544,35 +563,34 @@ export class Ir {
       return this.named(at, this.pos - at);
     }
     const n = this.word();
-    const w: Ref<u8[]> = this.src;
     if (
       n === 3 &&
-      w[start]! === 112 &&
-      w[start + 1]! === 116 &&
-      w[start + 2]! === 114
+      this.src[start]! === 112 &&
+      this.src[start + 1]! === 116 &&
+      this.src[start + 2]! === 114
     )
       return T_PTR;
-    if (w[start]! === 105 && n >= 2) {
+    if (this.src[start]! === 105 && n >= 2) {
       let bits: i64 = 0;
       for (let i = start + 1; i < start + n; i++)
-        bits = bits * 10 + ((w[i]! - 48) as i64);
+        bits = bits * 10 + ((this.src[i]! - 48) as i64);
       if (bits === 1) return T_I1;
       if (bits === 8) return T_I8;
       if (bits === 16) return T_I16;
       if (bits === 32) return T_I32;
       if (bits === 64) return T_I64;
       if (bits === 128) return T_I128;
-      this.fail(`i${bits} has no layout here`);
+      return this.fail(`i${bits} has no layout here`);
     }
-    if (n === 4 && w[start]! === 118) return T_VOID;
-    if (n === 6 && w[start]! === 100) return T_DOUBLE;
-    if (n === 5 && w[start]! === 102) return T_FLOAT;
-    if (n === 5 && w[start]! === 108) return T_LABEL;
+    if (n === 4 && this.src[start]! === 118) return T_VOID;
+    if (n === 6 && this.src[start]! === 100) return T_DOUBLE;
+    if (n === 5 && this.src[start]! === 102) return T_FLOAT;
+    if (n === 5 && this.src[start]! === 108) return T_LABEL;
     this.pos = start;
     return this.fail("expected a type");
   }
 
-  private structType(this: Mut<this>, packed: boolean): i64 {
+  private structType(this: Mut<this>, packed: boolean): i64 throws NativeRefusal {
     this.pos++;
     let members: i64[] = [];
     this.spaces();
@@ -593,7 +611,7 @@ export class Ir {
     return this.layout(members, packed);
   }
 
-  private packedType(this: Mut<this>): i64 {
+  private packedType(this: Mut<this>): i64 throws NativeRefusal {
     this.pos++;
     this.spaces();
     if (this.at() !== 123) this.fail("expected '<{'");
@@ -626,7 +644,7 @@ export class Ir {
     return t;
   }
 
-  private arrayType(this: Mut<this>): i64 {
+  private arrayType(this: Mut<this>): i64 throws NativeRefusal {
     this.pos++;
     const n = this.integer();
     this.expect("x");
@@ -645,7 +663,7 @@ export class Ir {
   }
 
   // A named struct, laid out the first time it is asked for from its `type` line.
-  private named(this: Mut<this>, at: usize, len: usize): i64 {
+  private named(this: Mut<this>, at: usize, len: usize): i64 throws NativeRefusal {
     const known = this.namedId.get(this.src, at, len);
     if (known >= 0) return known;
     const line = this.namedAt.get(this.src, at, len);
@@ -719,6 +737,14 @@ export class Ir {
   // Reads every named type's place and every symbol's linkage, so functions read in any order can
   // be lowered as they come. Gives the starts of the `define` and global lines, in order.
   scan(this: Mut<this>): { defines: usize[]; globals: usize[] } {
+    try {
+      return this.scanThrowing();
+    } catch (e) {
+      return refuse(e.message);
+    }
+  }
+
+  scanThrowing(this: Mut<this>): { defines: usize[]; globals: usize[] } throws NativeRefusal {
     let defines: usize[] = [];
     let globals: usize[] = [];
     this.pos = 0;
@@ -808,7 +834,7 @@ export class Ir {
   }
 
   // The symbol a `define` line names, read from after `define`, marking it local when internal.
-  private defineSymbol(this: Mut<this>): i64 {
+  private defineSymbol(this: Mut<this>): i64 throws NativeRefusal {
     let local = false;
     let weak = false;
     while (true) {
@@ -841,17 +867,15 @@ export class Ir {
 
   // A global's line, from its start: its symbol, its type, whether it is constant, and its bytes.
   // External globals and `llvm.` globals other than the constructor list give no data.
-  global(
-    this: Mut<this>,
-    line: usize,
-  ): {
-    sym: i64;
-    constant: boolean;
-    data: Data;
-    ctors: boolean;
-    skip: boolean;
-    align: i64;
-  } {
+  global(this: Mut<this>, line: usize): Global {
+    try {
+      return this.globalThrowing(line);
+    } catch (e) {
+      return refuse(e.message);
+    }
+  }
+
+  globalThrowing(this: Mut<this>, line: usize): Global throws NativeRefusal {
     this.pos = line + 1;
     const at = this.name();
     const sym = this.symbolAt(at, this.pos - at);
@@ -900,7 +924,7 @@ export class Ir {
   }
 
   // A constant of type `t` written into `data` at `offset`.
-  constantInto(this: Mut<this>, t: i64, data: Mut<Data>, offset: i64): void {
+  constantInto(this: Mut<this>, t: i64, data: Mut<Data>, offset: i64): void throws NativeRefusal {
     this.spaces();
     if (
       this.eat("zeroinitializer") ||
@@ -938,15 +962,15 @@ export class Ir {
         if (this.at() !== QUOTE) this.fail("expected a string constant");
         this.pos++;
         let o = offset;
-        while (this.at() !== QUOTE) {
+        while (this.pos < this.src.length && this.at() !== QUOTE) {
           let b = this.at();
           this.pos++;
-          if (b === 92) {
+          if (b === 92 && this.pos + 1 < this.src.length) {
             b = ((hexDigit(this.at()) << 4) |
               hexDigit(this.src[this.pos + 1]!)) as u8;
             this.pos += 2;
           }
-          data.bytes[o as usize] = b;
+          if (o < (data.bytes.length as i64)) data.bytes[o as usize] = b;
           o++;
         }
         this.pos++;
@@ -975,7 +999,7 @@ export class Ir {
     if (size > 8) writeWord(data.bytes, (offset + 8) as usize, v.hi, 8);
   }
 
-  expectByte(this: Mut<this>, b: u8): void {
+  expectByte(this: Mut<this>, b: u8): void throws NativeRefusal {
     this.spaces();
     if (this.at() !== b)
       this.fail(`expected '${String.fromCharCode(b as u16)}'`);
@@ -983,7 +1007,7 @@ export class Ir {
   }
 
   // A scalar constant: an integer's or a float's bits, or a symbol plus an addend.
-  scalarConstant(this: Mut<this>, t: i64): { lo: i64; hi: i64; sym: i64 } {
+  scalarConstant(this: Mut<this>, t: i64): { lo: i64; hi: i64; sym: i64 } throws NativeRefusal {
     this.spaces();
     const c = this.at();
     if (c === AT) {
@@ -1026,7 +1050,7 @@ export class Ir {
 
   // `getelementptr (T, ptr base, indices...)` with constant indices: a symbol plus an offset, or
   // from null, the offset alone (a type's size).
-  private constantGep(this: Mut<this>): { lo: i64; hi: i64; sym: i64 } {
+  private constantGep(this: Mut<this>): { lo: i64; hi: i64; sym: i64 } throws NativeRefusal {
     this.eat("inbounds");
     this.expectByte(40);
     let t = this.type();
@@ -1087,6 +1111,14 @@ export class Ir {
 
   // Reads the function whose `define` line starts at `line` into `f`.
   func(this: Mut<this>, line: usize): void {
+    try {
+      this.funcThrowing(line);
+    } catch (e) {
+      refuse(e.message);
+    }
+  }
+
+  funcThrowing(this: Mut<this>, line: usize): void throws NativeRefusal {
     this.f = new Func();
     this.locals = new ByteMap(256);
     this.labels = new ByteMap(64);
@@ -1150,7 +1182,7 @@ export class Ir {
       if (c !== SPACE) {
         // A block's label.
         const n = this.pos;
-        while (this.at() !== 58) this.pos++;
+        while (this.pos < this.src.length && this.at() !== 58) this.pos++;
         block = this.label(n, this.pos - n);
         this.f.bfirst[block as usize] = this.f.iop.length as i64;
         this.skipLine();
@@ -1168,7 +1200,7 @@ export class Ir {
   }
 
   // Skips a value's attributes, giving whether `signext` was one.
-  attributes(this: Mut<this>): boolean {
+  attributes(this: Mut<this>): boolean throws NativeRefusal {
     let signedArg = false;
     while (true) {
       this.spaces();
@@ -1209,9 +1241,10 @@ export class Ir {
         !this.eat("noalias") &&
         !this.eat("nonnull") &&
         !this.eat("noundef")
-      )
+      ) {
         // Others, such as `byval` and `sret`, may change how the value is passed.
         this.fail("an attribute the native backend doesn't read");
+      }
     }
   }
 
@@ -1247,7 +1280,7 @@ export class Ir {
   }
 
   // An operand of type `t`, pushed; gives its index.
-  operand(this: Mut<this>, t: i64): i64 {
+  operand(this: Mut<this>, t: i64): i64 throws NativeRefusal {
     this.spaces();
     const c = this.at();
     let kind = O_INT;
@@ -1297,7 +1330,7 @@ export class Ir {
   }
 
   // A constant aggregate as bytes and symbols; gives its blob id.
-  private blob(this: Mut<this>, t: i64): i64 {
+  private blob(this: Mut<this>, t: i64): i64 throws NativeRefusal {
     let data = new Data();
     data.bytes = new Array(this.tsize[t as usize]! as usize).fill(0 as u8);
     this.constantInto(t, data, 0);
@@ -1316,13 +1349,13 @@ export class Ir {
   }
 
   // A typed operand: `T value`.
-  typed(this: Mut<this>): i64 {
+  typed(this: Mut<this>): i64 throws NativeRefusal {
     const t = this.type();
     this.attributes();
     return this.operand(t);
   }
 
-  labelOperand(this: Mut<this>): i64 {
+  labelOperand(this: Mut<this>): i64 throws NativeRefusal {
     this.expect("label");
     this.spaces();
     if (this.at() !== PERCENT) this.fail("expected a label");
@@ -1352,7 +1385,7 @@ export class Ir {
   }
 
   // Skips `, align N` and orderings at the end of a memory instruction.
-  private tail(this: Mut<this>): void {
+  private tail(this: Mut<this>): void throws NativeRefusal {
     while (true) {
       this.spaces();
       if (this.at() !== COMMA) return;
@@ -1368,7 +1401,7 @@ export class Ir {
   }
 
   // An atomic's ordering and its scope, which every atomic here is at least as strong as.
-  private ordering(this: Mut<this>): void {
+  private ordering(this: Mut<this>): void throws NativeRefusal {
     if (this.eat("syncscope")) {
       this.expectByte(40);
       this.name();
@@ -1386,7 +1419,7 @@ export class Ir {
   }
 
   // Refuses a line with anything but metadata left on it, which no lowering would know of.
-  private ended(this: Mut<this>): void {
+  private ended(this: Mut<this>): void throws NativeRefusal {
     this.spaces();
     if (this.at() === NL || this.at() === 0) return;
     if (this.comma()) {
@@ -1397,7 +1430,7 @@ export class Ir {
   }
 
   // One instruction line, from its leading spaces.
-  private instruction(this: Mut<this>): void {
+  private instruction(this: Mut<this>): void throws NativeRefusal {
     this.spaces();
     let result: i64 = -1;
     let resultStart: usize = 0;
@@ -1558,7 +1591,7 @@ export class Ir {
           this.pos++;
           continue;
         }
-        if (this.at() === 93) break;
+        if (this.at() === 93 || this.pos >= this.src.length) break;
         this.type();
         this.operand(t);
         this.expectByte(COMMA);
@@ -1673,7 +1706,7 @@ export class Ir {
 
   // A call's return type and callee and arguments, pushed as operands with the callee first. Gives
   // the return type and the count of fixed parameters for a variadic callee, or -1.
-  private call(this: Mut<this>): i64[] {
+  private call(this: Mut<this>): i64[] throws NativeRefusal {
     while (
       this.eat("fastcc") ||
       this.eat("ccc") ||
@@ -1693,7 +1726,7 @@ export class Ir {
       let n: i64 = 0;
       while (true) {
         this.spaces();
-        if (this.at() === 41) break;
+        if (this.at() === 41 || this.pos >= this.src.length) break;
         if (this.at() === 46) {
           this.pos += 3;
           fixed = n;
@@ -1742,7 +1775,7 @@ export class Ir {
   }
 
   // A comparison's predicate: `ugt` and its like name one of icmp's and another of fcmp's.
-  private predicate(this: Mut<this>, float: boolean): i64 {
+  private predicate(this: Mut<this>, float: boolean): i64 throws NativeRefusal {
     this.spaces();
     const start = this.pos;
     const n = this.word();
@@ -1786,7 +1819,7 @@ export class Ir {
     return this.fail("an unknown predicate");
   }
 
-  private rmwOp(this: Mut<this>): i64 {
+  private rmwOp(this: Mut<this>): i64 throws NativeRefusal {
     const names = [
       "xchg",
       "add",

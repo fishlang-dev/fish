@@ -122,7 +122,7 @@ export class JsValues<H extends CodegenHost> {
 
   // Whether a call into JS raises an error, as one given a callback that throws does.
   jsThrows(at: Ref<Expr>): boolean {
-    return this.host.cur().raises.get(at) !== undefined;
+    return this.host.tree().raiseOf(at.id) !== undefined;
   }
 
   // A call given a callback that throws: what JS let out of it, given back at `thrown` when the
@@ -142,7 +142,7 @@ export class JsValues<H extends CodegenHost> {
     this.host.emit(`${failed} = icmp eq ptr ${result}, null`);
     this.host.emit(`br i1 ${failed}, label %${bad}, label %${ok}`);
     this.host.startBlock(bad);
-    const from = this.host.cur().raises.get(at)?.from;
+    const from = this.host.tree().raiseOf(at.id)?.from;
     if (from === undefined) {
       this.host.emit("unreachable");
       this.host.startBlock(ok);

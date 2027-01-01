@@ -19,6 +19,7 @@ import { runStartUp } from "./startup.fsh";
 import { expanded, sourced } from "./analysis.fsh";
 import {
   checkKeeping,
+  checkKeepingAsync,
   recheckKept,
   type Checked,
   type CheckerParts,
@@ -149,6 +150,14 @@ export class Queries {
   /** @throws {CompileError | Error | IoError} */
   checkedPrepared(this: Ref<this>, prepared: Prepared): Kept {
     return checkedPrepared(prepared, this.editing, this.open);
+  }
+
+  /** @throws {CompileError | Error | IoError} */
+  async checkedPreparedAsync(
+    this: Ref<this>,
+    prepared: Prepared,
+  ): Promise<Kept> {
+    return await checkedPreparedAsync(prepared, this.editing, this.open);
   }
 }
 
@@ -286,6 +295,37 @@ function checkedPrepared(
     found !== undefined ? "cache hit" : "cache miss",
   );
   let made = checkedLoaded(compilation, loaded, false, editing, open);
+  if (key !== "" && found === undefined) kept(key, made.checked);
+  return {
+    checked: made.checked,
+    parts: made.parts,
+    loaded: made.loaded,
+    contents,
+    carried: 0,
+  };
+}
+
+// Compiler check pipeline; async only to await parallel move-check workers.
+@allow("blocking")
+/** @throws {CompileError | Error | IoError} */
+async function checkedPreparedAsync(
+  prepared: Prepared,
+  editing: boolean,
+  open: Ref<Map<string, string>>,
+): Promise<Kept> {
+  let { compilation, loaded, contents, key } = prepared;
+  const found = key !== "" ? readCheck(checkPath(key), key) : undefined;
+  noteCache(
+    compilation.session,
+    found !== undefined ? "cache hit" : "cache miss",
+  );
+  let made = await checkedLoadedAsync(
+    compilation,
+    loaded,
+    false,
+    editing,
+    open,
+  );
   if (key !== "" && found === undefined) kept(key, made.checked);
   return {
     checked: made.checked,
@@ -539,6 +579,27 @@ export function checkedSource(
   return { checked: made.checked, loaded: made.loaded };
 }
 
+/** @throws {CompileError | Error | IoError} */
+export async function checkedSourceAsync(
+  compilation: Compilation,
+  file: string,
+  src: string,
+  taken: Set<string> | false,
+  looked: Mut<string[]>,
+): Promise<{ checked: Checked; loaded: Loaded }> {
+  let none = new Map<string, string>();
+  let made = await checkedSourceKeepingAsync(
+    compilation,
+    file,
+    src,
+    taken,
+    looked,
+    none,
+    false,
+  );
+  return { checked: made.checked, loaded: made.loaded };
+}
+
 // `checkedSource`, giving back what the checker kept besides its tables as well.
 /** @throws {CompileError | Error | IoError} */
 export function checkedSourceKeeping(
@@ -554,6 +615,80 @@ export function checkedSourceKeeping(
   let modules = loadedFrom(program, file, src, looked, open);
   stopAfter(program.session, "parse");
   return checkedLoaded(program, modules, taken, editing, open);
+}
+
+// Compiler check pipeline; async only to await parallel move-check workers.
+@allow("blocking")
+/** @throws {CompileError | Error | IoError} */
+export async function checkedSourceKeepingAsync(
+  compilation: Compilation,
+  file: string,
+  src: string,
+  taken: Set<string> | false,
+  looked: Mut<string[]>,
+  open: Ref<Map<string, string>>,
+  editing: boolean,
+): Promise<{ checked: Checked; loaded: Loaded; parts: CheckerParts | undefined }> {
+  let program = compilation;
+  let modules = loadedFrom(program, file, src, looked, open);
+  stopAfter(program.session, "parse");
+  return await checkedLoadedAsync(program, modules, taken, editing, open);
+}
+
+// Compiler check pipeline; async only to await parallel move-check workers.
+@allow("blocking")
+/** @throws {CompileError | Error | IoError} */
+export async function checkedLoadedAsync(
+  compilation: Compilation,
+  loaded: Loaded,
+  taken: Set<string> | false,
+  editing: boolean,
+  open: Ref<Map<string, string>>,
+): Promise<{ checked: Checked; loaded: Loaded; parts: CheckerParts | undefined }> {
+  let program = compilation;
+  let modules = loaded;
+  const library = taken !== false;
+  let syntax: CompileError[] = [];
+  while (program.syntax !== undefined && program.syntax!.length > 0)
+    syntax.push(program.syntax!.shift()!);
+  let statements: Stmt[];
+  try {
+    if (editing) {
+      const first = modules.modules[0]!.pkg;
+      let own: string[] = [];
+      for (const m of modules.modules)
+        if (m.pkg === first && !m.path.startsWith("std:")) own.push(m.path);
+      liftTests(program, modules.modules, own);
+      liftFuzz(program, modules.modules, own);
+      liftBenches(program, modules.modules, own);
+    }
+    statements = expanded(program, modules, library);
+  } catch (e) {
+    if (e instanceof CompileError)
+      throw sourced(
+        withSyntax(syntax, e),
+        copyNames(program.names),
+        modules.sources,
+      );
+    throw e;
+  }
+  try {
+    let { checked, parts } = await checkedProgramAsync(
+      program,
+      statements,
+      taken,
+      modules.sources,
+      editing,
+      syntax,
+    );
+    for (let i: usize = 0; i < checked.warnings.length; i++)
+      checked.warnings[i]!.sources = [...modules.sources];
+    return { checked, loaded: modules, parts };
+  } catch (e) {
+    if (e instanceof CompileError)
+      throw withMissingImports(e, moduleSources(modules.modules), open);
+    throw e;
+  }
 }
 
 // The program loaded, then expanded and checked. Apart from the load so that whatever drives a
@@ -740,6 +875,28 @@ function recheckedSourced(
   }
 }
 
+/** @throws {CompileError} */
+async function checkedSourcedAsync(
+  compilation: Compilation,
+  program: Stmt[],
+  taken: Set<string> | false,
+  sources: Ref<Source[]>,
+  module: boolean,
+  syntax: CompileError[],
+): Promise<{ checked: Checked; parts: CheckerParts | undefined }> {
+  const clean = syntax.length === 0;
+  try {
+    if (clean)
+      return await checkKeepingAsync(compilation, program, taken, false, module);
+    await checkKeepingAsync(compilation, program, taken, false, module);
+  } catch (e) {
+    if (e instanceof CompileError)
+      throw sourced(withSyntax(syntax, e), undefined, sources);
+    throw e;
+  }
+  throw sourced(withSyntax(syntax, undefined), undefined, sources);
+}
+
 // `check` of a whole program, timed as the check stage, its errors given the program's files.
 /** @throws {CompileError} */
 export function checkedProgram(
@@ -752,6 +909,31 @@ export function checkedProgram(
 ): { checked: Checked; parts: CheckerParts | undefined } {
   const started = stageStart(compilation.session);
   let done = checkedSourced(
+    compilation,
+    program,
+    taken,
+    sources,
+    module,
+    syntax,
+  );
+  stageEnd(done.checked.tables.session, "check", started);
+  stopAfter(done.checked.tables.session, "check");
+  return done;
+}
+
+// Compiler check pipeline; async only to await parallel move-check workers.
+@allow("blocking")
+/** @throws {CompileError} */
+export async function checkedProgramAsync(
+  compilation: Compilation,
+  program: Stmt[],
+  taken: Set<string> | false,
+  sources: Ref<Source[]>,
+  module = false,
+  syntax: CompileError[] = [],
+): Promise<{ checked: Checked; parts: CheckerParts | undefined }> {
+  const started = stageStart(compilation.session);
+  let done = await checkedSourcedAsync(
     compilation,
     program,
     taken,

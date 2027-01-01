@@ -1999,10 +1999,11 @@ class Codegen implements PrintHost, CodegenHost {
   // closure lends is in its own instance's tables, not this one's.
   mutLent(i: InstanceId, statements: Ref<Stmt[]>): Set<string> {
     let names = new Set<string>();
+    const hir = this.hirFor(i);
     const x = this.inst(i);
     walk({ of: "stmts", node: statements }, (n) => {
       if (n.of !== "expr") return;
-      const r = this.recOf(x.coercions.get(n.node));
+      const r = this.recOf(hir.coercionOf(n.node.id));
       if (r?.kind !== "ref" || !r.mutable) return;
       let e: Ref<Expr> = n.node;
       while (
@@ -2082,6 +2083,10 @@ class Codegen implements PrintHost, CodegenHost {
     return entered!;
   }
 
+  hirFor(id: InstanceId): Hir {
+    return lowerInstance(this.tables.arenas, id);
+  }
+
   typeAt(e: Ref<Expr>): Type | undefined {
     return this.tree().typeOf(e.id);
   }
@@ -2104,6 +2109,10 @@ class Codegen implements PrintHost, CodegenHost {
 
   localAt(n: Ref<Expr | Stmt | Param | ObjectProp>): LocalId | undefined {
     return this.tree().localOf(n.id);
+  }
+
+  localById(id: usize): LocalId | undefined {
+    return this.tree().localOf(id);
   }
 
   callOf(e: Ref<Expr>): InstanceId | undefined {
@@ -3069,18 +3078,18 @@ class Codegen implements PrintHost, CodegenHost {
       given.value === undefined
     )
       return false;
-    const calls = this.inst(c).calls.clone();
+    const hir = this.hirFor(c);
     let pure = true;
     walkWhile({ of: "expr", node: given.value }, (n) => {
       if (!pure || n.of === "typeNode") return false;
       if (n.of !== "expr") pure = false;
       else if (n.node.kind === "call")
-        pure = this.readsProcess(calls.get(n.node));
-      else if (calls.has(n.node))
+        pure = this.readsProcess(hir.callOf(n.node.id));
+      else if (hir.callOf(n.node.id) !== undefined)
         pure =
           n.node.kind === "ident" &&
-          (this.bodyAt(calls.get(n.node)!).comptime === "const" ||
-            this.readsProcess(calls.get(n.node)));
+          (this.bodyAt(hir.callOf(n.node.id)!).comptime === "const" ||
+            this.readsProcess(hir.callOf(n.node.id)));
       else if (
         !PURE_KINDS.has(n.node.kind) ||
         (n.node.kind === "unary" &&
@@ -3950,7 +3959,7 @@ class Codegen implements PrintHost, CodegenHost {
   printedType(a: Ref<Expr>): Type {
     return a.kind === "string"
       ? "string"
-      : (this.cur().spelled?.get(a) ?? this.valueType(a));
+      : (this.tree().spelledOf(a.id) ?? this.valueType(a));
   }
 
   // An object's fields in the order its written type spells them, when that type has as many.
@@ -4692,7 +4701,7 @@ class Codegen implements PrintHost, CodegenHost {
       // still holds its value in its declared union's payload, which is where a call changes it.
       if (
         object.kind === "member" &&
-        this.cur().narrowedFields?.has(object) === true &&
+        this.tree().narrowedFieldOf(object.id) !== undefined &&
         this.evaluation().lendable(object.object, true)
       ) {
         const field = this.evaluation().stored(object);
@@ -4833,7 +4842,7 @@ class Codegen implements PrintHost, CodegenHost {
     }
     if (
       e.kind !== "member" ||
-      this.cur().calls.has(e) ||
+      this.called(e) ||
       this.arrays().madeFresh(e) ||
       this.unwraps(e.object) ||
       !this.typed(e.object)
@@ -4905,14 +4914,13 @@ class Codegen implements PrintHost, CodegenHost {
   }
 
   private isLasting(this: Ref<this>, object: Ref<Expr>): boolean {
-    const lasting = this.cur().lasting?.clone();
-    return lasting !== undefined && lasting.has(object.id);
+    return this.tree().isLasting(object.id);
   }
 
   private inDeadBranch(this: Mut<this>, given: Ref<Expr>): boolean {
     const e = this.places().seenThrough(given);
     if (this.places().neverHeld(e)) return true;
-    if (e.kind !== "member" || this.cur().calls.has(e)) return false;
+    if (e.kind !== "member" || this.called(e)) return false;
     return this.inDeadBranch(e.object);
   }
 
@@ -5020,8 +5028,7 @@ class Codegen implements PrintHost, CodegenHost {
         ? this.cur().frame!.lent.get(e.id)
         : undefined;
     const lasted = this.lasting;
-    const lasting = this.cur().lasting?.clone();
-    if (lasting !== undefined && lasting.has(e.id)) this.lasting = true;
+    if (this.tree().isLasting(e.id)) this.lasting = true;
     if (field === undefined) {
       const v = this.converted(e, consume);
       this.lasting = lasted;
@@ -5084,14 +5091,13 @@ class Codegen implements PrintHost, CodegenHost {
       e.kind === "ident" ||
       e.kind === "this" ||
       e.kind === "super" ||
-      (e.kind === "member" && !this.cur().calls.has(e))
+      (e.kind === "member" && !this.called(e))
     );
   }
 
   began(this: Mut<this>, e: Ref<Expr>): void {
     if (this.resuming === undefined) return;
-    const after = this.cur().behind?.clone();
-    if (after === undefined || !after.firsts.has(e.id)) return;
+    if (!this.tree().isBehindFirst(e.id)) return;
     if (this.begun.get(e.id)?.started === this.started) return;
     const made = this.known.get(e) ?? this.fixed.get(e);
     this.begun.set(e.id, {
@@ -5102,9 +5108,7 @@ class Codegen implements PrintHost, CodegenHost {
 
   heldBefore(e: Ref<Expr>): boolean {
     if (this.resuming === undefined) return false;
-    const after = this.cur().behind?.clone();
-    if (after === undefined) return false;
-    const first = after.of.get(e.id);
+    const first = this.tree().behindOfMatch(e.id);
     if (first === undefined) return false;
     const at = this.begun.get(first)?.at;
     if (at === undefined) return true;
@@ -5343,7 +5347,7 @@ class Codegen implements PrintHost, CodegenHost {
       return boxed;
     }
     const dyn =
-      this.cur().boxedMembers?.get(e) ??
+      this.tree().boxedMemberOf(e.id) ??
       (to !== undefined && isDyn(this.tables.typing, to) && !this.unwraps(e)
         ? to
         : undefined);
@@ -5496,7 +5500,7 @@ class Codegen implements PrintHost, CodegenHost {
     };
     // An `as` that checks a refinement gives the value it checked.
     if (this.places().givesOperand(e))
-      return this.cur().refinedAs?.has(e) === true
+      return this.tree().isRefinedAs(e.id)
         ? undefined
         : through(this, readsFrom(e));
     // A choice that may be changed is lent where it is only when all it may give are places.
@@ -5662,7 +5666,7 @@ class Codegen implements PrintHost, CodegenHost {
     const from = this.places().seenThrough(e.object);
     if (
       from.kind === "member" &&
-      this.cur().narrowedFields?.has(from) === true &&
+      this.tree().narrowedFieldOf(from.id) !== undefined &&
       this.evaluation().lendable(from.object, true)
     ) {
       const stored = this.evaluation().stored(from);
@@ -5863,7 +5867,7 @@ class Codegen implements PrintHost, CodegenHost {
     if (
       mutable &&
       !fresh &&
-      this.cur().narrowedFields?.has(bare(e)) !== true &&
+      this.tree().narrowedFieldOf(bare(e).id) === undefined &&
       !this.places().neverHeld(e) &&
       this.places().lentMut(e, this.coercionAt(e)) === "place"
     ) {

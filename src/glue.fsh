@@ -1172,7 +1172,7 @@ export class Glue<H extends CodegenHost> {
     const w = this.host.temp();
     this.host.emit(`${w} = call ptr @fsh_rt_json_new()`);
     const part =
-      this.host.cur().spelled?.get(x) ??
+      this.host.tree().spelledOf(x.id) ??
       this.host.coercionAt(x) ??
       this.host.typeAt(x)!;
     this.jsonWrite(w, v, part);
@@ -1836,7 +1836,7 @@ export class Glue<H extends CodegenHost> {
             : {
                 text: true,
                 depth: 4,
-                json: this.host.cur().jsonArgs?.has(args[from + i]!) === true,
+                json: this.host.tree().isJsonArg(args[from + i]!.id),
               },
         );
       return needs;
@@ -1893,7 +1893,7 @@ export class Glue<H extends CodegenHost> {
           pieces.push(piece);
         } else {
           const type =
-            this.host.cur().spelled?.get(a) ?? this.host.valueType(a);
+            this.host.tree().spelledOf(a.id) ?? this.host.valueType(a);
           if (name === "table" && !plain(this.host.tables.typing, type))
             table = this.tabled(evaluated[i]!, type);
           const piece: [string, Type] =

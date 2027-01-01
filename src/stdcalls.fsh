@@ -353,7 +353,7 @@ export class StdCalls<H extends CodegenHost> {
     this.host.emit(`${failed} = icmp ne i32 ${status}, 1`);
     this.host.emit(`br i1 ${failed}, label %${bad}, label %${good}`);
     this.host.startBlock(bad);
-    const part = this.host.cur().raises.get(e)!.from as ClassType;
+    const part = this.host.tree().raiseOf(e.id)!.from as ClassType;
     const ioError2 = this.host.ioError(parts, part);
     this.host.raised(e, ioError2);
     this.host.startBlock(good);
@@ -2249,8 +2249,8 @@ export class StdCalls<H extends CodegenHost> {
     if (this.host.bodyAt(target).closure !== undefined) {
       pointer = this.host.tables.selfCalls.has(e)
         ? "%env"
-        : this.host.cur().envs?.has(e) === true
-          ? this.invocation().envFor(target, this.host.cur().envs!.get(e)!.env)
+        : this.host.tree().envOf(e.id) !== undefined
+          ? this.invocation().envFor(target, this.host.tree().envOf(e.id)!.env)
           : this.host.inst(target).generator === undefined &&
               this.host.inst(target).future === undefined &&
               this.host.fresh(e.callee) &&
@@ -2340,7 +2340,7 @@ export class StdCalls<H extends CodegenHost> {
         const moves =
           this.host.tables.typing.rec(part7).once !== undefined &&
           (this.host.fresh(e.callee) ||
-            this.host.cur().consumes.has(e.callee.id));
+            this.host.tree().consumes(e.callee.id));
         if (moves)
           this.host.emit(
             `store ${this.host.llvm(part7)} zeroinitializer, ptr ${pointer!}`,
@@ -2518,7 +2518,7 @@ export class StdCalls<H extends CodegenHost> {
       !this.host.coerced(arg) &&
       !this.host.known.has(arg) &&
       this.host.pairOf(arg.callee) === undefined &&
-      this.host.cur().absent?.has(arg) !== true &&
+      !this.host.tree().isAbsent(arg.id) &&
       !(arg.callee.kind === "member" && this.host.unwraps(arg.callee.object))
     ) {
       const callee = this.host.callOf(arg);
@@ -2727,9 +2727,9 @@ export class StdCalls<H extends CodegenHost> {
       this.host.localAt(a) === undefined ||
       this.host.callOf(a) !== undefined ||
       this.host.known.has(a) ||
-      this.host.cur().copiesOut.has(a) ||
+      this.host.tree().copiesOut(a.id) ||
       this.host.tables.jsExports.has(a) ||
-      this.host.cur().envs?.has(a) === true ||
+      this.host.tree().envOf(a.id) !== undefined ||
       this.host.pairOf(a) !== undefined
     )
       return false;
@@ -2988,7 +2988,7 @@ export class StdCalls<H extends CodegenHost> {
     e: Ref<Extract<Expr, { kind: "call" }>>,
     answer: string,
   ) {
-    const predicate = this.host.cur().predicates!.get(e)!;
+    const predicate = this.host.tree().predicateOf(e.id)!;
     const { index, type, yes, no } = predicate;
     const written = predicate.said;
     if (predicate.receiver !== undefined) {
@@ -3002,13 +3002,13 @@ export class StdCalls<H extends CodegenHost> {
       index < e.args.length ? e.args[index]! : undefined;
     if (arg === undefined || (arg.kind !== "ident" && arg.kind !== "member"))
       return;
-    if (this.host.cur().consumes.has(arg.id)) return;
+    if (this.host.tree().consumes(arg.id)) return;
     let v: string, whole: Type;
     let changed = false;
     // Read as it is held, not as the `unknown` the call was lent, nor as what a check before left.
     if (
       arg.kind === "member" &&
-      this.host.cur().narrowedFields?.has(arg) === true &&
+      this.host.tree().narrowedFieldOf(arg.id) !== undefined &&
       this.host.lendable(arg.object, true)
     ) {
       const at = this.host.address(arg, true);

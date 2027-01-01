@@ -208,10 +208,15 @@ import {
   writeNpmPackage,
   type NpmPackageMeta,
 } from "./npm.fsh";
-import { pythonOf } from "./python.fsh";
+import { pythonOf, PYTHON_SHIM_C } from "./python.fsh";
 import { componentOf } from "./component.fsh";
-import { mobileOf, typeName, type Mobile } from "./mobile.fsh";
-import { bareMetalRefusal, boardSource, linkerScript } from "./mcu.fsh";
+import { JNI_SHIM_C, mobileOf, typeName, type Mobile } from "./mobile.fsh";
+import {
+  bareMetalRefusal,
+  boardSource,
+  linkerScript,
+  startupShim,
+} from "./mcu.fsh";
 import { bundleKept, NPM_MARK, npmPartsIn, type NpmPart } from "./bundle.fsh";
 import { JS_NATIVE } from "./js_native.fsh";
 import {
@@ -241,7 +246,10 @@ import {
   runtimeUnitCacheKey,
   type RuntimeUnitOverride,
 } from "./runtime_units.fsh";
-import { objectOf } from "./macho.fsh";
+import { elfArm64ObjectOf, elfX86_64ObjectOf } from "./elf.fsh";
+import { refuse } from "./irread.fsh";
+import { machoX86_64ObjectOf, objectOf } from "./macho.fsh";
+import { buildMirUnit, type MirUnit } from "./mir.fsh";
 import { evaluate } from "./eval.fsh";
 import {
   cachedObjects,
@@ -725,6 +733,7 @@ import { type Kept } from "./incremental.fsh";
 import {
   checkedProgram,
   checkedSource,
+  checkedSourceAsync,
   Queries,
   type Prepared,
 } from "./queries.fsh";
@@ -752,6 +761,14 @@ import {
   type DaemonRequest,
   type Served,
 } from "./daemon.fsh";
+import {
+  formatWorkerResponse,
+  parseWorkerBuildFlags,
+  parseWorkerRequest,
+  StdinLineReader,
+  type WorkerRequest,
+  type WorkerResponse,
+} from "./worker.fsh";
 import { startTrace, traceJson, traceTree } from "./comptrace.fsh";
 import {
   checkPath,
@@ -937,6 +954,404 @@ function daemonBuild(r: Ref<DaemonRequest>, kept: Kept | undefined): Served {
     return { reply: { code: 1, stderr: shown, stale: false }, kept: undefined };
   }
 }
+
+// Persistent caches held across sequential requests in a `fishc worker` / `fishc build --batch`
+// process. Parsed std sections and runtime object digests are reused, while every per-program
+// compilation table and global diagnostic flag is reset before each request.
+export type WorkerCache = {
+  std: {
+    kept: Stmt[][];
+    times: usize[];
+    parses: usize;
+    last: usize;
+    eager?: boolean;
+  };
+  clang?: string;
+  clangCc?: string;
+  digests: Map<string, string>;
+  mathUnits?: Unit[];
+};
+
+export function newWorkerCache(): WorkerCache {
+  return {
+    std: { kept: [], times: [], parses: 0, last: 0, eager: true },
+    digests: new Map<string, string>(),
+  };
+}
+
+function copyDigests(src: Ref<Map<string, string>>): Map<string, string> {
+  let out = new Map<string, string>();
+  for (const [k, v] of src) out.set(k.clone(), v.clone());
+  return out;
+}
+
+function copyUnits(src: Ref<Unit[] | undefined>): Unit[] | undefined {
+  if (src === undefined) return undefined;
+  let out: Unit[] = [];
+  for (const u of src!) {
+    out.push({
+      name: u.name.clone(),
+      args: u.args.clone(),
+      stdin: u.stdin === undefined ? undefined : u.stdin!.clone(),
+      kept: u.kept === undefined ? undefined : u.kept!.clone(),
+      inputs: u.inputs.clone(),
+    });
+  }
+  return out;
+}
+
+function cloneWorkerStd(std: Ref<WorkerCache["std"]>): WorkerCache["std"] {
+  return {
+    kept: std.kept.clone(),
+    times: std.times.clone(),
+    parses: std.parses,
+    last: std.last,
+    eager: true,
+  };
+}
+
+// Serves one batch-worker request using `cache` for shared std/runtime state while isolating all
+// per-program compilation state, flags, working directory, and environment overrides.
+export function handleWorkerRequest(
+  req: Ref<WorkerRequest>,
+  cache: Mut<WorkerCache>,
+): WorkerResponse {
+  if (req.command === "ping")
+    return { id: req.id.clone(), exitCode: 0, stdout: "pong", stderr: "" };
+  if (req.command === "quit")
+    return { id: req.id.clone(), exitCode: 0, stdout: "", stderr: "" };
+
+  const savedCwd = process.cwd();
+  let savedEnv: { key: string; had: boolean; value: string }[] = [];
+  const setTempEnv = (key: string, value: string | undefined): void => {
+    let seen = false;
+    for (const entry of savedEnv) {
+      if (entry.key === key) {
+        seen = true;
+        break;
+      }
+    }
+    if (!seen) {
+      const prev = process.env[key];
+      savedEnv.push({
+        key: key.clone(),
+        had: prev !== undefined,
+        value: prev ?? "",
+      });
+    }
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value!;
+  };
+
+  try {
+    // Reset all process-global diagnostic flags before every request so one build never leaks
+    // formatting or error-folding state into the next.
+    HINTED.store(false);
+    GITHUB.store(req.errorFormat === "github");
+    ALL_ERRORS.store(req.allErrors === true);
+    EXPLAIN.store(req.explain === true);
+
+    if (req.cwd !== undefined && req.cwd! !== "") process.chdir(req.cwd!);
+    if (req.env !== undefined) {
+      for (const [k, v] of Object.entries(req.env!)) setTempEnv(k, v);
+    }
+    if (req.colour === false) {
+      setTempEnv("NO_COLOR", "1");
+      setTempEnv("FORCE_COLOR", undefined);
+    } else if (req.colour === true) {
+      setTempEnv("FORCE_COLOR", "1");
+      setTempEnv("NO_COLOR", undefined);
+    }
+
+    if (req.command === "parse") {
+      const src = readFileSync(req.file, "utf8");
+      parse(src, { last: 0 });
+      return { id: req.id.clone(), exitCode: 0, stdout: "", stderr: "" };
+    }
+
+    const parsedFlags = parseWorkerBuildFlags(req.flags ?? []);
+    if (!parsedFlags.ok)
+      return {
+        id: req.id.clone(),
+        exitCode: 2,
+        stdout: "",
+        stderr: `fishc worker: ${parsedFlags.error}\n`,
+      };
+
+    let runtimeUnitOverrides: RuntimeUnitOverride[] = [];
+    if (req.runtimeUnits !== undefined && req.runtimeUnits!.length > 0) {
+      const parsedUnits = parseRuntimeUnitFlags(req.runtimeUnits!, {
+        sourceRoot: sourceRoot(),
+      });
+      if (!parsedUnits.ok)
+        return {
+          id: req.id.clone(),
+          exitCode: 2,
+          stdout: "",
+          stderr: `fishc worker: ${parsedUnits.error}\n`,
+        };
+      runtimeUnitOverrides = parsedUnits.overrides;
+    }
+
+    let session = cachedSession();
+    session.std = cloneWorkerStd(cache.std);
+    session.clang = cache.clang;
+    session.clangCc = cache.clangCc;
+    session.digests = copyDigests(cache.digests);
+    session.mathUnits = copyUnits(cache.mathUnits);
+    session.locking.locked = req.locked === true;
+    session.locking.offline = req.offline === true;
+    if (req.noCache === true || runtimeUnitOverrides.length > 0)
+      session.checkCache = false;
+    if (runtimeUnitOverrides.length > 0)
+      session.runtimeUnits = copyRuntimeUnitOverrides(runtimeUnitOverrides);
+    if (parsedFlags.flags.length > 0 || req.overflowChecks !== undefined) {
+      session.build = {
+        triple: "",
+        release: false,
+        flags: parsedFlags.flags,
+        overflowChecks: req.overflowChecks,
+      };
+    }
+
+    const release = req.release === true;
+    const leaks = req.leaks === true;
+    const debug = req.debug === true;
+    const deny = req.denyWarnings === true;
+    const targetName =
+      req.target !== undefined && req.target! !== "" ? req.target : undefined;
+    const sysrootName =
+      req.sysroot !== undefined && req.sysroot! !== ""
+        ? req.sysroot
+        : undefined;
+    const wasm = targetName !== undefined && isWasm(targetName!);
+    const panicking: Panic =
+      wasm || req.panic === "abort" ? "abort" : "unwind";
+
+    if (req.command === "check") {
+      let made = checkedFile(plain(session), req.file);
+      cache.std = {
+        kept: made.session.std.kept.splice(0),
+        times: made.session.std.times.splice(0),
+        parses: made.session.std.parses,
+        last: made.session.std.last,
+        eager: true,
+      };
+      let stderr = "";
+      const src = readFileSync(req.file, "utf8");
+      const kind = deny ? "error" : "warning";
+      for (const w of made.warnings)
+        stderr += `${painted(w, req.file, src, kind)}\n`;
+      if (deny && made.warnings.length > 0) {
+        stderr += `fishc check: ${made.warnings.length} warning${made.warnings.length === 1 ? "" : "s"} denied by '--deny-warnings'\n`;
+        return { id: req.id.clone(), exitCode: 1, stdout: "", stderr };
+      }
+      return { id: req.id.clone(), exitCode: 0, stdout: "", stderr };
+    }
+
+    if (req.emitLlvm === true) {
+      let looked: string[] = [];
+      const src = readFileSync(req.file, "utf8");
+      let made = compiledIn(
+        newCompilation(plain(session)),
+        src,
+        req.file,
+        release,
+        panicking,
+        false,
+        leaks,
+        debug,
+        looked,
+        false,
+      );
+      cache.std = {
+        kept: made.checked.tables.session.std.kept.splice(0),
+        times: made.checked.tables.session.std.times.splice(0),
+        parses: made.checked.tables.session.std.parses,
+        last: made.checked.tables.session.std.last,
+        eager: true,
+      };
+      let stderr = "";
+      if (deny && made.checked.warnings.length > 0) {
+        for (const w of made.checked.warnings)
+          stderr += `${painted(w, req.file, src, "error")}\n`;
+        stderr += `fishc build: ${made.checked.warnings.length} warning${made.checked.warnings.length === 1 ? "" : "s"} denied by '--deny-warnings'\n`;
+        return { id: req.id.clone(), exitCode: 1, stdout: "", stderr };
+      }
+      return {
+        id: req.id.clone(),
+        exitCode: 0,
+        stdout: made.ir.join("\n"),
+        stderr,
+      };
+    }
+
+    const fromEnv = process.env.FISH_SYSROOT ?? "";
+    const sysroot =
+      sysrootName ??
+      (targetName !== undefined && targetName! !== hostTriple() && fromEnv !== ""
+        ? fromEnv
+        : undefined);
+    const resolved = resolveTarget(targetName, sysroot);
+    const placed: Target = {
+      ...resolved,
+      package: dirname(resolve(req.file)),
+    };
+    linkerFlags(placed);
+    const platform = placed;
+    if (platform.cc !== undefined) session.cc = platform.cc;
+    const out =
+      req.out !== undefined && req.out! !== ""
+        ? req.out!
+        : `${stem(req.file)}${wasm ? ".wasm" : isWindows(platform.triple) ? ".exe" : ""}`;
+    let links: string[] = [];
+    if (req.links !== undefined) {
+      for (const l of req.links!) links.push(l.clone());
+    }
+    let looked: string[] = [];
+    let made = built(
+      session,
+      req.file,
+      out,
+      release,
+      panicking,
+      links,
+      copyTarget(platform),
+      leaks,
+      debug,
+      looked,
+      false,
+    );
+    cache.std = {
+      kept: made.session.std.kept.splice(0),
+      times: made.session.std.times.splice(0),
+      parses: made.session.std.parses,
+      last: made.session.std.last,
+      eager: true,
+    };
+    cache.clang = made.session.clang;
+    cache.clangCc = made.session.clangCc;
+    cache.digests = made.session.digests;
+    cache.mathUnits = made.session.mathUnits;
+
+    let stderr = "";
+    const src = readFileSync(req.file, "utf8");
+    const kind = deny ? "error" : "warning";
+    for (const w of made.warnings)
+      stderr += `${painted(w, req.file, src, kind)}\n`;
+    for (const n of advisoryWarnings(req.file)) stderr += `${n}\n`;
+    for (const n of npmAdvisoryWarnings(made.npm)) stderr += `${n}\n`;
+    if (deny && made.warnings.length > 0) {
+      stderr += `fishc build: ${made.warnings.length} warning${made.warnings.length === 1 ? "" : "s"} denied by '--deny-warnings'\n`;
+      return { id: req.id.clone(), exitCode: 1, stdout: "", stderr };
+    }
+    return { id: req.id.clone(), exitCode: 0, stdout: "", stderr };
+  } catch (e) {
+    const stderr =
+      e instanceof CompileError
+        ? `${painted(e, req.file, textOf(req.file))}\n`
+        : `${(e as { message: string }).message}\n`;
+    return { id: req.id.clone(), exitCode: 1, stdout: "", stderr };
+  } finally {
+    try {
+      process.chdir(savedCwd);
+    } catch (_e) {}
+    HINTED.store(false);
+    GITHUB.store(false);
+    ALL_ERRORS.store(false);
+    EXPLAIN.store(false);
+    for (const entry of savedEnv) {
+      if (!entry.had) delete process.env[entry.key];
+      else process.env[entry.key] = entry.value;
+    }
+  }
+}
+
+// Runs the JSON-lines batch worker loop on stdin/stdout until EOF or a `quit` request.
+function runWorker(): void {
+  let cache = newWorkerCache();
+  let reader = new StdinLineReader();
+  while (true) {
+    const line = reader.readLine();
+    if (line === undefined) break;
+    if (line!.trim() === "") continue;
+    const parsed = parseWorkerRequest(line!);
+    if (!parsed.ok) {
+      const resp: WorkerResponse = {
+        id: "",
+        exitCode: 2,
+        stdout: "",
+        stderr: `fishc worker: ${parsed.error}\n`,
+      };
+      process.stdout.write(formatWorkerResponse(resp));
+      continue;
+    }
+    const req = parsed.request!;
+    const resp = handleWorkerRequest(req, cache);
+    process.stdout.write(formatWorkerResponse(resp));
+    if (req.command === "quit") break;
+  }
+}
+
+// Runs the same JSON-lines batch worker loop connected to a Unix domain socket at `socketPath`.
+// Serves one sequential request stream over the socket, blocking no other task.
+@allow("blocking")
+async function runWorkerSocket(socketPath: string): Promise<void> {
+  let cache = newWorkerCache();
+  try {
+    const conn = await UnixStream.connect(socketPath);
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    let pending: u8[] = [];
+    let done = false;
+    while (!done) {
+      const got = await conn.read(65536);
+      if (got.length === 0) break;
+      for (const b of got) pending.push(b);
+      while (true) {
+        let nl: i64 = -1;
+        for (let i: usize = 0; i < pending.length; i++) {
+          if (pending[i]! === 10) {
+            nl = i as i64;
+            break;
+          }
+        }
+        if (nl < 0) break;
+        let end = nl as usize;
+        if (end > 0 && pending[end - 1]! === 13) end = end - 1;
+        let lineBytes: u8[] = [];
+        for (let i: usize = 0; i < end; i++) lineBytes.push(pending[i]!);
+        let rest: u8[] = [];
+        for (let i: usize = (nl as usize) + 1; i < pending.length; i++)
+          rest.push(pending[i]!);
+        pending = rest;
+        const line = decoder.decode(lineBytes);
+        if (line.trim() === "") continue;
+        const parsed = parseWorkerRequest(line);
+        if (!parsed.ok) {
+          const resp: WorkerResponse = {
+            id: "",
+            exitCode: 2,
+            stdout: "",
+            stderr: `fishc worker: ${parsed.error}\n`,
+          };
+          await conn.write(encoder.encode(formatWorkerResponse(resp)));
+          continue;
+        }
+        const req = parsed.request!;
+        const resp = handleWorkerRequest(req, cache);
+        await conn.write(encoder.encode(formatWorkerResponse(resp)));
+        if (req.command === "quit") {
+          done = true;
+          break;
+        }
+      }
+    }
+  } catch (e) {
+    console.error(`fishc worker: ${(e as { message: string }).message}`);
+    process.exit(1);
+  }
+}
 // A library C can call: an archive to link, or a shared library to load.
 export type Library = "static" | "shared";
 // What a build is profiled for: stack samples (true), live memory by allocation site ("heap"), the
@@ -990,6 +1405,7 @@ function apart(session: BuildSession): { core: Session; caches: Caches } {
       comptimeSteps: session.comptimeSteps,
       comptimeDepth: session.comptimeDepth,
       layoutSeed: session.layoutSeed,
+      moveWorkers: session.moveWorkers,
       runtimeUnits: session.runtimeUnits,
       buildScripts: session.buildScripts,
     },
@@ -1016,6 +1432,7 @@ function together(core: Session, caches: Caches): BuildSession {
     comptimeSteps: core.comptimeSteps,
     comptimeDepth: core.comptimeDepth,
     layoutSeed: core.layoutSeed,
+    moveWorkers: core.moveWorkers,
     runtimeUnits: core.runtimeUnits,
     buildScripts: core.buildScripts,
     clang: caches.clang,
@@ -1095,6 +1512,36 @@ function checkedFile(
     return { warnings, session: back };
   }
   const kept = queries.checkedPrepared(prepared);
+  let { checked } = kept;
+  return { warnings: checked.warnings, session: checked.tables.session };
+}
+
+// CLI check pipeline; async only to fan out parallel move-check workers.
+@allow("blocking")
+/** @throws {CompileError | Error | IoError} */
+async function checkedFileAsync(
+  session: Session,
+  file: string,
+): Promise<{ warnings: CompileError[]; session: Session }> {
+  let looked: string[] = [];
+  let queries = new Queries(file, undefined, new Map<string, string>());
+  let prepared = queries.prepared(session, looked);
+  const found =
+    prepared.key === ""
+      ? undefined
+      : readCheck(checkPath(prepared.key), prepared.key);
+  const replayed = found === undefined ? undefined : readWarnings(found!.state);
+  if (replayed !== undefined) {
+    let warnings = replayed!;
+    for (let i: usize = 0; i < warnings.length; i++)
+      warnings[i]!.sources = [...prepared.loaded.sources];
+    let { compilation } = prepared;
+    let back = compilation.session;
+    if (back.timings !== undefined)
+      back.timings!.notes.set("check", "cache hit");
+    return { warnings, session: back };
+  }
+  const kept = await queries.checkedPreparedAsync(prepared);
   let { checked } = kept;
   return { warnings: checked.warnings, session: checked.tables.session };
 }
@@ -1498,6 +1945,7 @@ export function buildLibrary(
   debug = false,
   glue?: string,
   glueFlags: string[] = [],
+  glueShim?: string,
 ): { warnings: CompileError[]; looked: string[] } {
   const src = readFileSync(file, "utf8");
   let { core, caches } = apart(session);
@@ -1556,22 +2004,58 @@ export function buildLibrary(
     );
     for (const o of cachedObjects(building, rtUnits)) objects.push(o);
     for (const o of mathObjects(building, [...target.compile])) objects.push(o);
+    let glueObj: string | undefined = undefined;
+    if (glue !== undefined && glue!.endsWith(".fsh")) {
+      const glueSrc = readFileSync(glue!, "utf8");
+      let glueCore = newSession();
+      glueCore.build = buildFor(glueCore.build, target.triple, release);
+      let glueLooked: string[] = [];
+      const glueMade = compiledIn(
+        newCompilation(glueCore),
+        glueSrc,
+        glue!,
+        release,
+        panic,
+        true,
+        false,
+        debug,
+        glueLooked,
+      );
+      const glueObject = join(dir, "glue.o");
+      run(
+        [
+          target.cc ?? "clang",
+          ...target.compile,
+          "-c",
+          "-fPIC",
+          "-x",
+          "ir",
+          "-",
+          "-o",
+          glueObject,
+          optimize,
+          ...g,
+        ],
+        glueMade.ir.join("\n"),
+      );
+      glueObj = glueObject;
+      objects.push(glueObject);
+    }
     if (kind === "shared") {
       const darwin =
         target.triple === ""
           ? process.platform === "darwin"
           : target.triple.includes("-apple-");
       const extension = darwin ? "dylib" : "so";
+      const cGluePath =
+        glue !== undefined && !glue!.endsWith(".fsh") ? glue! : glueShim;
       const glued =
         glue === undefined
           ? [...none]
           : [
-              ...glueFlags,
-              "-x",
-              "c",
-              glue!,
-              "-x",
-              "none",
+              ...(cGluePath !== undefined
+                ? [...glueFlags, "-x", "c", cGluePath!, "-x", "none"]
+                : none),
               ...(darwin ? ["-undefined", "dynamic_lookup"] : none),
             ];
       const written =
@@ -1625,7 +2109,9 @@ export function buildLibrary(
         ],
         ir,
       );
-      if (glue !== undefined) {
+      const cGluePath =
+        glue !== undefined && !glue!.endsWith(".fsh") ? glue! : glueShim;
+      if (cGluePath !== undefined && glueObj === undefined) {
         const glueObject = join(dir, "glue.o");
         run([
           target.cc ?? "clang",
@@ -1635,13 +2121,30 @@ export function buildLibrary(
           "-fPIC",
           "-x",
           "c",
-          glue!,
+          cGluePath!,
           "-o",
           glueObject,
           optimize,
           ...g,
         ]);
         objects.push(glueObject);
+      } else if (cGluePath !== undefined) {
+        const shimObject = join(dir, "shim.o");
+        run([
+          target.cc ?? "clang",
+          ...target.compile,
+          ...glueFlags,
+          "-c",
+          "-fPIC",
+          "-x",
+          "c",
+          cGluePath!,
+          "-o",
+          shimObject,
+          optimize,
+          ...g,
+        ]);
+        objects.push(shimObject);
       }
       const archive =
         shim !== undefined
@@ -1898,9 +2401,36 @@ function buildBareMetal(
     );
   const dir = scratchDir("fishc-mcu-");
   try {
-    const board = join(dir, "board.c");
+    const boardFsh = join(dir, "board.fsh");
+    const boardIr = join(dir, "board.ll");
+    const startup = join(dir, "startup.c");
     const script = join(dir, "link.ld");
-    writeFileSync(board, boardSource(arena));
+    const boardText = boardSource(arena);
+    writeFileSync(boardFsh, boardText);
+    let boardCore = newSession();
+    boardCore.build = buildFor(boardCore.build, target.triple, release);
+    let boardLooked: string[] = [];
+    const boardMade = compiledIn(
+      newCompilation(boardCore),
+      boardText,
+      boardFsh,
+      release,
+      "abort",
+      true,
+      false,
+      debug,
+      boardLooked,
+    );
+    writeFileSync(
+      boardIr,
+      boardMade.ir
+        .join("\n")
+        .replace(
+          "@fsh_rt_frames = external thread_local global ptr",
+          "@fsh_rt_frames = global ptr null",
+        ),
+    );
+    writeFileSync(startup, startupShim(arena));
     writeFileSync(script, linkerScript(target.triple));
     const none: string[] = [];
     const args = [
@@ -1909,9 +2439,10 @@ function buildBareMetal(
       "-x",
       "ir",
       "-",
+      boardIr,
       "-x",
       "c",
-      board,
+      startup,
       "-x",
       "none",
       `-Wl,-T,${script}`,
@@ -2983,6 +3514,7 @@ const EMIT_FLAGS = [
   "offline",
   "flag",
   "layout-seed",
+  "move-workers",
 ];
 
 // `fishc build --emit-asm` or `--emit-obj`: the program's IR compiled by clang for `triple`, or
@@ -3432,9 +3964,9 @@ function splitDebug(out: string) {
 // opt-in until the ones it builds with values in registers are measured against clang's.
 const DEFAULT_BACKEND = "llvm";
 
-// Whether a build's IR goes to the native backend: a plain dev build for this machine, an arm64
-// Mac, when the native backend is chosen. Release builds, `-g`, sanitizers, `--leaks` and other
-// targets always go to clang.
+// Whether a build's IR goes to the native backend: a plain dev build for this machine on macOS
+// or Linux (arm64 or x86-64) when the native backend is chosen. Release builds, `-g`, sanitizers,
+// `--leaks` and cross targets always go to clang.
 function nativeBuild(
   session: Ref<BuildSession>,
   release: boolean,
@@ -3450,7 +3982,31 @@ function nativeBuild(
     target.ownership === true
   )
     return false;
-  return process.platform === "darwin" && process.arch === "arm64";
+  return (
+    (process.platform === "darwin" || process.platform === "linux") &&
+    (process.arch === "arm64" || process.arch === "x64")
+  );
+}
+
+// Emits a native object file for the given target triple (defaulting to the host triple).
+function nativeObjectForTarget(
+  src: u8[],
+  triple: string | undefined,
+): u8[] {
+  const t = triple ?? hostTriple();
+  if (t === "aarch64-apple-darwin") return objectOf(src);
+  if (t === "x86_64-apple-darwin") return machoX86_64ObjectOf(src);
+  if (
+    t === "aarch64-unknown-linux-gnu" ||
+    t === "aarch64-unknown-linux-musl"
+  )
+    return elfArm64ObjectOf(src);
+  if (
+    t === "x86_64-unknown-linux-gnu" ||
+    t === "x86_64-unknown-linux-musl"
+  )
+    return elfX86_64ObjectOf(src);
+  return refuse(`unsupported native-object target '${t ?? "unknown"}'`);
 }
 
 // The units' objects with every IR unit compiled by the native backend. Its objects and clang's
@@ -3462,19 +4018,27 @@ function nativeObjects(
   units: Ref<Unit[]>,
   known: Mut<Map<string, string[]>> | undefined,
 ): string[] {
+  let mirNames: string[] = [];
+  let mirUnits: MirUnit[] = [];
   let native: Unit[] = [];
-  for (const u of units)
-    native.push(
-      isIr(u)
-        ? {
-            name: u.name,
-            args: [NATIVE_UNIT],
-            stdin: u.stdin,
-            kept: u.kept,
-            inputs: [],
-          }
-        : u.clone(),
-    );
+  for (const u of units) {
+    if (isIr(u)) {
+      const nu: Unit = {
+        name: u.name,
+        args: [NATIVE_UNIT],
+        stdin: u.stdin,
+        kept: u.kept,
+        inputs: [],
+      };
+      if (!existsSync(objectPath(session, nu))) {
+        mirNames.push(nu.name);
+        mirUnits.push(buildMirUnit(unitText(nu)));
+      }
+      native.push(nu);
+    } else native.push(u.clone());
+  }
+  session.mirNames = mirNames;
+  session.mirUnits = mirUnits;
   try {
     return knownObjects(session, [...native], known);
   } catch (e) {
@@ -3493,6 +4057,9 @@ function nativeObjects(
           : native[i]!.clone(),
       );
     return knownObjects(session, mixed, known);
+  } finally {
+    session.mirNames = undefined;
+    session.mirUnits = undefined;
   }
 }
 
@@ -3575,17 +4142,32 @@ export async function buildAsync(
 ): Promise<CompileError[]> {
   let { core, caches } = apart(session);
   let looked: string[] = [];
-  let made = compiledIn(
-    newCompilation(core),
-    readFileSync(file, "utf8"),
+  let program = newCompilation(core);
+  program.session.build = buildFor(program.session.build, undefined, release);
+  const failed = program.session.failed;
+  program.session.failed = undefined;
+  const src = readFileSync(file, "utf8");
+  let checkedSrc = await checkedSourceAsync(
+    program,
     file,
-    release,
-    panic,
-    false,
-    false,
+    src,
     false,
     looked,
   );
+  const sources = [...checkedSrc.loaded.sources];
+  let made = generated(checkedSrc.checked, checkedSrc.loaded, {
+    src,
+    file,
+    release,
+    panic,
+    library: false,
+    sources,
+    leaks: false,
+    profile: false,
+    debug: false,
+    keep: false,
+    failed,
+  });
   const host = hostTarget();
   const halves = parts(
     made.ir,
@@ -10709,7 +11291,7 @@ function buildAddon(
       output = building;
     }
     writeFileSync(entry, made.fish);
-    writeFileSync(join(dir, "glue.c"), made.glue);
+    writeFileSync(join(dir, "glue.fsh"), made.glue);
     const built = buildLibrary(
       session,
       entry,
@@ -10720,7 +11302,7 @@ function buildAddon(
       [],
       hostTarget(),
       debug,
-      join(dir, "glue.c"),
+      join(dir, "glue.fsh"),
     );
     for (const w of built.warnings)
       console.error(painted(w, file, src, "warning"));
@@ -10808,7 +11390,7 @@ function buildNpm(
     const from = relative(dir, resolve(file));
     const made = addonOf(src, from.startsWith(".") ? from : `./${from}`);
     writeFileSync(entry, made.fish);
-    writeFileSync(join(dir, "glue.c"), made.glue);
+    writeFileSync(join(dir, "glue.fsh"), made.glue);
     mkdirSync(dirname(addonPath), { recursive: true });
     const built = buildLibrary(
       session,
@@ -10820,7 +11402,7 @@ function buildNpm(
       [],
       hostTarget(),
       debug,
-      join(dir, "glue.c"),
+      join(dir, "glue.fsh"),
     );
     for (const w of built.warnings)
       console.error(painted(w, file, src, "warning"));
@@ -10874,7 +11456,6 @@ function buildPython(
   const dir = scratchDir("fishc-python-");
   const entry = join(dir, "python.fsh");
   try {
-    const includes = pythonIncludes();
     const from = relative(dir, resolve(file));
     const made = pythonOf(
       src,
@@ -10882,7 +11463,8 @@ function buildPython(
       module,
     );
     writeFileSync(entry, made.fish);
-    writeFileSync(join(dir, "glue.c"), made.glue);
+    writeFileSync(join(dir, "glue.fsh"), made.glue);
+    writeFileSync(join(dir, "shim.c"), PYTHON_SHIM_C);
     const warnings = buildLibrary(
       session,
       entry,
@@ -10893,8 +11475,9 @@ function buildPython(
       [],
       hostTarget(),
       debug,
-      join(dir, "glue.c"),
-      [...includes, "-DPy_LIMITED_API=0x030A0000"],
+      join(dir, "glue.fsh"),
+      [],
+      join(dir, "shim.c"),
     ).warnings;
     for (const w of warnings) console.error(painted(w, file, src, "warning"));
     writeFileSync(join(dirname(output), `${module}.pyi`), made.pyi);
@@ -10941,8 +11524,10 @@ function buildComponent(
       basename(file, ".fsh"),
     );
     writeFileSync(entry, made.fish);
-    const glue = join(dir, "glue.c");
+    const glue = join(dir, "glue.fsh");
     writeFileSync(glue, made.glue);
+    const shim = join(dir, "shim.c");
+    writeFileSync(shim, made.shim);
     const wit = join(dir, "world.wit");
     writeFileSync(wit, made.wit);
     const core = join(dir, "core.wasm");
@@ -10952,6 +11537,7 @@ function buildComponent(
       entry,
       core,
       glue,
+      shim,
       release,
       target,
       debug,
@@ -10996,6 +11582,7 @@ function linkedReactor(
   file: string,
   out: string,
   glue: string,
+  shim: string,
   release: boolean,
   target: Target,
   debug: boolean,
@@ -11015,6 +11602,23 @@ function linkedReactor(
     debug,
     looked,
   );
+  const glueSrc = readFileSync(glue, "utf8");
+  let glueCore = newSession();
+  glueCore.build = buildFor(glueCore.build, target.triple, release);
+  let glueLooked: string[] = [];
+  const glueMade = compiledIn(
+    newCompilation(glueCore),
+    glueSrc,
+    glue,
+    release,
+    "abort",
+    true,
+    false,
+    debug,
+    glueLooked,
+  );
+  const glueIr = `${glue}.ll`;
+  writeFileSync(glueIr, glueMade.ir.join("\n"));
   const pieces: Ref<string[]> = made.ir;
   if (rustShim(made.loaded.rust, made.checked) !== undefined)
     refuseForeignRust(target);
@@ -11036,9 +11640,10 @@ function linkedReactor(
       "-x",
       "ir",
       "-",
+      glueIr,
       "-x",
       "c",
-      glue,
+      shim,
       "-x",
       "none",
       ...objects,
@@ -11081,18 +11686,6 @@ function witFile(file: string): never {
     process.exit(1);
   }
   return process.exit(0);
-}
-
-// The include flags `python3-config` gives for Python's headers.
-/** @throws {Error | IoError} */
-function pythonIncludes(): string[] {
-  const missing =
-    "fishc build: a Python module is built against Python's headers, found with python3-config, which isn't on PATH; install Python 3 with its development files (python3-dev on Debian and Ubuntu, python3-devel on Fedora, or python from Homebrew)";
-  if (which("python3-config") === null) throw new Error(missing);
-  const found = spawnSync("python3-config", ["--includes"]);
-  const flags = new TextDecoder().decode(found.stdout).trim();
-  if (found.status !== 0 || flags === "") throw new Error(missing);
-  return flags.split(/\s+/);
 }
 
 // `fishc build --mobile ios|android|react-native`: the file's exports as a module an app calls, in
@@ -11181,7 +11774,7 @@ function buildIos(
 ): CompileError[] {
   const type = typeName(made.name);
   const lib = `lib${made.name}.a`;
-  const glue = join(dir, "glue.c");
+  const glue = join(dir, "glue.fsh");
   writeFileSync(glue, made.glue);
   const slices: [string, string, string][] = [
     ["arm64-apple-ios13.0", "iphoneos", "device"],
@@ -11308,8 +11901,10 @@ function buildAndroid(
   sysroot: string | undefined,
 ): CompileError[] {
   const clang = ndkClang(sysroot);
-  const glue = join(dir, "jni.c");
+  const glue = join(dir, "jni.fsh");
+  const shim = join(dir, "jni_shim.c");
   writeFileSync(glue, made.jni);
+  writeFileSync(shim, JNI_SHIM_C);
   const abis: [string, string, string[]][] = [
     ["aarch64-linux-android28", "arm64-v8a", ["-fno-global-isel"]],
     ["x86_64-linux-android28", "x86_64", []],
@@ -11338,6 +11933,8 @@ function buildAndroid(
       target,
       debug,
       glue,
+      [],
+      shim,
     ).warnings;
   }
   writeFileSync(join(output, `${typeName(made.name)}.kt`), made.kotlin);
@@ -11936,6 +12533,8 @@ async function main(): Promise<void> {
         allowPositionals: true,
         options: {
           out: { type: "string", short: "o" },
+          batch: { type: "boolean" },
+          socket: { type: "string" },
           "emit-llvm": { type: "boolean" },
           "emit-asm": { type: "boolean" },
           "emit-obj": { type: "boolean" },
@@ -12054,6 +12653,7 @@ async function main(): Promise<void> {
           "comptime-steps": { type: "string" },
           "comptime-depth": { type: "string" },
           "layout-seed": { type: "string" },
+          "move-workers": { type: "string" },
           "runtime-unit": { type: "string", multiple: true },
           "trace-comptime": { type: "boolean" },
           "trace-format": { type: "string" },
@@ -12207,6 +12807,14 @@ async function main(): Promise<void> {
         fail(
           `fishc: --layout-seed takes an unsigned 64-bit integer, not '${rawLayoutSeed}'`,
         ));
+  const rawMoveWorkers = values["move-workers"];
+  const moveWorkers =
+    rawMoveWorkers === undefined
+      ? undefined
+      : (wholeNumber(rawMoveWorkers) ??
+        fail(
+          `fishc: --move-workers takes a whole number of workers above 0, not '${rawMoveWorkers}'`,
+        ));
   const rawRuntimeUnits: string[] =
     values["runtime-unit"] === undefined ? [] : [...values["runtime-unit"]!];
   const parsedRuntimeUnits = parseRuntimeUnitFlags(rawRuntimeUnits, {
@@ -12294,6 +12902,7 @@ async function main(): Promise<void> {
     made.comptimeSteps = comptimeSteps;
     made.comptimeDepth = comptimeDepth;
     made.layoutSeed = layoutSeed;
+    made.moveWorkers = moveWorkers;
     if (runtimeUnitOverrides.length > 0)
       made.runtimeUnits = copyRuntimeUnitOverrides(runtimeUnitOverrides);
     // A check made under other limits, layout seeds, or runtime units may differ, so none is read or kept.
@@ -12318,6 +12927,15 @@ async function main(): Promise<void> {
   };
   if (command === "daemon" && positionals.length === 1)
     await serveDaemon(daemonBuild);
+  if (
+    (command === "worker" && positionals.length === 1) ||
+    (command === "build" && values.batch === true && positionals.length === 1)
+  ) {
+    if (values.socket !== undefined && values.socket! !== "")
+      await runWorkerSocket(values.socket!);
+    else runWorker();
+    process.exit(0);
+  }
   if (values.eval !== undefined) {
     if (command !== "run")
       fail(
@@ -12397,8 +13015,13 @@ async function main(): Promise<void> {
   }
   if (command === "native-object") {
     if (values.out === undefined || positionals.length !== 1)
-      fail("usage: fishc native-object -o <out.o> < <unit.ll>");
-    writeFileSync(values.out!, objectOf(readFileSync(0)));
+      fail(
+        "usage: fishc native-object [--target <triple>] -o <out.o> < <unit.ll>",
+      );
+    writeFileSync(
+      values.out!,
+      nativeObjectForTarget(readFileSync(0), values.target),
+    );
     return;
   }
   throughWorkspace(
@@ -16215,6 +16838,7 @@ async function main(): Promise<void> {
       "comptime-steps",
       "comptime-depth",
       "layout-seed",
+      "move-workers",
       "runtime-unit",
       "overflow-checks",
       "trace-comptime",
@@ -16379,6 +17003,7 @@ async function main(): Promise<void> {
       "comptime-steps",
       "comptime-depth",
       "layout-seed",
+      "move-workers",
       "runtime-unit",
       "overflow-checks",
       "trace-comptime",
@@ -16409,7 +17034,7 @@ async function main(): Promise<void> {
     try {
       const start = performance.now();
       // Nothing but the warnings is read once the check ends, so it keeps what a plain build keeps.
-      const made = checkedFile(plain(sessionFor()), target);
+      const made = await checkedFileAsync(plain(sessionFor()), target);
       reportTimings(made.session, FRONT_END, start);
       reportWarnings(made.warnings, target, asJson, deny);
       if (values.portable === true && !portableReported(target))
@@ -16449,6 +17074,7 @@ async function main(): Promise<void> {
       "comptime-steps",
       "comptime-depth",
       "layout-seed",
+      "move-workers",
       "runtime-unit",
       "overflow-checks",
       "trace-comptime",
@@ -16623,6 +17249,7 @@ async function main(): Promise<void> {
       "comptime-steps",
       "comptime-depth",
       "layout-seed",
+      "move-workers",
       "runtime-unit",
       "overflow-checks",
       "error-format",
@@ -16659,6 +17286,7 @@ async function main(): Promise<void> {
       "comptime-steps",
       "comptime-depth",
       "layout-seed",
+      "move-workers",
       "runtime-unit",
       "overflow-checks",
       "clear",
