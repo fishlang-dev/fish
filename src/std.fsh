@@ -757,6 +757,8 @@ export const STD_MODULES: Record<string, string> = {
   ulid: readText("src/std/modules/ulid.fsh"),
   // Secret<T>, a value that prints as [redacted] and is read only through expose(), as std:secret.
   secret: readText("src/std/modules/secret.fsh"),
+  // Hardware crypto intrinsics (AES, carry-less multiply, SHA-256) and constant-time primitives.
+  crypto_intrinsics: readText("src/std/modules/crypto_intrinsics.fsh"),
   // Dates written by a pattern, imported as std:date: date-fns's format and its Unicode tokens.
   date: readText("src/std/modules/date.fsh"),
   // CRDTs, imported as std:crdt: counters, a last-writer-wins map and RGA text that converge
@@ -1121,6 +1123,7 @@ export const STD_ONLY = new Set<string>([
   "webauthn",
   "math",
   "secret",
+  "crypto_intrinsics",
   "pprof",
   "sentry",
   "health",

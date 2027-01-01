@@ -15,7 +15,13 @@ import type {
   TypeNode,
   TypeParam,
 } from "./parser.fsh";
-import { alignMark, budgetMark, hintsFromMarks, markNote } from "./parser.fsh";
+import {
+  alignMark,
+  budgetMark,
+  hasConstantTimeMark,
+  hintsFromMarks,
+  markNote,
+} from "./parser.fsh";
 import {
   cloneExpr,
   cloneJsName,
@@ -565,6 +571,7 @@ export function declareClass(
   if (ctor !== undefined) {
     const budget = budgetMark(ctor.marks);
     if (budget !== undefined) ctorBody.budget = budget;
+    if (hasConstantTimeMark(ctor.marks)) ctorBody.constantTime = true;
     const hints = hintsFromMarks(ctor.marks);
     if (hints !== undefined) ctorBody.hints = hints;
   }
@@ -1720,6 +1727,7 @@ function accessor(
   if (deprecated !== undefined) added.deprecated = deprecated;
   const budget = budgetMark(m.marks);
   if (budget !== undefined) added.budget = budget;
+  if (hasConstantTimeMark(m.marks)) added.constantTime = true;
   const hints = hintsFromMarks(m.marks);
   if (hints !== undefined) added.hints = hints;
   const unstable = unstability(`${node.name ?? d.name}.${name}`, m.doc);
@@ -1878,6 +1886,7 @@ function method(
   if (mustUse !== undefined) body.mustUse = mustUse;
   const budget = budgetMark(m.marks);
   if (budget !== undefined) body.budget = budget;
+  if (hasConstantTimeMark(m.marks)) body.constantTime = true;
   const hints = hintsFromMarks(m.marks);
   if (hints !== undefined) body.hints = hints;
   const unstable = unstability(`${node.name ?? d.name}.${name}`, m.doc);

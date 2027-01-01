@@ -655,6 +655,16 @@ export class StdCalls<H extends CodegenHost> {
       target !== undefined ? this.host.bodyAt(target).start : undefined;
     if (
       calledAt !== undefined &&
+      stdModuleAt(this.host.tables.files, calledAt) === "std:crypto_intrinsics"
+    ) {
+      const cryptoName = this.host
+        .bodyAt(target!)
+        .name.replace(/-fsh\d+$/, "");
+      const lowered = this.numbers().cryptoCall(e, cryptoName);
+      if (lowered !== undefined) return lowered;
+    }
+    if (
+      calledAt !== undefined &&
       ((stdModuleAt(this.host.tables.files, calledAt) === "std:mcp" &&
         this.host.bodyAt(target!).name.replace(/-fsh\d+$/, "") ===
           "__mcpSchema") ||
