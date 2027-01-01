@@ -1895,6 +1895,8 @@ export class Rendering<H extends CodegenHost> {
     this.host.startBlock(item);
     const startAt = this.host.temp();
     this.host.emit(`${startAt} = call i64 @fsh_rt_json_pos(ptr ${r})`);
+    const startDepth = this.host.temp();
+    this.host.emit(`${startDepth} = call i64 @fsh_rt_json_depth(ptr ${r})`);
     const mark = this.host.temp();
     this.host.emit(
       `${mark} = call i64 @fsh_rt_json_index_path(ptr ${r}, i64 ${i})`,
@@ -1921,7 +1923,7 @@ export class Rendering<H extends CodegenHost> {
     this.host.startBlock(tryRec);
     const [recovered, didRecover] = [this.host.temp(), this.host.temp()];
     this.host.emit(
-      `${recovered} = call i32 @fsh_rt_json_recover(ptr ${r}, i64 ${startAt}, i32 93)`,
+      `${recovered} = call i32 @fsh_rt_json_recover(ptr ${r}, i64 ${startAt}, i64 ${startDepth}, i32 93)`,
     );
     this.host.emit(`${didRecover} = icmp ne i32 ${recovered}, 0`);
     this.host.emit(`br i1 ${didRecover}, label %${recOk}, label %${failItem}`);
@@ -2348,6 +2350,8 @@ export class Rendering<H extends CodegenHost> {
       this.host.emit(`store i1 true, ptr ${f.present}`);
       const startAt = this.host.temp();
       this.host.emit(`${startAt} = call i64 @fsh_rt_json_pos(ptr ${r})`);
+      const startDepth = this.host.temp();
+      this.host.emit(`${startDepth} = call i64 @fsh_rt_json_depth(ptr ${r})`);
       const [ok, v] = this.jsonRead(r, f.type);
       const [fieldOk, fieldBad, tryRec, recOk, failField] = [
         this.host.label(),
@@ -2370,7 +2374,7 @@ export class Rendering<H extends CodegenHost> {
       this.host.startBlock(tryRec);
       const [recovered, didRecover] = [this.host.temp(), this.host.temp()];
       this.host.emit(
-        `${recovered} = call i32 @fsh_rt_json_recover(ptr ${r}, i64 ${startAt}, i32 125)`,
+        `${recovered} = call i32 @fsh_rt_json_recover(ptr ${r}, i64 ${startAt}, i64 ${startDepth}, i32 125)`,
       );
       this.host.emit(`${didRecover} = icmp ne i32 ${recovered}, 0`);
       this.host.emit(

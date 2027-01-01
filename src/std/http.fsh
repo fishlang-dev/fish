@@ -5640,12 +5640,39 @@ declare function fsh_rt_json_collect_truncated(): i32;
 declare function fsh_rt_json_collect_path(i: i64): Ptr<u8>;
 declare function fsh_rt_json_collect_expected(i: i64): Ptr<u8>;
 declare function fsh_rt_json_collect_message(i: i64): Ptr<u8>;
-declare function fsh_rt_json_collect_push(
-  path: Ptr<u8>,
-  expected: Ptr<u8>,
-  message: Ptr<u8>,
-  limit: i64,
-): void;
+
+// Carries drained validation issues out of __routerRead and __routerForm so thread-local C state
+// never lives across an await or Promise rejection.
+class __routerBodyError extends Error {
+  issues: ValidationIssue[];
+  truncated: boolean;
+  constructor(message: string, issues: ValidationIssue[], truncated: boolean) {
+    super(message);
+    this.name = "JsonError";
+    this.issues = issues;
+    this.truncated = truncated;
+  }
+}
+
+// Drains and clears thread-local collected JSON validation issues synchronously.
+function __routerDrainIssues(): {
+  issues: ValidationIssue[];
+  truncated: boolean;
+} {
+  const count = unsafe { fsh_rt_json_collect_count() };
+  const truncated = unsafe { fsh_rt_json_collect_truncated() } !== 0;
+  let issues: ValidationIssue[] = [];
+  for (let i: i64 = 0; i < count; i++) {
+    const path = unsafe { fromCString(fsh_rt_json_collect_path(i)) };
+    const expected = unsafe { fromCString(fsh_rt_json_collect_expected(i)) };
+    const msg = unsafe { fromCString(fsh_rt_json_collect_message(i)) };
+    issues.push({ path, expected, message: msg });
+  }
+  unsafe {
+    fsh_rt_json_collect_clear();
+  }
+  return { issues, truncated };
+}
 
 // Formats a typed route's 400 or 415 problem details through the router's onValidationError hook
 // when one is set, or as RFC 9457 application/problem+json.
@@ -5664,36 +5691,41 @@ function __routerProblemResponse(
 
 // Reads a typed route's JSON body while collecting every missing and mistyped field up to the
 // router's configured limit.
-async function __routerRead<T>(req: Ref<Request>): Promise<T> throws JsonError {
-  const text = await req.__rawJsonText();
+async function __routerRead<T>(
+  req: Ref<Request>,
+): Promise<T> throws __routerBodyError {
+  let text = "";
+  try {
+    text = await req.__rawJsonText();
+  } catch (e) {
+    throw new __routerBodyError(e.message, [], false);
+  }
   unsafe {
     fsh_rt_json_collect_begin(req.__validationLimit());
   }
-  const value = JSON.parse<T>(text);
-  unsafe {
-    fsh_rt_json_collect_clear();
+  try {
+    const value = JSON.parse<T>(text);
+    unsafe {
+      fsh_rt_json_collect_clear();
+    }
+    return value;
+  } catch (e) {
+    const drained = __routerDrainIssues();
+    throw new __routerBodyError(e.message, drained.issues, drained.truncated);
   }
-  return value;
 }
 
 // What the checker writes around a route's handler that says its types: a 400 saying every
 // mistake in why the body isn't the JSON or form its type reads, a 415 for a body of any other
 // content type, a 204 for a handler giving nothing, what a handler gives as JSON or as its own
 // response, and the response for what it throws, chosen by the error's type.
-function __routerRefused(req: Ref<Request>, message: string): Response {
-  const count = unsafe { fsh_rt_json_collect_count() };
-  const truncated = unsafe { fsh_rt_json_collect_truncated() } !== 0;
-  let issues: ValidationIssue[] = [];
-  for (let i: i64 = 0; i < count; i++) {
-    const path = unsafe { fromCString(fsh_rt_json_collect_path(i)) };
-    const expected = unsafe { fromCString(fsh_rt_json_collect_expected(i)) };
-    const msg = unsafe { fromCString(fsh_rt_json_collect_message(i)) };
-    issues.push({ path, expected, message: msg });
-  }
-  unsafe {
-    fsh_rt_json_collect_clear();
-  }
-  let detail = message;
+function __routerRefused(
+  req: Ref<Request>,
+  error: Ref<__routerBodyError>,
+): Response {
+  const issues = error.issues.clone();
+  const truncated = error.truncated;
+  let detail = error.message.clone();
   if (issues.length > 1)
     detail = String(issues.length) + " validation errors in request body";
   else if (issues.length === 1) detail = issues[0].message.clone();
@@ -5758,7 +5790,7 @@ function __routerUnsupported(req: Ref<Request>, forms: boolean): Response {
 async function __routerForm<T>(
   req: Ref<Request>,
   shape: string,
-): Promise<T> throws JsonError {
+): Promise<T> throws __routerBodyError {
   const type = req.headers.get("content-type") ?? "";
   const essence = type.split(";")[0].trim().toLowerCase();
   const limit = req.__validationLimit();
@@ -5773,10 +5805,7 @@ async function __routerForm<T>(
       form = __formData(type, bytes);
     }
   } catch (e) {
-    unsafe {
-      fsh_rt_json_collect_clear();
-    }
-    throw new JsonError(e.message);
+    throw new __routerBodyError(e.message, [], false);
   }
   let parts: string[] = [];
   let known = new Set<string>();
@@ -5816,58 +5845,54 @@ async function __routerForm<T>(
     }
   }
   let failed: string | null = null;
+  let jsonIssues: ValidationIssue[] = [];
+  let truncated = false;
   unsafe {
     fsh_rt_json_collect_begin(limit);
   }
   try {
     const parsed = JSON.parse<T>("{" + parts.join(",") + "}");
-    if (formIssues.length === 0) {
-      unsafe {
-        fsh_rt_json_collect_clear();
-      }
-      return parsed;
+    unsafe {
+      fsh_rt_json_collect_clear();
     }
+    if (formIssues.length === 0) return parsed;
     failed = formIssues[0].message.clone();
   } catch (e) {
+    const drained = __routerDrainIssues();
+    jsonIssues = drained.issues;
+    truncated = drained.truncated;
     failed = e.message;
   }
   if (
     essence === "application/x-www-form-urlencoded" &&
     __routerStartsJsonObject(raw)
-  ) {
-    unsafe {
-      fsh_rt_json_collect_clear();
-    }
-    throw new JsonError(
+  )
+    throw new __routerBodyError(
       "the body looks like JSON sent with Content-Type: application/x-www-form-urlencoded; send Content-Type: application/json instead",
+      [],
+      false,
     );
-  }
+  let merged: ValidationIssue[] = [];
   if (formIssues.length > 0) {
-    const jsonCount = unsafe { fsh_rt_json_collect_count() };
-    let merged: ValidationIssue[] = [];
-    for (const issue of formIssues) merged.push(issue);
-    for (let i: i64 = 0; i < jsonCount; i++) {
-      const path = unsafe { fromCString(fsh_rt_json_collect_path(i)) };
-      if (badFields.has(path)) continue;
-      const expected = unsafe { fromCString(fsh_rt_json_collect_expected(i)) };
-      const msg = unsafe { fromCString(fsh_rt_json_collect_message(i)) };
-      merged.push({ path, expected, message: msg });
-    }
-    unsafe {
-      fsh_rt_json_collect_clear();
-    }
-    for (const issue of merged) {
-      unsafe {
-        fsh_rt_json_collect_push(
-          cString(issue.path),
-          cString(issue.expected),
-          cString(issue.message),
-          limit,
-        );
+    for (const issue of formIssues) {
+      if ((merged.length as i64) >= limit) {
+        truncated = true;
+        break;
       }
+      merged.push(issue);
     }
+    for (const issue of jsonIssues) {
+      if (badFields.has(issue.path)) continue;
+      if ((merged.length as i64) >= limit) {
+        truncated = true;
+        break;
+      }
+      merged.push(issue);
+    }
+  } else {
+    merged = jsonIssues;
   }
-  throw new JsonError(failed!);
+  throw new __routerBodyError(failed!, merged, truncated);
 }
 
 // Whether `text` begins as a JSON object (`{` followed, after optional JSON whitespace, by `"` or

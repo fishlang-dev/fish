@@ -157,30 +157,6 @@ const char *fsh_rt_json_collect_message(int64_t i) {
   return fsh_json_tls_issues[i].message;
 }
 
-void fsh_rt_json_collect_push(
-    const char *path, const char *expected, const char *message, int64_t limit) {
-  if (limit <= 0) return;
-  if (fsh_json_tls_count >= limit) {
-    fsh_json_tls_truncated = 1;
-    return;
-  }
-  fsh_json_issue *grown =
-      fsh_rt_alloc((fsh_json_tls_count + 1) * (int64_t)sizeof(fsh_json_issue));
-  if (fsh_json_tls_issues) {
-    memcpy(grown, fsh_json_tls_issues,
-           (size_t)fsh_json_tls_count * sizeof(fsh_json_issue));
-    fsh_rt_free(fsh_json_tls_issues);
-  }
-  fsh_json_tls_issues = grown;
-  fsh_json_tls_issues[fsh_json_tls_count].path =
-      fsh_json_dup(path, (int64_t)strlen(path));
-  fsh_json_tls_issues[fsh_json_tls_count].expected =
-      fsh_json_dup(expected, (int64_t)strlen(expected));
-  fsh_json_tls_issues[fsh_json_tls_count].message =
-      fsh_json_dup(message, (int64_t)strlen(message));
-  fsh_json_tls_count++;
-}
-
 int32_t fsh_rt_json_collecting(fsh_json_in *r) {
   return r->collect_limit > 0 && !r->quiet && r->unions == 0 && !r->spent &&
          !r->truncated && !r->syntax_err;
@@ -190,14 +166,22 @@ int64_t fsh_rt_json_pos(fsh_json_in *r) {
   return r->at;
 }
 
+int64_t fsh_rt_json_depth(fsh_json_in *r) {
+  return r->depth;
+}
+
 int32_t fsh_rt_json_peek(fsh_json_in *r);
 int32_t fsh_rt_json_skip(fsh_json_in *r);
 
-int32_t fsh_rt_json_recover(fsh_json_in *r, int64_t start_at, int32_t close_delim) {
+int32_t fsh_rt_json_recover(
+    fsh_json_in *r, int64_t start_at, int64_t start_depth, int32_t close_delim) {
   if (r->syntax_err || r->spent || r->truncated) return 0;
   int32_t c = fsh_rt_json_peek(r);
-  if (r->at > start_at && (c == ',' || c == close_delim)) return 1;
+  if (r->at > start_at && r->depth == start_depth &&
+      (c == ',' || c == close_delim))
+    return 1;
   r->at = start_at;
+  r->depth = start_depth;
   r->quiet++;
   int32_t ok = fsh_rt_json_skip(r);
   r->quiet--;
@@ -716,6 +700,12 @@ int32_t fsh_rt_json_int(fsh_json_in *r, __int128 *out, int32_t bits, int32_t is_
     int64_t size = strlen(what) + r->path_length + length + 32;
     char *message = fsh_json_message(size);
     snprintf(message, size, "%.*s doesn't fit %s at %.*s", (int)length, (const char *)p, what, (int)r->path_length, r->path);
+    if (r->collect_limit > 0 && r->unions == 0) {
+      const char *path_ptr = "";
+      int64_t path_len = 0;
+      fsh_json_strip_path(r->path, r->path_length, &path_ptr, &path_len);
+      fsh_json_record_issue(r, path_ptr, path_len, what, message);
+    }
     return fsh_json_error(r, message);
   }
   *out = negative ? (__int128)(0 - magnitude) : (__int128)magnitude;

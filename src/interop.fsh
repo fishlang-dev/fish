@@ -2818,7 +2818,7 @@ export class Interop<C extends Context> {
     const read =
       typed.reads === undefined
         ? ""
-        : `let body: fsh_body; const fsh_kind = fsh_media(req, ${shape !== undefined}); if (fsh_kind === 415) return fsh_unsupported(req, ${shape !== undefined}); try { if (fsh_kind === 0) body = await fsh_read<fsh_body>(req); else body = await fsh_form<fsh_body>(req, ${JSON.stringify(shape ?? "")}); } catch (e) { return fsh_refused(req, e.message); } `;
+        : `let body: fsh_body; const fsh_kind = fsh_media(req, ${shape !== undefined}); if (fsh_kind === 415) return fsh_unsupported(req, ${shape !== undefined}); try { if (fsh_kind === 0) body = await fsh_read<fsh_body>(req); else body = await fsh_form<fsh_body>(req, ${JSON.stringify(shape ?? "")}); } catch (e) { return fsh_refused(req, e); } `;
     const answer =
       made +
       (typed.gives === undefined

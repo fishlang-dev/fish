@@ -39,6 +39,10 @@ export const TAKEN = new Set<string>([
   "Set",
   "Record",
   "Router",
+  "RouterOptions",
+  "ProblemDetails",
+  "ValidationIssue",
+  "ValidationErrorHandler",
   "fetch",
 ]);
 export const KEYWORDS = new Set<string>([
