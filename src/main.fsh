@@ -454,7 +454,12 @@ import {
   testReport,
   writeGithubStepSummary,
 } from "./testreport.fsh";
-import { savedLine, saveSnapshots, stageSnapshots } from "./snapshots.fsh";
+import {
+  savedLine,
+  saveSnapshots,
+  skippedInlineLines,
+  stageSnapshots,
+} from "./snapshots.fsh";
 import {
   checkRules,
   formatRanking,
@@ -4463,10 +4468,17 @@ async function testsBuilt(
       // Interrupted, the tests still running and what they started end.
       stopTests(running);
       if (code < 2) {
-        const saved = savedLine(
-          saveSnapshots(snapshotsOf(out), chosen, failing, options.update),
+        let skipped: string[] = [];
+        const snapResult = saveSnapshots(
+          snapshotsOf(out),
+          chosen,
+          failing,
+          options.update,
+          skipped,
         );
+        const saved = savedLine(snapResult);
         if (saved !== undefined) testNote(options, saved!);
+        for (const line of skippedInlineLines(skipped)) testNote(options, line);
       }
       // A run that bailed knows only of the tests that failed, so the rest of the list is kept.
       if (code < 2)

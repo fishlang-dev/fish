@@ -4852,6 +4852,8 @@ export const ENGLISH: Record<string, string> = {
     "a benchmark is written as 'bench(\"name\", () => { ... })' at the top level of a file, its name a string literal and its body taking no parameters",
   "matchers.closeToDigits":
     "'toBeCloseTo' takes its digits as a whole number literal from 0 to 15",
+  "matchers.inlineSnapshotNot":
+    "'toMatchInlineSnapshot' can't follow '.not': a snapshot is the value as it is",
   "matchers.snapshotNot":
     "'toMatchSnapshot' can't follow '.not': a snapshot is the value as it is",
   "matchers.spread": "'{0}' takes its arguments written out, not spread",
@@ -4859,6 +4861,8 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' takes the number to be close to and, optionally, how many digits after the point must match",
   "matchers.takesCount": "'{0}' takes the number of calls to expect",
   "matchers.takesElement": "'{0}' takes the element or the text to find",
+  "matchers.takesInlineSnapshot":
+    "'{0}' takes nothing, or an expected snapshot string",
   "matchers.takesLength": "'{0}' takes the length to have",
   "matchers.takesNothing": "'{0}' takes nothing",
   "matchers.takesPattern": "'{0}' takes a regex literal or the text to find",

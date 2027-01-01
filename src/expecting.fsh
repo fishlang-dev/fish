@@ -162,6 +162,7 @@ const LOWERED = new Set([
   "__comparedText",
   "__finished",
   "__formatSubset",
+  "__inlineSnapshot",
   "__inspect",
   "__lines",
   "__looped",
@@ -1184,8 +1185,7 @@ export class Expecting<C extends Context> {
         const numbers = membersOf(this.typing(), lent).filter((m) =>
           isNumeric(m),
         );
-        if (numbers.length === 1)
-          this.choicesCast(e, numbers[0]! as Numeric);
+        if (numbers.length === 1) this.choicesCast(e, numbers[0]! as Numeric);
       }
     }
     if (e.kind === "conditional") {
@@ -3404,11 +3404,7 @@ export class Expecting<C extends Context> {
     };
   }
 
-  private replaceMockExpr(
-    this: Mut<this>,
-    id: usize,
-    into: Expr,
-  ): Expr {
+  private replaceMockExpr(this: Mut<this>, id: usize, into: Expr): Expr {
     return this.ctx.tables().rewrites.replaceAt(id, into);
   }
 

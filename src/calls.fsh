@@ -7,9 +7,11 @@ import {
 import { checkQuery, parseSchema, type SqlType } from "./sql.fsh";
 import {
   FILE_SPAN,
+  fileIndexAt,
   stdModuleAt,
   textAt,
   writtenAt,
+  writtenSpan,
   type SourceFile,
 } from "./program.fsh";
 import { rustClassOf } from "./rust.fsh";
@@ -123,7 +125,9 @@ import { definedClasses, readStylesheet } from "./css.fsh";
 import {
   expectationCall,
   fakeOverridesExpr,
+  inlineSourceHash,
   isFakeWrapped,
+  type InlineSite,
   type MatchField,
 } from "./matchers.fsh";
 
@@ -1329,6 +1333,28 @@ export class Calls<C extends Context> {
         }
       }
       const tb = this.ctx.tables();
+      let inlineSite: InlineSite | undefined = undefined;
+      if (callee.name === "toMatchInlineSnapshot") {
+        const fi = fileIndexAt(tb.files, e.start);
+        if (fi >= 0) {
+          const sf: Ref<SourceFile> = tb.files[fi as usize]!;
+          const ws = writtenSpan(tb.files, e);
+          const wc = writtenSpan(tb.files, callee);
+          if (
+            sf.path !== undefined &&
+            wc.end >= sf.base &&
+            ws.end >= wc.end &&
+            ws.end - sf.base <= sf.src.length
+          ) {
+            inlineSite = {
+              file: sf.path!,
+              argsStart: wc.end - sf.base,
+              argsEnd: ws.end - sf.base,
+              hash: inlineSourceHash(sf.src),
+            };
+          }
+        }
+      }
       const call = expectationCall(
         tb.ids,
         e,
@@ -1336,6 +1362,7 @@ export class Calls<C extends Context> {
         callee.name,
         isStringValue,
         matchFields,
+        inlineSite,
       );
       if (call !== undefined) {
         const made = tb.rewrites.replace(e, call);
