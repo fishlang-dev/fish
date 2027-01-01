@@ -1618,7 +1618,7 @@ export function isMark(d: Ref<Expr>, name: string): boolean {
 }
 
 // The decorators the checker reads: `@mustUse`, or `@mustUse("note")`, `@allow("name", ...)`,
-// `@warn("name", ...)`, `@budget({ bytes: N })`, `@align(N)` and `@constantTime`.
+// `@warn("name", ...)`, `@budget({ bytes: N })`, `@align(N)`, `@constantTime` and `@signalSafe`.
 const MARKS = new Set([
   "mustUse",
   "allow",
@@ -1626,6 +1626,7 @@ const MARKS = new Set([
   "budget",
   "align",
   "constantTime",
+  "signalSafe",
 ]);
 
 function markName(d: Ref<Expr>): string | undefined {
@@ -1735,6 +1736,22 @@ export function constantTimeExpr(
   return undefined;
 }
 
+// Whether `@signalSafe` is among `marks`.
+export function hasSignalSafeMark(marks: Ref<Expr[] | undefined>): boolean {
+  if (marks === undefined) return false;
+  for (const d of marks) if (markName(d) === "signalSafe") return true;
+  return false;
+}
+
+// The first `@signalSafe` mark in `marks`, for error spans.
+export function signalSafeExpr(
+  marks: Ref<Expr[] | undefined>,
+): Ref<Expr> | undefined {
+  if (marks === undefined) return undefined;
+  for (const d of marks) if (markName(d) === "signalSafe") return d;
+  return undefined;
+}
+
 // `decorators` split into the macros to run and the marks the checker reads, which are kept as
 // decorators when not compiling, so formatting prints them as written.
 /** @throws {CompileError} */
@@ -1776,6 +1793,12 @@ export function splitMarks(
     if (name === "constantTime") {
       if (d.kind === "call")
         throw catalogued("E1104", "parser.constantTimeArg", [], d.start, d.end);
+      marks.push(d);
+      continue;
+    }
+    if (name === "signalSafe") {
+      if (d.kind === "call")
+        throw catalogued("E1104", "parser.signalSafeArg", [], d.start, d.end);
       marks.push(d);
       continue;
     }
@@ -2141,6 +2164,18 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
       [],
       badCt2.start,
       badCt2.end,
+    );
+  const badSs = signalSafeExpr(marks);
+  if (
+    badSs !== undefined &&
+    (s.kind !== "function" || s.body === undefined || s.generator || s.macro)
+  )
+    throw catalogued(
+      "E1104",
+      "parser.signalSafe",
+      [],
+      badSs.start,
+      badSs.end,
     );
   if (marks !== undefined && s.kind !== "function")
     throw catalogued(

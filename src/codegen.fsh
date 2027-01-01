@@ -1111,7 +1111,8 @@ class Codegen implements PrintHost, CodegenHost {
             this.heapProfile ||
             this.fuzz) &&
           (!this.library || this.fuzz) &&
-          ours;
+          ours &&
+          this.bodyAt(instance).signalSafe !== true;
         this.site = undefined;
         this.debuggingOn =
           this.debug &&
