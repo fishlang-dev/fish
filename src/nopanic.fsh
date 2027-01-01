@@ -1841,7 +1841,7 @@ function call(
   if (target !== undefined) {
     callee(p, tables, target!, e);
     // A method that changes its object changes what is known inside it.
-    const self = bodyOf(tables.arenas, tables.arenas.instanceOf(target!)).self?.clone();
+    const self = bodyOf(tables.arenas, tables.arenas.instanceOf(target!)).self === undefined ? undefined : bodyOf(tables.arenas, tables.arenas.instanceOf(target!)).self.clone();
     if (self !== undefined && (self!.mutable || self!.owned === true)) {
       const key = c.kind === "member" ? keyOf(tables, i, c.object) : undefined;
       forget(p, s, key ?? "*");

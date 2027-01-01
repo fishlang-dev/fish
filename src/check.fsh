@@ -533,7 +533,7 @@ function capturedFrom(
 
 // The instance a closure is written in.
 function parentOf(arenas: Ref<Arenas>, at: InstanceId): InstanceId | undefined {
-  const closure = bodyOf(arenas, arenas.instanceOf(at)).closure?.clone();
+  const closure = bodyOf(arenas, arenas.instanceOf(at)).closure === undefined ? undefined : bodyOf(arenas, arenas.instanceOf(at)).closure.clone();
   return closure !== undefined ? closure.parent : undefined;
 }
 
@@ -881,7 +881,7 @@ function frameOf(
   // An async arrow's frame holds what it captured, first, and an async method's its object.
   if (bodyOf(tables.arenas, tables.arenas.instanceOf(id)).closure !== undefined)
     fields.push({ name: "env", type: "void" });
-  const declared = bodyOf(tables.arenas, tables.arenas.instanceOf(id)).self?.clone();
+  const declared = bodyOf(tables.arenas, tables.arenas.instanceOf(id)).self === undefined ? undefined : bodyOf(tables.arenas, tables.arenas.instanceOf(id)).self.clone();
   const self = declared === undefined ? undefined : { ...declared };
   const concrete = tables.arenas.instanceOf(id).concrete;
   if (self !== undefined && !self.constructor)
@@ -982,7 +982,7 @@ function frameOf(
       const s = k.s;
       const at = fields.length;
       if (s.kind === "forOf") {
-        const iterators = tables.arenas.instanceOf(id).iterators?.clone();
+        const iterators = tables.arenas.instanceOf(id).iterators === undefined ? undefined : tables.arenas.instanceOf(id).iterators.clone();
         const viaIterator =
           iterators === undefined ? undefined : iterators.get(s);
         const kept =
@@ -4247,7 +4247,10 @@ class Checker
       const closure = bodyOf(
         this.tables.arenas,
         this.tables.arenas.instanceOf(at),
-      ).closure?.clone();
+      ).closure === undefined ? undefined : bodyOf(
+        this.tables.arenas,
+        this.tables.arenas.instanceOf(at),
+      ).closure.clone();
       if (closure === undefined) return at;
       at = closure.parent;
     }
@@ -4483,7 +4486,7 @@ class Checker
     // Overloads are lowered on the tree, where an implementation lists its signatures' names;
     // as a body it names them by id.
     for (const id of [...this.funcs]) {
-      const names = this.tables.arenas.bodyOf(id).overloadNames?.clone();
+      const names = this.tables.arenas.bodyOf(id).overloadNames === undefined ? undefined : this.tables.arenas.bodyOf(id).overloadNames.clone();
       if (names === undefined) continue;
       let ids: BodyId[] = [];
       for (const w of names) ids.push(this.byName.get(w)!);
@@ -7648,7 +7651,7 @@ class Checker
       return false;
     }
     const declared = this.registry().classOf(t as ClassType).classId;
-    const derives = this.tables.arenas.classNodeOf(declared).derives?.clone();
+    const derives = this.tables.arenas.classNodeOf(declared).derives === undefined ? undefined : this.tables.arenas.classNodeOf(declared).derives.clone();
     return derives !== undefined && derives.includes("Json");
   }
 
@@ -9438,7 +9441,10 @@ class Checker
     const throws = bodyOf(
       this.tables.arenas,
       this.tables.arenas.instanceOf(id),
-    ).throws?.clone();
+    ).throws === undefined ? undefined : bodyOf(
+      this.tables.arenas,
+      this.tables.arenas.instanceOf(id),
+    ).throws.clone();
     if (throws === undefined) return undefined;
     const written = cloneTypeNode(throws);
     const scope = copyScope(this.tables.arenas.instanceOf(id).bindings);
@@ -10470,7 +10476,10 @@ class Checker
     const closure = bodyOf(
       this.tables.arenas,
       this.tables.arenas.instanceOf(c),
-    ).closure?.clone();
+    ).closure === undefined ? undefined : bodyOf(
+      this.tables.arenas,
+      this.tables.arenas.instanceOf(c),
+    ).closure.clone();
     return closure !== undefined && this.within(closure.parent, root);
   }
 
@@ -10643,7 +10652,7 @@ class ClassMembers implements Members {
 
   /** @throws {CompileError} */
   throwsOf(this: Mut<this>, id: BodyId): Type | undefined {
-    const throws = this.cx.tables.arenas.bodyOf(id).throws?.clone();
+    const throws = this.cx.tables.arenas.bodyOf(id).throws === undefined ? undefined : this.cx.tables.arenas.bodyOf(id).throws.clone();
     if (throws === undefined) return undefined;
     const written = cloneTypeNode(throws);
     const def = this.cx.definition(id);
@@ -10656,7 +10665,7 @@ class ClassMembers implements Members {
 
   /** @throws {CompileError} */
   thisPredicateOf(this: Mut<this>, id: BodyId): Type | undefined {
-    const r = this.cx.tables.arenas.bodyOf(id).returnType?.clone();
+    const r = this.cx.tables.arenas.bodyOf(id).returnType === undefined ? undefined : this.cx.tables.arenas.bodyOf(id).returnType.clone();
     if (
       r === undefined ||
       r.kind !== "predicate" ||
@@ -10696,7 +10705,7 @@ class ClassMembers implements Members {
     const def = this.cx.definition(id);
     const scope = this.cx.instancing().scopeOf(def);
     let out: Type[] = [];
-    const params = this.cx.tables.arenas.bodyOf(id).typeParams?.clone();
+    const params = this.cx.tables.arenas.bodyOf(id).typeParams === undefined ? undefined : this.cx.tables.arenas.bodyOf(id).typeParams.clone();
     if (params !== undefined)
       for (const p of params) if (!isLifetime(p)) out.push(scope.get(p.name)!);
     return out;
@@ -15552,7 +15561,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       target,
     );
     const id = this.cx.byName.get(symbol)!;
-    const had = this.cx.tables.arenas.bodyOf(implementation).overloads?.clone();
+    const had = this.cx.tables.arenas.bodyOf(implementation).overloads === undefined ? undefined : this.cx.tables.arenas.bodyOf(implementation).overloads.clone();
     let ids: BodyId[] = had !== undefined ? had!.slice() : [];
     if (!ids.includes(id)) ids.push(id);
     // In the order the signatures are written, which messages list and calls try them in, whatever
@@ -15696,7 +15705,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       for (const symbol of called) {
         const body = this.cx.byName.get(symbol);
         if (body === undefined) continue;
-        const theirs = this.cx.tables.arenas.bodyOf(body).replaces?.clone();
+        const theirs = this.cx.tables.arenas.bodyOf(body).replaces === undefined ? undefined : this.cx.tables.arenas.bodyOf(body).replaces.clone();
         if (theirs !== undefined && theirs.includes(n)) replaced = true;
       }
       if (replaced) out.push(n);
@@ -17353,7 +17362,7 @@ function comparedInto(
 }
 
 function closureRoot(arenas: Ref<Arenas>, i: InstanceId): InstanceId {
-  const closure = bodyOf(arenas, arenas.instanceOf(i)).closure?.clone();
+  const closure = bodyOf(arenas, arenas.instanceOf(i)).closure === undefined ? undefined : bodyOf(arenas, arenas.instanceOf(i)).closure.clone();
   return closure !== undefined ? closureRoot(arenas, closure.parent) : i;
 }
 

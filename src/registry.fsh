@@ -341,14 +341,14 @@ export class Registry<H extends RegistryHost> {
         let params: (Type | undefined)[] = [];
         const count = this.host.tables.arenas.bodyOf(found).params.length;
         for (let i: usize = 0; i < count; i++) {
-          const written = this.host.tables.arenas.bodyOf(found).params[i]!.type?.clone();
+          const written = this.host.tables.arenas.bodyOf(found).params[i]!.type === undefined ? undefined : this.host.tables.arenas.bodyOf(found).params[i]!.type.clone();
           params.push(
             written !== undefined
               ? this.resolveIn(found, cloneTypeNode(written))
               : undefined,
           );
         }
-        const returns = this.host.tables.arenas.bodyOf(found).returnType?.clone();
+        const returns = this.host.tables.arenas.bodyOf(found).returnType === undefined ? undefined : this.host.tables.arenas.bodyOf(found).returnType.clone();
         return {
           name,
           params,
@@ -502,7 +502,7 @@ export class Registry<H extends RegistryHost> {
           at.end,
         );
     }
-    const returnType = this.host.tables.arenas.bodyOf(own).returnType?.clone();
+    const returnType = this.host.tables.arenas.bodyOf(own).returnType === undefined ? undefined : this.host.tables.arenas.bodyOf(own).returnType.clone();
     if (returnType === undefined) return;
     const at = { start: returnType.start, end: returnType.end };
     const got = this.resolveIn(own, cloneTypeNode(returnType));
@@ -540,7 +540,7 @@ export class Registry<H extends RegistryHost> {
         at.start,
         at.end,
       );
-    const written = this.host.tables.arenas.classNodeOf(c).extends?.clone();
+    const written = this.host.tables.arenas.classNodeOf(c).extends === undefined ? undefined : this.host.tables.arenas.classNodeOf(c).extends.clone();
     let args: TypeNode[] = [];
     const instantiated =
       written !== undefined && written.kind === "instantiation";

@@ -264,7 +264,10 @@ function instanceChain<H extends InstancingHost>(
     const closure = bodyOf(
       host.tables.arenas,
       host.tables.arenas.instanceOf(cur!),
-    ).closure?.clone();
+    ).closure === undefined ? undefined : bodyOf(
+      host.tables.arenas,
+      host.tables.arenas.instanceOf(cur!),
+    ).closure.clone();
     cur = closure !== undefined ? closure.parent : undefined;
   }
   const deep = steps.length > 2 * KEPT;

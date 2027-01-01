@@ -3369,7 +3369,7 @@ export class StdCalls<H extends CodegenHost> {
   outermostOf(i: InstanceId): InstanceId {
     let at = i;
     for (;;) {
-      const closure = this.host.bodyAt(at).closure?.clone();
+      const closure = this.host.bodyAt(at).closure === undefined ? undefined : this.host.bodyAt(at).closure.clone();
       if (closure === undefined) return at;
       at = closure.parent;
     }

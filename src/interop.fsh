@@ -1246,7 +1246,7 @@ export class Interop<C extends Context> {
           return true;
       return false;
     }
-    const derives = this.expecting().clsNode(t as ClassType).derives?.clone();
+    const derives = this.expecting().clsNode(t as ClassType).derives === undefined ? undefined : this.expecting().clsNode(t as ClassType).derives.clone();
     return derives !== undefined && derives.includes("Json");
   }
 

@@ -4940,7 +4940,7 @@ class JsEmitter {
     if (target === undefined && callee.kind === "member" && json === undefined)
       this.marks(e, callee);
     else if (target !== undefined && callee.kind === "member") {
-      const self = this.bodyAt(target!).self?.clone();
+      const self = this.bodyAt(target!).self === undefined ? undefined : this.bodyAt(target!).self.clone();
       if (
         self !== undefined &&
         !self!.mutable &&

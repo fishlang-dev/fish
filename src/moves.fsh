@@ -8583,7 +8583,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const self = bodyOf(
       cx.tables.arenas,
       cx.tables.arenas.instanceOf(target),
-    ).self?.clone();
+    ).self === undefined ? undefined : bodyOf(
+      cx.tables.arenas,
+      cx.tables.arenas.instanceOf(target),
+    ).self.clone();
     if (self === undefined || self.owned === true) return false;
     const given = cx.instance.types.get(e);
     return given === undefined || this.mayReferInto(cx, given, type);

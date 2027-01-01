@@ -3666,7 +3666,7 @@ export class Expressions<C extends Context> implements Union<C> {
     p: Ref<Param>,
   ): void {
     if (a.kind !== "ident" || p.pattern.kind !== "ident") return;
-    const replaces = this.ctx.view().arenas.bodyOf(target).replaces?.clone();
+    const replaces = this.ctx.view().arenas.bodyOf(target).replaces === undefined ? undefined : this.ctx.view().arenas.bodyOf(target).replaces.clone();
     if (replaces === undefined) return;
     if (!replaces.includes(p.pattern.name)) {
       if (takesLocal(p)) this.ctx.exprsState.keepsHeld.add(a.id);
