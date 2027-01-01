@@ -64,8 +64,8 @@ export function escape(str: string): string {
   return out;
 }
 
-// Each piece between separators is a key, then a value after the first eq; '+' is a space. A
-// piece with neither is skipped, and still counts toward maxKeys, as Node counts it.
+// Each piece between separators is a key, then a value after the first eq; '+' is a space. An
+// empty piece is skipped, and still counts toward maxKeys, as Node counts it.
 export function parse(
   str: string,
   sep: string = "&",
@@ -77,14 +77,14 @@ export function parse(
   const max = options.maxKeys ?? 1000;
   let left = max > 0 ? max : -1;
   for (const piece of str.split(sep.length === 0 ? "&" : sep)) {
-    const at = eq.length === 0 ? piece.indexOf("=") : piece.indexOf(eq);
-    const width = eq.length === 0 ? 1 : (eq.length as i64);
-    const key = unescape(
-      (at < 0 ? piece : piece.slice(0, at)).replaceAll("+", " "),
-    );
-    const value =
-      at < 0 ? "" : unescape(piece.slice(at + width).replaceAll("+", " "));
-    if (key.length > 0 || value.length > 0) {
+    if (piece.length > 0) {
+      const at = eq.length === 0 ? piece.indexOf("=") : piece.indexOf(eq);
+      const width = eq.length === 0 ? 1 : (eq.length as i64);
+      const key = unescape(
+        (at < 0 ? piece : piece.slice(0, at)).replaceAll("+", " "),
+      );
+      const value =
+        at < 0 ? "" : unescape(piece.slice(at + width).replaceAll("+", " "));
       const had = obj[key];
       if (had === null) obj[key] = value;
       else if (typeof had === "string") obj[key] = [had, value];
