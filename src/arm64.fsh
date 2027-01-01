@@ -1565,7 +1565,11 @@ export class Lowering {
           if (this.isFloat(lt)) at = 32 + nsrn++;
           else at = ngrn++;
         } else {
-          const size = this.size(lt);
+          const size: i64 = this.darwinVarargs
+            ? this.size(lt)
+            : this.size(lt) < 8
+              ? 8
+              : this.size(lt);
           stack = ((stack + size - 1) / size) * size;
           at = 64 + stack;
           stack += size;

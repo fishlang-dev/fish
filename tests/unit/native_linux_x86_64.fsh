@@ -12,6 +12,7 @@ import {
 } from "../../src/elf.fsh";
 import { Ir } from "../../src/irread.fsh";
 import { machoX86_64ObjectOf } from "../../src/macho.fsh";
+import { X64Lowering } from "../../src/x86_64.fsh";
 import { fishcPath, removed, same, scratch, text } from "./support.fsh";
 
 function readU16(buf: Ref<u8[]>, off: usize): i64 {
@@ -359,6 +360,34 @@ test("Linux AArch64 passes variadic arguments in registers per AAPCS64", () => {
     `${darwinPl.at[0]!} ${darwinPl.at[1]!} ${darwinPl.at[2]!}`,
     "0 64 72",
     "Darwin AAPCS64 variadic args go on the stack",
+  );
+
+  // Spilled narrow scalars on Linux AAPCS64 take 8-byte stack slots (not packed like Darwin).
+  const spillIr =
+    "define void @g(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5, i64 %a6, i64 %a7, i8 %s0, i16 %s1) {\nentry:\n  ret void\n}\n";
+  let rLinux = new Ir(new TextEncoder().encode(spillIr));
+  const lLinux = rLinux.scan();
+  rLinux.func(lLinux.defines[0]!);
+  let sTypes: i64[] = [];
+  for (const v of rLinux.f.params) sTypes.push(rLinux.f.vty[v as usize]!);
+  const spLinux = new Lowering(rLinux, false).places(sTypes, -1);
+  same(
+    `${spLinux.at[8]!} ${spLinux.at[9]!}`,
+    "64 72",
+    "Linux AAPCS64 pads spilled i8/i16 args to 8-byte slots",
+  );
+
+  // x86-64 returnsInMemory agrees with classifyAgg for packed <=16B structs with unaligned fields.
+  const packedIr =
+    "define <{ i8, i64 }> @p() {\nentry:\n  ret <{ i8, i64 }> zeroinitializer\n}\n";
+  let rPacked = new Ir(new TextEncoder().encode(packedIr));
+  const lPacked = rPacked.scan();
+  rPacked.func(lPacked.defines[0]!);
+  const retTy = rPacked.f.returns;
+  const x64Low = new X64Lowering(rPacked);
+  assert(
+    x64Low.returnsInMemory(retTy),
+    "packed <{ i8, i64 }> must return in memory (sret) on x86-64",
   );
 });
 

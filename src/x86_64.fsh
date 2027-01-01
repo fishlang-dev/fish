@@ -964,7 +964,7 @@ export class X64Lowering {
   }
 
   returnsInMemory(t: i64): boolean {
-    return this.isAgg(t) && this.size(t) > 16;
+    return this.isAgg(t) && this.size(t) > 0 && this.classifyAgg(t).length === 0;
   }
 
   // ---- unit & function lowering
