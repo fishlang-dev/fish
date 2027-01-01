@@ -705,7 +705,7 @@ export class Evaluation<H extends CodegenHost> {
           iAt4++;
           const next = this.host.temp();
           this.host.emit(
-            `${next} = insertvalue ${this.host.llvm(type)} ${result}, ${this.host.llvm(f.type)} ${values.get(f.name)!}, ${i}`,
+            `${next} = insertvalue ${this.host.llvm(type)} ${result}, ${this.host.llvm(f.type)} ${values.get(f.name)!}, ${this.host.tables.typing.fieldSlot(type, i)}`,
           );
           result = next;
         }
@@ -1294,7 +1294,7 @@ export class Evaluation<H extends CodegenHost> {
       iAt++;
       const part = got.get(f.name)!;
       const next = this.host.temp();
-      const line = `${next} = insertvalue ${this.host.llvm(type)} ${result}, ${this.host.llvm(f.type)} ${this.host.convert(part.v, part.type, f.type)}, ${i}`;
+      const line = `${next} = insertvalue ${this.host.llvm(type)} ${result}, ${this.host.llvm(f.type)} ${this.host.convert(part.v, part.type, f.type)}, ${this.host.tables.typing.fieldSlot(type, i)}`;
       this.host.emit(line);
       result = next;
     }

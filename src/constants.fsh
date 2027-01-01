@@ -235,13 +235,11 @@ export class Constants<H extends CodegenHost> {
       (r.kind === "object" || r.kind === "class" || r.kind === "variant")
     ) {
       let made = "zeroinitializer";
-      let slot: usize = 0;
       if (r.kind === "class" && r.base !== undefined) {
         const next = this.host.temp();
-        const line5 = `${next} = insertvalue ${this.host.llvm(type)} ${made}, ${this.host.llvm(r.base)} ${this.bake(v, r.base)}, ${slot}`;
+        const line5 = `${next} = insertvalue ${this.host.llvm(type)} ${made}, ${this.host.llvm(r.base)} ${this.bake(v, r.base)}, 0`;
         this.host.emit(line5);
         made = next;
-        slot++;
       }
       let i: usize = 0;
       for (const f of r.fields) {
@@ -254,10 +252,9 @@ export class Constants<H extends CodegenHost> {
               : undefined,
           f.type,
         );
-        const line6 = `${next} = insertvalue ${this.host.llvm(type)} ${made}, ${this.host.llvm(f.type)} ${baked}, ${slot}`;
+        const line6 = `${next} = insertvalue ${this.host.llvm(type)} ${made}, ${this.host.llvm(f.type)} ${baked}, ${this.host.tables.typing.fieldSlot(type as Exclude<Type, string>, i)}`;
         this.host.emit(line6);
         made = next;
-        slot++;
         i++;
       }
       return made;
@@ -443,11 +440,12 @@ export class Constants<H extends CodegenHost> {
       const end = at(cg, i * 2 + 1);
       if (part !== "string") {
         const [first, pair] = [cg.temp(), cg.temp()];
+        const pairType = part as ObjectType;
         cg.emit(
-          `${first} = insertvalue ${cg.llvm(part)} undef, i64 ${start}, 0`,
+          `${first} = insertvalue ${cg.llvm(part)} undef, i64 ${start}, ${cg.tables.typing.fieldPath(pairType, "0").join(", ")}`,
         );
         cg.emit(
-          `${pair} = insertvalue ${cg.llvm(part)} ${first}, i64 ${end}, 1`,
+          `${pair} = insertvalue ${cg.llvm(part)} ${first}, i64 ${end}, ${cg.tables.typing.fieldPath(pairType, "1").join(", ")}`,
         );
         return pair;
       }
@@ -515,7 +513,7 @@ export class Constants<H extends CodegenHost> {
           for (let k: usize = 0; k < captures.length; k++)
             if (captures[k]!.name === g.name) indexes.push(k + 1);
           const next = this.host.temp();
-          const line3 = `${next} = insertvalue ${this.host.llvm(named)} ${inner}, ${this.host.llvm(g.type)} ${capture(this.host, indexes, g.type)}, ${j}`;
+          const line3 = `${next} = insertvalue ${this.host.llvm(named)} ${inner}, ${this.host.llvm(g.type)} ${capture(this.host, indexes, g.type)}, ${this.host.tables.typing.fieldSlot(named, j)}`;
           this.host.emit(line3);
           inner = next;
         }
@@ -523,7 +521,7 @@ export class Constants<H extends CodegenHost> {
       }
       const next = this.host.temp();
       this.host.emit(
-        `${next} = insertvalue ${this.host.llvm(match)} ${built}, ${this.host.llvm(f.type)} ${v}, ${i}`,
+        `${next} = insertvalue ${this.host.llvm(match)} ${built}, ${this.host.llvm(f.type)} ${v}, ${this.host.tables.typing.fieldSlot(match, i)}`,
       );
       built = next;
     }
@@ -691,7 +689,7 @@ export class Constants<H extends CodegenHost> {
           if ((i as usize) < parts.length) {
             const part = this.host.temp();
             this.host.emit(
-              `${part} = extractvalue ${this.host.llvm(match)} ${whole}, ${this.host.tables.typing.rec(match).fields.findIndex((f) => f.name === String(i))}`,
+              `${part} = extractvalue ${this.host.llvm(match)} ${whole}, ${this.host.tables.typing.fieldPath(match, String(i)).join(", ")}`,
             );
             const copied2 = this.host.copied(part, parts[i as usize]!);
             return `${this.host.llvm(p)} ${this.host.convert(copied2, parts[i as usize]!, p)}`;
@@ -699,7 +697,7 @@ export class Constants<H extends CodegenHost> {
           if ((i as usize) === parts.length) {
             const index = this.host.temp();
             this.host.emit(
-              `${index} = extractvalue ${this.host.llvm(match)} ${whole}, ${this.host.tables.typing.rec(match).fields.findIndex((f) => f.name === "index")}`,
+              `${index} = extractvalue ${this.host.llvm(match)} ${whole}, ${this.host.tables.typing.fieldPath(match, "index").join(", ")}`,
             );
             return `i64 ${index}`;
           }
@@ -707,7 +705,7 @@ export class Constants<H extends CodegenHost> {
             return `ptr ${this.host.copied(s, "string")}`;
           const g = this.host.temp();
           this.host.emit(
-            `${g} = extractvalue ${this.host.llvm(match)} ${whole}, ${this.host.tables.typing.rec(match).fields.findIndex((f) => f.name === "groups")}`,
+            `${g} = extractvalue ${this.host.llvm(match)} ${whole}, ${this.host.tables.typing.fieldPath(match, "groups").join(", ")}`,
           );
           this.host.emit(
             `store ${this.host.llvm(groups!.type)} ${g}, ptr ${kept!}`,

@@ -2695,12 +2695,23 @@ export class Typing {
       : undefined;
   }
 
+  // The own fields of `t` in the order its LLVM struct stores them, after any embedded base.
+  storedFields(t: Exclude<Type, string>): Field[] {
+    return this.fieldsOf(t);
+  }
+
+  // The slot index of own field `index` (in `fieldsOf(t)`) inside `t`'s LLVM struct.
+  fieldSlot(t: Exclude<Type, string>, index: usize): usize {
+    const r = this.recRef(t);
+    return index + (r.kind === "class" && r.base !== undefined ? 1 : 0);
+  }
+
   // The indices that reach a field inside a value of `t`, through any embedded bases.
   fieldPath(t: Exclude<Type, string>, name: string): usize[] {
     const r = this.recRef(t);
     const base = r.kind === "class" ? r.base : undefined;
     const i = this.fieldsOf(t).findIndex((f) => f.name === name);
-    if (i >= 0) return [(i as usize) + (base !== undefined ? 1 : 0)];
+    if (i >= 0) return [this.fieldSlot(t, i as usize)];
     return [0, ...this.fieldPath(base!, name)];
   }
 
@@ -5577,7 +5588,10 @@ export class Typing {
         continue;
       }
       const r = this.recRef(t);
-      if ((r.kind === "brand" && r.refine !== undefined) || r.kind === "array") {
+      if (
+        (r.kind === "brand" && r.refine !== undefined) ||
+        r.kind === "array"
+      ) {
         subsumable = true;
       } else {
         fixedCount++;
@@ -7985,7 +7999,11 @@ export class Typing {
       const returns = this.replaced(r.returns, swap);
       const throws =
         r.throws !== undefined ? this.replaced(r.throws, swap) : undefined;
-      const expanded = this.expandFunctionRest(r.names, params, r.rest === true);
+      const expanded = this.expandFunctionRest(
+        r.names,
+        params,
+        r.rest === true,
+      );
       if (
         expanded.params.length === r.params.length &&
         !expanded.params.some((p, i) => p !== r.params[i as usize]) &&
@@ -8546,11 +8564,7 @@ export class Typing {
 
   // An object type carrying a `@version` identity distinct from unversioned objects of the same
   // shape, preserving its declared field order and readonly flag while lowering to the plain shape.
-  versionedObject(
-    this: Mut<this>,
-    t: ObjectType,
-    version: string,
-  ): ObjectType {
+  versionedObject(this: Mut<this>, t: ObjectType, version: string): ObjectType {
     const r = this.rec(t);
     const ordered = this.inDeclaredOrder(
       t,
@@ -8741,7 +8755,8 @@ export class Typing {
     return (
       this.lower(from) === this.lower(to) &&
       this.fits(from, to) &&
-      (!mutable || (this.fits(to, from) && this.unlocks(from, to) === undefined))
+      (!mutable ||
+        (this.fits(to, from) && this.unlocks(from, to) === undefined))
     );
   }
 
@@ -8819,14 +8834,12 @@ export class Typing {
         sawLength = true;
         continue;
       }
-      if (
-        !(
-          this.isOption(f.type) ||
-          (f.optional !== undefined &&
-            f.optional !== "undefined" &&
-            (this.isUnknown(f.type) || this.lower(f.type) === "null"))
-        )
-      )
+      if (!(
+        this.isOption(f.type) ||
+        (f.optional !== undefined &&
+          f.optional !== "undefined" &&
+          (this.isUnknown(f.type) || this.lower(f.type) === "null"))
+      ))
         return false;
     }
     return sawLength;

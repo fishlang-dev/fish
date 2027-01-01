@@ -2033,7 +2033,10 @@ export class Transfers<H extends CodegenHost> {
       for (let i: usize = 0; i < fields.length; i++) {
         const name = fields[i]![0];
         const ftype = fields[i]![1];
-        const at = i + (embeds !== undefined ? 1 : 0);
+        const at = this.host.tables.typing.fieldSlot(
+          to as ObjectType | ClassType,
+          i,
+        );
         const llFtype = this.host.llvm(ftype);
         const given = this.host.tables.typing.field(
           from as ObjectType | ClassType,
@@ -3159,7 +3162,7 @@ export class Transfers<H extends CodegenHost> {
         );
         const next = this.host.temp();
         this.host.emit(
-          `${next} = insertvalue ${this.host.llvm(thrown)} ${made}, ${this.host.llvm(f.type)} ${v!}, ${i}`,
+          `${next} = insertvalue ${this.host.llvm(thrown)} ${made}, ${this.host.llvm(f.type)} ${v!}, ${this.host.tables.typing.fieldSlot(thrown as ClassType, i)}`,
         );
         made = next;
       }

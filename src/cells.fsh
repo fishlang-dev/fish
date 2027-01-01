@@ -635,8 +635,13 @@ export class Cells<H extends CodegenHost> {
         return;
       }
       const [key, v] = [cg.temp(), cg.temp()];
-      cg.emit(`${key} = extractvalue ${et} ${element}, 0`);
-      cg.emit(`${v} = extractvalue ${et} ${element}, 1`);
+      const pair = array.element as ObjectType;
+      cg.emit(
+        `${key} = extractvalue ${et} ${element}, ${cg.tables.typing.fieldPath(pair, "0").join(", ")}`,
+      );
+      cg.emit(
+        `${v} = extractvalue ${et} ${element}, ${cg.tables.typing.fieldPath(pair, "1").join(", ")}`,
+      );
       new Cells(cg).inserted(t, made, key, v);
     });
     this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
@@ -842,18 +847,10 @@ export class Cells<H extends CodegenHost> {
       );
       return;
     }
-    let i: usize = 0;
-    if (r.kind === "class" && r.base !== undefined) {
-      const x = this.host.temp();
-      this.host.emit(`${x} = extractvalue ${ll} ${v}, 0`);
-      this.hashed(x, r.base);
-      i = 1;
-    }
-    for (const f of r.fields) {
+    for (const [part, i] of this.host.parts(t)) {
       const x = this.host.temp();
       this.host.emit(`${x} = extractvalue ${ll} ${v}, ${i}`);
-      this.hashed(x, f.type);
-      i++;
+      this.hashed(x, part);
     }
   }
 
@@ -1526,9 +1523,9 @@ export class Cells<H extends CodegenHost> {
       const pairLlvm = this.host.llvm(pairType);
       const secondField: 3 | 4 = isSet ? 3 : 4;
       const secondType = isSet ? keyType : valType;
-      const line5 = `${firstVal} = insertvalue ${pairLlvm} undef, ${this.host.llvm(k!)} ${piece(this.host, 3, keyType, k!)}, 0`;
+      const line5 = `${firstVal} = insertvalue ${pairLlvm} undef, ${this.host.llvm(k!)} ${piece(this.host, 3, keyType, k!)}, ${this.host.tables.typing.fieldPath(pairType, "0").join(", ")}`;
       this.host.emit(line5);
-      const line6 = `${pair} = insertvalue ${pairLlvm} ${firstVal}, ${this.host.llvm(v!)} ${piece(this.host, secondField, secondType, v!)}, 1`;
+      const line6 = `${pair} = insertvalue ${pairLlvm} ${firstVal}, ${this.host.llvm(v!)} ${piece(this.host, secondField, secondType, v!)}, ${this.host.tables.typing.fieldPath(pairType, "1").join(", ")}`;
       this.host.emit(line6);
       if (pairIsRef) {
         const pairSlot = this.host.alloca(pairLlvm);
@@ -1679,7 +1676,8 @@ export class Cells<H extends CodegenHost> {
     this.entriesLoop(t, map, (cg, at, order) => {
       const freeOrder =
         order !== undefined && order !== ""
-          ? move (pad: Mut<H>) => pad.emit(`call void @fsh_rt_free(ptr ${order})`)
+          ? move (pad: Mut<H>) =>
+              pad.emit(`call void @fsh_rt_free(ptr ${order})`)
           : undefined;
       if (
         name === "keys" ||
@@ -1722,10 +1720,10 @@ export class Cells<H extends CodegenHost> {
         : read(cg, at, 4, value, secondCleanup);
       const [first, both] = [cg.temp(), cg.temp()];
       cg.emit(
-        `${first} = insertvalue ${cg.llvm(pair)} undef, ${cg.llvm(key)} ${k}, 0`,
+        `${first} = insertvalue ${cg.llvm(pair)} undef, ${cg.llvm(key)} ${k}, ${cg.tables.typing.fieldPath(pair as ObjectType, "0").join(", ")}`,
       );
       cg.emit(
-        `${both} = insertvalue ${cg.llvm(pair)} ${first}, ${cg.tables.typing.rec(t).set ? cg.llvm(key) : cg.llvm(value)} ${v}, 1`,
+        `${both} = insertvalue ${cg.llvm(pair)} ${first}, ${cg.tables.typing.rec(t).set ? cg.llvm(key) : cg.llvm(value)} ${v}, ${cg.tables.typing.fieldPath(pair as ObjectType, "1").join(", ")}`,
       );
       new Arrays(cg).appended(out, pair, both);
     });
@@ -1769,9 +1767,7 @@ export class Cells<H extends CodegenHost> {
       for (let n: usize = 0; n < (want as usize) && n < parts.length; n++) {
         const [i, type] = parts[n]!;
         const slot = cg.temp();
-        cg.emit(
-          `${slot} = getelementptr ${entry}, ptr ${at}, i64 0, i32 ${i}`,
-        );
+        cg.emit(`${slot} = getelementptr ${entry}, ptr ${at}, i64 0, i32 ${i}`);
         const given = cg.tables.typing.rec(closure).params[n]!;
         if (cg.isRef(given)) {
           passed.push(`ptr ${slot}`);
