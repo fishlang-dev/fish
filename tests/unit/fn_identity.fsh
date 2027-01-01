@@ -144,8 +144,19 @@ function main(): void {
   target.removeEventListener("ping", onTarget);
   target.dispatchEvent(new CustomEvent<i64>("ping", { detail: 20 }));
 
-  console.log(String(hits.n.load()) + "," + String(remIdentical) + "," + String(remLoop));
+  function nested1(_x: i64): void {}
+  function nested2(_x: i64): void {}
+  em.on("ping", nested1);
+  em.on("ping", nested2);
+  em.off("ping", nested1);
+  const remNested = em.listenerCount("ping");
+  em.off("ping", nested2);
+
+  const optFn: ((x: i64) => i64) | undefined = (x: i64) => x * 2;
+  const unionOut = optFn !== undefined ? optFn(6) : 0;
+
+  console.log(String(hits.n.load()) + "," + String(remIdentical) + "," + String(remLoop) + "," + String(remNested) + "," + String(unionOut));
 }`,
   );
-  same(out.trim(), "7,1,1", "identity output");
+  same(out.trim(), "7,1,1,1,12", "identity output");
 });

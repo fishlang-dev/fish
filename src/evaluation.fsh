@@ -539,7 +539,15 @@ export class Evaluation<H extends CodegenHost> {
         if (built !== undefined) {
           const froms: (LocalId | "this")[] = [...built.env];
           const inner = this.host.tables.arenas.instanceOf(built.of).id;
-          return this.invocation().environment(inner, froms);
+          const bodyId = this.host.tables.arenas.instanceOf(built.of).body;
+          const fnId = this.host.temp();
+          if (froms.length === 0) {
+            const sym = this.host.fnIdentityGlobal(bodyId);
+            this.host.emit(`${fnId} = ptrtoint ptr ${sym} to i64`);
+          } else {
+            this.host.emit(`${fnId} = call i64 @fsh_rt_fn_next_id()`);
+          }
+          return this.invocation().environment(inner, froms, fnId);
         }
         if (this.host.tables.cGlobalUses.has(e)) {
           const loaded = this.host.temp();

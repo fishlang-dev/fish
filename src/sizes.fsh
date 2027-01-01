@@ -241,6 +241,7 @@ function partsOf(typing: Ref<Typing>, t: Type): [string, Type][] {
       ? r.frame
       : typing.storedFields(t as Exclude<Type, string>);
   for (const f of fields) out.push([f.name, f.type]);
+  if (r.kind === "closure") out.push(["(fnId)", "u64"]);
   return out;
 }
 

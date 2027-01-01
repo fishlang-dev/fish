@@ -6,6 +6,7 @@
 // expect: target-top: 3,3
 // expect: target-closure-loop: c:9,tloop1:4
 // expect: target-dedup-mid: 1,0,first
+// expect: nested-and-union: 2,1,0,12
 import { EventEmitter } from "std:events";
 
 type TickEvents = {
@@ -226,5 +227,22 @@ function main(): void {
   const midOut = midLog.xs.read((a) => a.join("|"));
   console.log(
     `target-dedup-mid: ${String(hitsOnce)},${String(hitsAfterRemove)},${midOut}`,
+  );
+
+  // 9. Distinct nested function declarations and a union holding a closure
+  function nestedA(_x: i64): void {}
+  function nestedB(_x: i64): void {}
+  emitter.on("tick", nestedA);
+  emitter.on("tick", nestedB);
+  const nestedBoth = emitter.listenerCount("tick");
+  emitter.off("tick", nestedA);
+  const nestedAfterA = emitter.listenerCount("tick");
+  emitter.off("tick", nestedB);
+  const nestedAfterB = emitter.listenerCount("tick");
+
+  const maybeFn: ((x: i64) => i64) | undefined = (x: i64) => x + 5;
+  const unionVal = maybeFn !== undefined ? maybeFn(7) : 0;
+  console.log(
+    `nested-and-union: ${String(nestedBoth)},${String(nestedAfterA)},${String(nestedAfterB)},${String(unionVal)}`,
   );
 }
