@@ -250,8 +250,12 @@ export class Lowering {
   scratchTop: i64 = 0;
   scratchEnd: i64 = 0;
 
-  constructor(ir: Ir) {
+  // Whether variadic arguments always go on the stack (Darwin AAPCS64) or use registers (Linux).
+  darwinVarargs: boolean = true;
+
+  constructor(ir: Ir, darwinVarargs: boolean = true) {
     this.ir = ir;
+    this.darwinVarargs = darwinVarargs;
   }
 
   // ---- emitting
@@ -1510,7 +1514,7 @@ export class Lowering {
     let stack: i64 = 0;
     for (let k: usize = 0; k < types.length; k++) {
       const t = types[k]!;
-      if (fixed >= 0 && (k as i64) >= fixed) {
+      if (this.darwinVarargs && fixed >= 0 && (k as i64) >= fixed) {
         if (this.isAgg(t)) refuse("an aggregate passed to a variadic function");
         const a: i64 = t === T_I128 ? 16 : 8;
         stack = ((stack + a - 1) / a) * a;

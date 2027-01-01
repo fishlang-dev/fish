@@ -80,7 +80,7 @@ const CONTENT_SECTIONS: usize = 7;
 export function elfArm64ObjectOf(src: u8[]): u8[] {
   let ir = new Ir(src);
   const lines = ir.scan();
-  let low = new Lowering(ir);
+  let low = new Lowering(ir, false);
   low.unit(lines.defines);
   return writeArm64Elf(low, lines.globals);
 }
@@ -134,14 +134,18 @@ class ElfBuilder {
     while ((this.bytes[s]!.length as i64) % al !== 0) this.bytes[s]!.push(0);
   }
 
-  mark(this: Mut<this>, sym: i64): void {
-    while (this.referenced.length <= (sym as usize)) {
+  grow(this: Mut<this>, count: usize): void {
+    while (this.referenced.length < count) {
       this.referenced.push(false);
       this.symSect.push(-1);
       this.symOff.push(0);
       this.symSize.push(0);
       this.symKind.push(STT_NOTYPE);
     }
+  }
+
+  mark(this: Mut<this>, sym: i64): void {
+    this.grow((sym as usize) + 1);
     this.referenced[sym as usize] = true;
   }
 
@@ -256,8 +260,21 @@ function emitEhFrame(
   let hasThrowing = false;
   for (const lsda of funcLsda) if (lsda >= 0) hasThrowing = true;
 
-  const ciePlain = emitCie(w, false, personality, isArm64);
-  const cieThrow = hasThrowing ? emitCie(w, true, personality, isArm64) : -1;
+  const ciePlain = emitCie(w, false, -1, isArm64);
+  let cieThrow: i64 = -1;
+  if (hasThrowing) {
+    // Emit an indirect 8-byte pointer in .data so .eh_frame stays PIE-safe via DW_EH_PE_indirect.
+    w.align(SEC_DATA, 8);
+    const refOff = w.bytes[SEC_DATA]!.length as i64;
+    w.pointer(SEC_DATA, personality, 0);
+    const persRef = w.addExtra(
+      base,
+      "DW.ref.__gcc_personality_v0",
+      SEC_DATA,
+      refOff,
+    );
+    cieThrow = emitCie(w, true, persRef, isArm64);
+  }
 
   for (let k: usize = 0; k < funcSym.length; k++) {
     const lsda = funcLsda[k]!;
@@ -309,8 +326,8 @@ function emitCie(
   if (withPersonality) {
     // Augmentation data: 1 (P enc) + 4 (P ptr) + 1 (L enc) + 1 (R enc) = 7 bytes.
     uleb(w.bytes[SEC_EH_FRAME]!, 7);
-    // Personality encoding: DW_EH_PE_pcrel | DW_EH_PE_sdata4 (0x1b).
-    w.bytes[SEC_EH_FRAME]!.push(0x1b);
+    // Personality encoding: DW_EH_PE_indirect | DW_EH_PE_pcrel | DW_EH_PE_sdata4 (0x9b).
+    w.bytes[SEC_EH_FRAME]!.push(0x9b);
     const pAt = w.bytes[SEC_EH_FRAME]!.length as i64;
     u32(w.bytes[SEC_EH_FRAME]!, 0);
     w.relocate(SEC_EH_FRAME, pAt, personality, w.prel32Type(), 0);
@@ -440,8 +457,8 @@ function writeArm64Elf(low: Mut<Lowering>, globals: Ref<usize[]>): u8[] {
   const parsedCheck = globals.slice();
   let w = new ElfBuilder(EM_AARCH64, low.ir.symName.length);
   emitGlobals(low.ir, w, parsedCheck);
-  // Ensure `w` covers any newly interned symbols from globals.
-  w.mark((low.ir.symName.length - 1) as i64);
+  // Ensure `w` covers any newly interned symbols from globals without marking them referenced.
+  w.grow(low.ir.symName.length);
   const base = low.ir.symName.length as i64;
   const code: Ref<Code> = low.code;
 
@@ -503,7 +520,7 @@ function writeX64Elf(low: Mut<X64Lowering>, globals: Ref<usize[]>): u8[] {
   const parsedCheck = globals.slice();
   let w = new ElfBuilder(EM_X86_64, low.ir.symName.length);
   emitGlobals(low.ir, w, parsedCheck);
-  w.mark((low.ir.symName.length - 1) as i64);
+  w.grow(low.ir.symName.length);
   const base = low.ir.symName.length as i64;
   const code: Ref<X64Code> = low.code;
 

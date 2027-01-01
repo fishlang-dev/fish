@@ -3,12 +3,14 @@
 import { spawnSync } from "std:child_process";
 import { writeFileSync } from "std:fs";
 import { join, relative, resolve } from "std:path";
+import { Lowering } from "../../src/arm64.fsh";
 import {
   elfArm64ObjectOf,
   elfX86_64ObjectOf,
   EM_AARCH64,
   EM_X86_64,
 } from "../../src/elf.fsh";
+import { Ir } from "../../src/irread.fsh";
 import { machoX86_64ObjectOf } from "../../src/macho.fsh";
 import { fishcPath, removed, same, scratch, text } from "./support.fsh";
 
@@ -186,6 +188,7 @@ test("AArch64 Linux ELF64 header, sections, relocations, and DWARF .eh_frame are
   assert(frames.includes("CIE"), `missing CIE in arm64 .eh_frame:\n${frames}`);
   assert(frames.includes("FDE"), `missing FDE in arm64 .eh_frame:\n${frames}`);
   assert(frames.includes("zPLR"), `missing zPLR augmentation in arm64 .eh_frame:\n${frames}`);
+  assert(frames.includes("Augmentation data:     9B"), `expected indirect personality 0x9b in arm64 .eh_frame:\n${frames}`);
   assert(frames.includes("DW_CFA_def_cfa_register"), `missing CFA register rule:\n${frames}`);
 });
 
@@ -235,11 +238,13 @@ test("x86-64 Linux ELF64 header, sections, disassembly, relocations, and DWARF .
   const rels = runObjdump(obj, "x86_64_rel.o", ["-r"]);
   assert(rels.includes("R_X86_64_64"), `missing R_X86_64_64 data reloc:\n${rels}`);
   assert(rels.includes("__gcc_personality_v0"), `missing personality reloc:\n${rels}`);
+  assert(rels.includes("DW.ref.__gcc_personality_v0"), `missing indirect personality ref symbol:\n${rels}`);
 
   const frames = runObjdump(obj, "x86_64_eh.o", ["--dwarf=frames"]);
   assert(frames.includes("CIE"), `missing CIE in x86-64 .eh_frame:\n${frames}`);
   assert(frames.includes("FDE"), `missing FDE in x86-64 .eh_frame:\n${frames}`);
   assert(frames.includes("zPLR"), `missing zPLR augmentation in x86-64 .eh_frame:\n${frames}`);
+  assert(frames.includes("Augmentation data:     9B"), `expected indirect personality 0x9b in x86-64 .eh_frame:\n${frames}`);
   assert(frames.includes("Return address column: 16"), `missing x86-64 RIP return column 16:\n${frames}`);
   assert(frames.includes("DW_CFA_def_cfa_offset: +16"), `missing CFA offset +16:\n${frames}`);
   assert(
@@ -302,6 +307,59 @@ test("x86-64 Mach-O object header, disassembly, and DWARF __eh_frame are valid",
   assert(frames.includes("CIE"), `missing CIE in Mach-O __eh_frame:\n${frames}`);
   assert(frames.includes("FDE"), `missing FDE in Mach-O __eh_frame:\n${frames}`);
   assert(frames.includes("zPLR"), `missing zPLR in Mach-O __eh_frame:\n${frames}`);
+  assert(frames.includes("Augmentation data:     9B"), `expected indirect personality 0x9b in Mach-O __eh_frame:\n${frames}`);
+});
+
+test("x86-64 handles discarded sret, constant aggregates, and 64-bit fptoui", () => {
+  const ir = [
+    "declare { i64, i64, i64 } @make_big()",
+    "declare void @take_pair({ i64, i64 })",
+    "",
+    "define { i64, i64 } @const_and_sret(double %x) {",
+    "entry:",
+    "  call { i64, i64, i64 } @make_big()",
+    "  call void @take_pair({ i64, i64 } zeroinitializer)",
+    "  call void @take_pair({ i64, i64 } { i64 7, i64 9 })",
+    "  %u = fptoui double %x to i64",
+    "  ret { i64, i64 } { i64 11, i64 22 }",
+    "}",
+    "",
+  ].join("\n");
+  const obj = elfX86_64ObjectOf(new TextEncoder().encode(ir));
+  const dis = runObjdump(obj, "x86_64_edge.o", ["-d", "-r"]);
+  assert(dis.includes("<const_and_sret>:"), `missing const_and_sret:\n${dis}`);
+  assert(dis.includes("ucomisd"), `missing 64-bit fptoui threshold compare:\n${dis}`);
+  assert(dis.includes("subsd"), `missing 64-bit fptoui 2^63 subtract:\n${dis}`);
+  assert(dis.includes("cvttsd2si"), `missing 64-bit fptoui cvttsd2si:\n${dis}`);
+  assert(dis.includes("orq"), `missing 64-bit fptoui high-bit OR:\n${dis}`);
+});
+
+test("Linux AArch64 passes variadic arguments in registers per AAPCS64", () => {
+  const ir = "define void @f(i64 %a, i64 %b, double %c) {\nentry:\n  ret void\n}\n";
+  let read = new Ir(new TextEncoder().encode(ir));
+  const lines = read.scan();
+  read.func(lines.defines[0]!);
+  let types: i64[] = [];
+  for (const v of read.f.params) types.push(read.f.vty[v as usize]!);
+
+  const linuxLow = new Lowering(read, false);
+  const linuxPl = linuxLow.places(types, 1);
+  same(
+    `${linuxPl.at[0]!} ${linuxPl.at[1]!} ${linuxPl.at[2]!}`,
+    "0 1 32",
+    "Linux AAPCS64 variadic args go in x1 and d0",
+  );
+
+  let read2 = new Ir(new TextEncoder().encode(ir));
+  const lines2 = read2.scan();
+  read2.func(lines2.defines[0]!);
+  const darwinLow = new Lowering(read2, true);
+  const darwinPl = darwinLow.places(types, 1);
+  same(
+    `${darwinPl.at[0]!} ${darwinPl.at[1]!} ${darwinPl.at[2]!}`,
+    "0 64 72",
+    "Darwin AAPCS64 variadic args go on the stack",
+  );
 });
 
 test("unsupported x86-64 instructions refuse cleanly with exit status 3", () => {

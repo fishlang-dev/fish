@@ -537,7 +537,22 @@ function emitX64MachoEhFrame(
   let hasThrowing = false;
   for (const lsda of code.funcLsda) if (lsda >= 0) hasThrowing = true;
 
-  const emitCie = (withP: boolean): i64 => {
+  let persRef: i64 = -1;
+  if (hasThrowing) {
+    // Emit an indirect 8-byte pointer in __DATA,__const for dyld shared cache compatibility.
+    w.align(S_DCONST, 8);
+    const refOff = w.bytes[S_DCONST]!.length as i64;
+    w.pointer(S_DCONST, personality, 0);
+    persRef = base + (w.extraNames.length as i64);
+    w.extraNames.push(
+      new TextEncoder().encode("DW.ref.__gcc_personality_v0"),
+    );
+    w.mark(persRef);
+    w.symSect[persRef as usize] = S_DCONST as i64;
+    w.symOff[persRef as usize] = refOff;
+  }
+
+  const emitCie = (withP: boolean, pSym: i64): i64 => {
     const start = w.bytes[S_UNWIND]!.length as i64;
     u32(w.bytes[S_UNWIND]!, 0);
     u32(w.bytes[S_UNWIND]!, 0);
@@ -551,10 +566,11 @@ function emitX64MachoEhFrame(
     uleb(w.bytes[S_UNWIND]!, 16);
     if (withP) {
       uleb(w.bytes[S_UNWIND]!, 7);
-      w.bytes[S_UNWIND]!.push(0x1b);
+      // DW_EH_PE_indirect | DW_EH_PE_pcrel | DW_EH_PE_sdata4 (0x9b).
+      w.bytes[S_UNWIND]!.push(0x9b);
       const pAt = w.bytes[S_UNWIND]!.length as i64;
       u32(w.bytes[S_UNWIND]!, 4);
-      w.relocate(S_UNWIND, pAt, personality, X64_MACHO_SIGNED);
+      w.relocate(S_UNWIND, pAt, pSym, X64_MACHO_SIGNED);
       w.bytes[S_UNWIND]!.push(0x1b);
       w.bytes[S_UNWIND]!.push(0x1b);
     } else {
@@ -572,8 +588,8 @@ function emitX64MachoEhFrame(
     return start;
   };
 
-  const ciePlain = emitCie(false);
-  const cieThrow = hasThrowing ? emitCie(true) : -1;
+  const ciePlain = emitCie(false, -1);
+  const cieThrow = hasThrowing ? emitCie(true, persRef) : -1;
 
   for (let k: usize = 0; k < code.funcSym.length; k++) {
     const start = w.bytes[S_UNWIND]!.length as i64;

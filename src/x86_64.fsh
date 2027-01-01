@@ -171,6 +171,8 @@ export class X64Lowering {
   frameSize: i64 = 0;
   outgoing: i64 = 0;
   sretSlot: i64 = -1;
+  discardSretSlot: i64 = -1;
+  aggScratchSlot: i64 = -1;
   start: i64 = 0;
   labelAt: i64[] = [];
   fixAt: i64[] = [];
@@ -917,33 +919,40 @@ export class X64Lowering {
     const sz = this.size(t);
     if (sz === 0 || sz > 16) return [];
     let classes: i64[] = sz <= 8 ? [CLS_NONE] : [CLS_NONE, CLS_NONE];
-    this.classifyRec(t, 0, classes);
+    if (!this.classifyRec(t, 0, classes)) return [];
     return classes;
   }
 
-  classifyRec(t: i64, off: i64, classes: Mut<i64[]>): void {
+  classifyRec(t: i64, off: i64, classes: Mut<i64[]>): boolean {
     const k = this.kind(t);
     if (k === K_STRUCT) {
       const first = this.ir.tfirst[t as usize]!;
       const count = this.ir.tcount[t as usize]!;
       for (let i: i64 = 0; i < count; i++) {
         const idx = (first + i) as usize;
-        this.classifyRec(
-          this.ir.tfields[idx]!,
-          off + this.ir.toffs[idx]!,
-          classes,
-        );
+        if (
+          !this.classifyRec(
+            this.ir.tfields[idx]!,
+            off + this.ir.toffs[idx]!,
+            classes,
+          )
+        )
+          return false;
       }
-      return;
+      return true;
     }
     if (k === K_ARRAY) {
       const elem = this.ir.telem[t as usize]!;
       const count = this.ir.tcount[t as usize]!;
       const esz = this.size(elem);
       for (let i: i64 = 0; i < count; i++)
-        this.classifyRec(elem, off + i * esz, classes);
-      return;
+        if (!this.classifyRec(elem, off + i * esz, classes)) return false;
+      return true;
     }
+    const sz = this.size(t);
+    // Unaligned fields (e.g. packed structs) or fields straddling an eightbyte go to MEMORY.
+    if (sz > 1 && off % sz !== 0) return false;
+    if (sz > 0 && t !== T_I128 && off / 8 !== (off + sz - 1) / 8) return false;
     const cls = k === K_FLOAT || k === K_DOUBLE ? CLS_SSE : CLS_INT;
     const eb = (off / 8) as usize;
     if (eb < classes.length) {
@@ -951,6 +960,7 @@ export class X64Lowering {
       else classes[eb] = CLS_INT;
     }
     if (t === T_I128 && eb + 1 < classes.length) classes[eb + 1] = CLS_INT;
+    return true;
   }
 
   returnsInMemory(t: i64): boolean {
@@ -983,6 +993,8 @@ export class X64Lowering {
     this.frameSize = 0;
     this.outgoing = 0;
     this.sretSlot = -1;
+    this.discardSretSlot = -1;
+    this.aggScratchSlot = -1;
 
     // 1. Allocate frame slots for allocas and values.
     for (let v: usize = 0; v < values; v++) {
@@ -1030,7 +1042,10 @@ export class X64Lowering {
     if (this.returnsInMemory(this.ir.f.returns))
       this.sretSlot = this.allocSlot(8, 8);
 
-    // Compute maximum outgoing stack bytes needed by any call/invoke.
+    // Compute maximum outgoing stack bytes and pre-allocate any discarded sret / constant aggregate
+    // scratch slots before freezing totalFrame for the prologue.
+    let maxDiscardSretSize: i64 = 0;
+    let maxDiscardSretAlign: i64 = 8;
     for (let i: usize = 0; i < n; i++) {
       const op = this.ir.f.iop[i]!;
       if (op !== I_CALL && op !== I_INVOKE) continue;
@@ -1038,9 +1053,22 @@ export class X64Lowering {
       const o0 = this.ir.f.ifirst[i]!;
       const count = this.ir.f.icount[i]! - 1 - (invoke ? 2 : 0);
       const retTy = this.ir.f.ity[i]!;
-      const need = this.callStackBytes(o0 + 1, count, this.returnsInMemory(retTy));
+      const hasSret = this.returnsInMemory(retTy);
+      if (hasSret && this.ir.f.ires[i]! < 0) {
+        const sz = this.size(retTy);
+        const al = this.ir.talign[retTy as usize]!;
+        if (sz > maxDiscardSretSize) maxDiscardSretSize = sz;
+        if (al > maxDiscardSretAlign) maxDiscardSretAlign = al;
+      }
+      const need = this.callStackBytes(o0 + 1, count, hasSret);
       if (need > this.outgoing) this.outgoing = need;
     }
+    if (maxDiscardSretSize > 0)
+      this.discardSretSlot = this.allocSlot(
+        maxDiscardSretSize,
+        maxDiscardSretAlign,
+      );
+    this.aggScratchSlot = this.allocSlot(16, 16);
     // Align outgoing to 16 bytes and total frameSize to 16 bytes.
     this.outgoing = ((this.outgoing + 15) / 16) * 16;
     const totalFrame = ((this.frameSize + this.outgoing + 15) / 16) * 16;
@@ -1179,7 +1207,7 @@ export class X64Lowering {
               this.movqToGpr(RAX, xmm);
               this.movStore64(RBP, -sl + off, RAX);
               xmm++;
-            } else {
+            } else if (cls[eb]! === CLS_INT) {
               this.movStore64(RBP, -sl + off, ARG_GPRS[gpr as usize]!);
               gpr++;
             }
@@ -1732,10 +1760,38 @@ export class X64Lowering {
       this.storeFloat(res, XMM8, this.kind(to) === K_FLOAT);
       return;
     }
-    if (kind === C_FPTOSI || kind === C_FPTOUI) {
+    if (kind === C_FPTOSI) {
       this.loadFloat(o0, XMM8);
       this.cvttfp2si(this.kind(from) === K_FLOAT, RAX, XMM8);
       this.zeroExtend(RAX, this.bits(to));
+      this.movStore64(RBP, -this.slotOf(res), RAX);
+      return;
+    }
+    if (kind === C_FPTOUI) {
+      const single = this.kind(from) === K_FLOAT;
+      this.loadFloat(o0, XMM8);
+      if (this.bits(to) < 64) {
+        this.cvttfp2si(single, RAX, XMM8);
+        this.zeroExtend(RAX, this.bits(to));
+      } else {
+        // Handle values in [2^63, 2^64): subtract 2^63, convert signed, and set bit 63.
+        const big = this.newLabel();
+        const done = this.newLabel();
+        const threshBits: i64 = single ? 0x5f000000 : 0x43e0000000000000;
+        this.movImm64(RAX, threshBits);
+        if (single) this.movdFromGpr(XMM9, RAX);
+        else this.movqFromGpr(XMM9, RAX);
+        this.ucomi(single, XMM8, XMM9);
+        this.jccLabel(CC_AE, big);
+        this.cvttfp2si(single, RAX, XMM8);
+        this.jmpLabel(done);
+        this.bind(big);
+        this.sseBin(single, 0x5c, XMM8, XMM9);
+        this.cvttfp2si(single, RAX, XMM8);
+        this.movImm64(RCX, 1 << 63);
+        this.orRR(RAX, RCX);
+        this.bind(done);
+      }
       this.movStore64(RBP, -this.slotOf(res), RAX);
       return;
     }
@@ -1881,10 +1937,7 @@ export class X64Lowering {
     const hasSret = this.returnsInMemory(ty);
     let sretOff: i64 = -1;
     if (hasSret) {
-      sretOff =
-        res >= 0
-          ? this.slotOf(res)
-          : this.allocSlot(this.size(ty), this.ir.talign[ty as usize]!);
+      sretOff = res >= 0 ? this.slotOf(res) : this.discardSretSlot;
     }
 
     // Place arguments into outgoing stack slots first, then load registers.
@@ -1917,7 +1970,7 @@ export class X64Lowering {
               argXmmReg.push(xmmIdx);
               argXmmOff.push((eb as i64) * 8);
               xmmIdx++;
-            } else {
+            } else if (cls[eb]! === CLS_INT) {
               argGprVal.push(ao);
               argGprReg.push(ARG_GPRS[gprIdx as usize]!);
               argGprOff.push((eb as i64) * 8);
@@ -1977,9 +2030,19 @@ export class X64Lowering {
       if (off < 0) {
         this.loadFloat(ao, reg);
       } else {
-        const s = this.slotOf(this.opValue(ao));
-        this.movLoad64(RAX, RBP, -s + off);
-        this.movqFromGpr(reg, RAX);
+        const ak = this.opKind(ao);
+        if (ak === O_ZERO) {
+          this.movImm64(RAX, 0);
+          this.movqFromGpr(reg, RAX);
+        } else if (ak === O_LOCAL) {
+          const s = this.slotOf(this.opValue(ao));
+          this.movLoad64(RAX, RBP, -s + off);
+          this.movqFromGpr(reg, RAX);
+        } else {
+          this.storeAggOperand(ao, RBP, -this.aggScratchSlot);
+          this.movLoad64(RAX, RBP, -this.aggScratchSlot + off);
+          this.movqFromGpr(reg, RAX);
+        }
       }
     }
 
@@ -1994,8 +2057,16 @@ export class X64Lowering {
         this.loadPair(ao, RAX, R10);
         this.movRR(reg, off === 0 ? RAX : R10);
       } else {
-        const s = this.slotOf(this.opValue(ao));
-        this.movLoad64(reg, RBP, -s + off);
+        const ak = this.opKind(ao);
+        if (ak === O_ZERO) {
+          this.movImm64(reg, 0);
+        } else if (ak === O_LOCAL) {
+          const s = this.slotOf(this.opValue(ao));
+          this.movLoad64(reg, RBP, -s + off);
+        } else {
+          this.storeAggOperand(ao, RBP, -this.aggScratchSlot);
+          this.movLoad64(reg, RBP, -this.aggScratchSlot + off);
+        }
       }
     }
 
@@ -2040,7 +2111,7 @@ export class X64Lowering {
             this.movqToGpr(R10, x);
             this.movStore64(RBP, -sl + off, R10);
             x++;
-          } else {
+          } else if (cls[eb]! === CLS_INT) {
             this.movStore64(RBP, -sl + off, g === 0 ? RAX : RDX);
             g++;
           }
@@ -2132,7 +2203,13 @@ export class X64Lowering {
         this.movqFromGpr(XMM0, RAX);
         this.movqFromGpr(XMM1, RAX);
       } else {
-        const s = this.slotOf(this.opValue(o0));
+        let s: i64 = 0;
+        if (this.opKind(o0) === O_LOCAL) {
+          s = this.slotOf(this.opValue(o0));
+        } else {
+          this.storeAggOperand(o0, RBP, -this.aggScratchSlot);
+          s = this.aggScratchSlot;
+        }
         let g: i64 = 0;
         let x: i64 = 0;
         for (let eb: usize = 0; eb < cls.length; eb++) {
@@ -2141,7 +2218,7 @@ export class X64Lowering {
             this.movLoad64(R10, RBP, -s + off);
             this.movqFromGpr(x, R10);
             x++;
-          } else {
+          } else if (cls[eb]! === CLS_INT) {
             this.movLoad64(g === 0 ? RAX : RDX, RBP, -s + off);
             g++;
           }
