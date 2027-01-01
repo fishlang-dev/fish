@@ -3289,14 +3289,14 @@ export class Calls<C extends Context> {
         start: at.start,
         end: at.end,
       });
-      const changed = this.ctx.view().arenas.instanceOf(called).changed?.clone();
+      const changed = this.ctx.view().arenas.instanceOf(called).changed === undefined ? undefined : this.ctx.view().arenas.instanceOf(called).changed.clone();
       if (changed !== undefined && changed.has(alias))
         this.ctx.exprsChangesLocal(mine, "", "change", at, false);
       for (const assigns of changesIn(this.ctx.view().arenas, called, alias))
         this.ctx.notesChange(mine, assigns, at);
       for (const path of lentOnOf(this.ctx.view().arenas, called, alias))
         this.ctx.changesPath(mine, path, "mutably borrow", at);
-      const replaced = this.ctx.view().arenas.instanceOf(called).replaced?.clone();
+      const replaced = this.ctx.view().arenas.instanceOf(called).replaced === undefined ? undefined : this.ctx.view().arenas.instanceOf(called).replaced.clone();
       if (replaced !== undefined && replaced.has(alias))
         this.ctx.replaces(mine, at);
       env.push(mine);

@@ -428,7 +428,7 @@ export class Registry<H extends RegistryHost> {
   // A type a member writes, in its scope, or nothing when it doesn't resolve.
   private resolveIn(this: Mut<this>, f: BodyId, t: TypeNode): Type | undefined {
     let scope = new Map<string, Type>();
-    const written = this.host.tables.arenas.bodyOf(f).scope?.clone();
+    const written = this.host.tables.arenas.bodyOf(f).scope === undefined ? undefined : this.host.tables.arenas.bodyOf(f).scope.clone();
     if (written !== undefined) for (const [n, x] of written) scope.set(n, x);
     try {
       return this.host.resolveIn(scope, t);

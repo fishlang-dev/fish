@@ -527,7 +527,7 @@ function capturedFrom(
   at: InstanceId,
   local: LocalId,
 ): LocalId | "this" | undefined {
-  const captures = arenas.instanceOf(at).captures?.clone();
+  const captures = arenas.instanceOf(at).captures === undefined ? undefined : arenas.instanceOf(at).captures.clone();
   return captures !== undefined ? captures.get(local) : undefined;
 }
 
@@ -919,7 +919,7 @@ function frameOf(
   // A copy lent to a future or a generator that runs across a pause is kept in such a buffer too.
   let lent = new Map<usize, usize>();
   let across: usize[] = [];
-  const marked = tables.arenas.instanceOf(id).lentAcross?.clone();
+  const marked = tables.arenas.instanceOf(id).lentAcross === undefined ? undefined : tables.arenas.instanceOf(id).lentAcross.clone();
   if (marked !== undefined) for (const at of marked) across.push(at);
   across.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   for (const at of across) {
@@ -9911,7 +9911,7 @@ class Checker
   // Whether an instance is a generic body's with its type arguments known.
   private standsForTypes(id: InstanceId): boolean {
     const instance = this.tables.arenas.instanceOf(id);
-    const scope = bodyOf(this.tables.arenas, instance).scope?.clone();
+    const scope = bodyOf(this.tables.arenas, instance).scope === undefined ? undefined : bodyOf(this.tables.arenas, instance).scope.clone();
     return (
       instance.concrete &&
       (instance.bindings.size > 0 || (scope?.size ?? 0) > 0)
@@ -12664,7 +12664,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       return;
     }
     let moved = this.movesChecked(origins.slice());
-    const assumed = this.instance().keepsAssumedBy?.clone();
+    const assumed = this.instance().keepsAssumedBy === undefined ? undefined : this.instance().keepsAssumedBy.clone();
     if (moved.keeps && assumed !== undefined) {
       // A body calling itself took itself to keep nothing; since it keeps, its calls are checked
       // again as calls that keep.
@@ -14750,7 +14750,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         const nestedCaptures = [
           ...this.cx.tables.arenas.instanceOf(of).captures!,
         ];
-        const nestedChanged = this.cx.tables.arenas.instanceOf(of).changed?.clone();
+        const nestedChanged = this.cx.tables.arenas.instanceOf(of).changed === undefined ? undefined : this.cx.tables.arenas.instanceOf(of).changed.clone();
         const changedAliases: LocalId[] =
           nestedChanged !== undefined ? [...nestedChanged] : [];
         let env: LocalId[] = [];
@@ -15616,7 +15616,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
 
   // The names the scope of a generic class's instance gives its type parameters.
   scopeNames(): string[] {
-    const scope = this.f().scope?.clone();
+    const scope = this.f().scope === undefined ? undefined : this.f().scope.clone();
     return scope === undefined ? [] : [...scope.keys()];
   }
 
@@ -16452,9 +16452,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
 
   // Notes the captures among the places a closure's body lent mutably, whether there are any.
   private lendsOn(this: Mut<this>, places: Ref<Set<string>>): boolean {
-    const captures = this.held().captures?.clone();
+    const captures = this.held().captures === undefined ? undefined : this.held().captures.clone();
     if (captures === undefined || places.size === 0) return false;
-    const changed = this.held().changed?.clone();
+    const changed = this.held().changed === undefined ? undefined : this.held().changed.clone();
     let found = new Map<LocalId, string[]>();
     for (const [alias, from] of captures) {
       if (changed !== undefined && changed.has(alias)) continue;
@@ -16576,7 +16576,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
 
   // Where a closure's use of a capture is, for messages, or the closure when none is recorded.
   captureSpan(inner: InstanceId, alias: LocalId, closure: Ref<Span>): Span {
-    const uses = this.cx.tables.arenas.instanceOf(inner).captureUses?.clone();
+    const uses = this.cx.tables.arenas.instanceOf(inner).captureUses === undefined ? undefined : this.cx.tables.arenas.instanceOf(inner).captureUses.clone();
     const use = uses !== undefined ? uses.get(alias) : undefined;
     return use !== undefined
       ? { start: use.start, end: use.end }
