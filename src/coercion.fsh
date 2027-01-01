@@ -924,7 +924,9 @@ export class Coercion<C extends Context> {
     if (e.kind !== "index") return false;
     const obj = this.ctx.held().types.get(e.object);
     if (obj === undefined) return false;
-    const held = isRefType(this.typing(), obj) ? this.typing().rec(obj).to : obj;
+    const held = isRefType(this.typing(), obj)
+      ? this.typing().rec(obj).to
+      : obj;
     return (
       this.ctx.tables().typing.typedName(this.typing().unfold(held)) ===
       "Float16Array"
@@ -1228,7 +1230,10 @@ export class Coercion<C extends Context> {
     if (trKind === "union") {
       const fr = this.ctx.typing().rec(fu);
       const fms: Type[] = fr.kind === "union" ? fr.members.slice() : [fu];
-      const tms: Type[] = this.ctx.typing().rec(tl as UnionType).members.slice();
+      const tms: Type[] = this.ctx
+        .typing()
+        .rec(tl as UnionType)
+        .members.slice();
       for (const fm of fms) {
         if (endless) break;
         for (const tm of tms)
@@ -1255,8 +1260,7 @@ export class Coercion<C extends Context> {
         tfields.push({ name: f.name, type: f.type });
       let ffields = new Map<string, Type>();
       const frRec = this.ctx.typing().rec(fu);
-      for (const f of frRec.fields)
-        ffields.set(f.name, f.type);
+      for (const f of frRec.fields) ffields.set(f.name, f.type);
       for (const tf of tfields) {
         const ft = ffields.get(tf.name);
         if (ft !== undefined && this.convertsEndlessly(ft, tf.type, active)) {
@@ -1612,11 +1616,7 @@ export class Coercion<C extends Context> {
   }
 
   // Whether any field of `from` can relay into the corresponding throwing callable field of `to`.
-  hasRelayingField(
-    this: Mut<this>,
-    from: ObjectType,
-    to: ObjectType,
-  ): boolean {
+  hasRelayingField(this: Mut<this>, from: ObjectType, to: ObjectType): boolean {
     const fields = this.typing().rec(from).fields.slice();
     for (const f of fields) {
       const want = this.typing().field(to, f.name)?.type;
@@ -3232,11 +3232,28 @@ export class Coercion<C extends Context> {
     );
   }
 
+  private keyUnionPlace(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (e.kind !== "index" || e.optional) return false;
+    const obj = this.ctx.held().types.get(e.object);
+    if (obj === undefined) return false;
+    const held = isRefType(this.typing(), obj)
+      ? this.typing().rec(obj).to
+      : obj;
+    const ok = kindOf(this.typing(), held);
+    if (ok !== "object" && ok !== "class") return false;
+    const key = this.ctx.held().types.get(e.index);
+    if (key === undefined) return false;
+    return this.calls().literalKeyUnion(key) !== undefined;
+  }
+
   private placeIn(this: Mut<this>, e: Ref<Expr>): boolean {
     if (e.kind === "ident" && this.ctx.copiesOut().has(e)) return false;
     if (e.kind === "member" && !e.optional && !this.ctx.held().calls.has(e))
       return this.placeThrough(e.object, e.name);
-    if (e.kind === "index" && this.receivers().element(e))
+    if (
+      e.kind === "index" &&
+      (this.receivers().element(e) || this.keyUnionPlace(e))
+    )
       return this.placeThrough(e.object, undefined);
     return (
       e.kind === "this" ||
@@ -3382,7 +3399,10 @@ export class Coercion<C extends Context> {
       }
       if (
         (root.kind !== "member" &&
-          !(root.kind === "index" && this.receivers().element(root))) ||
+          !(
+            root.kind === "index" &&
+            (this.receivers().element(root) || this.keyUnionPlace(root))
+          )) ||
         (named !== undefined && this.ctx.held().calls.has(root))
       ) {
         cur = root;
@@ -3394,7 +3414,10 @@ export class Coercion<C extends Context> {
         typeof holder !== "string" && kindOf(this.typing(), holder) === "ref"
           ? this.typing().rec(holder as RefType).to
           : holder;
-      if (referred !== undefined && this.typing().isReadonlyContainer(referred)) {
+      if (
+        referred !== undefined &&
+        this.typing().isReadonlyContainer(referred)
+      ) {
         const shownTarget = this.receivers().placeText(target);
         const rootObject = this.expecting().bare(root.object);
         const shownRoot = this.receivers().placeText(rootObject);
@@ -4958,9 +4981,7 @@ export class Coercion<C extends Context> {
       !r.members.includes("null")
     )
       return undefined;
-    const held = this.expecting().heldBy(
-      r.members.find((m) => m !== "null")!,
-    );
+    const held = this.expecting().heldBy(r.members.find((m) => m !== "null")!);
     return held !== undefined && this.expecting().isCallable(held)
       ? (held as DynType)
       : undefined;
@@ -5226,7 +5247,9 @@ export class Coercion<C extends Context> {
     const unfolded = this.typing().unfold(holder);
     if (typeof unfolded === "string") return undefined;
     if (this.typing().kindOf(unfolded) === "union") {
-      const members = this.typing().rec(unfolded as UnionType).members.slice();
+      const members = this.typing()
+        .rec(unfolded as UnionType)
+        .members.slice();
       let found: Type[] = [];
       for (const m of members) {
         if (typeof m === "string") continue;
@@ -5440,7 +5463,8 @@ export class Coercion<C extends Context> {
     ) {
       const raw = this.keptThrough(own);
       const kept = this.typing().unfold(raw);
-      const kr = typeof kept === "string" ? undefined : recOf(this.typing(), kept);
+      const kr =
+        typeof kept === "string" ? undefined : recOf(this.typing(), kept);
       if (action === "mutably borrow the elements of" && kr?.kind === "array")
         return;
       if (
@@ -5550,7 +5574,17 @@ export class Coercion<C extends Context> {
     if (dict !== undefined) {
       this.ctx.tables().dictAs.addId(e.id);
       this.ctx.expect(e.expr, dict);
-    } else if (to !== written || chooses(e.expr)) this.ctx.expect(e.expr, to);
+    } else if (
+      to !== written ||
+      chooses(e.expr) ||
+      (e.expr.kind === "call" &&
+        e.expr.callee.kind === "member" &&
+        e.expr.callee.name === "keys" &&
+        e.expr.callee.object.kind === "ident" &&
+        e.expr.callee.object.name === "Object" &&
+        isArray(this.typing(), to))
+    )
+      this.ctx.expect(e.expr, to);
     const base = this.typing().unbranded(to);
     const numbers = isNumeric(base)
       ? [base]

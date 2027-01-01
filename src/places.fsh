@@ -17,6 +17,7 @@ import {
   type DynType,
   type Field,
   type FixedType,
+  type LiteralType,
   type MapType,
   type ObjectType,
   type Type,
@@ -412,7 +413,8 @@ function keepsAllIn(
       return fromAll.every((m) => {
         const r = typing.recOf(m);
         return (
-          r?.kind !== "literal" && !(r?.kind === "variant" && r.of !== undefined)
+          r?.kind !== "literal" &&
+          !(r?.kind === "variant" && r.of !== undefined)
         );
       });
     }
@@ -1530,8 +1532,7 @@ export class Places<I extends Instance> {
     const read = membersOf(this.typing, this.typing.unfold(type));
     let seen = new Set<string>();
     for (const h of membersOf(this.typing, this.typing.unfold(held))) {
-      for (const r of read)
-        if (this.memberCanHold(h, r, seen)) return false;
+      for (const r of read) if (this.memberCanHold(h, r, seen)) return false;
     }
     return true;
   }
@@ -1701,6 +1702,47 @@ export class Places<I extends Instance> {
       if (this.indexes(object))
         return this.typing.rec(this.referent(object) as ArrayType | FixedType)
           .element;
+      const held = this.typing.unfold(this.referent(object));
+      const heldKind = this.typing.kindOf(held);
+      if (heldKind === "object" || heldKind === "class") {
+        const idx = this.valueType(e.index);
+        const key = this.referent(idx);
+        const keyRec = this.typing.recOf(key);
+        if (
+          keyRec?.kind === "union" &&
+          keyRec.members.length >= 2 &&
+          keyRec.members.every((m) => this.typing.kindOf(m) === "literal")
+        ) {
+          let common: Type | undefined = undefined;
+          let same = true;
+          for (const m of keyRec.members) {
+            const mr = this.typing.rec(m as LiteralType);
+            const v = mr.value;
+            const name =
+              typeof v === "string"
+                ? v
+                : typeof v === "bigint"
+                  ? v.toString()
+                  : v
+                    ? "true"
+                    : "false";
+            const field = this.typing.field(
+              held as ObjectType | ClassType,
+              name,
+            );
+            if (field === undefined) {
+              same = false;
+              break;
+            }
+            if (common === undefined) common = field.type;
+            else if (field.type !== common) {
+              same = false;
+              break;
+            }
+          }
+          if (same && common !== undefined) return common;
+        }
+      }
     }
     if (!this.unknownNumber(e)) return this.typeOf(e);
     const local = this.instance.locals.get(e)!;

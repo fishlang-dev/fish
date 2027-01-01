@@ -13,12 +13,7 @@ import type {
 } from "./parser.fsh";
 import { budgetMark, markNote } from "./parser.fsh";
 import { bindings } from "./match.fsh";
-import {
-  holdsNode,
-  holdsPause,
-  nextId,
-  nodeIdOf,
-} from "./nodes.fsh";
+import { holdsNode, holdsPause, nextId, nodeIdOf } from "./nodes.fsh";
 import {
   cloneDeclarator,
   cloneExpr,
@@ -1594,6 +1589,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           optional: false,
           ...at,
         };
+        this.host.cx.tables.forInKeys.addId(right.id);
         const lowered = this.host.cx.tables.rewrites.replaceStmt(s, {
           id: 0,
           kind: "forOf",
@@ -2849,7 +2845,8 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             };
             const made = this.host.cx.tables.rewrites.replaceStmt(s, block);
             this.exprs().receivers().dropped(arg);
-            if (made.kind === "block") return this.host.statement(made.body[1]!);
+            if (made.kind === "block")
+              return this.host.statement(made.body[1]!);
             return undefined;
           }
           this.host.exprsState.once.add(arg.id);
@@ -3265,15 +3262,17 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         metReturns !== "void" &&
         effective.every(
           (t) =>
-            t === "never" ||
-            this.host.cx.tables.typing.fits(t, metReturns),
+            t === "never" || this.host.cx.tables.typing.fits(t, metReturns),
         )
       ) {
         target = metReturns;
         metExpected = true;
       }
     }
-    if (!metExpected && !effective.every((t) => t === "never" || t === unified)) {
+    if (
+      !metExpected &&
+      !effective.every((t) => t === "never" || t === unified)
+    ) {
       const hasNull = effective.includes("null");
       const openParam = (t: Type): boolean => {
         if (typeof t === "string") return false;

@@ -80,11 +80,7 @@ export class Arrays<H extends CodegenHost> {
   }
 
   loadHalf(this: Mut<this>, at: string): string {
-    const [h, bits, v] = [
-      this.host.temp(),
-      this.host.temp(),
-      this.host.temp(),
-    ];
+    const [h, bits, v] = [this.host.temp(), this.host.temp(), this.host.temp()];
     this.host.emit(`${h} = load half, ptr ${at}`);
     this.host.emit(`${bits} = bitcast half ${h} to i16`);
     this.host.emit(`${v} = call double @fsh_rt_f16_to_f64(i16 ${bits})`);
@@ -526,7 +522,13 @@ export class Arrays<H extends CodegenHost> {
   }
 
   // Puts `v` at the end of the array at `at`, growing it when it is full.
-  appended(this: Mut<this>, at: string, element: Type, v: string, half = false) {
+  appended(
+    this: Mut<this>,
+    at: string,
+    element: Type,
+    v: string,
+    half = false,
+  ) {
     const t = half ? "half" : this.host.llvm(element);
     const size = half ? "2" : this.bytes(element, "1");
     const line = `call void @fsh_rt_array_reserve(ptr ${at}, i64 ${size})`;
@@ -1185,8 +1187,7 @@ export class Arrays<H extends CodegenHost> {
               return copyGuarded(cg, v, r.of, cleanup);
             if (r?.kind === "pattern")
               return copyGuarded(cg, v, "string", cleanup);
-            if (r?.kind === "brand")
-              return copyGuarded(cg, v, r.base, cleanup);
+            if (r?.kind === "brand") return copyGuarded(cg, v, r.base, cleanup);
             if (
               !cg.needsDrop(type) ||
               type === "string" ||
@@ -2534,7 +2535,12 @@ export class Arrays<H extends CodegenHost> {
       );
     if (callee.name === "push") {
       const owned2 = this.transfers().owned(e.args[0]!);
-      this.appended(at, this.host.tables.typing.rec(type).element, owned2, half);
+      this.appended(
+        at,
+        this.host.tables.typing.rec(type).element,
+        owned2,
+        half,
+      );
       return undefined;
     }
     if (callee.name === "sort") return this.sorted(e, type, at);
@@ -2665,7 +2671,15 @@ export class Arrays<H extends CodegenHost> {
       const e = walk;
       if (e.kind === "index") {
         const held = this.host.valueType(e.object);
-        if (this.host.indexes(held)) nodes.unshift(e.index);
+        const heldKind = this.host.kindOf(
+          this.host.tables.typing.unfold(this.host.referent(held)),
+        );
+        if (
+          this.host.indexes(held) ||
+          heldKind === "object" ||
+          heldKind === "class"
+        )
+          nodes.unshift(e.index);
       }
       if (e.kind === "member" || e.kind === "index") walk = bare(partOf(walk));
       else if (

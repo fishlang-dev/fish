@@ -1277,11 +1277,24 @@ export class Operations<C extends Context> {
       throw unsupported("unsupported.holesInArrayLiterals", e);
     const fromObject = this.ctx.view().objectReads.get(e);
     if (fromObject !== undefined && !this.ctx.exprsState.wanted.has(e)) {
-      const read = this.builtins().objectRead(
+      const readInfo = this.builtins().objectRead(
         fromObject.name,
         fromObject.object,
-      ).type;
-      this.ctx.expect(e, read);
+      );
+      if (
+        fromObject.name === "keys" &&
+        fromObject.forIn === true &&
+        readInfo.fields.length > 0
+      ) {
+        let keyTypes: Type[] = [];
+        for (const f of readInfo.fields)
+          keyTypes.push(this.ctx.tables().typing.literalType(f.name));
+        const keyUnion = this.ctx.tables().typing.unionType(keyTypes);
+        const keyArr = this.ctx.tables().typing.arrayType(keyUnion);
+        this.ctx.expect(e, keyArr);
+      } else {
+        this.ctx.expect(e, readInfo.type);
+      }
     }
     const tuple = this.ctx.exprsState.tuples.get(e);
     if (tuple !== undefined) return this.library().tupleLiteral(e, tuple);

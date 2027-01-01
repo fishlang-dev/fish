@@ -1221,8 +1221,7 @@ export class Evaluation<H extends CodegenHost> {
         whole = read;
       }
       for (const f of this.spreadFields(source)) {
-        const dead =
-          lastRequired.has(f.name) && lastRequired.get(f.name)! > pi;
+        const dead = lastRequired.has(f.name) && lastRequired.get(f.name)! > pi;
         if (!taken && dead) continue;
         const v = this.host.temp();
         this.host.emit(
@@ -1255,9 +1254,7 @@ export class Evaluation<H extends CodegenHost> {
             const isNull = new Conversions(this.host).holds(v, option, [
               "null",
             ]);
-            this.host.emit(
-              `br i1 ${isNull}, label %${none}, label %${some}`,
-            );
+            this.host.emit(`br i1 ${isNull}, label %${none}, label %${some}`);
             this.host.startBlock(some);
             this.host.dispose(old.v, old.type);
             const inner = this.host.convert(v, option, present);
@@ -1739,9 +1736,7 @@ export class Evaluation<H extends CodegenHost> {
         const copy =
           this.transfers().readRebuilt(e, result, field, type!) ??
           this.host.lookedAt(e, result, field, type!);
-        return (
-          copy ?? new Conversions(this.host).readAs(result, field, type!)
-        );
+        return copy ?? new Conversions(this.host).readAs(result, field, type!);
       }
     }
     const keyType = this.host.referent(this.host.valueType(e.index));
@@ -1797,9 +1792,12 @@ export class Evaluation<H extends CodegenHost> {
     }
     const members = new Conversions(this.host).membersOf(keyUnion);
     const tag = this.host.temp();
-    this.host.emit(`${tag} = extractvalue ${this.host.llvm(keyUnion)} ${keyVal}, 0`);
+    this.host.emit(
+      `${tag} = extractvalue ${this.host.llvm(keyUnion)} ${keyVal}, 0`,
+    );
     let labels: string[] = [];
-    for (let i: usize = 0; i < members.length; i++) labels.push(this.host.label());
+    for (let i: usize = 0; i < members.length; i++)
+      labels.push(this.host.label());
     const done = this.host.label();
     const last = members.length - 1;
     let cases = "";
@@ -1839,10 +1837,14 @@ export class Evaluation<H extends CodegenHost> {
     if (kind === "union") {
       const union = unwrapped as UnionType;
       const objVal = this.host.temp();
-      this.host.emit(`${objVal} = load ${this.host.llvm(union)}, ptr ${objPtr}`);
+      this.host.emit(
+        `${objVal} = load ${this.host.llvm(union)}, ptr ${objPtr}`,
+      );
       const members = new Conversions(this.host).membersOf(union);
       const tag = this.host.temp();
-      this.host.emit(`${tag} = extractvalue ${this.host.llvm(union)} ${objVal}, 0`);
+      this.host.emit(
+        `${tag} = extractvalue ${this.host.llvm(union)} ${objVal}, 0`,
+      );
       let labels: string[] = [];
       for (let i: usize = 0; i < members.length; i++)
         labels.push(this.host.label());
@@ -1887,12 +1889,18 @@ export class Evaluation<H extends CodegenHost> {
       this.host.emit(`${val} = load ptr, ptr ${fieldPtr}`);
       return this.host.convert(val, fieldType, resultType);
     }
-    if (this.host.tables.typing.isCopy(fieldType)) {
+    if (
+      this.host.tables.typing.isCopy(fieldType) ||
+      !this.host.tables.typing.holdsRef(resultType)
+    ) {
       let val = this.host.temp();
       this.host.emit(
         `${val} = load ${this.host.llvm(fieldType)}, ptr ${fieldPtr}`,
       );
-      if (this.host.needsDrop(fieldType))
+      if (
+        this.host.tables.typing.isCopy(fieldType) &&
+        this.host.needsDrop(fieldType)
+      )
         val = this.host.copied(val, fieldType);
       return this.host.convert(val, fieldType, resultType);
     }
@@ -2063,12 +2071,97 @@ export class Evaluation<H extends CodegenHost> {
     return place;
   }
 
+  // Address of a field on an object or class indexed by a finite union of literal keys:
+  // switches on the key union's tag and yields the matching field's pointer.
+  private keyUnionAddress(
+    this: Mut<this>,
+    target: Ref<Extract<Expr, { kind: "index" }>>,
+    objType: ObjectType | ClassType,
+    keyUnion: UnionType,
+  ): string {
+    const holder = this.stored(target.object);
+    let base = this.host.isRef(holder)
+      ? this.host.evaluate(target.object)
+      : this.address(target.object);
+    if (this.host.kindOf(this.host.referent(holder)) === "recursive") {
+      const block = this.host.temp();
+      this.host.emit(`${block} = load ptr, ptr ${base}`);
+      base = block;
+    }
+    let keyVal = this.host.value(target.index, false);
+    if (this.host.isRef(this.host.valueType(target.index))) {
+      const loaded = this.host.temp();
+      this.host.emit(
+        `${loaded} = load ${this.host.llvm(keyUnion)}, ptr ${keyVal}`,
+      );
+      keyVal = loaded;
+    }
+    const members = new Conversions(this.host).membersOf(keyUnion);
+    const tag = this.host.temp();
+    this.host.emit(
+      `${tag} = extractvalue ${this.host.llvm(keyUnion)} ${keyVal}, 0`,
+    );
+    let labels: string[] = [];
+    for (let i: usize = 0; i < members.length; i++)
+      labels.push(this.host.label());
+    const done = this.host.label();
+    const last = members.length - 1;
+    let cases = "";
+    for (let i: usize = 0; i < last; i++) {
+      cases += ` i32 ${i}, label %${labels[i]!}`;
+    }
+    this.host.emit(`switch i32 ${tag}, label %${labels[last]!} [${cases} ]`);
+    let incoming: string[] = [];
+    const unfolded = this.host.tables.typing.unfold(objType) as
+      ObjectType | ClassType;
+    for (let i: usize = 0; i < members.length; i++) {
+      this.host.startBlock(labels[i]!);
+      const mr = this.host.tables.typing.rec(members[i]! as LiteralType);
+      const name = literalKey(mr.value);
+      const path = this.host.tables.typing
+        .fieldPath(unfolded, name)
+        .map((j) => `i32 ${j}`)
+        .join(", ");
+      const fieldPtr = this.host.temp();
+      this.host.emit(
+        `${fieldPtr} = getelementptr ${this.host.llvm(unfolded)}, ptr ${base}, i32 0, ${path}`,
+      );
+      const armEnd = this.host.block;
+      this.host.emit(`br label %${done}`);
+      incoming.push(`[ ${fieldPtr}, %${armEnd} ]`);
+    }
+    this.host.startBlock(done);
+    const result = this.host.temp();
+    this.host.emit(`${result} = phi ptr ${incoming.join(", ")}`);
+    return result;
+  }
+
   // Where an assignment target lives: a variable's slot, or a field inside one.
   address(this: Mut<this>, targetGiven: Ref<Expr>): string {
     const target = this.host.places().seenThrough(targetGiven);
     if (target.kind === "this") return "%this";
     if (this.unwrapsInPlace(target)) return this.unwrappedPlace(target);
-    if (target.kind === "index") return this.arrays().element(target);
+    if (target.kind === "index") {
+      const heldObj = this.host.tables.typing.unfold(
+        this.host.referent(this.host.valueType(target.object)),
+      );
+      const keyType = this.host.referent(this.host.valueType(target.index));
+      const keyRec = this.host.recOf(keyType);
+      const heldKind = this.host.kindOf(heldObj);
+      if (
+        (heldKind === "object" || heldKind === "class") &&
+        keyRec?.kind === "union" &&
+        keyRec.members.length >= 2 &&
+        keyRec.members.every((m) => this.host.kindOf(m) === "literal")
+      ) {
+        return this.keyUnionAddress(
+          target,
+          heldObj as ObjectType | ClassType,
+          keyType as UnionType,
+        );
+      }
+      return this.arrays().element(target);
+    }
     if (target.kind !== "member") {
       const local = this.host.resolved(target);
       const slot2 = this.host.slot(local);
