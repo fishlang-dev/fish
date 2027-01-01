@@ -703,6 +703,9 @@ function runSurvey(host) {
   if ((base === "")) {
     return fail(host, "no base commit to compare with; run on pull_request events or give the base input");
   }
+  if ((!isValidBase(base))) {
+    return fail(host, `invalid base commit '${base}'`);
+  }
   const runnerTemp = host.env("RUNNER_TEMP").trim();
   const tmpDir = host.env("TMPDIR").trim();
   const tmpBase = ((runnerTemp !== "") ? runnerTemp : ((tmpDir !== "") ? tmpDir : "/tmp"));
@@ -733,7 +736,7 @@ function runSurvey(host) {
   let reportText = `${marker}\n`;
   let worse = false;
   {
-  let $fshOver4235 = false;
+  let $fshOver4574 = false;
   try {
     const baseProject = join(baseDir, path);
     let compared = false;
@@ -775,10 +778,10 @@ function runSurvey(host) {
       (reportText += `\nThe base commit has no project at \`${path}\` to survey, so nothing is compared.\n`);
     }
   } catch ($e) {
-    $fshOver4235 = $e instanceof $fsh.Panic;
+    $fshOver4574 = $e instanceof $fsh.Panic;
     throw $e;
   } finally {
-    if (!$fshOver4235) {
+    if (!$fshOver4574) {
       $fsh.start(host.exec("git", ["worktree", "remove", "--force", baseDir], ""));
     }
   }
@@ -833,6 +836,18 @@ function hasFishc(host, fishc) {
 function fail(host, message) {
   $fsh.start(host.error(`::error::survey-fish: ${message}`));
   return 1;
+}
+function isValidBase(base) {
+  if (((base === "") || base.startsWith("-"))) {
+    return false;
+  }
+  for (let i = 0; (i < base.length); (($fshOld) => (i = $fsh.ar("+", $fshOld, 1, "usize", "survey-fish/src/main.fsh:86:43"), $fshOld))(i)) {
+    const c = $fsh.at(base, i, "survey-fish/src/main.fsh:87:15").charCodeAt(0);
+    if (((c <= 32) || (c >= 127))) {
+      return false;
+    }
+  }
+  return true;
 }
 function join(...args) {
   let parts = [];

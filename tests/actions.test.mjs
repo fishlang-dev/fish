@@ -189,6 +189,35 @@ test("setup-fish fails on sha256 mismatch and cleans up temp dir", () => {
   );
 });
 
+test("setup-fish rejects invalid version and repo inputs", () => {
+  for (const badVersion of ["../foo", "1.0\ninjected=1", "0.1.5/evil"]) {
+    const { host, errors, calls } = makeSetupHost({
+      env: {
+        HOME: "/runner",
+        INPUT_VERSION: badVersion,
+        INPUT_CLANG: "false",
+      },
+    });
+    assert.equal(runSetup(host), 1);
+    assert.match(errors[0], /^::error::setup-fish: invalid version /);
+    assert.equal(calls.length, 0);
+  }
+
+  for (const badRepo of ["--config", "file:///etc/passwd", "https://example.com/a b"]) {
+    const { host, errors, calls } = makeSetupHost({
+      env: {
+        HOME: "/runner",
+        FISHC_REPO: badRepo,
+        INPUT_VERSION: "0.1.5",
+        INPUT_CLANG: "false",
+      },
+    });
+    assert.equal(runSetup(host), 1);
+    assert.match(errors[0], /^::error::setup-fish: invalid FISHC_REPO /);
+    assert.equal(calls.length, 0);
+  }
+});
+
 test("setup-fish entrypoint runs end-to-end with cached binary", () => {
   const dir = mkdtempSync(join(tmpdir(), "setup-fish-e2e-"));
   try {
@@ -342,8 +371,40 @@ test("survey-fish updates existing PR comment and respects fail-on-worse", () =>
   assert.equal(ghCalls[1].args[3], "repos/fishlang-dev/example/issues/comments/555");
 });
 
+test("survey-fish rejects dash-prefixed or whitespace INPUT_BASE before running git", () => {
+  for (const badBase of ["--upload-pack=evil", "abc def", "abc\ndef"]) {
+    const errors = [];
+    let execCalled = false;
+    const host = {
+      env: (name) =>
+        ({
+          FISHC: "fishc",
+          INPUT_PATH: "app",
+          INPUT_BASE: badBase,
+        })[name] ?? "",
+      pid: () => 88,
+      which: () => "/usr/local/bin/fishc",
+      isExecutable: () => true,
+      isDir: () => true,
+      mkdir: () => {},
+      rmrf: () => {},
+      writeFile: () => {},
+      appendFile: () => {},
+      exec: () => {
+        execCalled = true;
+        return { status: 0, stdout: "", stderr: "" };
+      },
+      log: () => {},
+      error: (m) => errors.push(m),
+    };
+    assert.equal(runSurvey(host), 1);
+    assert.match(errors[0], /^::error::survey-fish: invalid base commit /);
+    assert.equal(execCalled, false);
+  }
+});
+
 test("survey-fish entrypoint compares real git commits using fishc", () => {
-  const fishcBin = process.env.FISHC ?? "/Users/nate/Documents/GitHub/fishlang-dev/fish/build/fishc";
+  const fishcBin = process.env.FISHC ?? join(REPO_ROOT, "build", "fishc");
   if (!existsSync(fishcBin)) return;
 
   const dir = mkdtempSync(join(tmpdir(), "survey-fish-e2e-"));

@@ -114,6 +114,34 @@ function firstToken(text: string): string {
   return trimmed.slice(0, i as i64).toLowerCase();
 }
 
+function isValidRepo(repo: string): boolean {
+  if (!repo.startsWith("https://") && !repo.startsWith("http://")) return false;
+  const hostStart: usize = repo.startsWith("https://") ? 8 : 7;
+  if (repo.length <= hostStart) return false;
+  for (let i: usize = 0; i < repo.length; i++) {
+    const c = repo.charCodeAt(i);
+    if (c <= 32 || c >= 127) return false;
+  }
+  return true;
+}
+
+function isValidVersion(version: string): boolean {
+  if (version === "" || version.includes("..")) return false;
+  for (let i: usize = 0; i < version.length; i++) {
+    const c = version.charCodeAt(i);
+    const ok =
+      (c >= 48 && c <= 57) ||
+      (c >= 65 && c <= 90) ||
+      (c >= 97 && c <= 122) ||
+      c === 46 ||
+      c === 95 ||
+      c === 43 ||
+      c === 45;
+    if (!ok) return false;
+  }
+  return true;
+}
+
 function resolveVersion(host: Ref<SetupHost>, repo: string): string {
   const raw = host.env("INPUT_VERSION").trim();
   let version = raw === "" ? "latest" : raw;
@@ -155,6 +183,9 @@ export function runSetup(host: SetupHost): i64 {
   const repoEnv = host.env("FISHC_REPO").trim();
   const repo =
     repoEnv === "" ? "https://github.com/fishlang-dev/fish" : repoEnv;
+  if (!isValidRepo(repo)) {
+    return fail(host, `invalid FISHC_REPO '${repo}'`);
+  }
   const homeEnv = host.env("FISHC_HOME").trim();
   const home = homeEnv === "" ? join(host.env("HOME"), ".fishc") : homeEnv;
   const bin = join(home, "bin");
@@ -167,6 +198,9 @@ export function runSetup(host: SetupHost): i64 {
   }
   if (version === "__NO_RELEASE__") {
     return fail(host, `${repo} has no release yet`);
+  }
+  if (!isValidVersion(version)) {
+    return fail(host, `invalid version '${version}'`);
   }
 
   const target = `${arch}-${os}`;

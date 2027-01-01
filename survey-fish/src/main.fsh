@@ -81,6 +81,15 @@ function hasFishc(host: Ref<SurveyHost>, fishc: string): boolean {
   return host.which(fishc) !== "";
 }
 
+function isValidBase(base: string): boolean {
+  if (base === "" || base.startsWith("-")) return false;
+  for (let i: usize = 0; i < base.length; i++) {
+    const c = base.charCodeAt(i);
+    if (c <= 32 || c >= 127) return false;
+  }
+  return true;
+}
+
 export function runSurvey(host: SurveyHost): i64 {
   const fishcEnv = host.env("FISHC").trim();
   const fishc = fishcEnv === "" ? "fishc" : fishcEnv;
@@ -99,6 +108,9 @@ export function runSurvey(host: SurveyHost): i64 {
       host,
       "no base commit to compare with; run on pull_request events or give the base input",
     );
+  }
+  if (!isValidBase(base)) {
+    return fail(host, `invalid base commit '${base}'`);
   }
 
   const runnerTemp = host.env("RUNNER_TEMP").trim();

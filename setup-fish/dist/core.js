@@ -232,6 +232,9 @@ function runSetup(host) {
   }
   const repoEnv = host.env("FISHC_REPO").trim();
   const repo = ((repoEnv === "") ? "https://github.com/fishlang-dev/fish" : repoEnv);
+  if ((!isValidRepo(repo))) {
+    return fail(host, `invalid FISHC_REPO '${repo}'`);
+  }
   const homeEnv = host.env("FISHC_HOME").trim();
   const home = ((homeEnv === "") ? join(host.env("HOME"), ".fishc") : homeEnv);
   const bin = join(home, "bin");
@@ -243,6 +246,9 @@ function runSetup(host) {
   }
   if ((version === "__NO_RELEASE__")) {
     return fail(host, `${repo} has no release yet`);
+  }
+  if ((!isValidVersion(version))) {
+    return fail(host, `invalid version '${version}'`);
   }
   const target = `${arch}-${os}`;
   const name = `fishc-${version}-${target}`;
@@ -294,7 +300,7 @@ function runSetup(host) {
     $fsh.start(host.rmrf(work));
     $fsh.start(host.mkdir(work));
     {
-    let $fshOver7213 = false;
+    let $fshOver8206 = false;
     try {
       const tag = `v${version}`;
       const tarball = join(work, `${name}.tar.gz`);
@@ -342,10 +348,10 @@ function runSetup(host) {
         $fsh.start(host.log("fishc works"));
       }
     } catch ($e) {
-      $fshOver7213 = $e instanceof $fsh.Panic;
+      $fshOver8206 = $e instanceof $fsh.Panic;
       throw $e;
     } finally {
-      if (!$fshOver7213) {
+      if (!$fshOver8206) {
         $fsh.start(host.rmrf(work));
       }
     }
@@ -371,6 +377,22 @@ function fail(host, message) {
   $fsh.start(host.error(`::error::setup-fish: ${message}`));
   return 1;
 }
+function isValidRepo(repo) {
+  if (((!repo.startsWith("https://")) && (!repo.startsWith("http://")))) {
+    return false;
+  }
+  const hostStart = (repo.startsWith("https://") ? 8 : 7);
+  if ((repo.length <= hostStart)) {
+    return false;
+  }
+  for (let i = 0; (i < repo.length); (($fshOld) => (i = $fsh.ar("+", $fshOld, 1, "usize", "setup-fish/src/main.fsh:121:43"), $fshOld))(i)) {
+    const c = $fsh.at(repo, i, "setup-fish/src/main.fsh:122:15").charCodeAt(0);
+    if (((c <= 32) || (c >= 127))) {
+      return false;
+    }
+  }
+  return true;
+}
 function join(...args) {
   let parts = [];
   for (const arg of args) {
@@ -393,13 +415,26 @@ function resolveVersion(host, repo) {
     }
     const url = res.stdout.trim();
     const slash = url.lastIndexOf("/");
-    const tag = ((slash >= 0) ? url.slice($fsh.ar("+", slash, 1, "i64", "setup-fish/src/main.fsh:136:40")) : url);
+    const tag = ((slash >= 0) ? url.slice($fsh.ar("+", slash, 1, "i64", "setup-fish/src/main.fsh:164:40")) : url);
     if ((!tag.startsWith("v"))) {
       return "__NO_RELEASE__";
     }
     (version = tag);
   }
   return (version.startsWith("v") ? version.slice(1) : version);
+}
+function isValidVersion(version) {
+  if (((version === "") || version.includes(".."))) {
+    return false;
+  }
+  for (let i = 0; (i < version.length); (($fshOld) => (i = $fsh.ar("+", $fshOld, 1, "usize", "setup-fish/src/main.fsh:130:46"), $fshOld))(i)) {
+    const c = $fsh.at(version, i, "setup-fish/src/main.fsh:131:15").charCodeAt(0);
+    const ok = ((((((((c >= 48) && (c <= 57)) || ((c >= 65) && (c <= 90))) || ((c >= 97) && (c <= 122))) || (c === 46)) || (c === 95)) || (c === 43)) || (c === 45));
+    if ((!ok)) {
+      return false;
+    }
+  }
+  return true;
 }
 function findClang(host, pathPrepend) {
   let bestPath = "";

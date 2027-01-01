@@ -13,6 +13,7 @@ import { runSurvey } from "./core.js";
 
 function isExecutable(p) {
   try {
+    if (!statSync(p).isFile()) return false;
     accessSync(p, constants.X_OK);
     return true;
   } catch {
