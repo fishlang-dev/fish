@@ -385,12 +385,32 @@ export function arrayShrink(a: MutPtr<u8>, elemSize: i64): void {
 }
 
 // Moves every element of `from` onto the end of `a`, then frees `from`'s heap buffer (leaving
-// static `.rodata` buffers unfreed).
+// static `.rodata` buffers unfreed). Self-extension (`a === from`) duplicates `a`'s elements in
+// place without freeing `a`'s backing buffer.
 export function arrayExtend(
   a: MutPtr<u8>,
   from: MutPtr<u8>,
   elemSize: i64,
 ): void {
+  if (a === from) {
+    const srcLen = arrayReadLength(unsafe { a as Ptr<u8> });
+    arrayRoom(a, srcLen, elemSize);
+    const dstData = arrayReadData(unsafe { a as Ptr<u8> });
+    if (srcLen > 0) {
+      const copyBytes = requireMulSize(srcLen, elemSize);
+      if (copyBytes > 0) {
+        unsafe {
+          memmove(
+            dstData.offset(copyBytes),
+            dstData as Ptr<u8>,
+            copyBytes as usize,
+          );
+        }
+      }
+    }
+    arrayWriteLength(a, srcLen + srcLen);
+    return;
+  }
   const srcData = arrayReadData(unsafe { from as Ptr<u8> });
   const srcLen = arrayReadLength(unsafe { from as Ptr<u8> });
   const srcCap = arrayReadCapacity(unsafe { from as Ptr<u8> });
@@ -414,14 +434,29 @@ export function arrayExtend(
   }
 }
 
-// Appends count bytes from `from` onto the end of byte array `a`.
+// Appends count bytes from `from` onto the end of byte array `a`. If `from` aliases inside
+// `a`'s existing buffer, rebases the source pointer after any reallocation.
 export function bytesAppend(a: MutPtr<u8>, from: Ptr<u8>, count: i64): void {
+  const oldData = arrayReadData(unsafe { a as Ptr<u8> });
+  const oldLen = arrayReadLength(unsafe { a as Ptr<u8> });
+  let aliased = false;
+  let rel: i64 = 0;
+  if (count > 0 && oldLen > 0 && !unsafe { oldData.isNull() }) {
+    const baseAddr = unsafe { oldData as usize };
+    const fromAddr = unsafe { from as usize };
+    const span = oldLen as usize;
+    if (fromAddr >= baseAddr && fromAddr - baseAddr < span) {
+      aliased = true;
+      rel = (fromAddr - baseAddr) as i64;
+    }
+  }
   arrayRoom(a, count, 1);
   const dstData = arrayReadData(unsafe { a as Ptr<u8> });
   const dstLen = arrayReadLength(unsafe { a as Ptr<u8> });
   if (count > 0) {
+    const src = aliased ? unsafe { dstData.offset(rel) as Ptr<u8> } : from;
     unsafe {
-      memcpy(dstData.offset(dstLen), from, count as usize);
+      memmove(dstData.offset(dstLen), src, count as usize);
     }
   }
   arrayWriteLength(a, dstLen + count);

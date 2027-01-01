@@ -580,3 +580,76 @@ test("C ABI extend, bytes_append, open, take, reverse, and arrayClone", () => {
   );
   destroyHeader(buf);
 });
+
+test("self-aliasing arrayExtend and bytesAppend survive spare capacity and growth reallocation", () => {
+  // Self-extend with spare capacity (len 2, cap 4 -> len 4, cap 4)
+  const a = allocHeader();
+  pushI64(a, 10);
+  pushI64(a, 20);
+  assert(
+    arrayReadCapacity(unsafe { a as Ptr<u8> }) === 4,
+    "initial spare capacity is 4",
+  );
+  fsh_rt_array_extend(a, a, 8);
+  assert(
+    eqI64(readI64s(unsafe { a as Ptr<u8> }), [10, 20, 10, 20]),
+    "self-extend within spare capacity",
+  );
+
+  // Self-extend triggering growth reallocation (len 4, cap 4 -> len 8, cap 8)
+  fsh_rt_array_extend(a, a, 8);
+  assert(
+    arrayReadCapacity(unsafe { a as Ptr<u8> }) === 8,
+    "self-extend grew capacity to 8",
+  );
+  assert(
+    eqI64(readI64s(unsafe { a as Ptr<u8> }), [10, 20, 10, 20, 10, 20, 10, 20]),
+    "self-extend across reallocation preserved all elements",
+  );
+  destroyHeader(a);
+
+  // Self-extend on static .rodata array detaches cleanly without freeing static storage
+  let staticArr: FixedArray<i64, 2> = [7, 8];
+  const sa = allocHeader();
+  arrayWriteHeader(
+    sa,
+    unsafe { mutPtrOf(staticArr[0]) as MutPtr<u8> },
+    2,
+    FSH_ARRAY_STATIC_CAP,
+  );
+  fsh_rt_array_extend(sa, sa, 8);
+  assert(
+    eqI64(readI64s(unsafe { sa as Ptr<u8> }), [7, 8, 7, 8]),
+    "self-extend on static array doubled into heap",
+  );
+  assert(staticArr[0] === 7 && staticArr[1] === 8, "staticArr untouched");
+  destroyHeader(sa);
+
+  // bytesAppend whole-buffer self-append across growth reallocation
+  const buf = allocHeader();
+  let seed: FixedArray<u8, 4> = [1, 2, 3, 4];
+  fsh_rt_bytes_append(buf, unsafe { ptrOf(seed[0]) }, 4);
+  assert(
+    arrayReadCapacity(unsafe { buf as Ptr<u8> }) === 4,
+    "buf starts full at cap 4",
+  );
+  const fullPtr = unsafe { arrayReadData(buf as Ptr<u8>) as Ptr<u8> };
+  const fullLen = arrayReadLength(unsafe { buf as Ptr<u8> });
+  fsh_rt_bytes_append(buf, fullPtr, fullLen);
+  assert(
+    eqU8(readU8s(unsafe { buf as Ptr<u8> }), [1, 2, 3, 4, 1, 2, 3, 4]),
+    "bytesAppend whole-buffer self-append across reallocation",
+  );
+
+  // bytesAppend subslice self-append across growth reallocation (buf is full at len 8, cap 8)
+  const subPtr = unsafe { arrayReadData(buf as Ptr<u8>).offset(2) as Ptr<u8> };
+  fsh_rt_bytes_append(buf, subPtr, 4);
+  assert(
+    eqU8(
+      readU8s(unsafe { buf as Ptr<u8> }),
+      [1, 2, 3, 4, 1, 2, 3, 4, 3, 4, 1, 2],
+    ),
+    "bytesAppend subslice self-append across reallocation",
+  );
+  destroyHeader(buf);
+});
