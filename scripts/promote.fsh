@@ -152,7 +152,7 @@ async function main(): Promise<void> throws IoError | Error {
   );
   if (p.digests.size > 1)
     console.log(
-      "it names this target alone; the release workflow joins each target's with scripts/pins.sh",
+      "it names this target alone; the release workflow joins each target's with scripts/pins.fsh",
     );
   console.log("commit stage0.toml once the release is published");
 }
