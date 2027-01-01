@@ -1124,6 +1124,7 @@ export function handleWorkerRequest(
 
     const release = req.release === true;
     const leaks = req.leaks === true;
+    const sim = req.sim === true;
     const debug = req.debug === true;
     const deny = req.denyWarnings === true;
     const targetName =
@@ -1229,6 +1230,8 @@ export function handleWorkerRequest(
       debug,
       looked,
       false,
+      false,
+      sim,
     );
     cache.std = {
       kept: made.session.std.kept.splice(0),
@@ -2687,6 +2690,7 @@ export function build(
   leaks = false,
   debug = false,
   profile: Profiling = false,
+  sim = false,
 ): CompileError[] {
   let looked: string[] = [];
   return built(
@@ -2701,6 +2705,8 @@ export function build(
     debug,
     looked,
     profile,
+    false,
+    sim,
   ).warnings;
 }
 
@@ -2741,6 +2747,7 @@ export function built(
   looked: Mut<string[]>,
   profile: Profiling = false,
   hotPatch: boolean = false,
+  sim: boolean = false,
   samplePgo: SamplePgoInput | undefined = undefined,
 ): {
   warnings: CompileError[];
@@ -2764,6 +2771,7 @@ export function built(
     target,
     profile,
     hotPatch,
+    sim,
     samplePgo,
   );
   let { natives, split, shim, warnings, building, names, npm, sampleTarget } =
@@ -2802,6 +2810,7 @@ function readied(
   target: Ref<Target>,
   profile: Profiling = false,
   hotPatch: boolean = false,
+  sim: boolean = false,
   samplePgo: SamplePgoInput | undefined = undefined,
 ): {
   natives: Natives;
@@ -2852,6 +2861,7 @@ function readied(
       target,
       leaks,
       profile,
+      sim,
     );
     return {
       natives: cached.natives,
@@ -2972,6 +2982,7 @@ function readied(
     leaks,
     profile,
     building.runtimeUnits ?? [],
+    sim,
   );
   return {
     natives,
@@ -2997,6 +3008,7 @@ function linkedFrom(
   target: Ref<Target>,
   leaks: boolean,
   profile: Profiling,
+  sim: boolean = false,
 ): {
   natives: Natives;
   split: { cached: Unit[]; program: string; times: [string, f64][] };
@@ -3024,6 +3036,7 @@ function linkedFrom(
       leaks,
       profile,
       session.runtimeUnits ?? [],
+      sim,
     ),
     split,
     shim: undefined,
@@ -3897,6 +3910,7 @@ function nativesOf(
   leaks: boolean,
   profile: Profiling,
   overrides: Ref<RuntimeUnitOverride[]>,
+  sim: boolean = false,
 ): Natives {
   return {
     units: runtimeUnits(
@@ -3907,6 +3921,7 @@ function nativesOf(
       leaks,
       profile,
       copyRuntimeUnitOverrides(overrides),
+      sim,
     ),
     links: runtimeLinks(ir, target),
     tls: callsTls(ir),
@@ -4385,6 +4400,7 @@ export function buildTests(
   target: Target = hostTarget(),
   read?: (path: string) => string | undefined,
   checkUnsafe = false,
+  sim = false,
 ): BuiltTests {
   // The harness is read as the manifest's path, which every package has and no `.fsh` file is, so
   // the files' names are written from the package's directory.
@@ -4488,6 +4504,7 @@ export function buildTests(
     false,
     false,
     building.runtimeUnits ?? [],
+    sim,
   );
   linked(
     building,
@@ -5234,6 +5251,7 @@ async function testsBuilt(
       options.target === undefined ? hostTarget() : copyTarget(options.target!),
       undefined,
       options.checkUnsafe,
+      options.sim,
     );
     const tests = built.tests;
     if (tests.length === 0) {
@@ -5316,6 +5334,7 @@ async function testsBuilt(
               : copyTarget(options.target!),
             undefined,
             options.checkUnsafe,
+            options.sim,
           );
           let indices = new Map<usize, usize>();
           for (const t of chosen) {
@@ -7791,6 +7810,7 @@ export function runtimeUnits(
   leaks = false,
   profile: Profiling = false,
   overrides?: RuntimeUnitOverride[],
+  sim = false,
 ): Unit[] {
   const activeOverrides: RuntimeUnitOverride[] = overrides ?? [];
   const js = callsEngine(ir);
@@ -7861,7 +7881,7 @@ export function runtimeUnits(
     unitKey === ""
       ? ""
       : `-ru-${createHash("sha256").update(unitKey).digest("hex").slice(0, 8)}`;
-  const name = `${js ? "runtime-js" : "runtime"}${tls}${leaks ? "-leaks" : ""}${target.ownership === true ? "-ownership" : ""}${profile === false ? "" : profilingFlag(profile).slice(1)}${target.allocator === undefined ? "" : `-${target.allocator!}`}${unitTag}`;
+  const name = `${js ? "runtime-js" : "runtime"}${tls}${leaks ? "-leaks" : ""}${sim ? "-sim" : ""}${target.ownership === true ? "-ownership" : ""}${profile === false ? "" : profilingFlag(profile).slice(1)}${target.allocator === undefined ? "" : `-${target.allocator!}`}${unitTag}`;
   // A debug build's runtime checks the order Locks are taken in.
   // A release build's runtime writes a crash report on a panic, naming the fishc that built it.
   const source = [
@@ -7886,6 +7906,7 @@ export function runtimeUnits(
       ...tlsFlags,
       ...allocatorFlags,
       ...(leaks ? ["-DFSH_LEAK_SITES"] : none),
+      ...(sim ? ["-DFSH_SIM_ENABLED"] : none),
       ...(target.ownership === true ? ["-DFSH_CHECK_OWNERSHIP"] : none),
       ...(profile === true
         ? ["-DFSH_PROFILE"]
@@ -16912,6 +16933,7 @@ async function main(): Promise<void> {
       "linker",
       "leaks",
       "copies",
+      "sim",
       "profile",
       "heap-profile",
       "trace-runtime",
@@ -17064,7 +17086,6 @@ async function main(): Promise<void> {
     values.replay !== undefined ||
     values["no-asan"] === true ||
     values.list === true ||
-    values.sim === true ||
     values.seed !== undefined ||
     values.seeds !== undefined;
   // A plain build or check goes to a running `fishc daemon`, which builds from what it kept.
@@ -17721,6 +17742,10 @@ async function main(): Promise<void> {
     fail(
       "fishc build: '--leaks' can't build a library; build the program that uses it with '--leaks' instead",
     );
+  if (values.sim === true && lib !== undefined)
+    fail(
+      "fishc build: '--sim' can't build a library; build the program that uses it with '--sim' instead",
+    );
   if (profile !== false && lib !== undefined) {
     const flag = profilingFlag(profile);
     fail(
@@ -18165,6 +18190,7 @@ async function main(): Promise<void> {
             looked,
             profile,
             values["hot-patch"] === true,
+            values.sim === true,
             samplePgo,
           );
           reportTimings(

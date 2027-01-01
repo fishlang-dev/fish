@@ -1,4 +1,5 @@
 // case: timers_promises_timeout
+// mode: sim
 // expect: waited true
 // expect: hi
 // expect: 2
@@ -13,6 +14,7 @@ async function main(): Promise<void> {
   console.log(xs.length);
 }
 // case: timers_promises_abort
+// mode: sim
 // expect: aborted This operation was aborted
 // expect: aborted This operation was aborted
 // expect: done 7
@@ -38,6 +40,7 @@ async function main(): Promise<void> {
   } catch (e) {}
 }
 // case: timers_promises_interval
+// mode: sim
 // expect: ticks 3
 // expect: tick,tick
 // setInterval yields on each tick until the loop breaks or its signal aborts.
@@ -58,6 +61,7 @@ async function main(): Promise<void> {
   console.log(seen.join(","));
 }
 // case: timers_promises_std
+// mode: sim
 // expect: 1
 // The std: name reaches the same module.
 import { setTimeout as delay } from "std:timers/promises";

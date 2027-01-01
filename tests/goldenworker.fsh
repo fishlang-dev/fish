@@ -26,6 +26,7 @@ export type WorkerRequest = {
   flags?: string[];
   runtimeUnits?: string[];
   leaks?: boolean;
+  sim?: boolean;
   debug?: boolean;
   locked?: boolean;
   offline?: boolean;
@@ -80,6 +81,7 @@ export function workerRequestFromCliArgs(
   let flags: string[] = [];
   let runtimeUnits: string[] = [];
   let leaks = false;
+  let sim = false;
   let debug = false;
   let locked = false;
   let offline = false;
@@ -123,6 +125,8 @@ export function workerRequestFromCliArgs(
       runtimeUnits.push(args[++i]!.clone());
     } else if (a === "--leaks") {
       leaks = true;
+    } else if (a === "--sim") {
+      sim = true;
     } else if (a === "-g" || a === "--debug") {
       debug = true;
     } else if (a === "--locked") {
@@ -156,6 +160,7 @@ export function workerRequestFromCliArgs(
     flags,
     runtimeUnits,
     leaks,
+    sim: sim ? true : undefined,
     debug,
     locked,
     offline,
