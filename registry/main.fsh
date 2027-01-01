@@ -270,7 +270,7 @@ async function buildAndRecordDocs(
         skipped: 0,
         total: 0,
         pagesCount: 0,
-        detail: e.message,
+        detail: "documentation build failed",
         symbols: [],
       };
       await recordDocBuild(db, name, version, failed);
@@ -680,18 +680,26 @@ async function badgeLatestJson(req: Request, state: Registry): Promise<Response>
 }
 
 // Loads searchable doc symbols across the latest non-yanked version of every documented package
-// (or a specific package version when both `pkgFilter` and `verFilter` are given).
+// (pushing `pkgFilter` into SQL when provided, or selecting a specific version when both are set).
 async function loadSearchEntries(
   db: Ref<Database>,
   pkgFilter: string,
   verFilter: string,
 ): Promise<DocSearchEntry[]> throws ApiError {
+  const pkg = pkgFilter.trim();
+  const ver = verFilter.trim();
   let fetchedRows: DocSymbolRow[];
-  if (pkgFilter !== "" && verFilter !== "") {
+  if (pkg !== "" && ver !== "") {
     fetchedRows = await rows<DocSymbolRow>(
       db,
       "select s.name as pkg, s.version, s.module, s.page, s.symbol, s.kind, s.signature, s.summary, s.snippet, coalesce(d.doctest_status, 'pending') as doctest_status from doc_symbols s left join doc_builds d on d.name = s.name and d.version = s.version where s.name = ? and s.version = ?",
-      [pkgFilter, verFilter],
+      [pkg, ver],
+    );
+  } else if (pkg !== "") {
+    fetchedRows = await rows<DocSymbolRow>(
+      db,
+      "select s.name as pkg, s.version, s.module, s.page, s.symbol, s.kind, s.signature, s.summary, s.snippet, coalesce(d.doctest_status, 'pending') as doctest_status from doc_symbols s join versions v on v.name = s.name and v.version = s.version left join doc_builds d on d.name = s.name and d.version = s.version where s.name = ? and v.rowid = (select v2.rowid from versions v2 join doc_builds d2 on d2.name = v2.name and d2.version = v2.version where v2.name = s.name and v2.yanked = 0 and d2.doc_status = 'ready' order by v2.rowid desc limit 1)",
+      [pkg],
     );
   } else {
     fetchedRows = await rows<DocSymbolRow>(

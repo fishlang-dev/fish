@@ -25,6 +25,10 @@ export const MAX_DOC_FILE_BYTES: usize = 2 * 1024 * 1024;
 export const MAX_DOC_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 export const DOC_BUILD_TIMEOUT_MS: i64 = 30_000;
 export const DOCTEST_TIMEOUT_MS: i64 = 30_000;
+export const MAX_SEARCH_QUERY_LEN: i64 = 200;
+export const MAX_SEARCH_TERMS: i64 = 10;
+export const SANDBOX_UNAVAILABLE_ERR =
+  "sandbox unavailable: require macOS sandbox-exec or Linux bwrap";
 
 export type DocSymbol = {
   module: string;
@@ -132,17 +136,110 @@ export function docSandboxProfile(
   ].join("\n");
 }
 
-// macOS Seatbelt profile for `fishc test`: no network, and writes confined strictly to `workDir`
-// and `/dev` so untrusted doc tests cannot modify package source, registry state, or host files.
-export function doctestSandboxProfile(workDir: string): string {
+// Narrow read-only system mounts for Linux bubblewrap sandboxes.
+const LINUX_BWRAP_RO_MOUNTS = [
+  "/usr",
+  "/lib",
+  "/lib64",
+  "/bin",
+  "/sbin",
+  "/etc/ld.so.cache",
+  "/etc/ld.so.conf",
+  "/etc/ld.so.conf.d",
+  "/etc/alternatives",
+];
+
+// macOS Seatbelt profile for `fishc test`: no network, writes confined strictly to `workDir` and
+// `/dev`, and reads confined to system/toolchain paths, `fishcDir` (plus its sibling runtime dirs
+// when run from a build tree), `srcDir`, and `workDir`.
+export function doctestSandboxProfile(
+  fishcDir: string,
+  srcDir: string,
+  workDir: string,
+): string {
+  const sysReads = MACOS_SYSTEM_READS.map((d) => ` (subpath "${d}")`).join("");
+  const toolchainReads =
+    ' (subpath "/Library/Developer/CommandLineTools") (subpath "/Applications/Xcode.app")';
+  const fishcParent = dirname(fishcDir);
+  const fishcExtra = ` (subpath ${quotedSb(join(fishcParent, "vendor"))}) (subpath ${quotedSb(join(fishcParent, "src"))}) (subpath ${quotedSb(join(fishcParent, "share"))})`;
   return [
     "(version 1)",
-    "; registry doctest sandbox: no network, writes confined to scratch work dir",
+    "; registry doctest sandbox: no network, writes confined to scratch work dir, reads confined to toolchain and package",
     "(allow default)",
     "(deny network*)",
     `(deny file-write* (require-not (require-any (subpath "/dev") (subpath ${quotedSb(workDir)}))))`,
+    `(deny file-read-data (require-not (require-any (literal (param "PROGRAM")) (literal "/")${sysReads}${toolchainReads} (subpath ${quotedSb(fishcDir)})${fishcExtra} (subpath ${quotedSb(srcDir)}) (subpath ${quotedSb(workDir)}))))`,
     "",
   ].join("\n");
+}
+
+// Builds narrowed Linux bubblewrap arguments with namespace isolation, `/tmp` tmpfs, read-only
+// system/fishc/source mounts, and a single writable bind mount for `writeDir`.
+export function bwrapSandboxArgs(
+  fishcDir: string,
+  srcDir: string,
+  writeDir: string,
+  command: string[],
+): string[] {
+  let args: string[] = [
+    "--unshare-net",
+    "--unshare-pid",
+    "--unshare-ipc",
+    "--unshare-uts",
+    "--die-with-parent",
+    "--new-session",
+    "--dev",
+    "/dev",
+    "--proc",
+    "/proc",
+    "--tmpfs",
+    "/tmp",
+  ];
+  for (const m of LINUX_BWRAP_RO_MOUNTS) {
+    args.push("--ro-bind-try");
+    args.push(m);
+    args.push(m);
+  }
+  args.push("--ro-bind");
+  args.push(fishcDir);
+  args.push(fishcDir);
+  const fishcParent = dirname(fishcDir);
+  for (const sub of ["vendor", "src", "share"]) {
+    const p = join(fishcParent, sub);
+    args.push("--ro-bind-try");
+    args.push(p);
+    args.push(p);
+  }
+  args.push("--ro-bind");
+  args.push(srcDir);
+  args.push(srcDir);
+  args.push("--bind");
+  args.push(writeDir);
+  args.push(writeDir);
+  args.push("--chdir");
+  args.push(srcDir);
+  for (const c of command) args.push(c);
+  return args;
+}
+
+// Resolves the sandbox launcher for `platform`, returning null when no supported sandbox binary
+// is available so callers always fail closed.
+export function resolveSandboxLauncher(
+  platform: string,
+  sbExecPath: string | null,
+  bwrapPath: string | null,
+): { kind: string; bin: string } | null {
+  if (platform === "darwin") {
+    if (sbExecPath !== null && sbExecPath !== "")
+      return { kind: "sandbox-exec", bin: sbExecPath };
+    return null;
+  }
+  if (platform === "linux") {
+    if (bwrapPath !== null && bwrapPath !== "")
+      return { kind: "bwrap", bin: bwrapPath };
+    return null;
+  }
+  return null;
 }
 
 export function escapeHtml(text: string): string {
@@ -379,6 +476,7 @@ type JsonTestReport = {
 };
 
 // Parses `fishc test --reporter json` output, counting only doc example tests.
+// Never exposes raw untrusted `stderr` in `detail`.
 export function parseDoctestReport(
   stdout: string,
   exitStatus: i64,
@@ -402,28 +500,29 @@ export function parseDoctestReport(
         total: 0,
         detail: null,
       };
-    const msg = firstNonEmptyLine(stderr);
+    const detail = stderr.includes("sandbox unavailable")
+      ? SANDBOX_UNAVAILABLE_ERR
+      : "doc tests failed";
     return {
       status: "error",
       passed: 0,
       failed: 0,
       skipped: 0,
       total: 0,
-      detail: msg === "" ? `doctest runner exited with ${exitStatus}` : msg,
+      detail,
     };
   }
   let report: JsonTestReport;
   try {
     report = JSON.parse<JsonTestReport>(trimmed);
   } catch (_e) {
-    const msg = firstNonEmptyLine(stderr);
     return {
       status: "error",
       passed: 0,
       failed: 0,
       skipped: 0,
       total: 0,
-      detail: msg === "" ? "could not parse doctest JSON report" : msg,
+      detail: "doc tests failed",
     };
   }
   let passed: i64 = 0;
@@ -438,14 +537,13 @@ export function parseDoctestReport(
   const total = passed + failed + skipped;
   if (total === 0) {
     if (exitStatus !== 0) {
-      const msg = firstNonEmptyLine(stderr);
       return {
         status: "error",
         passed: 0,
         failed: 0,
         skipped: 0,
         total: 0,
-        detail: msg === "" ? `doctest build failed (exit ${exitStatus})` : msg,
+        detail: "doc tests failed",
       };
     }
     return {
@@ -466,14 +564,6 @@ export function parseDoctestReport(
     total,
     detail: failed > 0 ? `${failed} of ${total} doc examples failed` : null,
   };
-}
-
-function firstNonEmptyLine(text: string): string {
-  for (const line of text.split("\n")) {
-    const t = line.trim();
-    if (t !== "") return t.length > 240 ? t.slice(0, 240) : t;
-  }
-  return "";
 }
 
 export function badgeInfoFor(
@@ -614,18 +704,26 @@ function runSandboxedDoc(
   workDir: string,
 ): { status: i64; stdout: string; stderr: string } throws IoError {
   const realFishc = realpathSync(resolve(fishc));
+  const fishcDir = dirname(realFishc);
   const realSrc = realpathSync(srcDir);
   const realOut = realpathSync(outDir);
   const env = sandboxEnv(workDir);
-  const sbExec = process.platform === "darwin" ? which("sandbox-exec") : null;
-  if (sbExec !== null) {
+  const launcher = resolveSandboxLauncher(
+    process.platform,
+    process.platform === "darwin" ? which("sandbox-exec") : null,
+    process.platform === "linux" ? which("bwrap") : null,
+  );
+  if (launcher === null) {
+    return { status: 1, stdout: "", stderr: SANDBOX_UNAVAILABLE_ERR };
+  }
+  if (launcher.kind === "sandbox-exec") {
     const profilePath = join(workDir, "doc.sb");
     writeFileSync(
       profilePath,
-      docSandboxProfile(dirname(realFishc), realSrc, realOut),
+      docSandboxProfile(fishcDir, realSrc, realOut),
     );
     const res = spawnSync(
-      sbExec,
+      launcher.bin,
       [
         "-D",
         `PROGRAM=${realFishc}`,
@@ -644,37 +742,13 @@ function runSandboxedDoc(
       stderr: new TextDecoder().decode(res.stderr),
     };
   }
-  const bwrap = process.platform === "linux" ? which("bwrap") : null;
-  if (bwrap !== null) {
-    const res = spawnSync(
-      bwrap,
-      [
-        "--unshare-net",
-        "--ro-bind",
-        "/",
-        "/",
-        "--bind",
-        realOut,
-        realOut,
-        "--ro-bind",
-        realSrc,
-        realSrc,
-        "--chdir",
-        realSrc,
-        realFishc,
-        "doc",
-        "-o",
-        realOut,
-      ],
-      { cwd: realSrc, env, timeout: DOC_BUILD_TIMEOUT_MS },
-    );
-    return {
-      status: res.status ?? 1,
-      stdout: new TextDecoder().decode(res.stdout),
-      stderr: new TextDecoder().decode(res.stderr),
-    };
-  }
-  const res = spawnSync(realFishc, ["doc", "-o", realOut], {
+  const bwrapArgs = bwrapSandboxArgs(fishcDir, realSrc, realOut, [
+    realFishc,
+    "doc",
+    "-o",
+    realOut,
+  ]);
+  const res = spawnSync(launcher.bin, bwrapArgs, {
     cwd: realSrc,
     env,
     timeout: DOC_BUILD_TIMEOUT_MS,
@@ -693,16 +767,27 @@ function runSandboxedTestCmd(
   args: string[],
 ): { status: i64; stdout: string; stderr: string } throws IoError {
   const realFishc = realpathSync(resolve(fishc));
+  const fishcDir = dirname(realFishc);
   const realSrc = realpathSync(srcDir);
   const realWork = realpathSync(workDir);
   const env = sandboxEnv(realWork);
-  const sbExec = process.platform === "darwin" ? which("sandbox-exec") : null;
-  if (sbExec !== null) {
+  const launcher = resolveSandboxLauncher(
+    process.platform,
+    process.platform === "darwin" ? which("sandbox-exec") : null,
+    process.platform === "linux" ? which("bwrap") : null,
+  );
+  if (launcher === null) {
+    return { status: 1, stdout: "", stderr: SANDBOX_UNAVAILABLE_ERR };
+  }
+  if (launcher.kind === "sandbox-exec") {
     const profilePath = join(realWork, "doctest.sb");
-    writeFileSync(profilePath, doctestSandboxProfile(realWork));
-    let cmdArgs = ["-f", profilePath, realFishc];
+    writeFileSync(
+      profilePath,
+      doctestSandboxProfile(fishcDir, realSrc, realWork),
+    );
+    let cmdArgs = ["-D", `PROGRAM=${realFishc}`, "-f", profilePath, realFishc];
     for (const a of args) cmdArgs.push(a);
-    const res = spawnSync(sbExec, cmdArgs, {
+    const res = spawnSync(launcher.bin, cmdArgs, {
       cwd: realSrc,
       env,
       timeout: DOCTEST_TIMEOUT_MS,
@@ -713,36 +798,10 @@ function runSandboxedTestCmd(
       stderr: new TextDecoder().decode(res.stderr),
     };
   }
-  const bwrap = process.platform === "linux" ? which("bwrap") : null;
-  if (bwrap !== null) {
-    let cmdArgs = [
-      "--unshare-net",
-      "--ro-bind",
-      "/",
-      "/",
-      "--bind",
-      realWork,
-      realWork,
-      "--ro-bind",
-      realSrc,
-      realSrc,
-      "--chdir",
-      realSrc,
-      realFishc,
-    ];
-    for (const a of args) cmdArgs.push(a);
-    const res = spawnSync(bwrap, cmdArgs, {
-      cwd: realSrc,
-      env,
-      timeout: DOCTEST_TIMEOUT_MS,
-    });
-    return {
-      status: res.status ?? 1,
-      stdout: new TextDecoder().decode(res.stdout),
-      stderr: new TextDecoder().decode(res.stderr),
-    };
-  }
-  const res = spawnSync(realFishc, args, {
+  let cmd = [realFishc];
+  for (const a of args) cmd.push(a);
+  const bwrapArgs = bwrapSandboxArgs(fishcDir, realSrc, realWork, cmd);
+  const res = spawnSync(launcher.bin, bwrapArgs, {
     cwd: realSrc,
     env,
     timeout: DOCTEST_TIMEOUT_MS,
@@ -802,7 +861,9 @@ export function buildVersionDocs(
 
     const docRun = runSandboxedDoc(fishc, srcDir, outDir, workDir);
     if (docRun.status !== 0) {
-      const msg = firstNonEmptyLine(docRun.stderr);
+      const detail = docRun.stderr.includes("sandbox unavailable")
+        ? SANDBOX_UNAVAILABLE_ERR
+        : "documentation build failed";
       return {
         docStatus: "failed",
         doctestStatus: "error",
@@ -811,7 +872,7 @@ export function buildVersionDocs(
         skipped: 0,
         total: 0,
         pagesCount: 0,
-        detail: msg === "" ? `fishc doc exited with ${docRun.status}` : msg,
+        detail,
         symbols: [],
       };
     }
@@ -956,11 +1017,20 @@ export function searchDocEntries(
   limit: i64,
 ): DocSearchHit[] {
   const capped = limit < 1 ? 1 : limit > 100 ? 100 : limit;
-  const qNorm = query.trim().toLowerCase();
-  const terms =
+  const trimmedQ = query.trim();
+  const boundedQ =
+    (trimmedQ.length as i64) > MAX_SEARCH_QUERY_LEN
+      ? trimmedQ.slice(0, MAX_SEARCH_QUERY_LEN)
+      : trimmedQ;
+  const qNorm = boundedQ.toLowerCase();
+  const allTerms =
     qNorm === ""
       ? []
       : qNorm.split(/\s+/).filter((t) => t !== "");
+  const terms =
+    (allTerms.length as i64) > MAX_SEARCH_TERMS
+      ? allTerms.slice(0, MAX_SEARCH_TERMS)
+      : allTerms;
   const pkgNorm = pkgFilter.trim().toLowerCase();
   const kindNorm = kindFilter.trim().toLowerCase();
   let hits: DocSearchHit[] = [];

@@ -6,6 +6,7 @@ import { join } from "std:path";
 import {
   badgeInfoFor,
   badgeSvgHeaders,
+  bwrapSandboxArgs,
   contentTypeForDoc,
   docSandboxProfile,
   docSecurityHeaders,
@@ -15,6 +16,7 @@ import {
   renderBadgeJson,
   renderBadgeSvg,
   renderSearchPage,
+  resolveSandboxLauncher,
   safeDocRelPath,
   searchDocEntries,
   searchPageSecurityHeaders,
@@ -125,7 +127,7 @@ test("doc security headers enforce opaque-origin CSP sandboxing without scripts 
   );
 });
 
-test("capability sandbox profiles deny network and confine filesystem writes", () => {
+test("capability sandbox profiles deny network, confine reads/writes, and fail closed without a sandbox binary", () => {
   const docSb = docSandboxProfile("/opt/fish/bin", "/tmp/pkg", "/tmp/out");
   assert(docSb.includes("(deny network*)"), "doc sandbox denies network");
   assert(docSb.includes("(deny process-fork)"), "doc sandbox denies fork");
@@ -146,11 +148,74 @@ test("capability sandbox profiles deny network and confine filesystem writes", (
     "doc sandbox restricts file reads",
   );
 
-  const testSb = doctestSandboxProfile("/tmp/work");
+  const testSb = doctestSandboxProfile("/opt/fish/bin", "/tmp/pkg", "/tmp/work");
   assert(testSb.includes("(deny network*)"), "doctest sandbox denies network");
   assert(
     testSb.includes('(deny file-write* (require-not (require-any (subpath "/dev") (subpath "/tmp/work"))))'),
     "doctest sandbox confines writes to workDir",
+  );
+  assert(
+    testSb.includes("(deny file-read-data"),
+    "doctest sandbox denies reading arbitrary host files",
+  );
+  assert(
+    testSb.includes('(subpath "/Library/Developer/CommandLineTools")') &&
+      testSb.includes('(subpath "/Applications/Xcode.app")') &&
+      testSb.includes('(subpath "/opt/fish/bin")') &&
+      testSb.includes('(subpath "/tmp/pkg")') &&
+      testSb.includes('(subpath "/tmp/work")'),
+    "doctest sandbox allows only toolchain, fishc, package, and workDir reads",
+  );
+
+  const bwrapArgs = bwrapSandboxArgs(
+    "/opt/fish/bin",
+    "/tmp/pkg",
+    "/tmp/out",
+    ["/opt/fish/bin/fishc", "doc", "-o", "/tmp/out"],
+  );
+  const joined = bwrapArgs.join(" ");
+  assert(
+    !joined.includes("--ro-bind / /"),
+    "bwrap must never bind-mount root filesystem",
+  );
+  assert(
+    joined.includes("--unshare-net") &&
+      joined.includes("--unshare-pid") &&
+      joined.includes("--unshare-ipc") &&
+      joined.includes("--unshare-uts") &&
+      joined.includes("--die-with-parent") &&
+      joined.includes("--new-session") &&
+      joined.includes("--tmpfs /tmp") &&
+      joined.includes("--ro-bind-try /usr /usr"),
+    `bwrap args missing namespace or narrow mount flags: ${joined}`,
+  );
+  assert(
+    joined.indexOf("--tmpfs /tmp") < joined.indexOf("--bind /tmp/out /tmp/out"),
+    "writable bind mount must come after --tmpfs /tmp",
+  );
+
+  // Fail-closed launcher resolution when sandbox binary is missing or OS is unsupported.
+  assert(
+    resolveSandboxLauncher("darwin", null, "/usr/bin/bwrap") === null,
+    "darwin without sandbox-exec must fail closed",
+  );
+  assert(
+    resolveSandboxLauncher("linux", "/usr/bin/sandbox-exec", null) === null,
+    "linux without bwrap must fail closed",
+  );
+  assert(
+    resolveSandboxLauncher("win32", "/usr/bin/sandbox-exec", "/usr/bin/bwrap") === null,
+    "unsupported platform must fail closed",
+  );
+  const macLauncher = resolveSandboxLauncher("darwin", "/usr/bin/sandbox-exec", null);
+  assert(
+    macLauncher !== null && macLauncher.kind === "sandbox-exec",
+    "darwin with sandbox-exec resolves",
+  );
+  const linuxLauncher = resolveSandboxLauncher("linux", null, "/usr/bin/bwrap");
+  assert(
+    linuxLauncher !== null && linuxLauncher.kind === "bwrap",
+    "linux with bwrap resolves",
   );
 });
 
@@ -233,6 +298,21 @@ test("parseDoctestReport counts only doc examples and badge renderers format SVG
       json.includes('"passed":2'),
     json,
   );
+
+  // Raw untrusted stderr must never be exposed in public detail.
+  const errEmpty = parseDoctestReport("", 1, "SECRET_HOST_TOKEN_LEAK");
+  same(errEmpty.status, "error", "error status on empty stdout");
+  same(errEmpty.detail ?? "", "doc tests failed", "generic detail on empty stdout");
+  assert(
+    !(errEmpty.detail ?? "").includes("SECRET_HOST_TOKEN_LEAK"),
+    "stderr must not leak on empty stdout",
+  );
+  const errBadJson = parseDoctestReport("{bad json", 1, "SECRET_HOST_TOKEN_LEAK");
+  same(errBadJson.detail ?? "", "doc tests failed", "generic detail on bad json");
+  assert(
+    !(errBadJson.detail ?? "").includes("SECRET_HOST_TOKEN_LEAK"),
+    "stderr must not leak on bad json",
+  );
 });
 
 test("searchDocEntries ranks across packages and renderSearchPage escapes untrusted input", () => {
@@ -287,6 +367,12 @@ test("searchDocEntries ranks across packages and renderSearchPage escapes untrus
   const pkgOnly = searchDocEntries(entries, "parse", "alpha", "", 10);
   same(String(pkgOnly.length), "1", "package filter");
   same(pkgOnly[0]!.symbol, "parseNumber", "only alpha symbol returned");
+
+  // Query length (>200 chars) and term count (>10 terms) are bounded without failing.
+  const longQuery =
+    "parse " + "parse ".repeat(20) + "nonexistent_tail_term_beyond_cap";
+  const boundedHits = searchDocEntries(entries, longQuery, "", "", 10);
+  same(String(boundedHits.length), "3", "terms beyond cap are ignored");
 
   const xssPage = renderSearchPage(
     '<script>alert("xss")</script>',
@@ -414,6 +500,29 @@ export function slugify(s: string): string {
 EOF
 (cd textkit && git init -q && g add -A && g commit -qm 1.0.0 && "$fishc" publish --allow-dirty > publish.out 2>&1 || cat publish.out)
 
+# Package 4: errkit 1.0.0 (doctest fails to compile with a unique error marker)
+mkdir -p errkit/src
+cat > errkit/fish.toml <<EOF
+[package]
+name = "errkit"
+version = "1.0.0"
+description = "Compile error doctest demo"
+license = "MIT"
+
+[registry]
+url = "sparse+$base/index"
+EOF
+cat > errkit/src/lib.fsh <<EOF
+/** Broken example that fails to compile.
+ *
+ * $(printf '\140\140\140')fsh
+ * SECRET_STDERR_MARKER_98765();
+ * $(printf '\140\140\140')
+ */
+export function ok(): i64 { return 1; }
+EOF
+(cd errkit && git init -q && g add -A && g commit -qm 1.0.0 && "$fishc" publish --allow-dirty > publish.out 2>&1 || cat publish.out)
+
 # 1. Redirects to latest and version index
 echo "latest-redir $(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$base/docs/mathkit" | sed "s|$base||")"
 echo "ver-redir $(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$base/docs/mathkit/1.0.0" | sed "s|$base||")"
@@ -443,10 +552,14 @@ bad_svg=$(curl -s "$base/badge/badkit/1.0.0/doctests.svg")
 case "$bad_svg" in *"#cf222e"*"0/1 passing (1 failed)"*) echo "badkit-badge ok";; *) echo "badkit-badge bad: $bad_svg";; esac
 text_svg=$(curl -s "$base/badge/textkit/1.0.0/doctests.svg")
 case "$text_svg" in *"#6e7781"*"no doctests"*) echo "textkit-badge ok";; *) echo "textkit-badge bad: $text_svg";; esac
+err_meta=$(curl -s "$base/api/v1/docs/errkit/1.0.0")
+case "$err_meta" in *SECRET_STDERR_MARKER_98765*) echo "errkit-no-leak bad: $err_meta";; *'"doctestStatus":"error"'*'"detail":"doc tests failed"'*) echo "errkit-no-leak ok";; *) echo "errkit-no-leak other: $err_meta";; esac
 
 # 5. Cross-package search API and HTML page
 s_slug=$(curl -s "$base/api/v1/docs/search?q=slugify")
 case "$s_slug" in *'"package":"textkit"'*'"symbol":"slugify"'*) echo "search-slugify ok";; *) echo "search-slugify bad: $s_slug";; esac
+s_pkg=$(curl -s "$base/api/v1/docs/search?pkg=mathkit&q=add")
+case "$s_pkg" in *'"package":"mathkit"'*'"symbol":"add"'*) echo "search-pkg ok";; *) echo "search-pkg bad: $s_pkg";; esac
 s_sub=$(curl -s "$base/api/v1/docs/search?q=subtract")
 case "$s_sub" in *'"package":"mathkit"'*'"version":"1.1.0"'*'"symbol":"subtract"'*) echo "search-subtract ok";; *) echo "search-subtract bad: $s_sub";; esac
 s_cls=$(curl -s "$base/api/v1/docs/search?kind=class")
@@ -518,7 +631,9 @@ test(
         "mathkit-json ok",
         "badkit-badge ok",
         "textkit-badge ok",
+        "errkit-no-leak ok",
         "search-slugify ok",
+        "search-pkg ok",
         "search-subtract ok",
         "search-class ok",
         "docs-home ok",
