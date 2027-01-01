@@ -316,6 +316,7 @@ export class Evaluation<H extends CodegenHost> {
         const t = this.arrays().storageType(type);
         if (e.elements.some((x) => x !== undefined && x.kind === "spread"))
           return this.arrays().spreadArray(e, type);
+        if (e.elements.length === 0) return "zeroinitializer";
         const values = this.transfers().delivered((cg) =>
           e.elements.map((x) => {
             const owned4 = new Transfers(cg).owned(x!);
@@ -326,9 +327,15 @@ export class Evaluation<H extends CodegenHost> {
           }),
         );
         const n = String(values.length);
-        const data = this.host.temp();
-        const line4 = `${data} = call ptr @fsh_rt_array_alloc(i64 ${this.arrays().storageBytes(type, n)})`;
-        this.host.emit(line4);
+        const stacked = this.host.stackArrays.has(e.id);
+        let data: string;
+        if (stacked) {
+          data = this.host.alloca(`[${n} x ${t}]`);
+        } else {
+          data = this.host.temp();
+          const line4 = `${data} = call ptr @fsh_rt_array_alloc(i64 ${this.arrays().storageBytes(type, n)})`;
+          this.host.emit(line4);
+        }
         let iAt: usize = 0;
         for (const v of values) {
           const i = iAt;
@@ -338,7 +345,7 @@ export class Evaluation<H extends CodegenHost> {
           if (half) this.arrays().storeHalf(v, at);
           else this.host.emit(`store ${t} ${v}, ptr ${at}`);
         }
-        return this.arrays().built(data, n, n);
+        return this.arrays().built(data, n, stacked ? "-1" : n);
       }
       case "template": {
         // Text alone is a literal, which takes no space.
@@ -500,6 +507,16 @@ export class Evaluation<H extends CodegenHost> {
             this.host.runtimeConsts.has(read)
           )
             this.mayPanic(read, e);
+          if (
+            this.host.bodyAt(this.host.current).signalSafe === true &&
+            this.host.runtimeConsts.has(read)
+          ) {
+            const by = bodyWritten(this.host.bodyAt(this.host.current));
+            const name = e.kind === "ident" ? e.name : "";
+            this.host.deferred(
+              catalogued("E0611", "ss.lazy", [by, name], e.start, e.end),
+            );
+          }
           const at = this.host.lazyRead(read, e);
           const get18 = this.host.typeAt(e)!;
           if (this.host.isRef(get18)) return at;

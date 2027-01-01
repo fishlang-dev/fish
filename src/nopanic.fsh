@@ -94,9 +94,14 @@ type Prover = {
   thrown: State | undefined;
   proofs: { id: InstanceId; holds: boolean }[];
   drops: { type: string; risky: boolean }[];
+  signalSafe: boolean;
 };
 
-function prover(name: string, implicit: boolean): Prover {
+function prover(
+  name: string,
+  implicit: boolean,
+  signalSafe: boolean = false,
+): Prover {
   return {
     name,
     refusal: undefined,
@@ -114,7 +119,20 @@ function prover(name: string, implicit: boolean): Prover {
     thrown: undefined,
     proofs: [],
     drops: [],
+    signalSafe,
   };
+}
+
+// Proves a `@signalSafe` instance unable to panic, allowing signal-safe callees, allowlisted
+// foreign calls, pointer intrinsics, and `Atomic` operations (all validated by `checkSignalSafe`).
+export function proveSignalSafePanicFree(
+  tables: Ref<Tables>,
+  id: InstanceId,
+): CompileError | undefined {
+  const b = bodyOf(tables.arenas, tables.arenas.instanceOf(id));
+  let p = prover(bodyWritten(b), false, true);
+  prove(p, tables, id);
+  return p.refusal;
 }
 
 // Proves every compiled `@noPanic` instance unable to panic, throwing at the first place one may.
@@ -1112,8 +1130,21 @@ function evaluate(
       const target = i.calls.get(e);
       if (e.args !== undefined) given(p, tables, i, s, target, e.args!);
       if (target === undefined) {
+        let isAtomic = false;
+        const madeType = typeOf(i, e);
+        if (p.signalSafe && madeType !== undefined) {
+          const bType = bare(tables, madeType);
+          if (typeof bType !== "string") {
+            const rec = tables.typing.recRef(bType);
+            if (rec.kind === "interior" && rec.which === "Atomic")
+              isAtomic = true;
+          }
+        }
         // A class with nothing to run as it is made.
-        if (!p.implicit || e.args === undefined || e.args!.length > 0)
+        if (
+          !isAtomic &&
+          (!p.implicit || e.args === undefined || e.args!.length > 0)
+        )
           refuse(p, e, "nopanic.callUnknown");
       } else callee(p, tables, target!, e);
       return undefined;
@@ -1900,6 +1931,26 @@ function call(
       ]);
     return typed;
   }
+  if (p.signalSafe) {
+    if (tables.bitCalls.has(e) || tables.simdCalls.has(e)) return typed;
+    if (
+      c.kind === "ident" &&
+      i.locals.get(c) === undefined &&
+      (c.name === "ptrOf" ||
+        c.name === "mutPtrOf" ||
+        c.name === "nullPtr" ||
+        c.name === "uninitialized")
+    )
+      return typed;
+    if (c.kind === "member" && receiver !== undefined) {
+      const recBare = bare(tables, receiver!);
+      if (typeof recBare !== "string") {
+        const rec = tables.typing.recRef(recBare);
+        if (rec.kind === "pointer") return typed;
+        if (rec.kind === "interior" && rec.which === "Atomic") return typed;
+      }
+    }
+  }
   refuse(p, e, "nopanic.callStd");
   return typed;
 }
@@ -2080,6 +2131,7 @@ function callee(
   at: Ref<Span>,
 ): void {
   const b = bodyOf(tables.arenas, tables.arenas.instanceOf(target));
+  if (p.signalSafe && (b.signalSafe === true || b.foreign === true)) return;
   if (b.noPanic === true || (p.implicit && proven(p, tables, target))) return;
   if (b.closure !== undefined && b.closure!.self === undefined)
     refuse(p, at, "nopanic.calleeArrow");
