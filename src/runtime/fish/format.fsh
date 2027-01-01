@@ -416,10 +416,11 @@ function freeFargsRaw(base: MutPtr<u8>, n: i64): void {
   }
 }
 
-function panicWithMsg(msg: string): void {
-  const buf = allocCString(msg);
+function panicWithAt(at: Ptr<u8>, msg: string): void {
+  const prefix = readCString(at);
+  const fullMsg = prefix.length > 0 ? `${prefix}${msg}` : msg;
   unsafe {
-    fsh_rt_panic(buf as Ptr<u8>);
+    fsh_rt_panic(cString(fullMsg));
   }
 }
 
@@ -544,12 +545,13 @@ export function fsh_rt_str_points(s: MutPtr<u8>, n: MutPtr<i64>): MutPtr<u32> {
   return out;
 }
 
-export function fsh_rt_str_form(form: MutPtr<u8>, _at: Ptr<u8>): i32 {
+export function fsh_rt_str_form(form: MutPtr<u8>, at: Ptr<u8>): i32 {
   if (unsafe { form.isNull() }) return 0;
   const formStr = readFshStr(form);
   const parsed = parseNormalizationForm(formStr);
   if (parsed >= 0) return parsed;
-  panicWithMsg(
+  panicWithAt(
+    at,
     "The normalization form should be one of NFC, NFD, NFKC, NFKD.\n",
   );
   return 0;
@@ -588,7 +590,7 @@ export function fsh_rt_insp_done(v: MutPtr<u8>): MutPtr<u8> {
 }
 
 export function fsh_rt_panic_power(
-  _at: Ptr<u8>,
+  at: Ptr<u8>,
   header: Ptr<u8>,
   n: i64,
   columns: Ptr<i64>,
@@ -608,7 +610,7 @@ export function fsh_rt_panic_power(
     }
   }
   const text = formatPowerAssert(headerStr, cols, nodes);
-  panicWithMsg(`${text}\n`);
+  panicWithAt(at, `${text}\n`);
 }
 
 export function fsh_rt_console_table(v: MutPtr<u8>): MutPtr<u8> {
@@ -690,7 +692,7 @@ export function fsh_rt_inspect_with(
 export function fsh_rt_format(
   args: MutPtr<u8>,
   n: i64,
-  _where: Ptr<u8>,
+  where: Ptr<u8>,
 ): MutPtr<u8> {
   let list: FormatArg[] = [];
   for (let i: i64 = 0; i < n; i++) {
@@ -699,7 +701,7 @@ export function fsh_rt_format(
   const res = formatUtil(list);
   freeFargsRaw(args, n);
   if (!res.ok) {
-    panicWithMsg(`${res.error}\n`);
+    panicWithAt(where, `${res.error}\n`);
   }
   return makeFshStr(res.output);
 }

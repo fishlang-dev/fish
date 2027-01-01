@@ -1797,12 +1797,15 @@ export function jsToNumber(s: string): f64 {
   const n = bytes.length;
   let i = jsSkipWhitespace(bytes, 0);
   if (i >= n) return 0.0;
-  // Find end before trailing whitespace.
+  // Find end before trailing ASCII or multi-byte Unicode whitespace.
   let end = n;
   while (end > i) {
-    const trimmed = jsSkipWhitespace(bytes, end - 1);
-    if (trimmed === end) {
-      end--;
+    if (jsSkipWhitespace(bytes, end - 1) === end) {
+      end -= 1;
+    } else if (end >= i + 2 && jsSkipWhitespace(bytes, end - 2) === end) {
+      end -= 2;
+    } else if (end >= i + 3 && jsSkipWhitespace(bytes, end - 3) === end) {
+      end -= 3;
     } else {
       break;
     }

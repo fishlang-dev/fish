@@ -771,6 +771,20 @@ test("Buffers, Errors, multiline wrapping, %o showHidden, %j errors, console.tab
   ]);
   assert(nanJson.ok && nanJson.output === "null", "%j NaN -> null");
 
+  // Multi-byte Unicode trailing whitespace in %d (Number coercion).
+  assert(
+    fmt([formatArgString("%d"), formatArgString("42\u00a0")]) === "42",
+    "%d trims trailing NBSP",
+  );
+  assert(
+    fmt([formatArgString("%d"), formatArgString("42\u3000")]) === "42",
+    "%d trims trailing ideographic space",
+  );
+  assert(
+    fmt([formatArgString("%d"), formatArgString("\u00a0-0.0\u2003")]) === "-0",
+    "%d trims surrounding Unicode whitespace and preserves -0",
+  );
+
   // console.table on array of objects.
   const tbl = formatConsoleTable(
     inspectArray([
