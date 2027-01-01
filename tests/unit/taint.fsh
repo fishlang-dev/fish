@@ -16,11 +16,13 @@ const PLAIN = new Map<string, string[]>([
     "postgres",
     [
       "channel",
+      "cron",
       "error",
       "lsn",
       "name",
       "payload",
       "queue",
+      "repeatKey",
       "slot",
       "table",
       "url",
@@ -30,11 +32,13 @@ const PLAIN = new Map<string, string[]>([
   [
     "sqlite",
     [
+      "cron",
       "error",
       "name",
       "path",
       "payload",
       "queue",
+      "repeatKey",
       "rows",
       "source",
       "spec",

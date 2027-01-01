@@ -6252,7 +6252,7 @@ class Checker
       entry.type = type;
       let val: Value;
       try {
-        val = comptimeBody(this, inst);
+        val = this.evalComptimeBody(inst);
       } catch (_e) {
         throw catalogued(
           "E0404",

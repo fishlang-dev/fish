@@ -2885,7 +2885,8 @@ class Codegen implements PrintHost, CodegenHost {
     const type = info.type!;
     let data: string | undefined = undefined;
     try {
-      const value = comptimeBody(this, inst);
+      let host = new ComptimeHost(this.tables);
+      const value = comptimeBody(host, inst);
       data = this.constants().data(value, type);
     } catch (_e) {
       data = undefined;

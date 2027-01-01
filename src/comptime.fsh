@@ -868,6 +868,8 @@ export function runMain(
   run.printing = true;
   let failure: CompileError | undefined = undefined;
   try {
+    const inits = [...run.host.tables.inits];
+    for (const initId of inits) run.call(initId, [], undefined, site);
     const _v = run.call(instance, [], undefined, site);
   } catch (e) {
     failure = run.failure(e as Failure, site);
