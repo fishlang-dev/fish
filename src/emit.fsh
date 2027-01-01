@@ -70,6 +70,8 @@ import { type Value } from "./compilation.fsh";
 export interface CodegenHost extends PrintHost {
   src: string;
   file: string;
+  targetArch: string;
+  targetFeatures: Set<string>;
   panic: "unwind" | "abort";
   library: boolean;
   sources: Source[];
@@ -450,6 +452,10 @@ export interface CodegenHost extends PrintHost {
   taskSite(this: Mut<this>, at: Ref<Span>): string;
   // The size of an LLVM type in bytes, as a constant.
   sizeOf(type: string): string;
+  // The explicit alignment an alloca or global of `t` needs beyond LLVM's natural alignment, or undefined.
+  alignOf(t: Type): usize | undefined;
+  // Allocates a stack slot for `t`, adding `, align N` when `t` is over-aligned.
+  allocaOf(this: Mut<this>, t: Type): string;
   // What the runtime needs to run a future as a task, made once per future type: a poll that
   // writes the result into the task's output and says pending (0), ready (1), failed (2) or
   // panicked (3); a drop of the frame where it stopped; and a drop of the output it gave.
@@ -702,6 +708,8 @@ export interface CodegenHost extends PrintHost {
     passed: Ref<string[]>,
     given: usize,
   ): { call: string; sret: string | undefined } | undefined;
+  // Whether `target` takes a leading `ptr %env` for uniform tail-dispatch calls.
+  hasTailEnv(target: InstanceId): boolean;
   // A value loaded from a slot.
   loaded(this: Mut<this>, from: string, type: string): string;
   // An argument as it crosses to a Rust shim, noting in `given` what is given up once Rust has
@@ -1614,6 +1622,7 @@ export type Options = {
   keep?: boolean;
   records?: boolean;
   holds?: usize;
+  target?: string;
 };
 
 // The owner a generated symbol is made for, when that is a type.
@@ -1641,6 +1650,7 @@ export type Emission = {
   keepingSlot: string;
   lending: boolean;
   framing: boolean;
+  targetFeatures: Set<string>;
 };
 
 // What a block owns and drops at its end. A scope a match or a pipe opens for itself, which

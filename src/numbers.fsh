@@ -1036,6 +1036,404 @@ export class Numbers<H extends CodegenHost> {
     return result;
   }
 
+  // Hardware crypto intrinsics (AES, carry-less multiply, SHA-256) and constant-time primitives
+  // from std:crypto_intrinsics. Returns undefined when the current target has no hardware lowering
+  // (or for non-scalar generic types), letting codegen fall back to the portable Fish body.
+  cryptoCall(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    name: string,
+  ): string | undefined {
+    const ret = this.host.tables.typing.lower(this.host.typeAt(e)!);
+    const arch = this.host.targetArch;
+    if (name === "declassify") {
+      if (isInteger(ret) || ret === "boolean")
+        return this.host.value(e.args[0]!, false);
+      return undefined;
+    }
+    if (name === "ctBarrier") {
+      if (arch === "other") return undefined;
+      if (ret === "boolean") {
+        const v = this.host.value(e.args[0]!, false);
+        const w = this.host.temp();
+        const b = this.host.temp();
+        const r = this.host.temp();
+        this.host.emit(`${w} = zext i1 ${v} to i8`);
+        this.host.emit(`${b} = call i8 asm "", "=r,0"(i8 ${w})`);
+        this.host.emit(`${r} = trunc i8 ${b} to i1`);
+        return r;
+      }
+      if (isInteger(ret)) {
+        const { bits } = integerInfo(ret as Integer);
+        if (bits > 64) return undefined;
+        const ty = `i${bits}`;
+        const v = this.host.value(e.args[0]!, false);
+        const r = this.host.temp();
+        this.host.emit(`${r} = call ${ty} asm "", "=r,0"(${ty} ${v})`);
+        return r;
+      }
+      return undefined;
+    }
+    if (name === "ctSelect") {
+      if (ret === "boolean") {
+        const cond = this.host.value(e.args[0]!, false);
+        const a = this.host.value(e.args[1]!, false);
+        const b = this.host.value(e.args[2]!, false);
+        const a8 = this.host.temp();
+        const b8 = this.host.temp();
+        const m0 = this.host.temp();
+        this.host.emit(`${a8} = zext i1 ${a} to i8`);
+        this.host.emit(`${b8} = zext i1 ${b} to i8`);
+        this.host.emit(`${m0} = sext i1 ${cond} to i8`);
+        let m = m0;
+        if (arch !== "other") {
+          m = this.host.temp();
+          this.host.emit(`${m} = call i8 asm "", "=r,0"(i8 ${m0})`);
+        }
+        const nm = this.host.temp();
+        const pa = this.host.temp();
+        const pb = this.host.temp();
+        const or8 = this.host.temp();
+        const r = this.host.temp();
+        this.host.emit(`${nm} = xor i8 ${m}, -1`);
+        this.host.emit(`${pa} = and i8 ${a8}, ${m}`);
+        this.host.emit(`${pb} = and i8 ${b8}, ${nm}`);
+        this.host.emit(`${or8} = or i8 ${pa}, ${pb}`);
+        this.host.emit(`${r} = trunc i8 ${or8} to i1`);
+        return r;
+      }
+      if (isInteger(ret)) {
+        const { bits } = integerInfo(ret as Integer);
+        const cond = this.host.value(e.args[0]!, false);
+        const a = this.host.value(e.args[1]!, false);
+        const b = this.host.value(e.args[2]!, false);
+        if (bits === 128) {
+          const m64 = this.host.temp();
+          this.host.emit(`${m64} = sext i1 ${cond} to i64`);
+          let b64 = m64;
+          if (arch !== "other") {
+            b64 = this.host.temp();
+            this.host.emit(`${b64} = call i64 asm "", "=r,0"(i64 ${m64})`);
+          }
+          const m = this.host.temp();
+          const nm = this.host.temp();
+          const pa = this.host.temp();
+          const pb = this.host.temp();
+          const r = this.host.temp();
+          this.host.emit(`${m} = sext i64 ${b64} to i128`);
+          this.host.emit(`${nm} = xor i128 ${m}, -1`);
+          this.host.emit(`${pa} = and i128 ${a}, ${m}`);
+          this.host.emit(`${pb} = and i128 ${b}, ${nm}`);
+          this.host.emit(`${r} = or i128 ${pa}, ${pb}`);
+          return r;
+        }
+        if (bits > 64) return undefined;
+        const ty = `i${bits}`;
+        const m0 = this.host.temp();
+        this.host.emit(`${m0} = sext i1 ${cond} to ${ty}`);
+        let m = m0;
+        if (arch !== "other") {
+          m = this.host.temp();
+          this.host.emit(`${m} = call ${ty} asm "", "=r,0"(${ty} ${m0})`);
+        }
+        const nm = this.host.temp();
+        const pa = this.host.temp();
+        const pb = this.host.temp();
+        const r = this.host.temp();
+        this.host.emit(`${nm} = xor ${ty} ${m}, -1`);
+        this.host.emit(`${pa} = and ${ty} ${a}, ${m}`);
+        this.host.emit(`${pb} = and ${ty} ${b}, ${nm}`);
+        this.host.emit(`${r} = or ${ty} ${pa}, ${pb}`);
+        return r;
+      }
+      const lanes = this.host.tables.typing.simd(ret);
+      if (lanes !== undefined && isInteger(lanes.element)) {
+        const shape = this.simdShape(ret);
+        const cond = this.host.value(e.args[0]!, false);
+        const aVal = this.host.value(e.args[1]!, false);
+        const a = this.toVector(aVal, shape);
+        const bVal = this.host.value(e.args[2]!, false);
+        const b = this.toVector(bVal, shape);
+        const m0 = this.host.temp();
+        this.host.emit(`${m0} = sext i1 ${cond} to ${shape.lane}`);
+        let ms = m0;
+        if (arch !== "other") {
+          ms = this.host.temp();
+          this.host.emit(
+            `${ms} = call ${shape.lane} asm "", "=r,0"(${shape.lane} ${m0})`,
+          );
+        }
+        const ins = this.host.temp();
+        const vm = this.host.temp();
+        const vnm = this.host.temp();
+        const pa = this.host.temp();
+        const pb = this.host.temp();
+        const r = this.host.temp();
+        this.host.emit(
+          `${ins} = insertelement ${shape.vector} undef, ${shape.lane} ${ms}, i32 0`,
+        );
+        this.host.emit(
+          `${vm} = shufflevector ${shape.vector} ${ins}, ${shape.vector} poison, <${shape.size} x i32> zeroinitializer`,
+        );
+        this.host.emit(
+          `${vnm} = xor ${shape.vector} ${vm}, ${this.simdSplat(shape, "-1")}`,
+        );
+        this.host.emit(`${pa} = and ${shape.vector} ${a}, ${vm}`);
+        this.host.emit(`${pb} = and ${shape.vector} ${b}, ${vnm}`);
+        this.host.emit(`${r} = or ${shape.vector} ${pa}, ${pb}`);
+        return this.fromVector(r, shape);
+      }
+      return undefined;
+    }
+    if (arch !== "aarch64" && arch !== "x86_64") return undefined;
+    if (
+      name === "aesEnc" ||
+      name === "aesEncLast" ||
+      name === "aesDec" ||
+      name === "aesDecLast" ||
+      name === "aesImc"
+    ) {
+      const shape = this.simdShape(ret);
+      const stVal = this.host.value(e.args[0]!, false);
+      const st = this.toVector(stVal, shape);
+      this.host.targetFeatures.add("+aes");
+      if (arch === "aarch64") {
+        if (name === "aesImc") {
+          this.host.intrinsics.add(
+            "declare <16 x i8> @llvm.aarch64.crypto.aesimc(<16 x i8>)",
+          );
+          const r = this.host.temp();
+          this.host.emit(
+            `${r} = call <16 x i8> @llvm.aarch64.crypto.aesimc(<16 x i8> ${st})`,
+          );
+          return this.fromVector(r, shape);
+        }
+        const rkVal = this.host.value(e.args[1]!, false);
+        const rk = this.toVector(rkVal, shape);
+        const enc = name === "aesEnc" || name === "aesEncLast";
+        const last = name === "aesEncLast" || name === "aesDecLast";
+        const op1 = enc ? "aese" : "aesd";
+        this.host.intrinsics.add(
+          `declare <16 x i8> @llvm.aarch64.crypto.${op1}(<16 x i8>, <16 x i8>)`,
+        );
+        const t1 = this.host.temp();
+        this.host.emit(
+          `${t1} = call <16 x i8> @llvm.aarch64.crypto.${op1}(<16 x i8> ${st}, <16 x i8> zeroinitializer)`,
+        );
+        let t2 = t1;
+        if (!last) {
+          const op2 = enc ? "aesmc" : "aesimc";
+          this.host.intrinsics.add(
+            `declare <16 x i8> @llvm.aarch64.crypto.${op2}(<16 x i8>)`,
+          );
+          t2 = this.host.temp();
+          this.host.emit(
+            `${t2} = call <16 x i8> @llvm.aarch64.crypto.${op2}(<16 x i8> ${t1})`,
+          );
+        }
+        const r = this.host.temp();
+        this.host.emit(`${r} = xor <16 x i8> ${t2}, ${rk}`);
+        return this.fromVector(r, shape);
+      }
+      // x86-64 AES-NI
+      const s2 = this.host.temp();
+      this.host.emit(`${s2} = bitcast <16 x i8> ${st} to <2 x i64>`);
+      const r2 = this.host.temp();
+      if (name === "aesImc") {
+        this.host.intrinsics.add(
+          "declare <2 x i64> @llvm.x86.aesni.aesimc(<2 x i64>)",
+        );
+        this.host.emit(
+          `${r2} = call <2 x i64> @llvm.x86.aesni.aesimc(<2 x i64> ${s2})`,
+        );
+      } else {
+        const rkVal = this.host.value(e.args[1]!, false);
+        const rk = this.toVector(rkVal, shape);
+        const k2 = this.host.temp();
+        this.host.emit(`${k2} = bitcast <16 x i8> ${rk} to <2 x i64>`);
+        const fn =
+          name === "aesEnc"
+            ? "aesenc"
+            : name === "aesEncLast"
+              ? "aesenclast"
+              : name === "aesDec"
+                ? "aesdec"
+                : "aesdeclast";
+        this.host.intrinsics.add(
+          `declare <2 x i64> @llvm.x86.aesni.${fn}(<2 x i64>, <2 x i64>)`,
+        );
+        this.host.emit(
+          `${r2} = call <2 x i64> @llvm.x86.aesni.${fn}(<2 x i64> ${s2}, <2 x i64> ${k2})`,
+        );
+      }
+      const r = this.host.temp();
+      this.host.emit(`${r} = bitcast <2 x i64> ${r2} to <16 x i8>`);
+      return this.fromVector(r, shape);
+    }
+    if (name === "clmul64") {
+      const shape = this.simdShape(ret);
+      const a = this.host.value(e.args[0]!, false);
+      const b = this.host.value(e.args[1]!, false);
+      if (arch === "aarch64") {
+        this.host.targetFeatures.add("+aes");
+        this.host.intrinsics.add(
+          "declare <16 x i8> @llvm.aarch64.neon.pmull64(i64, i64)",
+        );
+        const p = this.host.temp();
+        const r = this.host.temp();
+        this.host.emit(
+          `${p} = call <16 x i8> @llvm.aarch64.neon.pmull64(i64 ${a}, i64 ${b})`,
+        );
+        this.host.emit(`${r} = bitcast <16 x i8> ${p} to <2 x i64>`);
+        return this.fromVector(r, shape);
+      }
+      this.host.targetFeatures.add("+pclmul");
+      this.host.intrinsics.add(
+        "declare <2 x i64> @llvm.x86.pclmulqdq(<2 x i64>, <2 x i64>, i8)",
+      );
+      const va = this.host.temp();
+      const vb = this.host.temp();
+      const r = this.host.temp();
+      this.host.emit(
+        `${va} = insertelement <2 x i64> zeroinitializer, i64 ${a}, i32 0`,
+      );
+      this.host.emit(
+        `${vb} = insertelement <2 x i64> zeroinitializer, i64 ${b}, i32 0`,
+      );
+      this.host.emit(
+        `${r} = call <2 x i64> @llvm.x86.pclmulqdq(<2 x i64> ${va}, <2 x i64> ${vb}, i8 0)`,
+      );
+      return this.fromVector(r, shape);
+    }
+    if (
+      name === "sha256Hash" ||
+      name === "sha256Hash2" ||
+      name === "sha256Schedule0" ||
+      name === "sha256Schedule1"
+    ) {
+      const shape = this.simdShape(ret);
+      if (arch === "aarch64") {
+        this.host.targetFeatures.add("+sha2");
+        if (name === "sha256Schedule0") {
+          const w0Val = this.host.value(e.args[0]!, false);
+          const w0 = this.toVector(w0Val, shape);
+          const w1Val = this.host.value(e.args[1]!, false);
+          const w1 = this.toVector(w1Val, shape);
+          this.host.intrinsics.add(
+            "declare <4 x i32> @llvm.aarch64.crypto.sha256su0(<4 x i32>, <4 x i32>)",
+          );
+          const r = this.host.temp();
+          this.host.emit(
+            `${r} = call <4 x i32> @llvm.aarch64.crypto.sha256su0(<4 x i32> ${w0}, <4 x i32> ${w1})`,
+          );
+          return this.fromVector(r, shape);
+        }
+        const a0Val = this.host.value(e.args[0]!, false);
+        const a0 = this.toVector(a0Val, shape);
+        const a1Val = this.host.value(e.args[1]!, false);
+        const a1 = this.toVector(a1Val, shape);
+        const a2Val = this.host.value(e.args[2]!, false);
+        const a2 = this.toVector(a2Val, shape);
+        const fn =
+          name === "sha256Hash"
+            ? "sha256h"
+            : name === "sha256Hash2"
+              ? "sha256h2"
+              : "sha256su1";
+        this.host.intrinsics.add(
+          `declare <4 x i32> @llvm.aarch64.crypto.${fn}(<4 x i32>, <4 x i32>, <4 x i32>)`,
+        );
+        const r = this.host.temp();
+        this.host.emit(
+          `${r} = call <4 x i32> @llvm.aarch64.crypto.${fn}(<4 x i32> ${a0}, <4 x i32> ${a1}, <4 x i32> ${a2})`,
+        );
+        return this.fromVector(r, shape);
+      }
+      // x86-64 SHA-NI
+      this.host.targetFeatures.add("+sha");
+      this.host.targetFeatures.add("+sse4.1");
+      if (name === "sha256Schedule0") {
+        const w0Val = this.host.value(e.args[0]!, false);
+        const w0 = this.toVector(w0Val, shape);
+        const w1Val = this.host.value(e.args[1]!, false);
+        const w1 = this.toVector(w1Val, shape);
+        this.host.intrinsics.add(
+          "declare <4 x i32> @llvm.x86.sha256msg1(<4 x i32>, <4 x i32>)",
+        );
+        const r = this.host.temp();
+        this.host.emit(
+          `${r} = call <4 x i32> @llvm.x86.sha256msg1(<4 x i32> ${w0}, <4 x i32> ${w1})`,
+        );
+        return this.fromVector(r, shape);
+      }
+      if (name === "sha256Schedule1") {
+        const w0Val = this.host.value(e.args[0]!, false);
+        const w0 = this.toVector(w0Val, shape);
+        const w2Val = this.host.value(e.args[1]!, false);
+        const w2 = this.toVector(w2Val, shape);
+        const w3Val = this.host.value(e.args[2]!, false);
+        const w3 = this.toVector(w3Val, shape);
+        this.host.intrinsics.add(
+          "declare <4 x i32> @llvm.x86.sha256msg2(<4 x i32>, <4 x i32>)",
+        );
+        const w9 = this.host.temp();
+        const sum = this.host.temp();
+        const r = this.host.temp();
+        this.host.emit(
+          `${w9} = shufflevector <4 x i32> ${w2}, <4 x i32> ${w3}, <4 x i32> <i32 1, i32 2, i32 3, i32 4>`,
+        );
+        this.host.emit(`${sum} = add <4 x i32> ${w0}, ${w9}`);
+        this.host.emit(
+          `${r} = call <4 x i32> @llvm.x86.sha256msg2(<4 x i32> ${sum}, <4 x i32> ${w3})`,
+        );
+        return this.fromVector(r, shape);
+      }
+      const a0Val = this.host.value(e.args[0]!, false);
+      const a0 = this.toVector(a0Val, shape);
+      const a1Val = this.host.value(e.args[1]!, false);
+      const a1 = this.toVector(a1Val, shape);
+      const wkVal = this.host.value(e.args[2]!, false);
+      const wk = this.toVector(wkVal, shape);
+      const abcd = name === "sha256Hash" ? a0 : a1;
+      const efgh = name === "sha256Hash" ? a1 : a0;
+      this.host.intrinsics.add(
+        "declare <4 x i32> @llvm.x86.sha256rnds2(<4 x i32>, <4 x i32>, <4 x i32>)",
+      );
+      const abef = this.host.temp();
+      const cdgh = this.host.temp();
+      const s1 = this.host.temp();
+      const wkHi = this.host.temp();
+      const s2 = this.host.temp();
+      const r = this.host.temp();
+      this.host.emit(
+        `${abef} = shufflevector <4 x i32> ${efgh}, <4 x i32> ${abcd}, <4 x i32> <i32 1, i32 0, i32 5, i32 4>`,
+      );
+      this.host.emit(
+        `${cdgh} = shufflevector <4 x i32> ${efgh}, <4 x i32> ${abcd}, <4 x i32> <i32 3, i32 2, i32 7, i32 6>`,
+      );
+      this.host.emit(
+        `${s1} = call <4 x i32> @llvm.x86.sha256rnds2(<4 x i32> ${cdgh}, <4 x i32> ${abef}, <4 x i32> ${wk})`,
+      );
+      this.host.emit(
+        `${wkHi} = shufflevector <4 x i32> ${wk}, <4 x i32> zeroinitializer, <4 x i32> <i32 2, i32 3, i32 4, i32 5>`,
+      );
+      this.host.emit(
+        `${s2} = call <4 x i32> @llvm.x86.sha256rnds2(<4 x i32> ${abef}, <4 x i32> ${s1}, <4 x i32> ${wkHi})`,
+      );
+      if (name === "sha256Hash") {
+        this.host.emit(
+          `${r} = shufflevector <4 x i32> ${s2}, <4 x i32> ${s1}, <4 x i32> <i32 3, i32 2, i32 7, i32 6>`,
+        );
+      } else {
+        this.host.emit(
+          `${r} = shufflevector <4 x i32> ${s2}, <4 x i32> ${s1}, <4 x i32> <i32 1, i32 0, i32 5, i32 4>`,
+        );
+      }
+      return this.fromVector(r, shape);
+    }
+    return undefined;
+  }
+
   // `u8.from(x)` and `u8.saturate(x)`: x fits when converting it there and back gives x again
   // and, between signednesses, neither side is negative; a value that doesn't fit is null, or the
   // bound on its side.

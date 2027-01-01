@@ -3431,6 +3431,13 @@ class Interpreter {
     )
       return undefined;
     if (
+      target === undefined &&
+      callee.kind === "ident" &&
+      callee.name === "asm" &&
+      !this.inst(f).types.has(callee)
+    )
+      return this.refuse("comptime.refusedUnsafe", e);
+    if (
       this.checkingUnsafe &&
       target === undefined &&
       callee.kind === "ident" &&

@@ -96,6 +96,11 @@ import {
 } from "./rebuild.fsh";
 import { SIMD_MASKS, SIMD_TYPES, typedNamed } from "./typing.fsh";
 import {
+  validateAsmClobber,
+  validateAsmConstraint,
+  validateAsmTemplate,
+} from "./inlineasm.fsh";
+import {
   BYTE_DECODERS,
   COMBINERS,
   type Call,
@@ -2942,6 +2947,333 @@ export class Expressions<C extends Context> implements Union<C> {
       return {
         type: isStore ? "void" : to,
         what: `'${name}'`,
+      };
+    }
+    // `asm(template, opts?)` and `asm<T>(template, { out: "=r", ... })`: inline assembly inside
+    // `unsafe`, lowered to LLVM inline asm.
+    if (
+      callee.kind === "ident" &&
+      callee.name === "asm" &&
+      this.ctx.lookup("asm", undefined) === undefined &&
+      !this.ctx.byName().has("asm") &&
+      !this.ctx.byName().has("const asm")
+    ) {
+      this.expecting().needsUnsafe("'asm'", {
+        start: callee.start,
+        end: callee.end,
+      });
+      if (e.typeArgs.length > 1)
+        throw catalogued("E0504", "expr.asmTypeArgs", [], e.start, e.end);
+      const retType =
+        e.typeArgs.length === 1
+          ? this.ctx.resolveType(e.typeArgs[0]!)
+          : undefined;
+      if (retType !== undefined) {
+        const retLow = this.typing().unfold(retType);
+        if (
+          !(
+            isNumeric(retLow) ||
+            retLow === "boolean" ||
+            kindOf(this.typing(), retLow) === "pointer"
+          )
+        )
+          throw catalogued(
+            "E1006",
+            "expr.asmScalarType",
+            ["return type", this.typing().show(retType)],
+            e.typeArgs[0]!.start,
+            e.typeArgs[0]!.end,
+          );
+      }
+      if (retType !== undefined) {
+        if (e.args.length !== 2)
+          throw catalogued(
+            "E0504",
+            "expr.takesArgs",
+            ["asm", "2"],
+            e.start,
+            e.end,
+          );
+      } else if (e.args.length < 1 || e.args.length > 2) {
+        throw catalogued(
+          "E0504",
+          "expr.takesArgsOr",
+          ["asm", "1", "2"],
+          e.start,
+          e.end,
+        );
+      }
+      const tplArg: Ref<Expr> = e.args[0]!;
+      if (tplArg.kind !== "string")
+        throw catalogued(
+          "E0504",
+          "expr.asmTemplateLiteral",
+          [],
+          tplArg.start,
+          tplArg.end,
+        );
+      const tpl = tplArg.value;
+      let outCount: usize = 0;
+      let inCount: usize = 0;
+      let clobberCount: usize = 0;
+      let sawOut = false;
+      if (e.args.length === 2) {
+        const opts: Ref<Expr> = e.args[1]!;
+        if (opts.kind !== "object")
+          throw catalogued(
+            "E0504",
+            "expr.asmOptionsObject",
+            [],
+            opts.start,
+            opts.end,
+          );
+        let seen = new Set<string>();
+        for (const prop of opts.props) {
+          if (prop.kind !== "property" || typeof prop.key !== "string")
+            throw catalogued(
+              "E0504",
+              "expr.asmOptionInvalid",
+              [],
+              prop.start,
+              prop.end,
+            );
+          const key = prop.key;
+          if (seen.has(key))
+            throw catalogued(
+              "E0504",
+              "expr.asmOptionDuplicate",
+              [key],
+              prop.start,
+              prop.end,
+            );
+          seen.add(key);
+          const val: Ref<Expr> = prop.value;
+          if (key === "out") {
+            sawOut = true;
+            if (retType !== undefined) {
+              if (val.kind !== "string")
+                throw catalogued(
+                  "E0504",
+                  "expr.asmDirectOutString",
+                  [],
+                  val.start,
+                  val.end,
+                );
+              const bad = validateAsmConstraint(val.value, "retOut");
+              if (bad !== undefined)
+                throw catalogued(
+                  "E0504",
+                  "expr.asmConstraintInvalid",
+                  ["output", val.value, bad],
+                  val.start,
+                  val.end,
+                );
+              outCount = 1;
+            } else {
+              if (val.kind !== "array")
+                throw catalogued(
+                  "E0504",
+                  "expr.asmOutArray",
+                  [],
+                  val.start,
+                  val.end,
+                );
+              for (const entry of val.elements) {
+                if (
+                  entry === undefined ||
+                  entry.kind !== "array" ||
+                  entry.elements.length !== 2 ||
+                  entry.elements[0] === undefined ||
+                  entry.elements[1] === undefined
+                )
+                  throw catalogued(
+                    "E0504",
+                    "expr.asmPair",
+                    ["output", "target"],
+                    entry !== undefined ? entry.start : val.start,
+                    entry !== undefined ? entry.end : val.end,
+                  );
+                const cExpr: Ref<Expr> = entry.elements[0]!;
+                const tExpr: Ref<Expr> = entry.elements[1]!;
+                if (cExpr.kind !== "string")
+                  throw catalogued(
+                    "E0504",
+                    "expr.asmConstraintLiteral",
+                    ["output"],
+                    cExpr.start,
+                    cExpr.end,
+                  );
+                const bad = validateAsmConstraint(cExpr.value, "out");
+                if (bad !== undefined)
+                  throw catalogued(
+                    "E0504",
+                    "expr.asmConstraintInvalid",
+                    ["output", cExpr.value, bad],
+                    cExpr.start,
+                    cExpr.end,
+                  );
+                const reads = cExpr.value.startsWith("+");
+                const targetType = this.coercion().assignable(tExpr, reads);
+                const targetLow = this.typing().unfold(targetType);
+                if (
+                  !(
+                    isNumeric(targetLow) ||
+                    targetLow === "boolean" ||
+                    kindOf(this.typing(), targetLow) === "pointer"
+                  )
+                )
+                  throw catalogued(
+                    "E1006",
+                    "expr.asmScalarType",
+                    ["output", this.typing().show(targetType)],
+                    tExpr.start,
+                    tExpr.end,
+                  );
+                outCount++;
+              }
+            }
+          } else if (key === "in") {
+            if (val.kind !== "array")
+              throw catalogued(
+                "E0504",
+                "expr.asmInArray",
+                [],
+                val.start,
+                val.end,
+              );
+            for (const entry of val.elements) {
+              if (
+                entry === undefined ||
+                entry.kind !== "array" ||
+                entry.elements.length !== 2 ||
+                entry.elements[0] === undefined ||
+                entry.elements[1] === undefined
+              )
+                throw catalogued(
+                  "E0504",
+                  "expr.asmPair",
+                  ["input", "value"],
+                  entry !== undefined ? entry.start : val.start,
+                  entry !== undefined ? entry.end : val.end,
+                );
+              const cExpr: Ref<Expr> = entry.elements[0]!;
+              const vExpr: Ref<Expr> = entry.elements[1]!;
+              if (cExpr.kind !== "string")
+                throw catalogued(
+                  "E0504",
+                  "expr.asmConstraintLiteral",
+                  ["input"],
+                  cExpr.start,
+                  cExpr.end,
+                );
+              const bad = validateAsmConstraint(cExpr.value, "in");
+              if (bad !== undefined)
+                throw catalogued(
+                  "E0504",
+                  "expr.asmConstraintInvalid",
+                  ["input", cExpr.value, bad],
+                  cExpr.start,
+                  cExpr.end,
+                );
+              const held = this.value(vExpr);
+              const raw = isRefType(this.typing(), held)
+                ? this.typing().rec(held).to
+                : held;
+              const low = this.typing().unfold(raw);
+              if (
+                !(
+                  isNumeric(low) ||
+                  low === "boolean" ||
+                  kindOf(this.typing(), low) === "pointer"
+                )
+              )
+                throw catalogued(
+                  "E1006",
+                  "expr.asmScalarType",
+                  ["input", this.typing().show(raw)],
+                  vExpr.start,
+                  vExpr.end,
+                );
+              if (isRefType(this.typing(), held))
+                this.ctx.coercions().set(vExpr, raw);
+              inCount++;
+            }
+          } else if (key === "clobbers") {
+            if (val.kind !== "array")
+              throw catalogued(
+                "E0504",
+                "expr.asmClobbersArray",
+                [],
+                val.start,
+                val.end,
+              );
+            for (const entry of val.elements) {
+              if (entry === undefined || entry.kind !== "string")
+                throw catalogued(
+                  "E0504",
+                  "expr.asmClobbersArray",
+                  [],
+                  entry !== undefined ? entry.start : val.start,
+                  entry !== undefined ? entry.end : val.end,
+                );
+              if (!validateAsmClobber(entry.value))
+                throw catalogued(
+                  "E0504",
+                  "expr.asmClobberInvalid",
+                  [entry.value],
+                  entry.start,
+                  entry.end,
+                );
+              clobberCount++;
+            }
+          } else if (key === "volatile") {
+            if (val.kind !== "bool")
+              throw catalogued(
+                "E0504",
+                "expr.asmVolatileBoolean",
+                [],
+                val.start,
+                val.end,
+              );
+          } else {
+            throw catalogued(
+              "E0504",
+              "expr.asmOptionUnknown",
+              [key],
+              prop.start,
+              prop.end,
+            );
+          }
+        }
+      }
+      if (retType !== undefined && !sawOut)
+        throw catalogued(
+          "E0504",
+          "expr.asmDirectNeedsOut",
+          [],
+          e.start,
+          e.end,
+        );
+      if (tpl.length === 0 && outCount === 0 && inCount === 0 && clobberCount === 0)
+        throw catalogued(
+          "E0504",
+          "expr.asmTemplateEmpty",
+          [],
+          tplArg.start,
+          tplArg.end,
+        );
+      const badOp = validateAsmTemplate(tpl, outCount + inCount);
+      if (badOp !== undefined)
+        throw catalogued(
+          "E0504",
+          "expr.asmTemplateOperand",
+          [badOp, `${outCount + inCount}`],
+          tplArg.start,
+          tplArg.end,
+        );
+      return {
+        type: retType !== undefined ? retType : "void",
+        what: "'asm'",
       };
     }
     // `BigInt(x)`: an integer of any size as a bigint. A float is refused rather than checked

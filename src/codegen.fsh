@@ -1,5 +1,5 @@
 import { elided } from "./elide.fsh";
-import { tailCalls } from "./tails.fsh";
+import { tailCalls, threadedTailCalls } from "./tails.fsh";
 import assert from "std:assert";
 import {
   madeConst,
@@ -126,6 +126,7 @@ import {
   allWords,
   boxMembers,
   byteSize,
+  llvmAlignOf,
   sizeOf,
   unboxMembers,
 } from "./sizes.fsh";
@@ -269,6 +270,8 @@ const HOLDS_NOTHING =
 class Codegen implements PrintHost, CodegenHost {
   src: string;
   file: string;
+  targetArch: string;
+  targetFeatures: Set<string>;
   release: boolean;
   overflowWraps: boolean;
   panic: "unwind" | "abort";
@@ -520,6 +523,10 @@ class Codegen implements PrintHost, CodegenHost {
     this.names = symbolNames(checked.tables.arenas, checked.tables.typing);
     this.src = options.src;
     this.file = options.file;
+    this.targetArch = resolveTargetArch(
+      options.target ?? checked.tables.session.build?.triple,
+    );
+    this.targetFeatures = new Set<string>();
     this.release = options.release;
     this.panic = options.panic;
     this.library = options.library ?? false;
@@ -1056,6 +1063,7 @@ class Codegen implements PrintHost, CodegenHost {
         this.self = this.bodyAt(instance).self?.type;
         this.allocas = [];
         this.body = [];
+        this.targetFeatures = new Set<string>();
         this.temps = 0;
         this.labels = 0;
         this.numbered = new Map();
@@ -1276,7 +1284,10 @@ class Codegen implements PrintHost, CodegenHost {
         // it captured.
         if (this.bodyAt(instance).self !== undefined)
           params.unshift("ptr %this");
-        if (this.bodyAt(instance).closure !== undefined)
+        if (
+          this.bodyAt(instance).closure !== undefined ||
+          this.hasTailEnv(instance)
+        )
           params.unshift("ptr %env");
         if (pointers.result !== undefined) params.unshift("ptr noalias %sret");
         // A method owning its object drops it, unless the object moves out first.
@@ -1441,7 +1452,7 @@ class Codegen implements PrintHost, CodegenHost {
           const pollType = this.futures().resultType(instance);
           const linkage =
             this.bodyAt(instance).weak === true ? "weak" : "internal";
-          const line6 = `define ${linkage} ${pollType} ${this.symbol(instance)}(${takes}) ${this.hinted(instance)}${this.unwinds} {`;
+          const line6 = `define ${linkage} ${pollType} ${this.symbol(instance)}(${takes}) ${this.hinted(instance)}${this.featureAttrs()}${this.unwinds} {`;
           this.out.push(line6);
           this.out.push("entry:");
           for (const pushed of this.allocas) this.out.push(pushed);
@@ -1463,13 +1474,19 @@ class Codegen implements PrintHost, CodegenHost {
             : this.futures().resultType(instance);
         const linkage =
           this.bodyAt(instance).weak === true ? "weak" : "internal";
-        const line7 = `define ${linkage} ${gives} ${named}(${params.join(", ")}) ${this.hinted(instance)}${this.unwinds} {`;
+        const line7 = `define ${linkage} ${gives} ${named}(${params.join(", ")}) ${this.hinted(instance)}${this.featureAttrs()}${this.unwinds} {`;
         const frame = this.pushFrame(instance);
         const budget = this.pushBudget(instance);
         this.out.push(line7);
         this.out.push("entry:");
         const budgeted = this.popBudget(budget.length > 0, this.body);
-        const more2 = tailCalls(this.popFrame(budgeted), params, gives);
+        const allowPtr =
+          this.inst(instance).hasMusttail === true ||
+          this.bodyAt(instance).closure?.made === true;
+        const unlinked = this.popFrame(budgeted);
+        const more2 = allowPtr
+          ? threadedTailCalls(unlinked, params, gives, this.allocas)
+          : tailCalls(unlinked, params, gives);
         // Only a body with a retain has pairs to leave out, so the others aren't copied for it.
         if (more2.some((l) => l.includes("_retain(ptr %"))) {
           for (const pushed of elided([
@@ -1683,6 +1700,15 @@ class Codegen implements PrintHost, CodegenHost {
     return hints === undefined ? "" : hints.map((h) => `${h} `).join("");
   }
 
+  // Target CPU features required by hardware intrinsics emitted in the current function.
+  featureAttrs(): string {
+    if (this.targetFeatures.size === 0) return "";
+    let features: string[] = [];
+    for (const f of this.targetFeatures) features.push(f);
+    features.sort();
+    return `"target-features"="${features.join(",")}" `;
+  }
+
   // Instances made while compiling, as comptime makes, are named once they are met.
   symbol(this: Mut<this>, i: InstanceId): string {
     if (!this.names.has(i))
@@ -1700,10 +1726,16 @@ class Codegen implements PrintHost, CodegenHost {
     let given: string[] = [];
     let lines: string[] = [];
     if (pointers.result !== undefined) {
-      lines.push(`  %sret = alloca ${result}`);
+      const rAlign = this.alignOf(this.inst(i).returns);
+      lines.push(
+        rAlign !== undefined
+          ? `  %sret = alloca ${result}, align ${rAlign}`
+          : `  %sret = alloca ${result}`,
+      );
       given.push("ptr %sret");
     }
-    if (this.bodyAt(i).closure !== undefined) taken.push("ptr %env");
+    if (this.bodyAt(i).closure !== undefined || this.hasTailEnv(i))
+      taken.push("ptr %env");
     if (this.bodyAt(i).self !== undefined) taken.push("ptr %this");
     for (const t of taken) given.push(t);
     let k: usize = 0;
@@ -1727,7 +1759,12 @@ class Codegen implements PrintHost, CodegenHost {
         continue;
       }
       const at = `%"arg.${k}"`;
-      lines.push(`  ${at} = alloca ${pointed}`);
+      const pAlign = this.alignOf(local.type);
+      lines.push(
+        pAlign !== undefined
+          ? `  ${at} = alloca ${pointed}, align ${pAlign}`
+          : `  ${at} = alloca ${pointed}`,
+      );
       lines.push(`  store ${value}, ptr ${at}`);
       given.push(`ptr ${at}`);
     }
@@ -2032,6 +2069,7 @@ class Codegen implements PrintHost, CodegenHost {
       keepingSlot: this.keepingSlot,
       lending: this.lending,
       framing: this.framing,
+      targetFeatures: this.targetFeatures.clone(),
     };
     this.startFresh();
     this.framingOn = false;
@@ -2072,6 +2110,7 @@ class Codegen implements PrintHost, CodegenHost {
       keepingSlot: this.keepingSlot,
       lending: this.lending,
       framing: this.framing,
+      targetFeatures: this.targetFeatures.clone(),
     };
     this.temps = 0;
     this.labels = 0;
@@ -2110,12 +2149,14 @@ class Codegen implements PrintHost, CodegenHost {
     this.keepingSlot = saved.keepingSlot;
     this.lending = saved.lending;
     this.framing = saved.framing;
+    this.targetFeatures = saved.targetFeatures;
   }
 
   // Starts an empty function in place of the one being emitted.
   startFresh(this: Mut<this>): void {
     this.allocas = [];
     this.body = [];
+    this.targetFeatures = new Set<string>();
     this.temps = 0;
     this.labels = 0;
     this.block = "entry";
@@ -2146,6 +2187,7 @@ class Codegen implements PrintHost, CodegenHost {
     this.keepingSlot = saved.keepingSlot;
     this.lending = saved.lending;
     this.framing = saved.framing;
+    this.targetFeatures = saved.targetFeatures;
   }
 
   mayPanic(this: Mut<this>, call: string): void {
@@ -2854,8 +2896,9 @@ class Codegen implements PrintHost, CodegenHost {
     const data =
       lazily || this.startUpConsts.has(c) ? undefined : this.constantData(c);
     if (data !== undefined) this.dataConsts.add(c);
+    const gAlign = this.alignOf(part);
     this.globals.push(
-      `${name} = internal global ${this.llvm(part)} ${data ?? "zeroinitializer"}`,
+      `${name} = internal global ${this.llvm(part)} ${data ?? "zeroinitializer"}${gAlign !== undefined ? `, align ${gAlign}` : ""}`,
     );
     const inTurn = data === undefined && this.dropRuns(part);
     if (inTurn)
@@ -2892,8 +2935,9 @@ class Codegen implements PrintHost, CodegenHost {
       data = undefined;
     }
     const linkage = info.exported ? "" : "internal ";
+    const tAlign = this.alignOf(type);
     this.globals.push(
-      `${symbol} = ${linkage}thread_local global ${this.llvm(type)} ${data ?? "zeroinitializer"}`,
+      `${symbol} = ${linkage}thread_local global ${this.llvm(type)} ${data ?? "zeroinitializer"}${tAlign !== undefined ? `, align ${tAlign}` : ""}`,
     );
     return symbol;
   }
@@ -3352,8 +3396,9 @@ class Codegen implements PrintHost, CodegenHost {
     unwinds: string,
   ): string[] {
     this.emit("ret void");
+    const attrs = this.featureAttrs();
     const lines = [
-      `define internal void ${name}()${unwinds} {`,
+      `define internal void ${name}()${attrs !== "" ? ` ${attrs.trimEnd()}` : ""}${unwinds} {`,
       "entry:",
       ...this.allocas,
       ...this.body,
@@ -3488,10 +3533,23 @@ class Codegen implements PrintHost, CodegenHost {
     this.body.push(`  ${line}`);
   }
 
-  alloca(this: Mut<this>, type: string): string {
+  alignOf(t: Type): usize | undefined {
+    const [, align] = sizeOf(this.tables.typing, t);
+    return align > llvmAlignOf(this.tables.typing, t) ? align : undefined;
+  }
+
+  alloca(this: Mut<this>, type: string, align?: usize): string {
     const slot = this.leavingNow ? `${this.temp()}.left` : this.temp();
-    this.allocas.push(`  ${slot} = alloca ${type}`);
+    this.allocas.push(
+      align !== undefined && align > 1
+        ? `  ${slot} = alloca ${type}, align ${align}`
+        : `  ${slot} = alloca ${type}`,
+    );
     return slot;
+  }
+
+  allocaOf(this: Mut<this>, t: Type): string {
+    return this.alloca(this.llvm(t), this.alignOf(t));
   }
 
   temp(this: Mut<this>): string {
@@ -4787,14 +4845,20 @@ class Codegen implements PrintHost, CodegenHost {
         objType as ObjectType | ClassType,
         e.name,
       )!;
-      const ptr = this.temp();
-      const path = this.tables.typing
-        .fieldPath(objType as ObjectType | ClassType, e.name)
-        .map((i) => `i32 ${i}`)
-        .join(", ");
-      this.emit(
-        `${ptr} = getelementptr ${this.llvm(objType)}, ptr ${objPtr}, i32 0, ${path}`,
-      );
+      const isCUnion =
+        kind === "class" &&
+        this.tables.typing.rec(objType as ClassType).cUnion === true;
+      let ptr = objPtr;
+      if (!isCUnion) {
+        ptr = this.temp();
+        const path = this.tables.typing
+          .fieldPath(objType as ObjectType | ClassType, e.name)
+          .map((i) => `i32 ${i}`)
+          .join(", ");
+        this.emit(
+          `${ptr} = getelementptr ${this.llvm(objType)}, ptr ${objPtr}, i32 0, ${path}`,
+        );
+      }
       if (this.isRef(field.type)) {
         const loaded = this.temp();
         this.emit(`${loaded} = load ptr, ptr ${ptr}`);
@@ -5535,6 +5599,11 @@ class Codegen implements PrintHost, CodegenHost {
     // An optional field left out has no place: a check keeps the code lending it from running.
     if (kept === undefined) return undefined;
     const at = own ?? this.borrowedAs(e.object, holder, mutable);
+    if (
+      kind === "class" &&
+      this.tables.typing.rec(holder as ClassType).cUnion === true
+    )
+      return this.conversions().lend(at, kept, type);
     const field = this.temp();
     const path = this.tables.typing
       .fieldPath(holder as ObjectType | ClassType, e.name)
@@ -6400,6 +6469,14 @@ class Codegen implements PrintHost, CodegenHost {
     return this.invocation().byPointers(target, passed, given);
   }
 
+  hasTailEnv(i: InstanceId): boolean {
+    return (
+      this.inst(i).tailEnv === true &&
+      this.bodyAt(i).closure === undefined &&
+      this.bodyAt(i).self === undefined
+    );
+  }
+
   loaded(this: Mut<this>, from: string, type: string): string {
     return this.invocation().loaded(from, type);
   }
@@ -6488,6 +6565,26 @@ function refusal(k: string): boolean {
       "comptime.keptGenerator",
     ].includes(k)
   );
+}
+
+// Maps an optional target triple (or the host architecture when omitted) to the backend arch
+// used to choose hardware crypto intrinsics.
+function resolveTargetArch(triple: string | undefined): string {
+  if (triple !== undefined && triple !== "") {
+    if (
+      triple.startsWith("aarch64") ||
+      triple.startsWith("arm64") ||
+      triple === "lambda-arm64"
+    )
+      return "aarch64";
+    if (triple.startsWith("x86_64") || triple === "lambda") return "x86_64";
+    return "other";
+  }
+  return process.arch === "arm64"
+    ? "aarch64"
+    : process.arch === "x64"
+      ? "x86_64"
+      : "other";
 }
 
 // The LLVM IR of a checked program.

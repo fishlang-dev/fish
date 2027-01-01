@@ -3,6 +3,7 @@ import {
   integerInfo,
   isInteger,
   TypeMap,
+  type ClassType,
   type Field,
   type Type,
   type UnionType,
@@ -154,6 +155,17 @@ export function boxMembers(typing: Mut<Typing>): void {
     seen = all.length;
   }
   typing.boxing = true;
+  // Populate padded LLVM slot indices for every class once all class fields are laid out.
+  for (const t of typing.typeIds()) {
+    if (typing.kindOf(t) !== "class") continue;
+    const c = t as ClassType;
+    const padded = computeClassSlots(typing, c);
+    if (padded !== undefined) {
+      let r = typing.rec(c);
+      r.fieldSlots = padded.slots;
+      typing.setRec(c, r);
+    }
+  }
 }
 
 export function unboxMembers(typing: Mut<Typing>): void {
@@ -214,34 +226,182 @@ function measured(
   if (r.kind === "union")
     return [8 + 8 * wordsOf(typing, t as UnionType, memo), 8];
   if (r.kind === "interior" && !isLock(r)) return size(typing, r.of, memo);
-  const parts: [usize, usize][] = partsOf(typing, t).map(([, p]) =>
-    size(typing, p, memo),
-  );
-  let align: usize = 1;
-  for (const [, a] of parts) align = Math.max(align as f64, a as f64) as usize;
+  if (r.kind === "class" && r.cUnion === true) {
+    let align: usize = r.align ?? 1;
+    let maxBytes: usize = 0;
+    for (const f of r.fields) {
+      const [n, a] = size(typing, f.type, memo);
+      const eff = Math.max(a as f64, (f.align ?? 1) as f64) as usize;
+      align = Math.max(align as f64, eff as f64) as usize;
+      maxBytes = Math.max(maxBytes as f64, n as f64) as usize;
+    }
+    return [
+      (Math.ceil((maxBytes as f64) / (align as f64)) as usize) * align,
+      align,
+    ];
+  }
+  const list = partsOf(typing, t);
+  let align: usize = r.kind === "class" ? (r.align ?? 1) : 1;
   let bytes: usize = 0;
-  for (const [n, a] of parts)
-    bytes = (Math.ceil((bytes as f64) / (a as f64)) as usize) * a + n;
+  for (const [, p, fieldAlign] of list) {
+    const [n, a] = size(typing, p, memo);
+    const eff = Math.max(a as f64, (fieldAlign ?? 1) as f64) as usize;
+    align = Math.max(align as f64, eff as f64) as usize;
+    bytes = (Math.ceil((bytes as f64) / (eff as f64)) as usize) * eff + n;
+  }
   return [(Math.ceil((bytes as f64) / (align as f64)) as usize) * align, align];
+}
+
+// The alignment LLVM's DataLayout assigns to `llvmOf(typing, t)` without custom `@align` or
+// `@c union` overrides. Used to determine when explicit padding fields or `, align N` annotations
+// are needed in LLVM IR.
+function llvmAlign(
+  typing: Ref<Typing>,
+  t: Type,
+  memo: Mut<TypeMap<Type, usize>>,
+): usize {
+  const known = memo.get(t);
+  if (known !== undefined) return known;
+  const a = measuredLlvmAlign(typing, t, memo);
+  memo.set(t, a);
+  return a;
+}
+
+function measuredLlvmAlign(
+  typing: Ref<Typing>,
+  t: Type,
+  memo: Mut<TypeMap<Type, usize>>,
+): usize {
+  const r = typeof t === "string" ? undefined : typing.rec(t);
+  if (r?.kind === "brand") return llvmAlign(typing, r.base, memo);
+  if (r?.kind === "pattern" || r?.kind === "array" || r?.kind === "dyn")
+    return 8;
+  if (r?.kind === "fixed") return llvmAlign(typing, r.element, memo);
+  if (isInteger(t)) return integerInfo(t).bits / 8;
+  if (t === "f32") return 4;
+  if (t === "f64") return 8;
+  if (t === "boolean" || t === "null" || t === "never" || t === "void")
+    return 1;
+  if (t === "string" || t === "bigint" || t === "symbol") return 8;
+  if (r === undefined) return 1;
+  if (
+    r.kind === "ref" ||
+    r.kind === "pointer" ||
+    r.kind === "handle" ||
+    r.kind === "shared" ||
+    r.kind === "block" ||
+    r.kind === "map" ||
+    r.kind === "regex" ||
+    r.kind === "recursive" ||
+    typing.heldFrame(t)
+  )
+    return 8;
+  if (r.kind === "union") return 8;
+  if (r.kind === "interior" && !isLock(r)) return llvmAlign(typing, r.of, memo);
+  if (r.kind === "class" && r.cUnion === true) return 1;
+  let align: usize = 1;
+  for (const [, p] of partsOf(typing, t)) {
+    const a = llvmAlign(typing, p, memo);
+    align = Math.max(align as f64, a as f64) as usize;
+  }
+  return align;
+}
+
+export const llvmAlignOf = (typing: Ref<Typing>, t: Type): usize =>
+  llvmAlign(typing, t, new TypeMap<Type, usize>());
+
+// Padding and LLVM struct slot indices for a class when `@align` (on the class, a field, or a
+// nested type) requires explicit `[N x i8]` padding fields in its LLVM struct definition.
+// Returns undefined when LLVM's natural struct layout already matches `sizeOf` and `placedParts`.
+export type PaddedLayout = {
+  slots: usize[];
+  pads: Map<usize, usize>;
+  tailPad: usize;
+};
+
+export function computeClassSlots(
+  typing: Ref<Typing>,
+  t: ClassType,
+): PaddedLayout | undefined {
+  const r = typing.rec(t);
+  if (r.cUnion === true) return undefined;
+  let sizeMemo = new TypeMap<Type, [usize, usize]>();
+  let llvmMemo = new TypeMap<Type, usize>();
+  let slots: usize[] = [];
+  let pads = new Map<usize, usize>();
+  let at: usize = 0;
+  let slot: usize = 0;
+  let desiredStructAlign: usize = r.align ?? 1;
+  let llvmStructAlign: usize = 1;
+  let needsPad = false;
+  if (r.base !== undefined) {
+    const [bSize, bAlign] = size(typing, r.base, sizeMemo);
+    const bLlvm = llvmAlign(typing, r.base, llvmMemo);
+    desiredStructAlign = Math.max(
+      desiredStructAlign as f64,
+      bAlign as f64,
+    ) as usize;
+    llvmStructAlign = Math.max(llvmStructAlign as f64, bLlvm as f64) as usize;
+    at = bSize;
+    slot = 1;
+  }
+  const fields = typing.storedFields(t);
+  for (let i: usize = 0; i < fields.length; i++) {
+    const f: Ref<Field> = fields[i]!;
+    const [fSize, fAlign] = size(typing, f.type, sizeMemo);
+    const fLlvm = llvmAlign(typing, f.type, llvmMemo);
+    const effAlign = Math.max(fAlign as f64, (f.align ?? 1) as f64) as usize;
+    desiredStructAlign = Math.max(
+      desiredStructAlign as f64,
+      effAlign as f64,
+    ) as usize;
+    llvmStructAlign = Math.max(llvmStructAlign as f64, fLlvm as f64) as usize;
+    const naturalOffset =
+      (Math.ceil((at as f64) / (fLlvm as f64)) as usize) * fLlvm;
+    const desiredOffset =
+      (Math.ceil((at as f64) / (effAlign as f64)) as usize) * effAlign;
+    if (desiredOffset > naturalOffset) {
+      pads.set(i, desiredOffset - at);
+      slot++;
+      needsPad = true;
+    }
+    slots.push(slot);
+    slot++;
+    at = desiredOffset + fSize;
+  }
+  const desiredSize =
+    (Math.ceil((at as f64) / (desiredStructAlign as f64)) as usize) *
+    desiredStructAlign;
+  const naturalSize =
+    (Math.ceil((at as f64) / (llvmStructAlign as f64)) as usize) *
+    llvmStructAlign;
+  const tailPad: usize = desiredSize > naturalSize ? desiredSize - at : 0;
+  if (tailPad > 0) needsPad = true;
+  if (!needsPad) return undefined;
+  return { slots, pads, tailPad };
 }
 
 // The parts a struct-like type is laid out from, in order, each by name: the base an instance
 // embeds, then its fields; a lock's state, then what it guards.
-function partsOf(typing: Ref<Typing>, t: Type): [string, Type][] {
+function partsOf(
+  typing: Ref<Typing>,
+  t: Type,
+): [string, Type, usize | undefined][] {
   const r = typing.rec(t as Exclude<Type, string>);
   if (r.kind === "interior")
     return [
-      ["lock", "i32"],
-      ["value", r.of],
+      ["lock", "i32", undefined],
+      ["value", r.of, undefined],
     ];
-  let out: [string, Type][] = [];
-  if (r.kind === "class" && r.base !== undefined) out.push(["(base)", r.base]);
+  let out: [string, Type, usize | undefined][] = [];
+  if (r.kind === "class" && r.base !== undefined)
+    out.push(["(base)", r.base, undefined]);
   const fields: Field[] =
     r.kind === "generator" || r.kind === "future"
       ? r.frame
       : typing.storedFields(t as Exclude<Type, string>);
-  for (const f of fields) out.push([f.name, f.type]);
-  if (r.kind === "closure") out.push(["(fnId)", "u64"]);
+  for (const f of fields) out.push([f.name, f.type, f.align]);
+  if (r.kind === "closure") out.push(["(fnId)", "u64", undefined]);
   return out;
 }
 
@@ -261,12 +421,23 @@ export const sizeOf = (typing: Ref<Typing>, t: Type): [usize, usize] =>
 // Where each part of a struct-like type sits, as `fishc layout` prints it.
 export function placedParts(typing: Ref<Typing>, t: Type): Placed[] {
   let memo = new TypeMap<Type, [usize, usize]>();
+  const r = typeof t === "string" ? undefined : typing.rec(t);
+  if (r !== undefined && r.kind === "class" && r.cUnion === true) {
+    let parts: Placed[] = [];
+    for (const f of r.fields) {
+      const [n, a] = size(typing, f.type, memo);
+      const eff = Math.max(a as f64, (f.align ?? 1) as f64) as usize;
+      parts.push({ name: f.name, type: f.type, offset: 0, size: n, align: eff });
+    }
+    return parts;
+  }
   let parts: Placed[] = [];
   let at: usize = 0;
-  for (const [name, p] of partsOf(typing, t)) {
+  for (const [name, p, fieldAlign] of partsOf(typing, t)) {
     const [n, a] = size(typing, p, memo);
-    at = (Math.ceil((at as f64) / (a as f64)) as usize) * a;
-    parts.push({ name, type: p, offset: at, size: n, align: a });
+    const eff = Math.max(a as f64, (fieldAlign ?? 1) as f64) as usize;
+    at = (Math.ceil((at as f64) / (eff as f64)) as usize) * eff;
+    parts.push({ name, type: p, offset: at, size: n, align: eff });
     at += n;
   }
   return parts;

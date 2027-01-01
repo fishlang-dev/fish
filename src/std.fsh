@@ -510,7 +510,41 @@ const SQLITE_REPLICATE =
       )
     : SQLITE_REPLICATE_RAW;
 
-export const CRYPTO = readText("src/std/modules/crypto.fsh");
+function stripAfter(raw: string, marker: string): string {
+  const at = raw.indexOf(marker);
+  return at >= 0 ? raw.slice(at + (marker.length as i64)) : raw;
+}
+
+const CRYPTO_FISH_HASH = readText("src/std/modules/crypto/hash.fsh");
+const CRYPTO_FISH_AEAD = stripAfter(
+  readText("src/std/modules/crypto/aead.fsh"),
+  'from "./hash.fsh";',
+);
+const CRYPTO_FISH_CURVE25519 = stripAfter(
+  readText("src/std/modules/crypto/curve25519.fsh"),
+  'from "./hash.fsh";',
+);
+const CRYPTO_FISH_P256 = stripAfter(
+  readText("src/std/modules/crypto/p256.fsh"),
+  'from "./hash.fsh";',
+);
+const CRYPTO_FISH_RSA = stripAfter(
+  readText("src/std/modules/crypto/rsa.fsh"),
+  'from "./hash.fsh";',
+);
+const CRYPTO_FISH =
+  CRYPTO_FISH_HASH +
+  "\n" +
+  CRYPTO_FISH_AEAD +
+  "\n" +
+  CRYPTO_FISH_CURVE25519 +
+  "\n" +
+  CRYPTO_FISH_P256 +
+  "\n" +
+  CRYPTO_FISH_RSA;
+
+export const CRYPTO =
+  readText("src/std/modules/crypto.fsh") + "\n" + CRYPTO_FISH;
 const CRYPTO_OPENSSL_RAW = readText("src/std/modules/crypto-openssl.fsh");
 const CRYPTO_OPENSSL_MARKER = 'from "./crypto.fsh";';
 const CRYPTO_OPENSSL_AT = CRYPTO_OPENSSL_RAW.indexOf(CRYPTO_OPENSSL_MARKER);
@@ -757,6 +791,10 @@ export const STD_MODULES: Record<string, string> = {
   ulid: readText("src/std/modules/ulid.fsh"),
   // Secret<T>, a value that prints as [redacted] and is read only through expose(), as std:secret.
   secret: readText("src/std/modules/secret.fsh"),
+  // Hardware crypto intrinsics (AES, carry-less multiply, SHA-256) and constant-time primitives.
+  crypto_intrinsics: readText("src/std/modules/crypto_intrinsics.fsh"),
+  // Pure-Fish constant-time cryptographic primitives (hashes, AEAD, X25519, Ed25519, P-256, RSA).
+  crypto_fish: CRYPTO_FISH,
   // Dates written by a pattern, imported as std:date: date-fns's format and its Unicode tokens.
   date: readText("src/std/modules/date.fsh"),
   // CRDTs, imported as std:crdt: counters, a last-writer-wins map and RGA text that converge
@@ -1121,6 +1159,8 @@ export const STD_ONLY = new Set<string>([
   "webauthn",
   "math",
   "secret",
+  "crypto_intrinsics",
+  "crypto_fish",
   "pprof",
   "sentry",
   "health",

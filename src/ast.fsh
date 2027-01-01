@@ -1,23 +1,5 @@
 // Generated from the parser's AST types by `fishc run src/astgen.fsh`; a test fails when it is stale.
 export const AST = String.raw`
-type AstType =
-  | { start: i64; end: i64; kind: "ref"; name: string; args: AstType[] }
-  | { start: i64; end: i64; kind: "literal"; value: AstExpr }
-  | { start: i64; end: i64; kind: "array"; element: AstType }
-  | { start: i64; end: i64; kind: "tuple"; elements: AstTupleElement[] }
-  | { start: i64; end: i64; kind: "object"; members: AstTypeMember[] }
-  | { start: i64; end: i64; kind: "function"; typeParams: AstTypeParam[]; params: AstParam[]; returns: AstType; throws?: AstType; construct: boolean; abstract: boolean }
-  | { start: i64; end: i64; kind: "union"; types: AstType[] }
-  | { start: i64; end: i64; kind: "intersection"; types: AstType[] }
-  | { start: i64; end: i64; kind: "operator"; op: "keyof" | "readonly" | "unique"; type: AstType }
-  | { start: i64; end: i64; kind: "indexed"; object: AstType; index: AstType }
-  | { start: i64; end: i64; kind: "query"; target: AstType }
-  | { start: i64; end: i64; kind: "import"; module: string; name: string | null; args: AstType[] }
-  | { start: i64; end: i64; kind: "conditional"; check: AstType; extends: AstType; then: AstType; else: AstType }
-  | { start: i64; end: i64; kind: "infer"; name: string; constraint: AstType | null }
-  | { start: i64; end: i64; kind: "template"; quasis: string[]; types: AstType[] }
-  | { start: i64; end: i64; kind: "mapped"; name: string; constraint: AstType; as: AstType | null; type: AstType | null; readonly: "+" | "-" | null; optional: "+" | "-" | null }
-  | { start: i64; end: i64; kind: "predicate"; asserts: boolean; name: string; type: AstType | null };
 type AstExpr =
   | { start: i64; end: i64; kind: "int"; value: i64 }
   | { start: i64; end: i64; kind: "float"; value: f64 }
@@ -65,14 +47,32 @@ type AstExpr =
   | { start: i64; end: i64; kind: "matches"; expr: AstExpr; type: AstType }
   | { start: i64; end: i64; kind: "matchesPattern"; expr: AstExpr; pattern: AstPattern }
   | { start: i64; end: i64; kind: "assertion"; type: AstType; expr: AstExpr };
+type AstType =
+  | { start: i64; end: i64; kind: "ref"; name: string; args: AstType[] }
+  | { start: i64; end: i64; kind: "literal"; value: AstExpr }
+  | { start: i64; end: i64; kind: "array"; element: AstType }
+  | { start: i64; end: i64; kind: "tuple"; elements: AstTupleElement[] }
+  | { start: i64; end: i64; kind: "object"; members: AstTypeMember[] }
+  | { start: i64; end: i64; kind: "function"; typeParams: AstTypeParam[]; params: AstParam[]; returns: AstType; throws?: AstType; construct: boolean; abstract: boolean }
+  | { start: i64; end: i64; kind: "union"; types: AstType[] }
+  | { start: i64; end: i64; kind: "intersection"; types: AstType[] }
+  | { start: i64; end: i64; kind: "operator"; op: "keyof" | "readonly" | "unique"; type: AstType }
+  | { start: i64; end: i64; kind: "indexed"; object: AstType; index: AstType }
+  | { start: i64; end: i64; kind: "query"; target: AstType }
+  | { start: i64; end: i64; kind: "import"; module: string; name: string | null; args: AstType[] }
+  | { start: i64; end: i64; kind: "conditional"; check: AstType; extends: AstType; then: AstType; else: AstType }
+  | { start: i64; end: i64; kind: "infer"; name: string; constraint: AstType | null }
+  | { start: i64; end: i64; kind: "template"; quasis: string[]; types: AstType[] }
+  | { start: i64; end: i64; kind: "mapped"; name: string; constraint: AstType; as: AstType | null; type: AstType | null; readonly: "+" | "-" | null; optional: "+" | "-" | null }
+  | { start: i64; end: i64; kind: "predicate"; asserts: boolean; name: string; type: AstType | null };
 type AstStmt =
   | { start: i64; end: i64; kind: "expr"; expr: AstExpr }
   | { start: i64; end: i64; kind: "let"; keyword: "let" | "const" | "var" | "using" | "await using"; declarations: AstDeclarator[]; threadLocal?: true; doc?: string }
-  | { start: i64; end: i64; kind: "return"; value: AstExpr | null }
+  | { start: i64; end: i64; kind: "return"; value: AstExpr | null; musttail?: true }
   | { start: i64; end: i64; kind: "if"; cond: AstExpr; then: AstStmt[]; else: AstStmt[] | null }
   | { start: i64; end: i64; kind: "while"; cond: AstExpr; body: AstStmt[] }
   | { start: i64; end: i64; kind: "doWhile"; body: AstStmt[]; cond: AstExpr }
-  | { start: i64; end: i64; kind: "switch"; discriminant: AstExpr; cases: AstSwitchCase[] }
+  | { start: i64; end: i64; kind: "switch"; discriminant: AstExpr; cases: AstSwitchCase[]; jumpTable?: true }
   | { start: i64; end: i64; kind: "labeled"; label: string; body: AstStmt }
   | { start: i64; end: i64; kind: "break"; label: string | null }
   | { start: i64; end: i64; kind: "continue"; label: string | null }
@@ -99,7 +99,7 @@ type AstStmt =
   | { start: i64; end: i64; kind: "exportAsNamespace"; name: string }
   | { start: i64; end: i64; kind: "typeAlias"; name: string; typeParams: AstTypeParam[]; type: AstType; decorators?: AstExpr[]; js?: AstJsName; shown?: string; doc?: string }
   | { start: i64; end: i64; kind: "interface"; name: string; typeParams: AstTypeParam[]; extends: AstType[]; members: AstTypeMember[]; decorators?: AstExpr[]; js?: AstJsName; jsClass?: { constructors: AstParam[][]; statics: AstTypeMember[] }; jsSource?: AstStmt; doc?: string }
-  | { start: i64; end: i64; kind: "function"; name: string; async: boolean; generator: boolean; macro: boolean; lint?: true; typeParams: AstTypeParam[]; params: AstParam[]; returnType: AstType | null; throws?: AstType; body: AstStmt[] | null; decorators?: AstExpr[]; js?: AstJsName; overloadNames?: string[]; signature?: true; blocking?: true; noPanic?: true; hints?: string[]; probe?: true; weak?: true; init?: true; doc?: string; marks?: AstExpr[] }
+  | { start: i64; end: i64; kind: "function"; name: string; async: boolean; generator: boolean; macro: boolean; lint?: true; typeParams: AstTypeParam[]; params: AstParam[]; returnType: AstType | null; throws?: AstType; body: AstStmt[] | null; decorators?: AstExpr[]; js?: AstJsName; overloadNames?: string[]; signature?: true; blocking?: true; noPanic?: true; hints?: string[]; probe?: true; weak?: true; init?: true; tailcall?: true; doc?: string; marks?: AstExpr[] }
   | { start: i64; end: i64; name: string | null; abstract: boolean; decorators: AstExpr[]; typeParams: AstTypeParam[]; extends: AstExpr | null; implements: AstType[]; members: AstClassMember[]; derives?: string[]; doc?: string; marks?: AstExpr[]; kind: "class" };
 type AstTupleElement =
   | { start: i64; end: i64; name: string | null; optional: boolean; rest: boolean; type: AstType };
@@ -170,7 +170,7 @@ type AstInterface =
 type AstJsName =
   | { module: string; package: i64; name: string; const?: true; overloads?: AstFunc[]; declared?: string };
 type AstFunc =
-  | { start: i64; end: i64; kind: "function"; name: string; async: boolean; generator: boolean; macro: boolean; lint?: true; typeParams: AstTypeParam[]; params: AstParam[]; returnType: AstType | null; throws?: AstType; body: AstStmt[] | null; decorators?: AstExpr[]; js?: AstJsName; overloadNames?: string[]; signature?: true; blocking?: true; noPanic?: true; hints?: string[]; probe?: true; weak?: true; init?: true; doc?: string; marks?: AstExpr[] };
+  | { start: i64; end: i64; kind: "function"; name: string; async: boolean; generator: boolean; macro: boolean; lint?: true; typeParams: AstTypeParam[]; params: AstParam[]; returnType: AstType | null; throws?: AstType; body: AstStmt[] | null; decorators?: AstExpr[]; js?: AstJsName; overloadNames?: string[]; signature?: true; blocking?: true; noPanic?: true; hints?: string[]; probe?: true; weak?: true; init?: true; tailcall?: true; doc?: string; marks?: AstExpr[] };
 type AstBinaryOp =
   "??" | "||" | "&&" | "|" | "^" | "&" | "===" | "!==" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "instanceof" | "in" | "<<" | ">>" | ">>>" | "+" | "-" | "*" | "/" | "%" | "**";
 type AstUnaryOp =

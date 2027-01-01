@@ -16,9 +16,11 @@ import {
 import {
   atClass,
   atDeclarationKeyword,
+  atUnion,
   classDeclaration,
   decoratorList,
   exportDeclaration,
+  unionDeclaration,
 } from "./declarations.fsh";
 import { bindingPattern, toPattern } from "./patterns.fsh";
 import {
@@ -219,11 +221,16 @@ export type Stmt =
             threadLocal?: true;
             doc?: string;
           }
-        | { kind: "return"; value: Expr | undefined }
+        | { kind: "return"; value: Expr | undefined; musttail?: true }
         | { kind: "if"; cond: Expr; then: Stmt[]; else: Stmt[] | undefined }
         | { kind: "while"; cond: Expr; body: Stmt[] }
         | { kind: "doWhile"; body: Stmt[]; cond: Expr }
-        | { kind: "switch"; discriminant: Expr; cases: SwitchCase[] }
+        | {
+            kind: "switch";
+            discriminant: Expr;
+            cases: SwitchCase[];
+            jumpTable?: true;
+          }
         | { kind: "labeled"; label: string; body: Stmt }
         | { kind: "break" | "continue"; label: string | undefined }
         | { kind: "throw"; value: Expr }
@@ -697,6 +704,8 @@ export type Func = Span &
     weak?: true;
     // `@init` on a top-level `function`: runs before `main` in import-graph then source order.
     init?: true;
+    // `@tailcall` on a `function`: uses the uniform tail-dispatch calling convention.
+    tailcall?: true;
     doc?: string;
     // Decorators the checker reads rather than run as macros, as `@mustUse`, taken off `decorators`
     // when compiling; formatting keeps them where they are written.
@@ -1608,13 +1617,20 @@ function typeAt(
   return t;
 }
 
-function isMark(d: Ref<Expr>, name: string): boolean {
+export function isMark(d: Ref<Expr>, name: string): boolean {
   return d.kind === "ident" && d.name === name;
 }
 
 // The decorators the checker reads: `@mustUse`, or `@mustUse("note")`, `@allow("name", ...)`,
-// `@warn("name", ...)` and `@budget({ bytes: N })`.
-const MARKS = new Set(["mustUse", "allow", "warn", "budget"]);
+// `@warn("name", ...)`, `@budget({ bytes: N })`, `@align(N)` and `@constantTime`.
+const MARKS = new Set([
+  "mustUse",
+  "allow",
+  "warn",
+  "budget",
+  "align",
+  "constantTime",
+]);
 
 function markName(d: Ref<Expr>): string | undefined {
   const callee: Ref<Expr> = d.kind === "call" ? d.callee : d;
@@ -1624,6 +1640,46 @@ function markName(d: Ref<Expr>): string | undefined {
 }
 
 const MAX_I64: bigint = 9_223_372_036_854_775_807n;
+const MAX_ALIGN: bigint = 536_870_912n;
+
+// Extracts the byte alignment from `@align(N)`, requiring a positive power of two up to 2^29.
+/** @throws {CompileError} */
+function parseAlignMark(d: Ref<Expr>): usize {
+  if (d.kind !== "call" || d.args.length !== 1)
+    throw catalogued("E1104", "parser.alignArg", [], d.start, d.end);
+  const arg: Ref<Expr> = d.args[0]!;
+  if (
+    arg.kind !== "int" ||
+    arg.value < 1n ||
+    arg.value > MAX_ALIGN ||
+    (arg.value & (arg.value - 1n)) !== 0n
+  )
+    throw catalogued("E1104", "parser.alignArg", [], d.start, d.end);
+  return (Number(`${arg.value}`)! as i64) as usize;
+}
+
+// The alignment an `@align` mark gives, or undefined when no `@align` mark is present.
+export function alignMark(marks: Ref<Expr[] | undefined>): usize | undefined {
+  if (marks === undefined) return undefined;
+  for (const d of marks) {
+    if (markName(d) !== "align") continue;
+    if (d.kind !== "call" || d.args.length !== 1) return undefined;
+    const arg: Ref<Expr> = d.args[0]!;
+    return arg.kind === "int"
+      ? ((Number(`${arg.value}`)! as i64) as usize)
+      : undefined;
+  }
+  return undefined;
+}
+
+// The first `@align` mark in `marks`, for error spans.
+export function alignExpr(
+  marks: Ref<Expr[] | undefined>,
+): Ref<Expr> | undefined {
+  if (marks === undefined) return undefined;
+  for (const d of marks) if (markName(d) === "align") return d;
+  return undefined;
+}
 
 // Extracts the byte limit from `@budget({ bytes: N })`, refusing anything else.
 /** @throws {CompileError} */
@@ -1667,6 +1723,22 @@ export function budgetExpr(
   return undefined;
 }
 
+// Whether `@constantTime` is among `marks`.
+export function hasConstantTimeMark(marks: Ref<Expr[] | undefined>): boolean {
+  if (marks === undefined) return false;
+  for (const d of marks) if (markName(d) === "constantTime") return true;
+  return false;
+}
+
+// The first `@constantTime` mark in `marks`, for error spans.
+export function constantTimeExpr(
+  marks: Ref<Expr[] | undefined>,
+): Ref<Expr> | undefined {
+  if (marks === undefined) return undefined;
+  for (const d of marks) if (markName(d) === "constantTime") return d;
+  return undefined;
+}
+
 // `decorators` split into the macros to run and the marks the checker reads, which are kept as
 // decorators when not compiling, so formatting prints them as written.
 /** @throws {CompileError} */
@@ -1679,6 +1751,7 @@ export function splitMarks(
   let macros: Expr[] = [];
   let marks: Expr[] = [];
   let sawBudget = false;
+  let sawAlign = false;
   let rest = decorators;
   rest.reverse();
   while (rest.length > 0) {
@@ -1693,6 +1766,20 @@ export function splitMarks(
         throw catalogued("E1104", "parser.budgetArg", [], d.start, d.end);
       parseBudgetMark(d);
       sawBudget = true;
+      marks.push(d);
+      continue;
+    }
+    if (name === "align") {
+      if (sawAlign)
+        throw catalogued("E1104", "parser.alignDuplicate", [], d.start, d.end);
+      parseAlignMark(d);
+      sawAlign = true;
+      marks.push(d);
+      continue;
+    }
+    if (name === "constantTime") {
+      if (d.kind === "call")
+        throw catalogued("E1104", "parser.constantTimeArg", [], d.start, d.end);
       marks.push(d);
       continue;
     }
@@ -1728,10 +1815,13 @@ export function markNote(
   return undefined;
 }
 
-function isHintMark(d: Ref<Expr>): boolean {
-  if (d.kind === "ident") return d.name === "inline" || d.name === "cold";
+export function isHintMark(d: Ref<Expr>): boolean {
+  if (d.kind === "ident")
+    return d.name === "inline" || d.name === "noinline" || d.name === "cold";
   return (
-    d.kind === "call" && d.callee.kind === "ident" && d.callee.name === "inline"
+    d.kind === "call" &&
+    d.callee.kind === "ident" &&
+    (d.callee.name === "inline" || d.callee.name === "noinline")
   );
 }
 
@@ -1758,28 +1848,63 @@ export function isThreadLocalMark(d: Ref<Expr>): boolean {
   );
 }
 
+function isNamedMark(d: Ref<Expr>, name: string): boolean {
+  if (d.kind === "ident") return d.name === name;
+  return (
+    d.kind === "call" && d.callee.kind === "ident" && d.callee.name === name
+  );
+}
+
 // The LLVM attribute a decorator asks for when it is `@inline`, `@inline("always")`,
-// `@inline("never")` or `@cold`, which the compiler reads as `@blocking` is read, not as macros.
+// `@inline("never")`, `@noinline` or `@cold`, which the compiler reads as `@blocking` is read, not as macros.
 /** @throws {CompileError} */
-function hintOf(d: Ref<Expr>): string | undefined {
+export function hintOf(d: Ref<Expr>): string | undefined {
   if (d.kind === "ident")
     return d.name === "inline"
       ? "inlinehint"
-      : d.name === "cold"
-        ? "cold"
-        : undefined;
-  if (
-    d.kind !== "call" ||
-    d.callee.kind !== "ident" ||
-    d.callee.name !== "inline"
-  )
-    return undefined;
+      : d.name === "noinline"
+        ? "noinline"
+        : d.name === "cold"
+          ? "cold"
+          : undefined;
+  if (d.kind !== "call" || d.callee.kind !== "ident") return undefined;
+  if (d.callee.name === "noinline")
+    throw catalogued("E1104", "parser.noinlineArg", [], d.start, d.end);
+  if (d.callee.name !== "inline") return undefined;
   const arg: Ref<Expr> | undefined =
     d.args.length === 1 ? d.args[0] : undefined;
   const how = arg !== undefined && arg.kind === "string" ? arg.value : "";
   if (how === "always") return "alwaysinline";
   if (how === "never") return "noinline";
   throw catalogued("E1104", "parser.inlineArg", [], d.start, d.end);
+}
+
+// Extracts validated LLVM hint attribute names from a member's marks, or undefined if none.
+export function hintsFromMarks(
+  marks: Ref<Expr[] | undefined>,
+): string[] | undefined {
+  if (marks === undefined) return undefined;
+  let hints: string[] = [];
+  for (const d of marks) {
+    if (!isHintMark(d)) continue;
+    if (d.kind === "ident") {
+      if (d.name === "inline") hints.push("inlinehint");
+      else if (d.name === "noinline") hints.push("noinline");
+      else if (d.name === "cold") hints.push("cold");
+    } else if (
+      d.kind === "call" &&
+      d.callee.kind === "ident" &&
+      d.callee.name === "inline" &&
+      d.args.length === 1
+    ) {
+      const arg: Ref<Expr> = d.args[0]!;
+      if (arg.kind === "string") {
+        if (arg.value === "always") hints.push("alwaysinline");
+        else if (arg.value === "never") hints.push("noinline");
+      }
+    }
+  }
+  return hints.length > 0 ? hints : undefined;
 }
 
 // A function, type alias, interface or enum after decorators, which Fish applies as macros
@@ -1813,6 +1938,27 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
       throw catalogued("E1104", "parser.threadLocalArg", [], d.start, d.end);
     threadLocal = true;
   }
+  let musttail = false;
+  for (const d of given) {
+    if (!isNamedMark(d, "musttail")) continue;
+    if (d.kind === "call")
+      throw catalogued("E1104", "parser.musttailArg", [], d.start, d.end);
+    musttail = true;
+  }
+  let tailcall = false;
+  for (const d of given) {
+    if (!isNamedMark(d, "tailcall")) continue;
+    if (d.kind === "call")
+      throw catalogued("E1104", "parser.tailcallArg", [], d.start, d.end);
+    tailcall = true;
+  }
+  let jumpTable = false;
+  for (const d of given) {
+    if (!isNamedMark(d, "jumpTable")) continue;
+    if (d.kind === "call")
+      throw catalogued("E1104", "parser.jumpTableArg", [], d.start, d.end);
+    jumpTable = true;
+  }
   let hints: string[] = [];
   for (const d of given) {
     const hint = hintOf(d);
@@ -1834,9 +1980,21 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
         !isWeakMark(d) &&
         !isInitMark(d) &&
         !isThreadLocalMark(d) &&
+        !isNamedMark(d, "musttail") &&
+        !isNamedMark(d, "tailcall") &&
+        !isNamedMark(d, "jumpTable") &&
         !isHintMark(d),
     ),
   );
+  const badAlign = alignExpr(marks);
+  if (badAlign !== undefined)
+    throw catalogued(
+      "E1104",
+      "parser.alignTarget",
+      [],
+      badAlign.start,
+      badAlign.end,
+    );
   const foreign = c.at("declare") && isToken(next, "function");
   const ambient =
     c.at("declare") && isToken(next, "interface") && !next.newlineBefore;
@@ -1848,6 +2006,8 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     c.at("enum") ||
     (c.at("const") && isToken(next, "enum")) ||
     (threadLocal && c.at("let")) ||
+    (musttail && c.at("return")) ||
+    (jumpTable && c.at("switch")) ||
     foreign ||
     ambient;
   if (!at) {
@@ -1855,9 +2015,54 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     if (init) throw catalogued("E1104", "parser.init", [], start, c.peek().end);
     if (threadLocal)
       throw catalogued("E1104", "parser.threadLocal", [], start, c.peek().end);
+    if (musttail)
+      throw catalogued("E1104", "parser.musttail", [], start, c.peek().end);
+    if (tailcall)
+      throw catalogued("E1104", "parser.tailcall", [], start, c.peek().end);
+    if (jumpTable)
+      throw catalogued("E1104", "parser.jumpTable", [], start, c.peek().end);
     throw c.error("parser.afterDecorators", []);
   }
   let s = statement(c);
+  if (musttail) {
+    if (
+      s.kind !== "return" ||
+      decorators.length > 0 ||
+      marks !== undefined ||
+      blocking ||
+      noPanic ||
+      probe ||
+      weak ||
+      init ||
+      threadLocal ||
+      tailcall ||
+      jumpTable ||
+      hints.length > 0
+    )
+      throw catalogued("E1104", "parser.musttail", [], start, s.end);
+    s.start = start;
+    s.musttail = true;
+    return s;
+  }
+  if (jumpTable) {
+    if (
+      s.kind !== "switch" ||
+      decorators.length > 0 ||
+      marks !== undefined ||
+      blocking ||
+      noPanic ||
+      probe ||
+      weak ||
+      init ||
+      threadLocal ||
+      tailcall ||
+      hints.length > 0
+    )
+      throw catalogued("E1104", "parser.jumpTable", [], start, s.end);
+    s.start = start;
+    s.jumpTable = true;
+    return s;
+  }
   // `@component.import declare interface`: the decorators are the interface's.
   if (s.kind === "declare" && s.body.kind === "interface") {
     if (weak) throw catalogued("E1104", "parser.weak", [], start, s.end);
@@ -1886,6 +2091,15 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
         badBudget.start,
         badBudget.end,
       );
+    const badCt = constantTimeExpr(marks);
+    if (badCt !== undefined)
+      throw catalogued(
+        "E1104",
+        "parser.constantTime",
+        [],
+        badCt.start,
+        badCt.end,
+      );
     s.start = start;
     if (marks !== undefined) s.body.marks = marks;
     if (blocking) s.body.blocking = true;
@@ -1900,6 +2114,8 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     throw catalogued("E1104", "parser.weak", [], start, s.end);
   if (init && (s.kind !== "function" || s.body === undefined || s.macro))
     throw catalogued("E1104", "parser.init", [], start, s.end);
+  if (tailcall && (s.kind !== "function" || s.body === undefined || s.macro))
+    throw catalogued("E1104", "parser.tailcall", [], start, s.end);
   if (threadLocal && (s.kind !== "let" || s.keyword !== "let"))
     throw catalogued("E1104", "parser.threadLocal", [], start, s.end);
   if (blocking && s.kind !== "function")
@@ -1917,6 +2133,18 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
       [],
       badBudget2.start,
       badBudget2.end,
+    );
+  const badCt2 = constantTimeExpr(marks);
+  if (
+    badCt2 !== undefined &&
+    (s.kind !== "function" || s.body === undefined || s.generator || s.macro)
+  )
+    throw catalogued(
+      "E1104",
+      "parser.constantTime",
+      [],
+      badCt2.start,
+      badCt2.end,
     );
   if (marks !== undefined && s.kind !== "function")
     throw catalogued(
@@ -1949,6 +2177,7 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     if (noPanic) s.noPanic = true;
     if (weak) s.weak = true;
     if (init) s.init = true;
+    if (tailcall) s.tailcall = true;
     if (hints.length > 0) s.hints = hints;
     s.decorators = decorators.length > 0 ? decorators : undefined;
     if (marks !== undefined) s.marks = marks;
@@ -2148,6 +2377,7 @@ function statementAt(c: Mut<Cursor>): Stmt {
   }
   const decorators = decoratorList(c);
   if (atClass(c)) return classDeclaration(c, start, decorators);
+  if (atUnion(c)) return unionDeclaration(c, start, decorators);
   if (c.at("export")) return exportDeclaration(c, start, decorators);
   if (decorators.length > 0) return decorated(c, start, decorators);
   const declaration = atDeclarationKeyword(c);
@@ -2531,9 +2761,28 @@ function simpleStatement(c: Mut<Cursor>): Stmt {
         start,
         end,
       };
+    let musttail: true | undefined = undefined;
+    if (
+      c.at("@") &&
+      c.peek(1).kind === "ident" &&
+      c.peek(1).text === "musttail"
+    ) {
+      const markStart = c.next().start;
+      const markEnd = c.next().end;
+      if (c.at("("))
+        throw catalogued("E1104", "parser.musttailArg", [], markStart, markEnd);
+      musttail = true;
+    }
     const value = sequence(c);
     const valueEnd: usize = value.end;
-    return { id: nextId(c.ids), kind: "return", value, start, end: valueEnd };
+    return {
+      id: nextId(c.ids),
+      kind: "return",
+      value,
+      musttail,
+      start,
+      end: valueEnd,
+    };
   }
   const expr = sequence(c);
   const exprEnd: usize = expr.end;

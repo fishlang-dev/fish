@@ -15,6 +15,7 @@ import { constAssertion } from "./context.fsh";
 import { nextId } from "./nodes.fsh";
 import type { BodyId, ClassId, Body, ClassInfo, FieldDecl } from "./arenas.fsh";
 import { rustClassOf } from "./rust.fsh";
+import { computeClassSlots } from "./sizes.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import { message } from "./messages.fsh";
 import { didYouMean } from "./suggest.fsh";
@@ -612,6 +613,12 @@ export class Registry<H extends RegistryHost> {
           );
       }
     }
+    const padded = computeClassSlots(this.host.tables.typing, type);
+    if (padded !== undefined) {
+      let updated = this.host.tables.typing.rec(type);
+      updated.fieldSlots = padded.slots;
+      this.host.tables.typing.setRec(type, updated);
+    }
     this.jsonFields(type, spans);
     if (
       this.host.tables.typing.rec(type).copy === true &&
@@ -761,6 +768,7 @@ export class Registry<H extends RegistryHost> {
       const resolved = storable(this.host.tables.typing, written, at);
       let field: Field = { name: f.name, type: resolved, access: f.access };
       if (f.readonly) field.readonly = true;
+      if (f.align !== undefined) field.align = f.align;
       if (f.written !== undefined) {
         const written = this.host.resolveIn(scope, f.written);
         const optional = this.host.tables.typing.optionalField(
@@ -827,6 +835,7 @@ export class Registry<H extends RegistryHost> {
       : widened;
     let field: Field = { name: f.name, type: held, access: f.access };
     if (f.readonly) field.readonly = true;
+    if (f.align !== undefined) field.align = f.align;
     return field;
   }
 

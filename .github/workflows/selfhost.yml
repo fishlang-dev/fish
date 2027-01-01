@@ -169,7 +169,7 @@ jobs:
           JOBS: ${{ matrix.os == 'macos-15-intel' && '--jobs 2' || '' }}
         run: |
           set -o pipefail
-          cd tests/unit && FISHC="$PWD/../../build/fishc" ../../build/fishc test --release --timeout 60000 --shard ${{ matrix.shard }}/4 $JOBS | tee /tmp/unit-tests.log
+          cd tests/unit && FISHC="$PWD/../../build/fishc" ../../build/fishc test --timeout 60000 --shard ${{ matrix.shard }}/4 $JOBS | tee /tmp/unit-tests.log
       - name: Upload shard timings
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4

@@ -64,6 +64,7 @@ import {
 import { taint } from "./taint.fsh";
 import { declaringName, refuseUnstable, warnings } from "./warnings.fsh";
 import { checkNoPanic } from "./nopanic.fsh";
+import { checkConstantTime } from "./constant_time.fsh";
 import { refuseHandedOn } from "./handedon.fsh";
 import { message } from "./messages.fsh";
 import { refuseHeldCopies } from "./heldcopies.fsh";
@@ -102,7 +103,7 @@ import type {
   TypeNode,
   TypeParam,
 } from "./parser.fsh";
-import { budgetMark, markNote } from "./parser.fsh";
+import { budgetMark, hasConstantTimeMark, markNote } from "./parser.fsh";
 import {
   allowsOf,
   commentOptIns,
@@ -2752,11 +2753,13 @@ function addBodyTo(tables: Mut<Tables>, f: Func): BodyId {
   const deprecated = deprecation(f.name, f.doc);
   const mustUse = markNote(f.marks, "mustUse");
   const budget = budgetMark(f.marks);
+  const constantTime = hasConstantTimeMark(f.marks);
   const unstable = unstability(f.name, f.doc);
   let body = tables.arenas.addBody(f);
   if (deprecated !== undefined) body.deprecated = deprecated;
   if (mustUse !== undefined) body.mustUse = mustUse;
   if (budget !== undefined) body.budget = budget;
+  if (constantTime) body.constantTime = true;
   if (unstable !== undefined) body.unstable = unstable;
   return body.bodyId;
 }
@@ -6468,6 +6471,7 @@ class Checker
     this.dynTested();
     this.tables.typing.layOutForCodegen();
     checkNoPanic(this.tables, compiledIds);
+    checkConstantTime(this.tables, compiledIds);
     refuseHandedOn(this.tables, compiledIds);
     refuseHeldCopies(this.tables, compiledIds);
     refuseCrossings(this.tables, this.closureBodies, compiledIds);
@@ -9232,6 +9236,18 @@ class Checker
             bodyOf(this.tables.arenas, this.tables.arenas.instanceOf(id)).tree,
           );
           try {
+            const bodyMeta = bodyOf(
+              this.tables.arenas,
+              this.tables.arenas.instanceOf(id),
+            );
+            const isTailcall = bodyMeta.tailcall === true;
+            const needsEnv =
+              bodyMeta.closure === undefined && bodyMeta.self === undefined;
+            if (isTailcall) {
+              let instMut = this.tables.arenas.instanceMut(id);
+              instMut.hasMusttail = true;
+              if (needsEnv) instMut.tailEnv = true;
+            }
             this.checkInstance(id, undefined, undefined, undefined);
           } finally {
             this.tables.rewrites.endCheck();
@@ -14050,6 +14066,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       async: e.async ? true : undefined,
       blocking: marks?.blocking,
       noPanic: marks?.noPanic,
+      constantTime: marks?.constantTime,
       hints: marks?.hints?.slice(),
       mustUse: marks?.mustUse,
       budget: marks?.budget,
