@@ -784,6 +784,14 @@ test("Buffers, Errors, multiline wrapping, %o showHidden, %j errors, console.tab
     fmt([formatArgString("%d"), formatArgString("\u00a0-0.0\u2003")]) === "-0",
     "%d trims surrounding Unicode whitespace and preserves -0",
   );
+  assert(
+    fmt([formatArgString("%d"), formatArgString("42  ")]) === "42",
+    "%d trims multiple trailing ASCII spaces",
+  );
+  assert(
+    fmt([formatArgString("%d"), formatArgString("42\u00a0\u3000")]) === "42",
+    "%d trims multiple trailing multi-byte Unicode spaces",
+  );
 
   // console.table on array of objects.
   const tbl = formatConsoleTable(

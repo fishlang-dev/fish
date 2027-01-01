@@ -1800,11 +1800,11 @@ export function jsToNumber(s: string): f64 {
   // Find end before trailing ASCII or multi-byte Unicode whitespace.
   let end = n;
   while (end > i) {
-    if (jsSkipWhitespace(bytes, end - 1) === end) {
+    if (jsSkipWhitespace(bytes, end - 1) === n) {
       end -= 1;
-    } else if (end >= i + 2 && jsSkipWhitespace(bytes, end - 2) === end) {
+    } else if (end >= i + 2 && jsSkipWhitespace(bytes, end - 2) === n) {
       end -= 2;
-    } else if (end >= i + 3 && jsSkipWhitespace(bytes, end - 3) === end) {
+    } else if (end >= i + 3 && jsSkipWhitespace(bytes, end - 3) === n) {
       end -= 3;
     } else {
       break;
