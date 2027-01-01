@@ -57,7 +57,7 @@ function main(): void {
 }
 `;
 
-test("isInterpretEligible accepts plain, args, env, stderr, and non-zero exit cases", () => {
+test("isInterpretEligible accepts plain, args, stderr, and non-zero exit cases", () => {
   assert(
     isInterpretEligible(makeCase("plain", PLAIN_PROGRAM)),
     "plain output case is eligible",
@@ -65,11 +65,11 @@ test("isInterpretEligible accepts plain, args, env, stderr, and non-zero exit ca
   assert(
     isInterpretEligible(
       makeCase(
-        "with_args_env_exit",
-        `// args: "hello"\n// args: "--flag"\n// env: FOO=bar\n// stderr: note line\n// exit: 7\n// spec: 1.1\n// os: darwin\n// timeout: 15\n${PLAIN_PROGRAM}`,
+        "with_args_exit",
+        `// args: "hello"\n// args: "--flag"\n// stderr: note line\n// exit: 7\n// spec: 1.1\n// os: darwin\n// timeout: 15\n${PLAIN_PROGRAM}`,
       ),
     ),
-    "args, env, stderr, non-zero exit, spec, os, and timeout remain eligible",
+    "args, stderr, non-zero exit, spec, os, and timeout remain eligible",
   );
   assert(
     isInterpretEligible(
@@ -122,6 +122,7 @@ test("isInterpretEligible rejects every incompatible directive and reports a rea
     { dir: "// release", expectedReason: "release", runnable: true },
     { dir: "// sim", expectedReason: "sim", runnable: true },
     { dir: '// stdin: "input\\n"', expectedReason: "stdin", runnable: true },
+    { dir: "// env: FOO=bar", expectedReason: "env", runnable: true },
     { dir: "// panic: boom", expectedReason: "panic", runnable: true },
     { dir: "// fails: uncaught", expectedReason: "fails", runnable: true },
     { dir: "// warning: unused", expectedReason: "warning", runnable: true },

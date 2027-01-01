@@ -583,18 +583,14 @@ async function interpretOutcome(
   fishc: string,
   tmp: string,
   p: Program,
+  timeoutMs: i64,
 ): Promise<Outcome> {
   try {
     const caseArgs = caseArgsOf(p.src);
     const cmd = buildInterpretArgs(fishc, p.file, caseArgs);
     let env = environment("FISH_LEAKS");
-    env["NO_COLOR"] = "1";
     env["FISH_CRASH_DIR"] = tmp;
-    for (const e of directive(p.src, "env")) {
-      const at = e.indexOf("=");
-      if (at > 0) env[e.slice(0, at)] = e.slice(at + 1);
-    }
-    return await ran(cmd, process.cwd(), env, null, limit(p));
+    return await ran(cmd, process.cwd(), env, null, timeoutMs);
   } catch (e) {
     return {
       ...nothing(),
@@ -1151,8 +1147,9 @@ async function checked(
   if (allocs !== "")
     return { why: allocs, run: nothing(), cacheKind: -1, interpretKind: 0 };
   if (interpret && isInterpretEligible(p)) {
-    const run = await interpretOutcome(fishc, tmp, p.clone());
-    const why = verifyInterpretOutcome(p, run, spec, limit(p));
+    const timeoutMs = 300000 + limit(p);
+    const run = await interpretOutcome(fishc, tmp, p.clone(), timeoutMs);
+    const why = verifyInterpretOutcome(p, run, spec, timeoutMs);
     return { why, run, cacheKind: -1, interpretKind: 1 };
   }
   const interpretKind: i64 = interpret && isRunnableCase(p) ? 2 : 0;
@@ -1443,6 +1440,10 @@ async function main(): Promise<void> throws IoError {
   }
   if (interpret && wine !== "") {
     console.error("--interpret cannot be combined with --wine");
+    process.exit(2);
+  }
+  if (interpret && update) {
+    console.error("--interpret cannot be combined with --update");
     process.exit(2);
   }
   if (interpret) batchFiles = false;

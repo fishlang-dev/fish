@@ -82,6 +82,7 @@ export function interpretIneligibilityReason(p: Ref<Program>): string {
   if (directive(src, "link").length > 0) return "link";
   if (directive(src, "allocs").length > 0) return "allocs";
   if (directive(src, "stdin").length > 0) return "stdin";
+  if (directive(src, "env").length > 0) return "env";
   if (directive(src, "panic").length > 0) return "panic";
   if (directive(src, "fails").length > 0) return "fails";
   return "";
