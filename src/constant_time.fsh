@@ -10,7 +10,7 @@ import { catalogued, type CompileError } from "./diag.fsh";
 import type { Expr, ObjectProp, Pattern, Span, Stmt } from "./parser.fsh";
 import { stdModuleAt } from "./program.fsh";
 import { STD_BASE } from "./std.fsh";
-import { undigested } from "./typing.fsh";
+import { isInteger, undigested, type Type } from "./typing.fsh";
 
 // Constant-time static analysis for `@constantTime` functions and methods.
 //
@@ -110,6 +110,7 @@ function checkInstance(
   for (const param of body.params) {
     const local = inst.locals.get(param);
     if (local !== undefined) st.secrets.add(local);
+    taintPattern(tables, st, param.pattern, true);
   }
   if (inst.captures !== undefined) {
     for (const alias of inst.captures.keys()) st.secrets.add(alias);
@@ -205,8 +206,18 @@ function checkStmt(tables: Ref<Tables>, st: Mut<CtState>, s: Ref<Stmt>): void {
     case "forOf":
     case "forIn": {
       const sec = checkExpr(tables, st, s.right);
-      const local = inst.locals.getById(s.left.id);
-      if (sec && local !== undefined) taintLocal(st, local);
+      if (sec) {
+        if (s.left.kind === "let") {
+          const local = inst.locals.get(s.left);
+          if (local !== undefined) taintLocal(st, local);
+          for (const d of s.left.declarations)
+            taintPattern(tables, st, d.target, true);
+        } else {
+          const local = inst.locals.getById(s.left.id);
+          if (local !== undefined) taintLocal(st, local);
+          taintPattern(tables, st, s.left as Pattern, true);
+        }
+      }
       checkStmts(tables, st, s.body);
       return;
     }
@@ -369,7 +380,8 @@ function checkExpr(
     case "member": {
       const objSec = checkExpr(tables, st, e.object);
       // Array, fixed-array, and string lengths are public structural metadata.
-      if (e.name === "length") return false;
+      if (e.name === "length" && hasPublicLength(tables, inst.types.get(e.object)))
+        return false;
       return objSec;
     }
     case "index": {
@@ -466,6 +478,27 @@ function checkExpr(
       for (const x of e.exprs) sec = checkExpr(tables, st, x);
       return sec;
     }
+    case "arrow":
+    case "function": {
+      const c = closureAt(tables, st.id, e);
+      if (c === undefined) return false;
+      const cInst = tables.arenas.instanceOf(c);
+      const cBody = bodyOf(tables.arenas, cInst);
+      let capturesSecret = false;
+      if (cInst.captures !== undefined) {
+        for (const from of cInst.captures.values()) {
+          if (from === "this") {
+            if (bodyOf(tables.arenas, inst).self !== undefined)
+              capturesSecret = true;
+          } else if (st.secrets.has(from)) {
+            capturesSecret = true;
+          }
+        }
+      }
+      if (capturesSecret && cBody.constantTime !== true)
+        refuse(st, { start: e.start, end: e.end }, "ct.closure");
+      return capturesSecret;
+    }
     case "call":
       return checkCall(tables, st, e);
     case "new": {
@@ -496,7 +529,9 @@ function checkCall(
 ): boolean {
   const inst = tables.arenas.instanceOf(st.id);
   const receiverSec =
-    e.callee.kind === "member" ? checkExpr(tables, st, e.callee.object) : false;
+    e.callee.kind === "member"
+      ? checkExpr(tables, st, e.callee.object)
+      : checkExpr(tables, st, e.callee);
   let argSecs: boolean[] = [];
   let anyArgSec = false;
   for (const a of e.args) {
@@ -532,6 +567,16 @@ function checkCall(
   if (mod === "std:crypto_intrinsics") {
     const fnName = b.name.replace(/-fsh\d+$/, "");
     if (fnName === "declassify") return false;
+    if (fnName === "ctSelect") {
+      if (argSecs.length > 0 && argSecs[0]!) {
+        const retType = inst.types.get(e);
+        if (retType === undefined || !isBranchlessCtSelectType(tables, retType))
+          refuse(st, { start: e.start, end: e.end }, "ct.selectType", [
+            retType !== undefined ? tables.typing.show(retType) : "this type",
+          ]);
+      }
+      return anySecret;
+    }
     if (CT_CRYPTO_OPS.has(fnName)) return anySecret;
   }
 
@@ -566,9 +611,77 @@ function checkCall(
   }
 
   // Another `@constantTime` function or method is safe to call with secrets.
-  if (b.constantTime === true) return anySecret;
+  // Propagate taint into any `Mut<T>` out-parameters or mutable receiver.
+  if (b.constantTime === true) {
+    if (anySecret) {
+      if (
+        b.self !== undefined &&
+        b.self.mutable === true &&
+        e.callee.kind === "member"
+      )
+        taintTarget(tables, st, e.callee.object, true);
+      const count: usize =
+        b.params.length < e.args.length ? b.params.length : e.args.length;
+      for (let k: usize = 0; k < count; k++) {
+        const paramLocal = calleeInst.locals.get(b.params[k]!);
+        if (paramLocal === undefined) continue;
+        const pType = tables.arenas.localOf(paramLocal).type;
+        if (typeof pType !== "string") {
+          const rec = tables.typing.rec(pType);
+          if (rec.kind === "ref" && rec.mutable)
+            taintTarget(tables, st, e.args[k]!, true);
+        }
+      }
+    }
+    return anySecret;
+  }
 
   if (anySecret)
     refuse(st, { start: e.start, end: e.end }, "ct.call", [bodyWritten(b)]);
   return anySecret;
+}
+
+// Whether `t` has a branchless lowering for `ctSelect`: booleans, integers (including i128/u128),
+// and integer SIMD vectors.
+function isBranchlessCtSelectType(tables: Ref<Tables>, t: Type): boolean {
+  if (t === "boolean" || isInteger(t)) return true;
+  const simd = tables.typing.simd(t);
+  return simd !== undefined && isInteger(simd.element);
+}
+
+// Whether `.length` on `t` is structural array/fixed-array/string length (public metadata).
+function hasPublicLength(tables: Ref<Tables>, t: Type | undefined): boolean {
+  if (t === undefined) return false;
+  let cur = t;
+  if (typeof cur !== "string") {
+    const r = tables.typing.rec(cur);
+    if (r.kind === "ref") cur = r.to;
+  }
+  if (cur === "string") return true;
+  if (typeof cur === "string") return false;
+  const rec = tables.typing.rec(cur);
+  return rec.kind === "array" || rec.kind === "fixed";
+}
+
+// The closure instance written at `e` inside `id`, when it is one.
+function closureAt(
+  tables: Ref<Tables>,
+  id: InstanceId,
+  e: Ref<Expr>,
+): InstanceId | undefined {
+  if (e.kind !== "arrow" && e.kind !== "function") return undefined;
+  const inner = tables.arenas.instanceOf(id).inner;
+  if (inner === undefined) return undefined;
+  for (const c of inner) {
+    const x = tables.arenas.instanceOf(c);
+    const b = bodyOf(tables.arenas, x);
+    if (
+      x.retired !== true &&
+      b.closure !== undefined &&
+      b.closure.parent === id &&
+      b.start === e.start
+    )
+      return c;
+  }
+  return undefined;
 }

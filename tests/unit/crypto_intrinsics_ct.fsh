@@ -571,3 +571,113 @@ function main(): void {
 `);
   assert(ok === undefined, `expected clean check, got: ${ok?.message ?? ""}`);
 });
+
+test("ctSelect lowers i128/u128 and integer SIMD vectors branchlessly and executes natively", () => {
+  const src = `
+import { ctSelect } from "std:crypto_intrinsics";
+
+@constantTime
+function pickVec(cond: boolean, a: u32x4, b: u32x4): u32x4 {
+  return ctSelect(cond, a, b);
+}
+
+@constantTime
+function pickWide(cond: boolean, a: u128, b: u128): u128 {
+  return ctSelect(cond, a, b);
+}
+
+function main(): void {
+  const v1 = u32x4.make(1, 2, 3, 4);
+  const v2 = u32x4.make(10, 20, 30, 40);
+  const rt = pickVec(true, v1, v2).toArray();
+  const rf = pickVec(false, v1, v2).toArray();
+  const w1: u128 = ((0x1111222233334444 as u128) << (64 as u128)) | (0x5555666677778888 as u128);
+  const w2: u128 = ((0x2222333344445555 as u128) << (64 as u128)) | (0x6666777711112222 as u128);
+  const wt = pickWide(true, w1, w2);
+  const wf = pickWide(false, w1, w2);
+  console.log(\`vec:\${rt[0]!},\${rt[3]!},\${rf[0]!},\${rf[3]!}\`);
+  console.log(\`wide:\${wt === w1},\${wf === w2}\`);
+}
+`;
+  const expected = "vec:1,4,10,40\nwide:true,true\n";
+  same(compileAndRun(src, false), expected, "debug SIMD/u128 ctSelect");
+  same(compileAndRun(src, true), expected, "release SIMD/u128 ctSelect");
+  const ir = emitIr(src, true, "aarch64-apple-darwin");
+  assert(
+    ir.includes("shufflevector <4 x i32>") && ir.includes('call i32 asm "", "=r,0"'),
+    "expected barriered SIMD mask splat for u32x4 ctSelect",
+  );
+  assert(
+    ir.includes("sext i64") && ir.includes("to i128"),
+    "expected barriered i128 mask for u128 ctSelect",
+  );
+});
+
+test("@constantTime rejects non-scalar ctSelect, secret-capturing closures, Mut out-param leaks, and struct .length", () => {
+  const badSelect = checkError(`
+import { ctSelect } from "std:crypto_intrinsics";
+class Box {
+  x: u64;
+  constructor(x: u64) { this.x = x; }
+}
+@constantTime
+function f(secret: boolean, a: Box, b: Box): Box {
+  return ctSelect(secret, a, b);
+}
+function main(): void { f(true, new Box(1), new Box(2)); }
+`);
+  assert(
+    badSelect !== undefined && badSelect!.code === "E0610",
+    `expected E0610 for ctSelect on struct with secret condition, got ${badSelect?.code ?? "none"}: ${badSelect?.message ?? ""}`,
+  );
+
+  const badClosure = checkError(`
+@constantTime
+function f(secret: u64): u64 {
+  const leak = () => {
+    if (secret === 0) return 1 as u64;
+    return 2 as u64;
+  };
+  return leak();
+}
+function main(): void { f(1); }
+`);
+  assert(
+    badClosure !== undefined && badClosure!.code === "E0610",
+    "expected E0610 for closure capturing secret inside @constantTime",
+  );
+
+  const badOutParam = checkError(`
+@constantTime
+function writeSecret(out: Mut<u8[]>, secret: u8): void {
+  out[0] = secret;
+}
+@constantTime
+function f(secret: u8): u8 {
+  let buf: u8[] = [0];
+  writeSecret(buf, secret);
+  if (buf[0]! === 0) return 1;
+  return 2;
+}
+function main(): void { f(5); }
+`);
+  assert(
+    badOutParam !== undefined && badOutParam!.code === "E0610",
+    "expected E0610 for branching on Mut<u8[]> out-param tainted by @constantTime helper",
+  );
+
+  const badStructLength = checkError(`
+type SecretSpan = { length: usize };
+@constantTime
+function f(s: SecretSpan): usize {
+  if (s.length > 0) return 1;
+  return 0;
+}
+function main(): void { f({ length: 1 }); }
+`);
+  assert(
+    badStructLength !== undefined && badStructLength!.code === "E0610",
+    "expected E0610 for branching on secret struct .length field",
+  );
+});
+

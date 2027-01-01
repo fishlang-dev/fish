@@ -1104,11 +1104,31 @@ export class Numbers<H extends CodegenHost> {
       }
       if (isInteger(ret)) {
         const { bits } = integerInfo(ret as Integer);
-        if (bits > 64) return undefined;
-        const ty = `i${bits}`;
         const cond = this.host.value(e.args[0]!, false);
         const a = this.host.value(e.args[1]!, false);
         const b = this.host.value(e.args[2]!, false);
+        if (bits === 128) {
+          const m64 = this.host.temp();
+          this.host.emit(`${m64} = sext i1 ${cond} to i64`);
+          let b64 = m64;
+          if (arch !== "other") {
+            b64 = this.host.temp();
+            this.host.emit(`${b64} = call i64 asm "", "=r,0"(i64 ${m64})`);
+          }
+          const m = this.host.temp();
+          const nm = this.host.temp();
+          const pa = this.host.temp();
+          const pb = this.host.temp();
+          const r = this.host.temp();
+          this.host.emit(`${m} = sext i64 ${b64} to i128`);
+          this.host.emit(`${nm} = xor i128 ${m}, -1`);
+          this.host.emit(`${pa} = and i128 ${a}, ${m}`);
+          this.host.emit(`${pb} = and i128 ${b}, ${nm}`);
+          this.host.emit(`${r} = or i128 ${pa}, ${pb}`);
+          return r;
+        }
+        if (bits > 64) return undefined;
+        const ty = `i${bits}`;
         const m0 = this.host.temp();
         this.host.emit(`${m0} = sext i1 ${cond} to ${ty}`);
         let m = m0;
@@ -1125,6 +1145,43 @@ export class Numbers<H extends CodegenHost> {
         this.host.emit(`${pb} = and ${ty} ${b}, ${nm}`);
         this.host.emit(`${r} = or ${ty} ${pa}, ${pb}`);
         return r;
+      }
+      const lanes = this.host.tables.typing.simd(ret);
+      if (lanes !== undefined && isInteger(lanes.element)) {
+        const shape = this.simdShape(ret);
+        const cond = this.host.value(e.args[0]!, false);
+        const aVal = this.host.value(e.args[1]!, false);
+        const a = this.toVector(aVal, shape);
+        const bVal = this.host.value(e.args[2]!, false);
+        const b = this.toVector(bVal, shape);
+        const m0 = this.host.temp();
+        this.host.emit(`${m0} = sext i1 ${cond} to ${shape.lane}`);
+        let ms = m0;
+        if (arch !== "other") {
+          ms = this.host.temp();
+          this.host.emit(
+            `${ms} = call ${shape.lane} asm "", "=r,0"(${shape.lane} ${m0})`,
+          );
+        }
+        const ins = this.host.temp();
+        const vm = this.host.temp();
+        const vnm = this.host.temp();
+        const pa = this.host.temp();
+        const pb = this.host.temp();
+        const r = this.host.temp();
+        this.host.emit(
+          `${ins} = insertelement ${shape.vector} undef, ${shape.lane} ${ms}, i32 0`,
+        );
+        this.host.emit(
+          `${vm} = shufflevector ${shape.vector} ${ins}, ${shape.vector} poison, <${shape.size} x i32> zeroinitializer`,
+        );
+        this.host.emit(
+          `${vnm} = xor ${shape.vector} ${vm}, ${this.simdSplat(shape, "-1")}`,
+        );
+        this.host.emit(`${pa} = and ${shape.vector} ${a}, ${vm}`);
+        this.host.emit(`${pb} = and ${shape.vector} ${b}, ${vnm}`);
+        this.host.emit(`${r} = or ${shape.vector} ${pa}, ${pb}`);
+        return this.fromVector(r, shape);
       }
       return undefined;
     }

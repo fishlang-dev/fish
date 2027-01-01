@@ -3396,8 +3396,9 @@ class Codegen implements PrintHost, CodegenHost {
     unwinds: string,
   ): string[] {
     this.emit("ret void");
+    const attrs = this.featureAttrs();
     const lines = [
-      `define internal void ${name}()${unwinds} {`,
+      `define internal void ${name}()${attrs !== "" ? ` ${attrs.trimEnd()}` : ""}${unwinds} {`,
       "entry:",
       ...this.allocas,
       ...this.body,

@@ -5108,6 +5108,10 @@ export const ENGLISH: Record<string, string> = {
     "'@constantTime' function '{0}' cannot perform variable-time '{1}' on a secret value",
   "ct.call":
     "'@constantTime' function '{0}' cannot pass a secret value to '{1}', which is not marked '@constantTime'",
+  "ct.closure":
+    "'@constantTime' function '{0}' cannot capture a secret value in a closure that is not marked '@constantTime'",
+  "ct.selectType":
+    "'@constantTime' function '{0}' cannot use 'ctSelect' with a secret condition on '{1}', which has no branchless lowering; use scalar integers, booleans, or integer SIMD vectors",
   "nopanic.assertion":
     "'@noPanic' function '{0}' may panic here: this assertion can't be proven to hold",
   "nopanic.await":
