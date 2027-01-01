@@ -246,7 +246,9 @@ import {
   runtimeUnitCacheKey,
   type RuntimeUnitOverride,
 } from "./runtime_units.fsh";
-import { objectOf } from "./macho.fsh";
+import { elfArm64ObjectOf, elfX86_64ObjectOf } from "./elf.fsh";
+import { refuse } from "./irread.fsh";
+import { machoX86_64ObjectOf, objectOf } from "./macho.fsh";
 import { buildMirUnit, type MirUnit } from "./mir.fsh";
 import { evaluate } from "./eval.fsh";
 import {
@@ -731,6 +733,7 @@ import { type Kept } from "./incremental.fsh";
 import {
   checkedProgram,
   checkedSource,
+  checkedSourceAsync,
   Queries,
   type Prepared,
 } from "./queries.fsh";
@@ -996,6 +999,7 @@ function apart(session: BuildSession): { core: Session; caches: Caches } {
       comptimeSteps: session.comptimeSteps,
       comptimeDepth: session.comptimeDepth,
       layoutSeed: session.layoutSeed,
+      moveWorkers: session.moveWorkers,
       runtimeUnits: session.runtimeUnits,
       buildScripts: session.buildScripts,
     },
@@ -1022,6 +1026,7 @@ function together(core: Session, caches: Caches): BuildSession {
     comptimeSteps: core.comptimeSteps,
     comptimeDepth: core.comptimeDepth,
     layoutSeed: core.layoutSeed,
+    moveWorkers: core.moveWorkers,
     runtimeUnits: core.runtimeUnits,
     buildScripts: core.buildScripts,
     clang: caches.clang,
@@ -1101,6 +1106,34 @@ function checkedFile(
     return { warnings, session: back };
   }
   const kept = queries.checkedPrepared(prepared);
+  let { checked } = kept;
+  return { warnings: checked.warnings, session: checked.tables.session };
+}
+
+/** @throws {CompileError | Error | IoError} */
+async function checkedFileAsync(
+  session: Session,
+  file: string,
+): Promise<{ warnings: CompileError[]; session: Session }> {
+  let looked: string[] = [];
+  let queries = new Queries(file, undefined, new Map<string, string>());
+  let prepared = queries.prepared(session, looked);
+  const found =
+    prepared.key === ""
+      ? undefined
+      : readCheck(checkPath(prepared.key), prepared.key);
+  const replayed = found === undefined ? undefined : readWarnings(found!.state);
+  if (replayed !== undefined) {
+    let warnings = replayed!;
+    for (let i: usize = 0; i < warnings.length; i++)
+      warnings[i]!.sources = [...prepared.loaded.sources];
+    let { compilation } = prepared;
+    let back = compilation.session;
+    if (back.timings !== undefined)
+      back.timings!.notes.set("check", "cache hit");
+    return { warnings, session: back };
+  }
+  const kept = await queries.checkedPreparedAsync(prepared);
   let { checked } = kept;
   return { warnings: checked.warnings, session: checked.tables.session };
 }
@@ -3074,6 +3107,7 @@ const EMIT_FLAGS = [
   "offline",
   "flag",
   "layout-seed",
+  "move-workers",
 ];
 
 // `fishc build --emit-asm` or `--emit-obj`: the program's IR compiled by clang for `triple`, or
@@ -3523,9 +3557,9 @@ function splitDebug(out: string) {
 // opt-in until the ones it builds with values in registers are measured against clang's.
 const DEFAULT_BACKEND = "llvm";
 
-// Whether a build's IR goes to the native backend: a plain dev build for this machine, an arm64
-// Mac, when the native backend is chosen. Release builds, `-g`, sanitizers, `--leaks` and other
-// targets always go to clang.
+// Whether a build's IR goes to the native backend: a plain dev build for this machine on macOS
+// or Linux (arm64 or x86-64) when the native backend is chosen. Release builds, `-g`, sanitizers,
+// `--leaks` and cross targets always go to clang.
 function nativeBuild(
   session: Ref<BuildSession>,
   release: boolean,
@@ -3541,7 +3575,31 @@ function nativeBuild(
     target.ownership === true
   )
     return false;
-  return process.platform === "darwin" && process.arch === "arm64";
+  return (
+    (process.platform === "darwin" || process.platform === "linux") &&
+    (process.arch === "arm64" || process.arch === "x64")
+  );
+}
+
+// Emits a native object file for the given target triple (defaulting to the host triple).
+function nativeObjectForTarget(
+  src: u8[],
+  triple: string | undefined,
+): u8[] {
+  const t = triple ?? hostTriple();
+  if (t === "aarch64-apple-darwin") return objectOf(src);
+  if (t === "x86_64-apple-darwin") return machoX86_64ObjectOf(src);
+  if (
+    t === "aarch64-unknown-linux-gnu" ||
+    t === "aarch64-unknown-linux-musl"
+  )
+    return elfArm64ObjectOf(src);
+  if (
+    t === "x86_64-unknown-linux-gnu" ||
+    t === "x86_64-unknown-linux-musl"
+  )
+    return elfX86_64ObjectOf(src);
+  return refuse(`unsupported native-object target '${t ?? "unknown"}'`);
 }
 
 // The units' objects with every IR unit compiled by the native backend. Its objects and clang's
@@ -3677,17 +3735,32 @@ export async function buildAsync(
 ): Promise<CompileError[]> {
   let { core, caches } = apart(session);
   let looked: string[] = [];
-  let made = compiledIn(
-    newCompilation(core),
-    readFileSync(file, "utf8"),
+  let program = newCompilation(core);
+  program.session.build = buildFor(program.session.build, undefined, release);
+  const failed = program.session.failed;
+  program.session.failed = undefined;
+  const src = readFileSync(file, "utf8");
+  let checkedSrc = await checkedSourceAsync(
+    program,
     file,
-    release,
-    panic,
-    false,
-    false,
+    src,
     false,
     looked,
   );
+  const sources = [...checkedSrc.loaded.sources];
+  let made = generated(checkedSrc.checked, checkedSrc.loaded, {
+    src,
+    file,
+    release,
+    panic,
+    library: false,
+    sources,
+    leaks: false,
+    profile: false,
+    debug: false,
+    keep: false,
+    failed,
+  });
   const host = hostTarget();
   const halves = parts(
     made.ir,
@@ -12157,6 +12230,7 @@ async function main(): Promise<void> {
           "comptime-steps": { type: "string" },
           "comptime-depth": { type: "string" },
           "layout-seed": { type: "string" },
+          "move-workers": { type: "string" },
           "runtime-unit": { type: "string", multiple: true },
           "trace-comptime": { type: "boolean" },
           "trace-format": { type: "string" },
@@ -12310,6 +12384,14 @@ async function main(): Promise<void> {
         fail(
           `fishc: --layout-seed takes an unsigned 64-bit integer, not '${rawLayoutSeed}'`,
         ));
+  const rawMoveWorkers = values["move-workers"];
+  const moveWorkers =
+    rawMoveWorkers === undefined
+      ? undefined
+      : (wholeNumber(rawMoveWorkers) ??
+        fail(
+          `fishc: --move-workers takes a whole number of workers above 0, not '${rawMoveWorkers}'`,
+        ));
   const rawRuntimeUnits: string[] =
     values["runtime-unit"] === undefined ? [] : [...values["runtime-unit"]!];
   const parsedRuntimeUnits = parseRuntimeUnitFlags(rawRuntimeUnits, {
@@ -12397,6 +12479,7 @@ async function main(): Promise<void> {
     made.comptimeSteps = comptimeSteps;
     made.comptimeDepth = comptimeDepth;
     made.layoutSeed = layoutSeed;
+    made.moveWorkers = moveWorkers;
     if (runtimeUnitOverrides.length > 0)
       made.runtimeUnits = copyRuntimeUnitOverrides(runtimeUnitOverrides);
     // A check made under other limits, layout seeds, or runtime units may differ, so none is read or kept.
@@ -12500,8 +12583,13 @@ async function main(): Promise<void> {
   }
   if (command === "native-object") {
     if (values.out === undefined || positionals.length !== 1)
-      fail("usage: fishc native-object -o <out.o> < <unit.ll>");
-    writeFileSync(values.out!, objectOf(readFileSync(0)));
+      fail(
+        "usage: fishc native-object [--target <triple>] -o <out.o> < <unit.ll>",
+      );
+    writeFileSync(
+      values.out!,
+      nativeObjectForTarget(readFileSync(0), values.target),
+    );
     return;
   }
   throughWorkspace(
@@ -16318,6 +16406,7 @@ async function main(): Promise<void> {
       "comptime-steps",
       "comptime-depth",
       "layout-seed",
+      "move-workers",
       "runtime-unit",
       "overflow-checks",
       "trace-comptime",
@@ -16481,6 +16570,7 @@ async function main(): Promise<void> {
       "comptime-steps",
       "comptime-depth",
       "layout-seed",
+      "move-workers",
       "runtime-unit",
       "overflow-checks",
       "trace-comptime",
@@ -16511,7 +16601,7 @@ async function main(): Promise<void> {
     try {
       const start = performance.now();
       // Nothing but the warnings is read once the check ends, so it keeps what a plain build keeps.
-      const made = checkedFile(plain(sessionFor()), target);
+      const made = await checkedFileAsync(plain(sessionFor()), target);
       reportTimings(made.session, FRONT_END, start);
       reportWarnings(made.warnings, target, asJson, false);
       if (values.portable === true && !portableReported(target))
@@ -16551,6 +16641,7 @@ async function main(): Promise<void> {
       "comptime-steps",
       "comptime-depth",
       "layout-seed",
+      "move-workers",
       "runtime-unit",
       "overflow-checks",
       "trace-comptime",
@@ -16725,6 +16816,7 @@ async function main(): Promise<void> {
       "comptime-steps",
       "comptime-depth",
       "layout-seed",
+      "move-workers",
       "runtime-unit",
       "overflow-checks",
       "error-format",
@@ -16761,6 +16853,7 @@ async function main(): Promise<void> {
       "comptime-steps",
       "comptime-depth",
       "layout-seed",
+      "move-workers",
       "runtime-unit",
       "overflow-checks",
       "clear",
