@@ -1165,7 +1165,7 @@ class RouteWalker {
   constructor(helpers: Map<string, Helper>, topArrays: Map<string, ConstVal>) {
     this.helpers = helpers;
     this.topArrays = topArrays;
-    this.routerProducers = computeRouterProducers(helpers);
+    this.routerProducers = computeRouterProducers(this.helpers);
   }
 
   run(this: Mut<this>, body: Ref<Stmt[]>, stopAt: usize | undefined): void {
