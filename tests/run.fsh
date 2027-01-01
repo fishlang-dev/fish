@@ -2,7 +2,8 @@
 // checks it against the expectations its comments state.
 //   fishc run tests/run.fsh -- [--fishc <path>] [--jobs <n>] [--shard <i>/<n>] [--list]
 //                               [--wine <llvm-mingw>] [--fail-fast] [--no-retry] [--slowest [<n>]]
-//                               [--no-cache] [--update] [--spec] [--release]
+//                               [--no-cache] [--offline] [--remote-cache <url>]
+//                               [--remote-cache-key <pem-or-path>] [--update] [--spec] [--release]
 //                               [--batch-files | --no-batch-files]
 //                               [--diff-runtime <unit>] [<pattern>]
 //
@@ -129,6 +130,13 @@ import {
   planFileBatches,
   writeBatchFiles,
 } from "./goldenbatch.fsh";
+import {
+  defaultTarget,
+  fetchMissingEntries,
+  PUBLIC_KEY_ENV,
+  REMOTE_URL_ENV,
+  remoteGeneration,
+} from "./remotecache.fsh";
 import { caseReplaced, rewritten } from "./goldenupdate.fsh";
 
 // How many errors a build's printed output names.
@@ -1212,6 +1220,9 @@ async function main(): Promise<void> throws IoError {
   let retry = true;
   let slowest = 0;
   let caching = true;
+  let offline = false;
+  let remoteCacheUrl = process.env[REMOTE_URL_ENV] ?? "";
+  let remoteCacheKey = process.env[PUBLIC_KEY_ENV] ?? "";
   let update = false;
   let spec = false;
   let release = false;
@@ -1256,7 +1267,35 @@ async function main(): Promise<void> throws IoError {
     } else if (a === "--fail-fast") failFast = true;
     else if (a === "--no-retry") retry = false;
     else if (a === "--no-cache") caching = false;
-    else if (a === "--update") update = true;
+    else if (a === "--offline") offline = true;
+    else if (a === "--remote-cache" || a.startsWith("--remote-cache=")) {
+      const raw =
+        a === "--remote-cache"
+          ? i + 1 < args.length
+            ? args[++i]!
+            : ""
+          : a.slice(15);
+      if (raw === "") {
+        console.error("--remote-cache needs a URL");
+        process.exit(2);
+      }
+      remoteCacheUrl = raw;
+    } else if (
+      a === "--remote-cache-key" ||
+      a.startsWith("--remote-cache-key=")
+    ) {
+      const raw =
+        a === "--remote-cache-key"
+          ? i + 1 < args.length
+            ? args[++i]!
+            : ""
+          : a.slice(19);
+      if (raw === "") {
+        console.error("--remote-cache-key needs a PEM string or path");
+        process.exit(2);
+      }
+      remoteCacheKey = raw;
+    } else if (a === "--update") update = true;
     else if (a === "--spec") spec = true;
     else if (a === "--release") release = true;
     else if (a === "--batch-files") batchFiles = true;
@@ -1375,6 +1414,18 @@ async function main(): Promise<void> throws IoError {
               if (rtHash !== "") {
                 irCache = irCacheDir();
                 irTarget = `${process.platform}-${process.arch}\0${clang.stdout}`;
+              }
+              if (!offline && remoteCacheUrl !== "") {
+                try {
+                  const gen = remoteGeneration(fishc, clang.stdout);
+                  await fetchMissingEntries(
+                    cache,
+                    remoteCacheUrl,
+                    { generation: gen, target: defaultTarget(), release },
+                    remoteCacheKey,
+                    { offline },
+                  );
+                } catch (_e) {}
               }
             }
           } catch (_e) {}
