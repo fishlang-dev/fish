@@ -1027,7 +1027,7 @@ export class Invocation<H extends CodegenHost> {
       const get2 = this.host.typeAt(object)!;
       held = this.host.tables.typing.unfold(this.host.referent(get2));
     }
-    const self = this.host.bodyAt(target).self?.clone();
+    const self = this.host.bodyAt(target).self === undefined ? undefined : this.host.bodyAt(target).self.clone();
     const receiver2 = this.host.receiverOf(
       object,
       self?.owned === true,

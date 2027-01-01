@@ -1948,7 +1948,7 @@ class Interpreter {
   // What is wrong if an `asserts c` function returns, or nothing where `c` is true.
   private claimed(callee: InstanceId, args: Ref<Value[]>): string | undefined {
     const body = this.body(callee);
-    const says = this.body(callee).returnType?.clone();
+    const says = this.body(callee).returnType === undefined ? undefined : this.body(callee).returnType.clone();
     if (says?.kind !== "predicate" || !says.asserts || says.type !== undefined)
       return undefined;
     const at = body.params.findIndex(
@@ -4621,7 +4621,7 @@ class Interpreter {
     target: InstanceId,
     self: Place,
   ): Place {
-    const own = this.body(target).self?.clone();
+    const own = this.body(target).self === undefined ? undefined : this.body(target).self.clone();
     if (own?.owned !== true || !this.host.tables.typing.isCopy(own.type))
       return self;
     const v = copyValue(this.readValue(self));

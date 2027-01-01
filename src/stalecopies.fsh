@@ -1344,7 +1344,7 @@ function call(
   )
     release(w, onto, []);
   if (target !== undefined && onto !== undefined) {
-    const self = bodyOf(tables.arenas, tables.arenas.instanceOf(target)).self?.clone();
+    const self = bodyOf(tables.arenas, tables.arenas.instanceOf(target)).self === undefined ? undefined : bodyOf(tables.arenas, tables.arenas.instanceOf(target)).self.clone();
     if (self !== undefined && self.mutable) change(w, onto, e);
   }
   let given: string[] = [];

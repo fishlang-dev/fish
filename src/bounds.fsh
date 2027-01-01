@@ -91,7 +91,7 @@ export function captured(
   at: InstanceId,
   xs: LocalId,
 ): boolean {
-  const inner = arenas.instanceOf(at).inner?.clone();
+  const inner = arenas.instanceOf(at).inner === undefined ? undefined : arenas.instanceOf(at).inner.clone();
   if (inner === undefined) return false;
   for (const c of inner) {
     const held = arenas.instanceOf(c).captures === undefined ? undefined : arenas.instanceOf(c).captures.clone();

@@ -87,7 +87,7 @@ export function refuseHeldCopies(
     boxed: [],
   };
   for (const id of compiled) {
-    const dyns = tables.arenas.instanceOf(id).dyns?.clone();
+    const dyns = tables.arenas.instanceOf(id).dyns === undefined ? undefined : tables.arenas.instanceOf(id).dyns.clone();
     if (dyns === undefined) continue;
     for (const at of dyns.keys()) {
       const table = dyns.get(at)!;
@@ -852,7 +852,7 @@ function callKeeps(
   const target = i.calls.getById(e.id);
   const callee: Ref<Expr> = e.callee;
   if (target !== undefined) {
-    const env = bodyOf(tables.arenas, tables.arenas.instanceOf(target)).env?.clone();
+    const env = bodyOf(tables.arenas, tables.arenas.instanceOf(target)).env === undefined ? undefined : bodyOf(tables.arenas, tables.arenas.instanceOf(target)).env.clone();
     if (env !== undefined && env!.includes(name))
       if (!keepsMade(tables, s, f, target, name, false, [name], below))
         return false;

@@ -1722,7 +1722,7 @@ class Codegen implements PrintHost, CodegenHost {
 
   // The attributes an instance's `@inline` and `@cold` marks ask for, each followed by a space.
   hinted(this: Mut<this>, i: InstanceId): string {
-    const hints = this.bodyAt(i).hints?.clone();
+    const hints = this.bodyAt(i).hints === undefined ? undefined : this.bodyAt(i).hints.clone();
     return hints === undefined ? "" : hints.map((h) => `${h} `).join("");
   }
 
@@ -2589,7 +2589,7 @@ class Codegen implements PrintHost, CodegenHost {
   pushFrame(this: Mut<this>, i: InstanceId): string[] {
     if (!this.framingOn) return [];
     this.frames = true;
-    const closure = this.bodyAt(i).closure?.clone();
+    const closure = this.bodyAt(i).closure === undefined ? undefined : this.bodyAt(i).closure.clone();
     if (closure !== undefined && closure.self === undefined) {
       const written = this.bodyAt(i);
       const start = written.start;
@@ -2830,7 +2830,7 @@ class Codegen implements PrintHost, CodegenHost {
   }
 
   private writtenFrameName(i: InstanceId): string {
-    const closure = this.bodyAt(i).closure?.clone();
+    const closure = this.bodyAt(i).closure === undefined ? undefined : this.bodyAt(i).closure.clone();
     if (closure !== undefined) {
       if (closure.self !== undefined) return closure.self;
       const written = this.bodyAt(i);
