@@ -307,11 +307,21 @@ function capturedByClosure(x: i64): i64 {
   return f();
 }
 
+function returnedToSorted(): i64[] {
+  return [3, 1, 2].toSorted();
+}
+
+function returnedToReversed(): i64[] {
+  return [42].toReversed();
+}
+
 function main(): void {
   const r = returnedArray(10);
   const b = storedInStruct(5);
+  const s = returnedToSorted();
+  const rev = returnedToReversed();
   console.log(
-    \`heap:\${mutatedPush()},\${mutatedIndex()},\${r[2]!},\${b.items[1]!},\${capturedByClosure(7)}\`,
+    \`heap:\${mutatedPush()},\${mutatedIndex()},\${r[2]!},\${b.items[1]!},\${capturedByClosure(7)},\${s[0]!},\${s[2]!},\${rev[0]!}\`,
   );
 }
 `;
@@ -324,6 +334,8 @@ test("mutated and escaping arrays remain heap-allocated safely", () => {
     "returnedArray",
     "storedInStruct",
     "capturedByClosure",
+    "returnedToSorted",
+    "returnedToReversed",
   ]) {
     const fn = functionIr(ir, name);
     assert(
@@ -333,12 +345,12 @@ test("mutated and escaping arrays remain heap-allocated safely", () => {
   }
   same(
     compileAndRun(ESCAPING_AND_MUTATED_SRC, false),
-    "heap:4,24,12,15,8\n",
+    "heap:4,24,12,15,8,1,3,42\n",
     "heap debug",
   );
   same(
     compileAndRun(ESCAPING_AND_MUTATED_SRC, true),
-    "heap:4,24,12,15,8\n",
+    "heap:4,24,12,15,8,1,3,42\n",
     "heap release",
   );
 });

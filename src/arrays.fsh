@@ -3201,8 +3201,6 @@ const READONLY_ARRAY_METHODS = new Set<string>([
   "slice",
   "concat",
   "at",
-  "toReversed",
-  "toSorted",
 ]);
 
 function eligibleStackArray(
