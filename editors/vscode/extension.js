@@ -3,6 +3,7 @@ const path = require('node:path');
 const vscode = require('vscode');
 const { LanguageClient } = require('vscode-languageclient/node');
 const { debugging } = require('./debug.js');
+const { testing } = require('./tests.js');
 
 let client;
 
@@ -166,6 +167,7 @@ function activate(context) {
     vscode.workspace.registerTextDocumentContentProvider(EXPLAIN_SCHEME, explanationsProvider),
     vscode.commands.registerCommand('fsh.explain', explainCode),
     ...debugging(fishc, packageDir),
+    ...testing(fishc),
   );
   client = new LanguageClient(
     'fsh',

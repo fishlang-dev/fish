@@ -15,6 +15,9 @@ Support for Fish Lang (`.fsh`) files:
 - **Code lenses**: **Run** above `main` and **Run test** above each `test(...)`, run as fishc tasks.
   A test runs as `fishc test <name>` in its package, which also runs any test whose name contains
   that name.
+- **Test Explorer**: lists each package's tests in VS Code's Testing view via `fishc test --list`,
+  runs all tests or a selection via `fishc test --reporter json`, and marks each failure at the
+  file and line where it happened.
 - **Debugging**: **Debug** above `main` and **Debug test** above each `test(...)`, F5 on an open
   `.fsh` file, or a `fsh` launch configuration (`program`, and `test` to debug one test). The
   program is built with `fishc build -g`, a test's package with `fishc test <name> -g -o <out>`,
