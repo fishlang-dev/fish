@@ -345,6 +345,10 @@ function statement(s: Ref<Stmt>, found: Mut<Found>): void {
       if (s.mutable === true)
         refuse(found, "portable.mutOf", [], s.start, s.end);
       break;
+    case "let":
+      if (s.threadLocal === true)
+        refuse(found, "portable.decoratorPlace", [], s.start, s.start + 1);
+      break;
     case "function":
       if (s.macro)
         refuse(

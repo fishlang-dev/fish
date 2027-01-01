@@ -10,6 +10,7 @@ import {
   documentedThrows,
   isInitMark,
   isModifier,
+  isThreadLocalMark,
   isWeakMark,
   modifierOf,
   endStatement,
@@ -222,6 +223,8 @@ export function classNode(
       throw catalogued("E1104", "parser.weak", [], d.start, d.end);
     if (isInitMark(d))
       throw catalogued("E1104", "parser.init", [], d.start, d.end);
+    if (isThreadLocalMark(d))
+      throw catalogued("E1104", "parser.threadLocal", [], d.start, d.end);
   }
   const { macros, marks } = splitMarks(c, decorators);
   const badBudget = budgetExpr(marks);
@@ -278,6 +281,8 @@ function classMember(c: Mut<Cursor>): ClassMember {
       throw catalogued("E1104", "parser.weak", [], d.start, d.end);
     if (isInitMark(d))
       throw catalogued("E1104", "parser.init", [], d.start, d.end);
+    if (isThreadLocalMark(d))
+      throw catalogued("E1104", "parser.threadLocal", [], d.start, d.end);
   }
   const { macros: decorators, marks } = splitMarks(c, written);
   const startsName = (t: Ref<Token>) =>

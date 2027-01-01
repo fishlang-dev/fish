@@ -487,6 +487,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   cCallers: Set<string>;
   // The C globals the program reads or writes, declared once each.
   cGlobals: Set<string>;
+  // The `@threadLocal` globals emitted so far, by variable name to LLVM symbol.
+  threadLocalGlobals: Map<string, string>;
   // The C a `@c` struct crosses to C through, which a build compiles beside the runtime: each
   // struct's definition by its type, then each C function's shim by its name.
   cStructs: TypeMap<Type, string>;
@@ -767,6 +769,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.foreign = new Set<string>();
     this.cCallers = new Set<string>();
     this.cGlobals = new Set<string>();
+    this.threadLocalGlobals = new Map<string, string>();
     this.cStructs = new TypeMap<Type, string>();
     this.cLines = [];
     this.cShims = new Map<string, string[]>();
@@ -864,6 +867,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     for (const instance of [...wholes, ...parts]) {
       if (
         this.bodyAt(instance).comptime === undefined ||
+        this.bodyAt(instance).name.startsWith("tls ") ||
         !this.inst(instance).concrete
       )
         continue;
@@ -916,6 +920,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       }
     }
     this.madeInOrder();
+    for (const name of [...this.tables.threadLocals.keys()])
+      this.threadLocalGlobal(name);
 
     partEnd(this.tables.session, "codegen comptime", timer);
     timer = partStart(this.tables.session);
@@ -2852,6 +2858,31 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.globals.push(`${lazyState(name)} = internal global i32 2`);
     }
     return name;
+  }
+
+  // A `@threadLocal let` global, emitted once as `thread_local global` with its static initializer.
+  threadLocalGlobal(this: Mut<this>, name: string): string {
+    const existing = this.threadLocalGlobals.get(name);
+    if (existing !== undefined) return existing;
+    const info = this.tables.threadLocals.get(name)!;
+    const symbol = info.exported
+      ? `@"${quoted(name)}"`
+      : `@"fsh.tls.${quoted(name)}"`;
+    this.threadLocalGlobals.set(name, symbol);
+    const inst = info.instance!;
+    const type = info.type!;
+    let data: string | undefined = undefined;
+    try {
+      const value = comptimeBody(this, inst);
+      data = this.constants().data(value, type);
+    } catch (_e) {
+      data = undefined;
+    }
+    const linkage = info.exported ? "" : "internal ";
+    this.globals.push(
+      `${symbol} = ${linkage}thread_local global ${this.llvm(type)} ${data ?? "zeroinitializer"}`,
+    );
+    return symbol;
   }
 
   // Whether a const comptime stopped is made on its first read instead, as a `lazy` const is: only

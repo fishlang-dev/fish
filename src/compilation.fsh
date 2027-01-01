@@ -809,6 +809,20 @@ export type Tables = {
   // as one.
   cGlobals: Map<string, { type: TypeNode; mutable: boolean }>;
   cGlobalUses: NodeSet<Expr>;
+  // `@threadLocal let` top-level variables, by name, with their constant-initializer body and
+  // checked instance/type, and each identifier read, written, or addressed as one.
+  threadLocals: Map<
+    string,
+    {
+      body: BodyId;
+      instance: InstanceId | undefined;
+      type: Type | undefined;
+      exported: boolean;
+      start: usize;
+      end: usize;
+    }
+  >;
+  threadLocalUses: NodeSet<Expr>;
 
   // The member reads a pipe wrote in for its topic. A generic body is checked once, so whether one
   // is a stored field or a getter's is only known for each instance.
@@ -1291,6 +1305,18 @@ export function newTables({
     cCallbacks: new NodeMap<Expr, InstanceId>(),
     cGlobals: new Map<string, { type: TypeNode; mutable: boolean }>(),
     cGlobalUses: new NodeSet<Expr>(),
+    threadLocals: new Map<
+      string,
+      {
+        body: BodyId;
+        instance: InstanceId | undefined;
+        type: Type | undefined;
+        exported: boolean;
+        start: usize;
+        end: usize;
+      }
+    >(),
+    threadLocalUses: new NodeSet<Expr>(),
     substituted: new NodeSet<Expr>(),
     ofElements: new NodeMap<Expr, TypeNode>(),
     objectReads: new NodeMap<

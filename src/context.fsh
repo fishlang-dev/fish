@@ -362,7 +362,10 @@ export function blockArity(
       ? 1
       : name === "startTls" && std
         ? 3
-        : (name === "protocol" || name === "tlsSession" || name === "isQuiet") && std
+        : (name === "protocol" ||
+              name === "tlsSession" ||
+              name === "isQuiet") &&
+            std
           ? 0
           : undefined;
   return undefined;
@@ -852,6 +855,12 @@ export interface Context {
   constArg(this: Mut<this>, given: Ref<Expr>): Type;
   /** @throws {CompileError} */
   cGlobal(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "ident" }>>,
+    writing: boolean,
+  ): Type;
+  /** @throws {CompileError} */
+  threadLocal(
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "ident" }>>,
     writing: boolean,

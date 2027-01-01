@@ -3974,7 +3974,12 @@ function linkOf(
     } else if (s.kind === "export") {
       const names = exportedNames(s);
       const at: Span = { start: s.start, end: s.end };
-      if (entry && s.body.kind === "function") declareIn(l, s, entry, library);
+      if (
+        entry &&
+        (s.body.kind === "function" ||
+          (s.body.kind === "let" && s.body.threadLocal === true))
+      )
+        declareIn(l, s, entry, library);
       else declareIn(l, s.body, entry, library);
       for (const name of names) {
         l.exports.set(name, { local: name });

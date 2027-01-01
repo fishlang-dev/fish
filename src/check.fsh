@@ -2325,6 +2325,79 @@ function declareTop(
         top.funcs.push(exported);
         continue;
       }
+      if (
+        s.kind === "export" &&
+        s.body.kind === "let" &&
+        s.body.threadLocal === true
+      ) {
+        const none: TypeParam[] = [];
+        const noParams: Param[] = [];
+        const made = {
+          kind: "function" as const,
+          async: false,
+          generator: false,
+          macro: false,
+          typeParams: none,
+          params: noParams,
+          start: s.start,
+          end: s.end,
+        };
+        for (const d of s.body.declarations) {
+          if (d.target.kind !== "ident")
+            throw catalogued(
+              "E1002",
+              "check.threadLocalName",
+              [],
+              d.target.start,
+              d.target.end,
+            );
+          if (["undefined", "console", "print"].includes(d.target.name))
+            throw catalogued(
+              "E0407",
+              "check.constNameTaken",
+              [d.target.name],
+              d.target.start,
+              d.target.end,
+            );
+          if (d.init === undefined)
+            throw catalogued(
+              "E0404",
+              "check.threadLocalValue",
+              [d.target.name],
+              d.start,
+              d.end,
+            );
+          const giving: Stmt = {
+            id: nextId(tables.ids),
+            kind: "return",
+            value: cloneExpr(d.init!),
+            start: d.init!.start,
+            end: d.init!.end,
+          };
+          const initFn: Func & { comptime: "const" } = {
+            ...made,
+            id: nextId(tables.ids),
+            name: `tls ${d.target.name}`,
+            returnType:
+              d.type === undefined ? undefined : cloneTypeNode(d.type!),
+            body: [giving],
+            start: d.start,
+            end: d.end,
+            comptime: "const" as const,
+          };
+          const bodyId = addBodyTo(tables, initFn);
+          top.funcs.push(bodyId);
+          tables.threadLocals.set(d.target.name, {
+            body: bodyId,
+            instance: undefined,
+            type: undefined,
+            exported: true,
+            start: d.start,
+            end: d.end,
+          });
+        }
+        continue;
+      }
       const declaration = unsupportedDeclaration(s);
       if (declaration !== undefined) throw declaration;
       if (s.kind === "empty") continue;
@@ -2511,6 +2584,63 @@ function declareTop(
           comptime: "block" as const,
         };
         top.funcs.push(addBodyTo(tables, block));
+        continue;
+      }
+      if (s.kind === "let" && s.threadLocal === true) {
+        for (const d of s.declarations) {
+          if (d.target.kind !== "ident")
+            throw catalogued(
+              "E1002",
+              "check.threadLocalName",
+              [],
+              d.target.start,
+              d.target.end,
+            );
+          if (["undefined", "console", "print"].includes(d.target.name))
+            throw catalogued(
+              "E0407",
+              "check.constNameTaken",
+              [d.target.name],
+              d.target.start,
+              d.target.end,
+            );
+          if (d.init === undefined)
+            throw catalogued(
+              "E0404",
+              "check.threadLocalValue",
+              [d.target.name],
+              d.start,
+              d.end,
+            );
+          const giving: Stmt = {
+            id: nextId(tables.ids),
+            kind: "return",
+            value: cloneExpr(d.init!),
+            start: d.init!.start,
+            end: d.init!.end,
+          };
+          const initFn: Func & { comptime: "const" } = {
+            ...made,
+            id: nextId(tables.ids),
+            name: `tls ${d.target.name}`,
+            returnType:
+              d.type === undefined ? undefined : cloneTypeNode(d.type!),
+            body: [giving],
+            start: d.start,
+            end: d.end,
+            comptime: "const" as const,
+          };
+          const bodyId = addBodyTo(tables, initFn);
+          top.funcs.push(bodyId);
+          tables.threadLocals.set(d.target.name, {
+            body: bodyId,
+            instance: undefined,
+            type: undefined,
+            exported: false,
+            start: d.start,
+            end: d.end,
+          });
+        }
         continue;
       }
       if (s.kind === "let" && isUsing(s.keyword))
@@ -4086,12 +4216,15 @@ class Checker
           ? f.name.slice("const ".length as i64)
           : f.name.startsWith("lazy ")
             ? f.name.slice("lazy ".length as i64)
-            : f.name;
+            : f.name.startsWith("tls ")
+              ? f.name.slice("tls ".length as i64)
+              : f.name;
         if (
           this.byName.has(f.name) ||
           this.byName.has(named) ||
           this.byName.has(`const ${named}`) ||
           this.byName.has(`lazy ${named}`) ||
+          this.byName.has(`tls ${named}`) ||
           this.classes.has(named) ||
           this.templates.has(named) ||
           this.enums.has(named)
@@ -6021,6 +6154,59 @@ class Checker
       }
     } else {
       this.tables.inits = initFallback;
+    }
+    const tlsEntries = [...this.tables.threadLocals.keys()];
+    for (const tlsName of tlsEntries) {
+      const info = this.tables.threadLocals.get(tlsName)!;
+      const bodyId = info.body;
+      const start = info.start;
+      const end = info.end;
+      const body = this.tables.arenas.bodyOf(bodyId);
+      const hasWrittenType = body.returnType !== undefined;
+      if (body.async === true)
+        throw catalogued(
+          "E0404",
+          "check.threadLocalConst",
+          [tlsName],
+          start,
+          end,
+        );
+      const inst = this.instanceOf(bodyId);
+      const record = this.tables.arenas.instanceOf(inst);
+      if (record.throws !== undefined || record.raisedAt !== undefined)
+        throw catalogued(
+          "E0404",
+          "check.threadLocalConst",
+          [tlsName],
+          start,
+          end,
+        );
+      const type = hasWrittenType
+        ? record.returns
+        : this.tables.typing.widenLet(record.returns);
+      let entry = this.tables.threadLocals.get(tlsName)!;
+      entry.instance = inst;
+      entry.type = type;
+      let val: Value;
+      try {
+        val = comptimeBody(this, inst);
+      } catch (_e) {
+        throw catalogued(
+          "E0404",
+          "check.threadLocalConst",
+          [tlsName],
+          start,
+          end,
+        );
+      }
+      if (!isConstantTlsValue(this.tables.typing, val, type))
+        throw catalogued(
+          "E0404",
+          "check.threadLocalConst",
+          [tlsName],
+          start,
+          end,
+        );
     }
     if (this.library && this.tables.moduleExports === undefined) {
       let exported: BodyId[] = [];
@@ -10614,6 +10800,15 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     writing: boolean,
   ): Type {
     return this.exprs().cGlobal(e, writing);
+  }
+
+  /** @throws {CompileError} */
+  threadLocal(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "ident" }>>,
+    writing: boolean,
+  ): Type {
+    return this.exprs().threadLocal(e, writing);
   }
 
   /** @throws {CompileError} */
@@ -16546,4 +16741,57 @@ function isWordChar(src: string, i: i64): boolean {
 function placeText(x: Ref<Expr>): string {
   if (x.kind === "member") return `${placeText(x.object)}.${x.name}`;
   return x.kind === "ident" ? x.name : "this";
+}
+
+// Whether a comptime value can initialize a `@threadLocal` global statically without runtime
+// allocation or thread-exit drops: primitives, null pointers, fixed-size arrays, and plain
+// objects/classes/variants whose fields are themselves constant.
+function isConstantTlsValue(
+  typing: Mut<Typing>,
+  tagged: Ref<Value>,
+  type: Type,
+): boolean {
+  const v: Ref<Value> =
+    typeof tagged === "object" && tagged !== null && tagged.kind === "member"
+      ? tagged.value
+      : tagged;
+  const r = typeof type === "string" ? undefined : typing.rec(type);
+  if (r?.kind === "literal") return true;
+  if (isInteger(type)) return typeof v === "bigint";
+  if (isFloat(type)) return typeof v === "number";
+  if (type === "boolean") return typeof v === "boolean";
+  if (typeof v !== "object" || v === null || r === undefined) return false;
+  if (r.kind === "pointer") {
+    return (
+      v.kind === "pointer" &&
+      v.at.length === 1 &&
+      v.at[0]!.to === undefined &&
+      v.at[0]!.index === 0n
+    );
+  }
+  if (r.kind === "fixed" && r.simd !== true) {
+    if (v.kind !== "array" || v.items.length !== r.size) return false;
+    for (const item of v.items)
+      if (!isConstantTlsValue(typing, item, r.element)) return false;
+    return true;
+  }
+  if (r.kind === "object" || r.kind === "class" || r.kind === "variant") {
+    if (r.kind === "class" && r.base !== undefined) {
+      if (!isConstantTlsValue(typing, v, r.base)) return false;
+    }
+    let i: usize = 0;
+    for (const f of typing.storedFields(type as Exclude<Type, string>)) {
+      const ok =
+        v.kind === "variant"
+          ? i < v.args.length && isConstantTlsValue(typing, v.args[i]!, f.type)
+          : v.kind === "record"
+            ? v.fields.has(f.name) &&
+              isConstantTlsValue(typing, v.fields.get(f.name)!, f.type)
+            : false;
+      i++;
+      if (!ok) return false;
+    }
+    return true;
+  }
+  return false;
 }

@@ -2731,6 +2731,12 @@ export class Coercion<C extends Context> {
     )
       return this.ctx.cGlobal(target, true);
     if (
+      target.kind === "ident" &&
+      this.ctx.lookup(target.name, undefined) === undefined &&
+      this.ctx.tables().threadLocals.has(target.name)
+    )
+      return this.ctx.threadLocal(target, true);
+    if (
       (target.kind === "member" || target.kind === "index") &&
       target.object.kind === "ident"
     )
@@ -3266,7 +3272,9 @@ export class Coercion<C extends Context> {
       return this.placeThrough(e.object, undefined);
     return (
       e.kind === "this" ||
-      (e.kind === "ident" && this.ctx.lookup(e.name, undefined) !== undefined)
+      (e.kind === "ident" &&
+        (this.ctx.lookup(e.name, undefined) !== undefined ||
+          this.ctx.tables().threadLocals.has(e.name)))
     );
   }
 
@@ -3554,6 +3562,11 @@ export class Coercion<C extends Context> {
     // Through a mutable reference a call gives, what it refers to may change; a shared one was
     // refused on the way up.
     if (root.kind !== "ident") return;
+    if (
+      this.ctx.held().locals.getById(idOfExpr(root)) === undefined &&
+      this.ctx.tables().threadLocalUses.has(root)
+    )
+      return;
     const id = this.ctx
       .view()
       .arenas.localOf(this.ctx.held().locals.getById(idOfExpr(root)))!.localId;

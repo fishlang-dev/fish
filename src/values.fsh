@@ -2626,6 +2626,15 @@ export class Expressions<C extends Context> implements Union<C> {
   }
 
   /** @throws {CompileError} */
+  threadLocal(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "ident" }>>,
+    writing: boolean,
+  ): Type {
+    return this.operations().threadLocal(e, writing);
+  }
+
+  /** @throws {CompileError} */
   constKeyed(this: Mut<this>, e: Ref<Expr>): Type {
     if (e.kind === "object" && computesKeys(e)) {
       const keyed = this.keyed(e);
