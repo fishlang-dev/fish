@@ -1701,6 +1701,8 @@ export class Ir {
       }
       this.pos++;
     }
+    this.spaces();
+    if (this.eat("asm")) this.fail("inline assembly");
     this.operand(T_PTR);
     this.expectByte(40);
     this.spaces();

@@ -5660,6 +5660,51 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           if (p.kind === "property") this.expr(cx, p.value);
       return;
     }
+    // Inline assembly's options object is not typed as a whole: read its inputs and assign its outputs.
+    if (
+      e.callee.kind === "ident" &&
+      e.callee.name === "asm" &&
+      cx.instance.calls.get(e) === undefined &&
+      !cx.instance.types.has(e.callee)
+    ) {
+      if (e.args.length === 2) {
+        const opts: Ref<Expr> = e.args[1]!;
+        if (opts.kind === "object") {
+          for (const p of opts.props) {
+            if (p.kind !== "property" || typeof p.key !== "string") continue;
+            if (p.key === "in" && p.value.kind === "array") {
+              for (const entry of p.value.elements) {
+                if (
+                  entry !== undefined &&
+                  entry.kind === "array" &&
+                  entry.elements.length === 2 &&
+                  entry.elements[1] !== undefined
+                )
+                  this.expr(cx, entry.elements[1]!);
+              }
+            } else if (p.key === "out" && p.value.kind === "array") {
+              for (const entry of p.value.elements) {
+                if (
+                  entry !== undefined &&
+                  entry.kind === "array" &&
+                  entry.elements.length === 2 &&
+                  entry.elements[0] !== undefined &&
+                  entry.elements[1] !== undefined
+                ) {
+                  const cExpr: Ref<Expr> = entry.elements[0]!;
+                  const tExpr: Ref<Expr> = entry.elements[1]!;
+                  if (cExpr.kind === "string" && cExpr.value.startsWith("+"))
+                    this.expr(cx, tExpr);
+                  this.indexes(cx, tExpr);
+                  this.assign(cx, tExpr, e.end, false);
+                }
+              }
+            }
+          }
+        }
+      }
+      return;
+    }
     if (cx.tables.bitCalls.has(e)) {
       const name = cx.tables.bitCalls.get(e)!;
       const rotate = name === "rotateLeft" || name === "rotateRight";
