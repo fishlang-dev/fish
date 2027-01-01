@@ -945,6 +945,7 @@ function apart(session: BuildSession): { core: Session; caches: Caches } {
       build: session.build,
       comptimeSteps: session.comptimeSteps,
       comptimeDepth: session.comptimeDepth,
+      layoutSeed: session.layoutSeed,
       buildScripts: session.buildScripts,
     },
     caches: {
@@ -969,6 +970,7 @@ function together(core: Session, caches: Caches): BuildSession {
     build: core.build,
     comptimeSteps: core.comptimeSteps,
     comptimeDepth: core.comptimeDepth,
+    layoutSeed: core.layoutSeed,
     buildScripts: core.buildScripts,
     clang: caches.clang,
     clangCc: caches.clangCc,
@@ -2888,6 +2890,7 @@ const EMIT_FLAGS = [
   "locked",
   "offline",
   "flag",
+  "layout-seed",
 ];
 
 // `fishc build --emit-asm` or `--emit-obj`: the program's IR compiled by clang for `triple`, or
@@ -9256,7 +9259,12 @@ function allocsReport(
 
 // `fishc layout`: a type's layout, as `layoutsOf` gives it.
 /** @throws {Error | IoError} */
-function layoutTypes(file: string, named: string, json: boolean): never {
+function layoutTypes(
+  file: string,
+  named: string,
+  json: boolean,
+  layoutSeed?: u64,
+): never {
   if (!file.endsWith(".fsh"))
     fail(
       `fishc layout: '${file}' isn't a .fsh file; a type is laid out as the program that names it compiles it`,
@@ -9269,7 +9277,7 @@ function layoutTypes(file: string, named: string, json: boolean): never {
   let src = "";
   try {
     src = readFileSync(file, "utf8");
-    const layouts = layoutsOf(file, src, named);
+    const layouts = layoutsOf(file, src, named, layoutSeed);
     process.stdout.write(json ? layoutsJson(layouts) : formatLayouts(layouts));
   } catch (e) {
     // An error in the type named is shown under the line the probe gives it.
@@ -11472,6 +11480,7 @@ async function main(): Promise<void> {
           "no-check-cache": { type: "boolean" },
           "comptime-steps": { type: "string" },
           "comptime-depth": { type: "string" },
+          "layout-seed": { type: "string" },
           "trace-comptime": { type: "boolean" },
           "trace-format": { type: "string" },
           "trace-filter": { type: "string" },
@@ -11616,6 +11625,14 @@ async function main(): Promise<void> {
           fail(
             `fishc: --comptime-depth takes a whole number of calls above 0, not '${depth}'`,
           )) as i64);
+  const rawLayoutSeed = values["layout-seed"];
+  const layoutSeed =
+    rawLayoutSeed === undefined
+      ? undefined
+      : (parseSimSeed(rawLayoutSeed) ??
+        fail(
+          `fishc: --layout-seed takes an unsigned 64-bit integer, not '${rawLayoutSeed}'`,
+        ));
   const command = positionals.length > 0 ? positionals[0] : undefined;
   const named = positionals.length > 1 ? positionals[1] : undefined;
   if (
@@ -11694,8 +11711,13 @@ async function main(): Promise<void> {
     made.locking.offline = offline;
     made.comptimeSteps = comptimeSteps;
     made.comptimeDepth = comptimeDepth;
-    // A check made under other limits may have ended otherwise, so none is read or kept.
-    if (comptimeSteps !== undefined || comptimeDepth !== undefined)
+    made.layoutSeed = layoutSeed;
+    // A check made under other limits or layout seeds may have ended otherwise, so none is read or kept.
+    if (
+      comptimeSteps !== undefined ||
+      comptimeDepth !== undefined ||
+      layoutSeed !== undefined
+    )
       made.checkCache = false;
     // A check or a build read from the cache runs no comptime code to trace or bodies to time.
     if (tracing || timingsFunctions) made.checkCache = false;
@@ -12463,10 +12485,10 @@ async function main(): Promise<void> {
   if (command === "layout") {
     if (
       positionals.length !== 3 ||
-      flags.some((k) => k !== "panic" && k !== "json")
+      flags.some((k) => k !== "panic" && k !== "json" && k !== "layout-seed")
     )
       fail("usage: fishc layout <file.fsh> <type> [--json]");
-    layoutTypes(named!, positionals[2]!, values.json === true);
+    layoutTypes(named!, positionals[2]!, values.json === true, layoutSeed);
   }
   if (command === "heap") {
     if (
@@ -13401,6 +13423,7 @@ async function main(): Promise<void> {
           k !== "update" &&
           k !== "comptime-steps" &&
           k !== "comptime-depth" &&
+          k !== "layout-seed" &&
           k !== "target" &&
           k !== "sysroot" &&
           k !== "list",
@@ -15573,6 +15596,7 @@ async function main(): Promise<void> {
       "flag",
       "comptime-steps",
       "comptime-depth",
+      "layout-seed",
       "overflow-checks",
       "trace-comptime",
       "trace-format",
@@ -15730,6 +15754,7 @@ async function main(): Promise<void> {
       "flag",
       "comptime-steps",
       "comptime-depth",
+      "layout-seed",
       "overflow-checks",
       "trace-comptime",
       "trace-format",
@@ -15796,6 +15821,7 @@ async function main(): Promise<void> {
       "flag",
       "comptime-steps",
       "comptime-depth",
+      "layout-seed",
       "overflow-checks",
       "trace-comptime",
       "trace-format",
@@ -15952,6 +15978,7 @@ async function main(): Promise<void> {
       "flag",
       "comptime-steps",
       "comptime-depth",
+      "layout-seed",
       "overflow-checks",
       "error-format",
       "all-errors",
@@ -15986,6 +16013,7 @@ async function main(): Promise<void> {
       "flag",
       "comptime-steps",
       "comptime-depth",
+      "layout-seed",
       "overflow-checks",
       "clear",
       "debounce",

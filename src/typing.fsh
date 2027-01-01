@@ -1557,7 +1557,54 @@ class Answers {
   }
 }
 
+const SPLITMIX_INC: u64 = 0x9e3779b97f4a7c15;
+const SPLITMIX_M1: u64 = 0xbf58476d1ce4e5b9;
+const SPLITMIX_M2: u64 = 0x94d049bb133111eb;
+const FNV_OFFSET: u64 = 0xcbf29ce484222325;
+const FNV_PRIME: u64 = 0x100000001b3;
+
+// SplitMix64 step used to draw deterministic field permutations when layout shuffling is active.
+function splitmix64(state: u64): [u64, u64] {
+  const next = state.wrappingAdd(SPLITMIX_INC);
+  let z = next;
+  z = (z ^ (z >> (30 as u64))).wrappingMul(SPLITMIX_M1);
+  z = (z ^ (z >> (27 as u64))).wrappingMul(SPLITMIX_M2);
+  return [next, z ^ (z >> (31 as u64))];
+}
+
+// Hashes a layout seed together with a struct's field names so the same fields under the same seed
+// always produce the same stored order, regardless of type-id assignment order.
+function layoutOrderSeed(seed: u64, fields: Ref<Field[]>): u64 {
+  let h: u64 = seed ^ FNV_OFFSET;
+  for (const f of fields) {
+    for (let i: usize = 0; i < f.name.length; i++) {
+      h = (h ^ (f.name.charCodeAt(i) as u64)).wrappingMul(FNV_PRIME);
+    }
+    h = (h ^ (0xff as u64)).wrappingMul(FNV_PRIME);
+  }
+  return h;
+}
+
+// Fisher-Yates permutation of 0..fields.length-1 where `order[slot]` is the logical field index.
+function shuffledOrder(seed: u64, fields: Ref<Field[]>): usize[] {
+  const n = fields.length;
+  let order: usize[] = [];
+  for (let i: usize = 0; i < n; i++) order.push(i);
+  let state = layoutOrderSeed(seed, fields);
+  for (let i: usize = n - 1; i > 0; i--) {
+    const [next, rand] = splitmix64(state);
+    state = next;
+    const j = (rand % ((i + 1) as u64)) as usize;
+    const tmp = order[i]!;
+    order[i] = order[j]!;
+    order[j] = tmp;
+  }
+  return order;
+}
+
 export class Typing {
+  // Optional seed for shuffled-layout test mode; undefined keeps canonical field order.
+  layoutSeed?: u64;
   // Whether a generic definition that each instance can check instead is being checked, where a
   // type parameter bounded by values, as `K extends "a" | "b"`, is left open for type functions
   // rather than read as its bound's union.
@@ -2695,15 +2742,42 @@ export class Typing {
       : undefined;
   }
 
+  // Whether `r`'s own fields are eligible for layout shuffling. `@c` structs and Rust FFI classes
+  // keep their declared order for ABI compatibility.
+  private shouldShuffle(r: Ref<TypeRecord>): boolean {
+    return (
+      (r.kind === "object" && r.fields.length > 1) ||
+      (r.kind === "class" &&
+        r.c !== true &&
+        r.rust === undefined &&
+        r.fields.length > 1)
+    );
+  }
+
   // The own fields of `t` in the order its LLVM struct stores them, after any embedded base.
   storedFields(t: Exclude<Type, string>): Field[] {
-    return this.fieldsOf(t);
+    const fields = this.fieldsOf(t);
+    const seed = this.layoutSeed;
+    if (seed === undefined || fields.length < 2) return fields;
+    const r = this.recRef(t);
+    if (!this.shouldShuffle(r)) return fields;
+    const order = shuffledOrder(seed, fields);
+    let out: Field[] = [];
+    for (const i of order) out.push({ ...fields[i]! });
+    return out;
   }
 
   // The slot index of own field `index` (in `fieldsOf(t)`) inside `t`'s LLVM struct.
   fieldSlot(t: Exclude<Type, string>, index: usize): usize {
     const r = this.recRef(t);
-    return index + (r.kind === "class" && r.base !== undefined ? 1 : 0);
+    const baseOffset: usize =
+      r.kind === "class" && r.base !== undefined ? 1 : 0;
+    const seed = this.layoutSeed;
+    if (seed === undefined || !this.shouldShuffle(r)) return index + baseOffset;
+    const order = shuffledOrder(seed, r.fields);
+    for (let slot: usize = 0; slot < order.length; slot++)
+      if (order[slot]! === index) return slot + baseOffset;
+    return index + baseOffset;
   }
 
   // The indices that reach a field inside a value of `t`, through any embedded bases.

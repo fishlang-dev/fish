@@ -184,10 +184,16 @@ export const probing = (src: string, named: string): string =>
 
 // The program in `src` checked, its unions measured and its structs named as codegen names them.
 /** @throws {CompileError | Error | IoError} */
-export function laidOutCheck(file: string, src: string): Checked {
+export function laidOutCheck(
+  file: string,
+  src: string,
+  layoutSeed?: u64,
+): Checked {
   let looked: string[] = [];
   let session = cachedSession();
   session.plain = true;
+  session.layoutSeed = layoutSeed;
+  if (layoutSeed !== undefined) session.checkCache = false;
   let made = checkedSource(newCompilation(session), file, src, false, looked);
   let checked = made.checked;
   boxMembers(checked.tables.typing);
@@ -235,10 +241,15 @@ function familyLayouts(checked: Ref<Checked>, family: string): Layout[] {
 // How the type `named` stands for in the .fsh file `file`, whose text is `src`, is laid out, or each
 // instance of the generic class it names. Throws the compile error naming it gives.
 /** @throws {CompileError | Error | IoError} */
-export function layoutsOf(file: string, src: string, named: string): Layout[] {
+export function layoutsOf(
+  file: string,
+  src: string,
+  named: string,
+  layoutSeed?: u64,
+): Layout[] {
   const probe = probing(src, named);
   try {
-    const checked = laidOutCheck(file, probe);
+    const checked = laidOutCheck(file, probe, layoutSeed);
     const t = probedType(checked);
     if (t === undefined)
       throw new Error(
@@ -248,7 +259,7 @@ export function layoutsOf(file: string, src: string, named: string): Layout[] {
   } catch (e) {
     // A generic class named without type arguments stands for each of its instances.
     if (e instanceof CompileError && /^[A-Za-z_$][\w$]*$/.test(named)) {
-      const family = familyLayouts(laidOutCheck(file, src), named);
+      const family = familyLayouts(laidOutCheck(file, src, layoutSeed), named);
       if (family.length > 0) return family;
     }
     throw e;
