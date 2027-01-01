@@ -119,6 +119,8 @@ class Writer {
 function written(low: Mut<Lowering>, globals: Ref<usize[]>): u8[] {
   const personality = low.ir.symbolNamed("__gcc_personality_v0");
   const tlvBootstrap = low.ir.symbolNamed("_tlv_bootstrap");
+  // Parse globals first so any symbols they reference are interned before `base` is fixed.
+  let parsed = globals.map((line) => low.ir.global(line));
   const base = low.ir.symName.length as i64;
   let w = new Writer(low.ir.symName.length);
   let code: Ref<Code> = low.code;
@@ -136,8 +138,7 @@ function written(low: Mut<Lowering>, globals: Ref<usize[]>): u8[] {
     w.symOff[code.funcSym[k]! as usize] = code.funcStart[k]!;
   }
   // Globals.
-  for (const line of globals) {
-    const g = low.ir.global(line);
+  for (const g of parsed) {
     if (g.skip) continue;
     if (g.ctors) {
       for (let k: usize = 0; k < g.data.relOff.length; k++) {
