@@ -71,7 +71,11 @@ function declaresMain(src: string): boolean {
 function callsMain(src: string): boolean {
   return src
     .split("\n")
-    .some((line) => /^(await\s+)?main\(\s*\)\s*;?\s*$/.test(line));
+    .some((line) =>
+      /^(if\s*\(\s*import\.meta\.main\s*\)\s*)?(await\s+)?main\(\s*\)\s*;?\s*$/.test(
+        line,
+      ),
+    );
 }
 
 // The programs the list names, each with the reason it is under.

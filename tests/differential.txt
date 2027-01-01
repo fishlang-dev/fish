@@ -196,7 +196,6 @@ timers_promises.fsh > timers_promises_abort
 
 ## the program prints its own file's name, which is main.ts under Bun
 import_meta.fsh > import_meta_keys
-import_meta.fsh > import_meta_main_entry
 import_meta.fsh > import_meta_names
 import_meta.fsh > import_meta_top_level
 
