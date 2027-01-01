@@ -176,7 +176,7 @@ export class Statements<H extends CodegenHost> {
   // match was given still to drop, which a stop would lose, so it runs on; a string written out,
   // named by its global, has nothing to drop.
   preempt(this: Mut<this>, s: Ref<Stmt>): void {
-    const preempts = this.host.cur().preempts;
+    const preempts = this.host.cur().preempts?.clone();
     if (
       this.host.resuming === undefined ||
       preempts === undefined ||
@@ -1103,7 +1103,7 @@ export class Statements<H extends CodegenHost> {
     this.transfers().dropUnframed();
     const at = this.host.label();
     this.host.resumeAt(at);
-    const pins = this.host.cur().pinned;
+    const pins = this.host.cur().pinned?.clone();
     const pinned = pins !== undefined && pins.has(e.id) ? PINNED : 0;
     this.host.emit(
       `store i32 ${this.host.resuming!.resumes.length + pinned}, ptr %state`,
@@ -2306,7 +2306,7 @@ export class Statements<H extends CodegenHost> {
     const given = this.host.loc(local).type;
     const gives = this.host.inst(c!).returns;
     const init: Ref<Expr> = s.declarations[0]!.init!;
-    let kept = "";
+    let kept: string;
     // Another const's value, read where it lives, is copied out.
     if (this.host.isRef(given)) {
       const at = this.host.value(init, false);
@@ -5085,7 +5085,7 @@ export class Statements<H extends CodegenHost> {
     const r = this.host.tables.typing.rec(type);
     let element: Type = "never";
     let data = at;
-    let count = "0";
+    let count: string;
     if (r.kind === "fixed") {
       element = r.element;
       count = String(r.size);

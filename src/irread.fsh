@@ -172,7 +172,6 @@ export class ByteMap {
         return this.vals[at]!;
       at = (at + 1) & this.mask;
     }
-    return -1;
   }
 
   set(
@@ -1410,7 +1409,7 @@ export class Ir {
       this.expect("=");
     }
     const first = this.f.ok.length as i64;
-    let op: i64 = 0;
+    let op: i64;
     let ty: i64 = T_VOID;
     let aux: i64 = 0;
     let aux2: i64 = 0;

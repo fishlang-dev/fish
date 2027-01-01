@@ -3011,7 +3011,7 @@ export class Operations<C extends Context> {
     const checking = this.ctx.checking();
     const tb = this.ctx.tables();
     const now = tb.rewrites.rewritten(given);
-    const types = tb.arenas.instanceOf(checking).types;
+    const types = tb.arenas.instanceOf(checking).types.clone();
     return now !== undefined
       ? literalShape(tb.typing, now, to, types) !== undefined
       : literalShape(tb.typing, given, to, types) !== undefined;

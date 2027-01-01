@@ -700,7 +700,7 @@ function keyVerdict<B extends UnionContext, H extends Union<B>>(
   // A type that holds itself answers for its own members, which decide it.
   if (visiting.has(t)) return "both";
   visiting.add(t);
-  let found: Verdict = "both";
+  let found: Verdict;
   if (r !== undefined && r.kind === "param") {
     // An instance's type parameter is judged by its type argument, which the same parameter
     // differs in from one instance to the next, so it isn't recorded; the definition's check

@@ -336,7 +336,7 @@ export function fromShared(out: string): Shared {
   const name = basename(out);
   const temp = partial(out);
   try {
-    let digest = "";
+    let digest: string;
     if (isHttp(store!)) {
       warnRemoteSharedCache(store!);
       const code = curl(["-o", temp, "--", `${store!}/${name}`]);
@@ -681,6 +681,8 @@ export async function cachedObjectAsync(
 
 // The object at `out`, `objectPath`'s for `u`, compiled first if the cache has none. It reads no
 // session, so builds running at once can each wait on their own.
+// Short cache lock/probe metadata ops around the async clang subprocess during a single build.
+@allow("blocking")
 /** @throws {Error | IoError} */
 export async function objectAsync(
   u: Ref<Unit>,
@@ -768,6 +770,8 @@ async function feedStdin(
   }
 }
 
+// Short temp-dir and cache-file ops around the async clang subprocess during a single build.
+@allow("blocking")
 /** @throws {Error | IoError} */
 async function compiledAsync(
   cc: string,
@@ -844,6 +848,8 @@ export function mathObjects(
 
 // `mathObjects`, without blocking: every path is found first, then each object compiled in turn.
 // ponytail: one at a time, as Fish can't map to promises yet; Promise.all over them once it can.
+// Short path/cache-dir setup before compiling units during a single build.
+@allow("blocking")
 /** @throws {Error | IoError} */
 export async function mathObjectsAsync(
   session: Mut<BuildSession>,

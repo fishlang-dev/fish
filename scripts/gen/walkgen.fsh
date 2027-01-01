@@ -619,7 +619,7 @@ class Walkgen {
             body.push(`    ${this.rebuildMember(m, k, type)}`);
           }
         }
-        append(body, [`}`, `return n;`]);
+        body.push(`}`);
       }
       append(rebuilt, [
         `// ${type}`,
@@ -1010,7 +1010,6 @@ class Walkgen {
       `  switch (n.of) {`,
       ...dispatch,
       `  }`,
-      `  return false;`,
       `}`,
       ``,
       ...steppers,
@@ -1304,7 +1303,7 @@ class Readers {
         `    return ${name}(${v});`,
       ]);
     }
-    return [`switch (${v}.kind) {`, ...out, `}`, `return [];`];
+    return [`switch (${v}.kind) {`, ...out, `}`];
   }
 
   // A union's value: a string, an array, or the node it is, told apart by kind.
@@ -1346,7 +1345,7 @@ class Readers {
         );
       }
     }
-    append(body, ["}", `return { kind: "none" };`]);
+    body.push("}");
     return body;
   }
 
@@ -1400,7 +1399,6 @@ class Readers {
       ...indented(quoted, "      "),
       `    }`,
       `  }`,
-      `  return { kind: "none" };`,
       `}`,
       ``,
       ...readers,

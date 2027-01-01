@@ -1005,7 +1005,7 @@ function unreachableArms(
       collectMatches({ of: "stmt", node: s }, matches);
     for (const m of matches) {
       if (m.arms.length < 2) continue;
-      const patterns = tables.arenas.instanceOf(id).patterns;
+      const patterns = tables.arenas.instanceOf(id).patterns.clone();
       const first = patterns.get(m.arms[0]!.pattern);
       if (first === undefined) continue;
       const subject = first.type;

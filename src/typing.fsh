@@ -5753,7 +5753,7 @@ export class Typing {
     union: UnionType,
     keep: Ref<TypeSet<Type>>,
   ): Type {
-    const existing = this.recUnion(union).members;
+    const existing = this.recUnion(union).members.clone();
     let members: Type[] = [];
     let hasSubsumable = false;
     for (const m of existing) {
@@ -5781,7 +5781,7 @@ export class Typing {
   }
 
   private unionHas(this: Mut<this>, union: UnionType, type: Type): boolean {
-    const members = this.recUnion(union).members;
+    const members = this.recUnion(union).members.clone();
     if (members.length <= 8) {
       for (const m of members) if (m === type) return true;
       return false;
@@ -7108,7 +7108,7 @@ export class Typing {
     const r = this.recRef(t);
     if (r.kind === "ref") return true;
     if (r.kind === "closure") return r.fields.length === 0;
-    let parts: Type[] = [];
+    let parts: Type[];
     // Codegen boxes a union's large members when the union leads back to itself, and the walk
     // doesn't follow a box, so such a union keeps its references out of reach.
     if (

@@ -564,7 +564,7 @@ function example(
 function scanFile(path: string, file: string, placed: Placed): FileScan {
   const role = placed.role;
   const rule = placed.rule;
-  let src = "";
+  let src: string;
   try {
     src = readFileSync(path, "utf8").replace(/^﻿/, "");
   } catch (e) {
@@ -1334,7 +1334,7 @@ export type ProfileRanking = {
 export function profileRanking(dir: string, text: string): ProfileRanking {
   const bad = "it isn't a V8 CPU profile (.cpuprofile, as --cpu-prof writes)";
   if (!text.trimStart().startsWith("{")) throw new Error(bad);
-  let p: CpuProfile = {};
+  let p: CpuProfile;
   try {
     p = JSON.parse<CpuProfile>(text);
   } catch (_e) {
@@ -2734,7 +2734,7 @@ function exportList(name: string): string[] {
   const filed = nameModules(name);
   let has: string[] = [];
   let ids: { last: usize } = { last: 0 };
-  let program: Stmt[] = [];
+  let program: Stmt[];
   // Std's modules always parse; one that didn't would export nothing.
   try {
     program = parse(STD_MODULES[name]!, ids);
@@ -3210,7 +3210,7 @@ export function readReport(text: string): Report {
   }
   const bad = "it isn't a 'fishc survey --json' report";
   if (!text.trimStart().startsWith("{")) throw new Error(bad);
-  let o: SavedReport = {};
+  let o: SavedReport;
   try {
     o = JSON.parse<SavedReport>(text);
   } catch (_e) {

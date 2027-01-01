@@ -987,7 +987,7 @@ export function importsIn(
   aliases: PathAlias[] = [],
 ): string[] {
   let ids: Ids = { last: 0 };
-  let statements: Stmt[] = [];
+  let statements: Stmt[];
   try {
     statements = parse(readFileSync(path, "utf8"), ids);
   } catch (_e) {
@@ -998,10 +998,8 @@ export function importsIn(
     const written = specifierOf(s);
     if (written === undefined) continue;
     let specifier: string | undefined = written;
-    try {
-      if (!/^\.\.?(\/|$)/.test(written))
-        specifier = aliasedSpecifier(dir, aliases, path, written);
-    } catch (_e) {}
+    if (!/^\.\.?(\/|$)/.test(written))
+      specifier = aliasedSpecifier(dir, aliases, path, written);
     if (specifier === undefined) continue;
     let looked: string[] = [];
     let file: string | undefined = undefined;
@@ -1337,7 +1335,7 @@ function depthOf(group: string): usize {
 function exampleStatement(ids: Mut<Ids>, e: Ref<Example>, base: usize): Stmt {
   const made = exampleTest(e);
   const by = base - made.before;
-  let parsed: Stmt[] = [];
+  let parsed: Stmt[];
   try {
     parsed = parse(made.text, ids);
   } catch (err) {
@@ -1538,8 +1536,8 @@ function generator(
   const refused = (key: string, args: string[]) =>
     catalogued("E1106", `tests.${key}`, args, t.start, t.end);
   if (depth > 8) throw refused("propertyNested", []);
-  let gen = "";
-  let shr = "return [];";
+  let gen: string;
+  let shr: string;
   // A number or a boolean is shrunk from a copy, anything else from a borrow.
   let copied = false;
   if (t.kind === "ref" && t.args.length === 0 && INTEGERS.has(t.name)) {
@@ -2296,6 +2294,8 @@ export async function runTestsCapturing(
   );
 }
 
+// Single CLI test runner; failure enrichment and summary output run after test execution.
+@allow("blocking")
 async function runTestsCore(
   running: Mut<Set<i32>>,
   binary: string,

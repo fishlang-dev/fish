@@ -129,6 +129,8 @@ export function buildSiteOnce(
 
 // `fishc site serve`: builds the site with the reload script, serves it, and rebuilds whenever a
 // file under the site changes, bumping the version the pages poll so they reload, until a signal.
+// Single-command site watcher; polls and rebuilds sequentially.
+@allow("blocking")
 /** @throws {IoError} */
 export async function watchSite(
   root: string,

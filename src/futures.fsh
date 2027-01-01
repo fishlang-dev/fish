@@ -256,7 +256,7 @@ export class Futures<H extends CodegenHost> {
     v: string | undefined,
     cancelled: boolean = false,
   ): void {
-    const asserted = this.host.bodyAt(this.host.current).returnType;
+    const asserted = this.host.bodyAt(this.host.current).returnType?.clone();
     if (
       asserted?.kind === "predicate" &&
       asserted.asserts &&
@@ -631,7 +631,7 @@ export class Futures<H extends CodegenHost> {
   // a pause, live in and leaves their fields empty: a task that ends is never dropped, and a frame
   // dropped later finds nothing.
   releaseCopies(this: Mut<this>): void {
-    const frame = this.host.cur().frame;
+    const frame = this.host.cur().frame?.clone();
     if (frame === undefined) return;
     const slots = [...frame.copies.values(), ...frame.lent.values()];
     for (const i of slots) {
@@ -2289,7 +2289,7 @@ export class Futures<H extends CodegenHost> {
       },
       error: (cg: Mut<H>) => {
         const thrown = cg.tables.typing.rec(shape).throws!;
-        let error = "";
+        let error: string;
         if (method === "jsAwait") {
           error = cg.jsError(reason!, thrown as ClassType);
         } else if (method !== "" && reason !== "" && !signalled) {

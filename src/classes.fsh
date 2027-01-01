@@ -2233,7 +2233,6 @@ export function extend(
   let named = tables.arenas.classMut(classId);
   named.globals = globals;
   const c = tables.arenas.classOf(classId);
-  const base = tables.arenas.classOf(baseId);
   for (const b of chainFrom(tables.arenas, baseId)) {
     const of = tables.arenas.classOf(b);
     for (const f of c.fields) {

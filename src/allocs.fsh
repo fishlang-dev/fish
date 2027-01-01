@@ -218,7 +218,7 @@ export type SavedAllocs = {
 
 // A saved report, its functions' sites checked against its total.
 export function readAllocs(text: string): SavedAllocs throws Error {
-  let parsed: SavedAllocs | undefined = undefined;
+  let parsed: SavedAllocs | undefined;
   try {
     parsed = JSON.parse<SavedAllocs>(text);
   } catch (e) {

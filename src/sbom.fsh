@@ -266,7 +266,7 @@ function walkNpmModules(
   seen: Mut<string[]>,
 ): void {
   if (!existsSync(modules)) return;
-  let entries: string[] = [];
+  let entries: string[];
   try {
     entries = readdirSync(modules);
   } catch (_e) {
@@ -275,7 +275,7 @@ function walkNpmModules(
   for (const entry of entries) {
     const at = join(modules, entry);
     if (entry === ".pnpm") {
-      let storedList: string[] = [];
+      let storedList: string[];
       try {
         storedList = readdirSync(at);
       } catch (_e) {
@@ -284,7 +284,7 @@ function walkNpmModules(
       for (const stored of storedList)
         walkNpmModules(join(at, stored, "node_modules"), found, seen);
     } else if (entry.startsWith("@")) {
-      let scopedList: string[] = [];
+      let scopedList: string[];
       try {
         scopedList = readdirSync(at);
       } catch (_e) {
@@ -303,7 +303,7 @@ function readNpmPackage(
   found: Mut<GatheredPackage[]>,
   seen: Mut<string[]>,
 ): void {
-  let real = "";
+  let real: string;
   try {
     real = realpathSync(at);
   } catch (_e) {
@@ -333,7 +333,7 @@ function readNpmPackage(
 export function readCargoMeta(cargoTomlPath: string): CargoMeta {
   let out: CargoMeta = {};
   if (!existsSync(cargoTomlPath)) return out;
-  let tables: Map<string, Table | Table[]> = new Map();
+  let tables: Map<string, Table | Table[]>;
   try {
     tables = tomlTables(readFileSync(cargoTomlPath, "utf8"));
   } catch (_e) {
@@ -384,7 +384,7 @@ function cargoLockVersions(dir: string): Map<string, string> {
   let map = new Map<string, string>();
   const lockPath = join(dir, "Cargo.lock");
   if (!existsSync(lockPath)) return map;
-  let tables: Map<string, Table | Table[]> = new Map();
+  let tables: Map<string, Table | Table[]>;
   try {
     tables = tomlTables(readFileSync(lockPath, "utf8"));
   } catch (_e) {
@@ -416,7 +416,7 @@ function findCachedCrateDir(
   const cargoHome = process.env.CARGO_HOME ?? join(homedir(), ".cargo");
   const registrySrc = join(cargoHome, "registry", "src");
   if (!existsSync(registrySrc)) return undefined;
-  let indexes: string[] = [];
+  let indexes: string[];
   try {
     indexes = readdirSync(registrySrc);
   } catch (_e) {

@@ -1027,7 +1027,7 @@ export class Invocation<H extends CodegenHost> {
       const get2 = this.host.typeAt(object)!;
       held = this.host.tables.typing.unfold(this.host.referent(get2));
     }
-    const self = this.host.bodyAt(target).self;
+    const self = this.host.bodyAt(target).self?.clone();
     const receiver2 = this.host.receiverOf(
       object,
       self?.owned === true,
@@ -1047,7 +1047,7 @@ export class Invocation<H extends CodegenHost> {
     const pointers = this.host.pointers(target);
     let out: [string, Type, usize][] = [];
     if (!pointers.lent.some((l) => l)) return out;
-    const params = this.host.bodyAt(target).params;
+    const params = this.host.bodyAt(target).params.clone();
     const first = passed.length - given;
     let k: usize = 0;
     for (let p: usize = 0; p < params.length; p++) {
@@ -1077,7 +1077,7 @@ export class Invocation<H extends CodegenHost> {
   ): { call: string; sret: string | undefined } | undefined {
     const pointers = this.host.pointers(target);
     if (!pointers.any) return undefined;
-    const params = this.host.bodyAt(target).params;
+    const params = this.host.bodyAt(target).params.clone();
     const first = passed.length - given;
     // Each argument's place among those passed, with what its parameter takes through a pointer.
     let at: [usize, string][] = [];

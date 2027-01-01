@@ -96,7 +96,7 @@ export class Glue<H extends CodegenHost> {
     const name = `@fsh.clear.${this.host.stableId("clear", described, shape)}`;
     this.host.glueByShape.set(shape, name);
     const t = this.host.llvm(type);
-    let body: string[] = [];
+    let body: string[];
     if (home) {
       const emptied = `  store ${t} zeroinitializer, ptr %at`;
       if (this.host.panic !== "abort")
@@ -1033,7 +1033,7 @@ export class Glue<H extends CodegenHost> {
     }
     const map = h.kind === "map";
     let data = "";
-    let length = "";
+    let length: string;
     if (map) {
       length = this.host.temp();
       this.host.emit(`${length} = call i64 @fsh_rt_map_used(ptr %v)`);

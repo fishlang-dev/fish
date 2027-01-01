@@ -1246,7 +1246,7 @@ export class Interop<C extends Context> {
           return true;
       return false;
     }
-    const derives = this.expecting().clsNode(t as ClassType).derives;
+    const derives = this.expecting().clsNode(t as ClassType).derives?.clone();
     return derives !== undefined && derives.includes("Json");
   }
 
@@ -1745,7 +1745,7 @@ export class Interop<C extends Context> {
       expected === undefined
         ? undefined
         : this.expecting().promiseMet(expected);
-    let gives: Type | undefined = undefined;
+    let gives: Type | undefined;
     if (e.typeArgs.length > 0) gives = this.ctx.resolveType(e.typeArgs[0]!);
     else
       gives =
@@ -3440,7 +3440,7 @@ export class Interop<C extends Context> {
     this: Mut<this>,
     handler: Ref<Extract<Expr, { kind: "arrow" }>>,
   ): TypeNode | undefined {
-    let returnsString = false;
+    let returnsString: boolean;
     if (!Array.isArray(handler.body)) {
       returnsString = this.isStringExpr(handler.body);
     } else {
@@ -3673,7 +3673,7 @@ export class Interop<C extends Context> {
           : written !== undefined
             ? this.ctx.resolveType(cloneTypeNode(written!))
             : undefined;
-      let role: HandlerRole = { kind: "body" };
+      let role: HandlerRole;
       if (t === undefined && i < skip)
         role = i === 0 ? { kind: "req" } : { kind: "state" };
       else if (t === undefined)
@@ -3964,7 +3964,6 @@ export class Interop<C extends Context> {
 
   // A declared function that can throw, named for 'Promise.try', is the arrow calling it, which
   // throws what it throws; a function value that can throw isn't supported elsewhere yet.
-  /** @throws {CompileError} */
   private throwingByName(this: Mut<this>, given: Ref<Expr>): Expr | undefined {
     if (
       given.kind !== "ident" ||
@@ -6008,7 +6007,7 @@ export class Interop<C extends Context> {
     const bounds = this.ctx.implicitOf(id);
     // With an implicit parameter, an instance would check the signature's body against bounds,
     // so the others are read as declared.
-    let known: Type[] = [];
+    let known: Type[];
     if (bounds.size > 0) known = this.ctx.members().paramTypesOf(id);
     else {
       const instance = this.ctx.instanceOf(id, undefined);
@@ -6695,7 +6694,7 @@ export class Interop<C extends Context> {
     }
     if (given !== undefined) this.ctx.expect(e.args[0]!, given);
     const t = this.ctx.value(e.args[0]!);
-    let of: Type = t;
+    let of: Type;
     if (given !== undefined) of = given;
     else {
       const widened = this.typing().widenLet(t);

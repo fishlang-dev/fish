@@ -216,7 +216,7 @@ function directDepsOf(
   const key = realOr(file);
   const cached = cache.get(key);
   if (cached !== undefined) return cached!.clone();
-  let src = "";
+  let src: string;
   try {
     src = readFileSync(key, "utf8");
   } catch (_e) {
@@ -224,7 +224,7 @@ function directDepsOf(
     cache.set(key, out.clone());
     return out;
   }
-  let parsedStatements: Stmt[] = [];
+  let parsedStatements: Stmt[];
   let ids: Ids = { last: 0 };
   try {
     parsedStatements = parse(src, ids);
@@ -265,13 +265,8 @@ function directDepsOf(
     )
       continue;
     let mapped = spec;
-    if (aliases.length > 0) {
-      try {
-        mapped = aliasedSpecifier(pkgDir, aliases, key, spec) ?? spec;
-      } catch (_e) {
-        uncertain = true;
-      }
-    }
+    if (aliases.length > 0)
+      mapped = aliasedSpecifier(pkgDir, aliases, key, spec) ?? spec;
     if (!/^\.\.?(\/|$)/.test(mapped)) continue;
     let looked: string[] = [];
     try {

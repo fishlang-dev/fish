@@ -1048,7 +1048,7 @@ function handler(
   typedMiddleware: boolean = false,
 ): string | undefined {
   let names: string[] = [];
-  let after = fn.start;
+  let after: usize;
   let reqBodyType = "";
   if (fn.kind === "arrow") {
     if (!paramNames(fn.params, names)) return undefined;
@@ -1104,7 +1104,7 @@ function handler(
     h.bodyType = reqBodyType;
     return expressHandlerBody(a, h, fn, after, typedMiddleware);
   }
-  let body = "";
+  let body: string;
   if (fn.kind === "arrow" && !Array.isArray(fn.body)) {
     const e: Ref<Expr> = fn.body;
     // Fastify sends an object or array a handler gives as JSON.
@@ -2450,7 +2450,7 @@ function formatNamedExpressFn(
   expPrefix: string,
 ): string | undefined {
   let names: string[] = [];
-  let after = fn.start;
+  let after: usize;
   let bodyType = "";
   if (fn.kind === "arrow") {
     if (!paramNames(fn.params, names)) return undefined;
@@ -2511,7 +2511,7 @@ function formatExpressErrorHandler(
   exported: boolean,
 ): string | undefined {
   let names: string[] = [];
-  let after = fn.start;
+  let after: usize;
   let rawErrType = "";
   if (fn.kind === "arrow") {
     if (!paramNames(fn.params, names) || names.length !== 4) return undefined;
@@ -2620,7 +2620,7 @@ function buildExpressBody(
     if (arrow < 0) return undefined;
     let edits: Edit[] = [];
     const r = response(a, h, e);
-    let body = "";
+    let body: string;
     if (r !== undefined) {
       body = r!;
     } else {

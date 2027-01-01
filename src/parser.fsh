@@ -1321,7 +1321,6 @@ const LEADING = ["export", "default", "declare", "macro", "lint"];
 
 // Whether the token at `i` is a word starting the declaration after it, rather than a property
 // name as in `a.default`.
-/** @throws {CompileError} */
 function leading(c: Mut<Cursor>, i: usize): boolean {
   const t: Ref<Token> = c.tokens[i]!;
   const member =
@@ -1461,8 +1460,6 @@ function shape(src: string, t: Ref<TypeNode>): string {
     case "predicate":
       return `predicate ${t.asserts} ${t.name} ${optionalShape(src, t.type)}`;
   }
-  // Every kind returns above; Fish doesn't count a switch over all of them as returning yet.
-  return "";
 }
 
 function orEmpty(s: string | undefined): string {
@@ -1534,7 +1531,6 @@ function memberShape(src: string, m: Ref<TypeMember>): string {
     case "set":
       return `${m.kind} ${nameShape(src, m.name)} (${paramShapes(src, m.params)}) ${optionalShape(src, m.returns)}`;
   }
-  return "";
 }
 
 // A literal's value, or else an expression's tokens.

@@ -2356,7 +2356,7 @@ export class StdCalls<H extends CodegenHost> {
         }
       }
       if (inPlace) {
-        let dest = "";
+        let dest: string;
         if (into !== undefined) {
           dest = into;
         } else {
@@ -3369,7 +3369,7 @@ export class StdCalls<H extends CodegenHost> {
   outermostOf(i: InstanceId): InstanceId {
     let at = i;
     for (;;) {
-      const closure = this.host.bodyAt(at).closure;
+      const closure = this.host.bodyAt(at).closure?.clone();
       if (closure === undefined) return at;
       at = closure.parent;
     }

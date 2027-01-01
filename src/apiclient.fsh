@@ -925,7 +925,7 @@ function methodText(o: Ref<Operation>): string {
     target = `${target} + (fsh_query === "" ? "" : "?" + fsh_query.slice(1))`;
   }
   const verb = JSON.stringify(o.method.toUpperCase());
-  let sent = "";
+  let sent: string;
   if (o.body.kind === "none")
     sent = `await fsh_send(this.base, ${verb}, ${target}, null)`;
   else if (o.body.kind === "json")

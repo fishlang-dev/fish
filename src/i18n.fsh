@@ -178,7 +178,7 @@ export function catalogModule(
 
 /** @throws {CompileError} */
 function catalogOf(f: Ref<LocaleText>, start: usize, end: usize): Catalog {
-  let entries: Record<string, string> = {};
+  let entries: Record<string, string>;
   try {
     entries = JSON.parse<Record<string, string>>(f.text);
   } catch (e) {
@@ -833,7 +833,7 @@ export function extractI18nCatalogs(
   target: string | undefined,
   dryRun: boolean,
 ): ExtractResult {
-  let entry = "";
+  let entry: string;
   if (target === undefined) {
     entry = join(process.cwd(), "fish.toml");
   } else {
@@ -845,7 +845,7 @@ export function extractI18nCatalogs(
     throw catalogued("E1120", "i18n.noSource", [], 0, 0);
   const dir = dirname(named!.path);
   const own = basename(named!.path);
-  let names: string[] = [];
+  let names: string[];
   try {
     names = readdirSync(dir).filter((f) => f.endsWith(".json") && f !== own);
   } catch (_e) {
@@ -859,7 +859,7 @@ export function extractI18nCatalogs(
   for (const name of names) {
     const path = resolve(join(dir, name));
     const written = at === "." ? name : `${at}/${name}`;
-    let text = "";
+    let text: string;
     try {
       text = readFileSync(path, "utf8");
     } catch (_e) {

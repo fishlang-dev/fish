@@ -1487,7 +1487,7 @@ export class Transfers<H extends CodegenHost> {
   // written to a slot passed first, and one it takes is passed by a pointer to a copy.
   declareShim(this: Mut<this>, instance: InstanceId): void {
     const name = this.host.bodyAt(instance).name;
-    const signature = this.host.inst(instance).signature!;
+    const signature = this.host.inst(instance).signature!.clone();
     const returns = this.host.inst(instance).returns;
     let params: string[] = cStructOf(this.host.tables.typing, returns)
       ? ["ptr"]
@@ -1581,7 +1581,7 @@ export class Transfers<H extends CodegenHost> {
     args: Ref<string[]>,
     hooks: Ref<Hooks<H>>,
   ): string | undefined {
-    const signature = this.host.inst(target).signature!;
+    const signature = this.host.inst(target).signature!.clone();
     const type = this.host.inst(target).returns;
     const out = cStructOf(this.host.tables.typing, type)
       ? this.host.allocaOf(type)
@@ -2922,7 +2922,7 @@ export class Transfers<H extends CodegenHost> {
   // the tracepoint. The program's strings are given up after, as a call taking them would.
   probe(this: Mut<this>, target: InstanceId, args: Ref<string[]>): void {
     const name = this.host.bodyAt(target).name;
-    const params = this.host.inst(target).signature!;
+    const params = this.host.inst(target).signature!.clone();
     let values: string[] = [];
     // Every probe argument is a word, a boolean or a pointer, whose LLVM type has no space.
     for (let i: usize = 0; i < params.length; i++)

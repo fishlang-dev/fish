@@ -176,7 +176,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     // Nothing after a statement that never runs does either, whatever that statement assigns.
     let unrun = false;
     for (let i = 0; i < list.length; i++) {
-      let early: usize | undefined = undefined;
+      let early: usize | undefined;
       let retryFailed = false;
       while (true) {
         early = this.host.cx.tables.earlyReads.get(list[i]!.id)?.e.id;
@@ -279,7 +279,6 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
   // disposer has been started. An error thrown through the scope is caught, the disposer awaited,
   // and the error thrown again; after the `try` the disposer is awaited unless a way out of the
   // scope did that, as `disposedBefore` makes each do.
-  /** @throws {CompileError} */
   private awaitedFrom(this: Mut<this>, list: Mut<Stmt[]>, i: usize): void {
     const s: Ref<Stmt> = list[i]!;
     if (s.kind !== "let" || !isUsing(s.keyword)) return;
@@ -2616,7 +2615,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             ]);
           } else {
             let callees: BodyId[] = [];
-            const calls = this.host.instance().calls;
+            const calls = this.host.instance().calls.clone();
             for (const at of calls.ids()) {
               const x = calls.spanById(at);
               if (x !== undefined && x.start >= s.start && x.end <= s.end)
@@ -4103,7 +4102,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       );
 
     let calleeParams: Type[] = [];
-    let calleeReturn: Type = callReturnType;
+    let calleeReturn: Type;
     const target = this.host.instance().calls.get(call);
     if (target !== undefined) {
       const targetBody = this.host.cx.tables.arenas.bodyOf(

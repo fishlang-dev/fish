@@ -367,7 +367,7 @@ export function readLockedDeps(rootDir: string): LockedDep[] {
       `there is no ${LOCKFILE} in '${resolve(rootDir)}'; build the package once to write it`,
     );
   const src = readFileSync(lockPath, "utf8");
-  let tables: Map<string, Table | Table[]> = new Map();
+  let tables: Map<string, Table | Table[]>;
   try {
     tables = tomlTables(src);
   } catch (e) {
@@ -1036,7 +1036,7 @@ export function vendoredNpmDir(
     const lockPath = join(d, LOCKFILE);
     const vdir = activeVendorDir(d);
     if (existsSync(lockPath) && vdir !== undefined) {
-      let deps: LockedDep[] = [];
+      let deps: LockedDep[];
       try {
         deps = readLockedDeps(d);
       } catch (e) {

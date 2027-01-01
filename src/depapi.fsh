@@ -104,7 +104,7 @@ function surveyed(dir: string, name: string, dev: boolean): DependencyApi {
   out.typings = found.file;
   let reader = new DeclarationReader();
   let ids: Ids = { last: 0 };
-  let exports: Exports | string = "";
+  let exports: Exports | string;
   try {
     exports = reader.exportsOf(ids, found.file, name);
   } catch (e) {
@@ -135,7 +135,7 @@ function surveyed(dir: string, name: string, dev: boolean): DependencyApi {
   }
   // Loading finds a program's packages from where its entry is on disk, so the program importing
   // them is written to a directory of its own inside the project while it is checked.
-  let probe = "";
+  let probe: string;
   try {
     probe = mkdtempSync(join(resolve(dir), ".fish-survey-deps-"));
   } catch (e) {

@@ -1004,6 +1004,8 @@ async function quit(
 // each time a file they were built from changes and loading them into the running host: its
 // listener, connections and kept state stay. A build that fails leaves the last handlers serving;
 // one whose state has another shape restarts the host, saying so. Runs until SIGINT or SIGTERM.
+// Single-command dev coordinator; file snapshots and rebuilds run sequentially between events.
+@allow("blocking")
 /** @throws {IoError} */
 export async function develop(d: Developing): Promise<never> {
   const s = listening();

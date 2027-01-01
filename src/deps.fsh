@@ -1001,7 +1001,7 @@ export function dependencies(dir: string): Dependencies | undefined {
     pure: 0,
     unknown: 0,
   };
-  let manifest: PackageFields = {};
+  let manifest: PackageFields;
   try {
     const read = readPackage(path);
     if (typeof read === "string")
@@ -1165,7 +1165,7 @@ function findWorkspaces(
   out: Mut<string[]>,
 ): void {
   if (depth === 0) return;
-  let names: string[] = [];
+  let names: string[];
   try {
     names = readdirSync(rel === "" ? root : join(root, rel));
   } catch (_e) {
@@ -1176,7 +1176,7 @@ function findWorkspaces(
     if (name === "node_modules" || name.startsWith(".")) continue;
     const r = rel === "" ? name : `${rel}/${name}`;
     const path = join(root, r);
-    let directory = false;
+    let directory: boolean;
     try {
       directory = lstatSync(path).isDirectory();
     } catch (_e) {
@@ -1268,15 +1268,15 @@ function kindOf(dir: string): "native" | "pure" | "unknown" {
 // Whether a compiled `.node` file sits in a directory or the levels below it. Entries are read
 // with lstat, as a directory listing's entry types are, so a symlink is neither.
 function hasAddon(dir: string, depth: usize): boolean {
-  let names: string[] = [];
+  let names: string[];
   try {
     names = readdirSync(dir);
   } catch (_e) {
     return false;
   }
   for (const name of names) {
-    let file = false;
-    let directory = false;
+    let file: boolean;
+    let directory: boolean;
     try {
       const st = lstatSync(join(dir, name));
       file = st.isFile();
@@ -1319,7 +1319,6 @@ export function formatDependencies(d: Ref<Dependencies>): string[] {
   const problem = d.problem;
   if (problem !== undefined && problem !== "" && d.list.length === 0)
     return ["", "dependencies", `  ${problem}`];
-  const dev = d.list.filter((x) => x.dev).length;
   let lines = ["", `dependencies (${dependencyCounts(d)})`];
   if (problem !== undefined && problem !== "") lines.push(`  ${problem}`);
   for (const g of GROUPS) {
@@ -1365,7 +1364,7 @@ export function dependencyNotes(d: Ref<Dependencies>): {
   for (const x of d.list) {
     const e: Ref<Equivalent | undefined> = x.equivalent;
     const dev = x.dev ? " (dev)" : "";
-    let what = "";
+    let what: string;
     if (e !== undefined)
       what = e.planned ? `planned, ${e.name}` : `in std, ${e.name}`;
     else {

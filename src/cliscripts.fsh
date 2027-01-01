@@ -24,7 +24,7 @@ function flagsOf(c: Ref<CliCommand>): string {
 
 function bash(commands: Ref<CliCommand[]>): string {
   const top = commands.length === 1 && commands[0]!.name === "";
-  let body = "";
+  let body: string;
   if (top)
     body = `  [[ "$cur" == -* ]] && COMPREPLY=($(compgen -W ${quoted(`${flagsOf(commands[0]!)} --completions --man`)} -- "$cur"))\n`;
   else {
@@ -80,7 +80,7 @@ function zshSpecs(c: Ref<CliCommand>, top: boolean): string {
 
 function zsh(commands: Ref<CliCommand[]>): string {
   const top = commands.length === 1 && commands[0]!.name === "";
-  let body = "";
+  let body: string;
   if (top) body = `  _arguments -s ${zshSpecs(commands[0]!, true)}\n`;
   else {
     let described = "";

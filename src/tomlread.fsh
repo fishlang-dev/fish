@@ -237,7 +237,6 @@ function reading(
     case "map":
       return `v.entries(${at}, ${optional}, (v, at): ${w.named(s.value.type)} => ${reading(w, s.value, false, [])})${bang}`;
   }
-  return "";
 }
 
 function objectRead(
@@ -300,7 +299,6 @@ function constant(
       return `((): ${w.named(s.type)} => new Map(${parts.length === 0 ? "" : `[${parts.join(", ")}]`}))()`;
     }
   }
-  return "";
 }
 
 /** @throws {TomlError} */
@@ -475,7 +473,7 @@ export function tomlConstant(
   const at: Ref<Expr> = e.args[0]!;
   let w = new Written();
   const top = w.named(shape.type);
-  let doc: Entries = new Map();
+  let doc: Entries;
   try {
     doc = tomlDocument(text);
   } catch (err) {
@@ -486,7 +484,7 @@ export function tomlConstant(
       at.end,
     );
   }
-  let body = "";
+  let body: string;
   try {
     body =
       shape.kind === "object" ? objectConstant(w, shape.fields, doc, []) : "";

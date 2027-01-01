@@ -240,8 +240,8 @@ export function applyInlineEdits(
   let files: string[] = [];
   for (const e of edits) if (!files.includes(e.file)) files.push(e.file);
   for (const file of files) {
-    let raw: Buffer = Buffer.alloc(0);
-    let current = "";
+    let raw: Buffer;
+    let current: string;
     try {
       raw = readFileSync(file);
       current = new TextDecoder("utf-8", { fatal: true }).decode(raw);
@@ -318,7 +318,7 @@ export function applyInlineEdits(
       if (e.update) fileUpdated++;
       else fileWritten++;
     }
-    let formattedText = updatedText;
+    let formattedText: string;
     try {
       formattedText = formatDocComments(format(updatedText, 80), 80, false);
     } catch (_e) {

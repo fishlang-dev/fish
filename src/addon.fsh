@@ -300,7 +300,7 @@ export function exportsOf(program: Ref<Stmt[]>, host: Ref<Host>): Export[] {
       params.push({ name: p.pattern.name, shape });
     }
     const written: Ref<TypeNode> = f.returnType!;
-    let returns: Shape = { kind: "void" };
+    let returns: Shape;
     if (f.async) {
       if (
         written.kind !== "ref" ||

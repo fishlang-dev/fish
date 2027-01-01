@@ -56,7 +56,7 @@ export function buildScriptSource(
   let compilation = newCompilation(scriptSession(from));
   compilation.reads = readsOf(script);
   let looked: string[] = [];
-  let loaded: Loaded | undefined = undefined;
+  let loaded: Loaded | undefined;
   try {
     loaded = load(compilation, script, text);
   } catch (e) {
@@ -80,7 +80,7 @@ export function buildScriptSource(
     };
   if (!found!.plain) return { error: shapeError(script, at), looked };
   const start = found!.start;
-  let program: Stmt[] = [];
+  let program: Stmt[];
   try {
     program = expanded(compilation, l, false);
   } catch (e) {
@@ -96,7 +96,7 @@ export function buildScriptSource(
       };
     throw e;
   }
-  let checked: Checked | undefined = undefined;
+  let checked: Checked | undefined;
   try {
     checked = check(compilation, program, false, true, true);
   } catch (e) {

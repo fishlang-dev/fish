@@ -694,7 +694,7 @@ function stubbed(
   keep: boolean,
 ): StubResult | undefined {
   let ids: { last: usize } = { last: 0 };
-  let program: Stmt[] = [];
+  let program: Stmt[];
   try {
     program = parse(text, ids);
   } catch (_e) {
@@ -993,7 +993,7 @@ export function hasPortableFunction(
   end: usize,
 ): boolean {
   let ids: { last: usize } = { last: 0 };
-  let program: Stmt[] = [];
+  let program: Stmt[];
   try {
     program = parse(src, ids);
   } catch (_e) {
@@ -1013,7 +1013,7 @@ export function portFunction(
   existing: string | undefined,
 ): PortedFunction | undefined {
   let ids: { last: usize } = { last: 0 };
-  let program: Stmt[] = [];
+  let program: Stmt[];
   try {
     program = parse(src, ids);
   } catch (_e) {
@@ -1187,7 +1187,7 @@ function declaredTopNames(src: string | undefined): Set<string> {
   let names = new Set<string>();
   if (src === undefined || src!.trim() === "") return names;
   let ids: { last: usize } = { last: 0 };
-  let program: Stmt[] = [];
+  let program: Stmt[];
   try {
     program = parse(src!, ids);
   } catch (_e) {
@@ -1340,7 +1340,7 @@ function keyedHolders(
   text: string,
 ): { key: string; holder: Holder; text: string }[] {
   let ids: { last: usize } = { last: 0 };
-  let program: Stmt[] = [];
+  let program: Stmt[];
   try {
     program = parse(text, ids);
   } catch (_e) {
@@ -1501,7 +1501,7 @@ export function convergePort(
     let transBodies = new Map<string, string>();
     for (const kh of keyedHolders(transText!)) transBodies.set(kh.key, kh.text);
 
-    let realTo = sk.to;
+    let realTo: string;
     try {
       realTo = realpathSync(sk.to);
     } catch (_e) {

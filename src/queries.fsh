@@ -572,7 +572,7 @@ export function checkedLoaded(
   let syntax: CompileError[] = [];
   while (program.syntax !== undefined && program.syntax!.length > 0)
     syntax.push(program.syntax!.shift()!);
-  let statements: Stmt[] = [];
+  let statements: Stmt[];
   try {
     // An editor checks the package's tests too, so an error inside a `test` block is reported;
     // a build leaves them out.

@@ -2688,7 +2688,7 @@ export class Library<C extends Context> {
     }
     const arg3568_1 = this.ctx.held().types.get(callee.object)!;
     this.coercion().loaded(callee.object, arg3568_1);
-    let result: Type = type;
+    let result: Type;
     if (
       callee.name === "sum" ||
       callee.name === "min" ||
@@ -4462,7 +4462,7 @@ export class Library<C extends Context> {
       optional: false,
       ...at,
     });
-    let result: { type: Type; what: string } | undefined = undefined;
+    let result: { type: Type; what: string } | undefined;
     try {
       result = this.receivers().callMade(made);
     } catch (err) {

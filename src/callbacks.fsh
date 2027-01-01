@@ -273,7 +273,7 @@ function computedFrom(
   name: string,
 ): boolean {
   if (target === undefined || args === null) return false;
-  const params = bodyOf(arenas, arenas.instanceOf(target)).params;
+  const params = bodyOf(arenas, arenas.instanceOf(target)).params.clone();
   for (let j: usize = 0; j < args.length && j < params.length; j++)
     if (params[j]!.comptime && holdsName({ of: "expr", node: args[j]! }, name))
       return true;
@@ -282,7 +282,7 @@ function computedFrom(
 
 // Whether the closure `c` captures the binding `of` of the body it is written in.
 function captures(arenas: Ref<Arenas>, c: InstanceId, of: LocalId): boolean {
-  const held = arenas.instanceOf(c).captures;
+  const held = arenas.instanceOf(c).captures?.clone();
   if (held === undefined) return false;
   for (const from of held.values())
     if (from !== "this" && from === of) return true;

@@ -2152,7 +2152,6 @@ function verdict(typing: Mut<Typing>, test: Ref<Test>, m: Type): Verdict {
       return mayBeNull(typing, found.type) ? "both" : "no";
     }
   }
-  return "both";
 }
 
 function mayBeNull(typing: Mut<Typing>, t: Type): boolean {

@@ -98,8 +98,8 @@ export function demangled(
           matched = symbol;
           break;
         }
-    let end = at;
-    let name = "";
+    let end: i64;
+    let name: string;
     if (matched !== undefined) {
       end = at + (matched!.length as i64);
       name = names.get(matched!)!;

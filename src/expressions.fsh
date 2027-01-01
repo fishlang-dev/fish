@@ -109,7 +109,6 @@ function precedence(op: BinaryOp): usize {
     case "**":
       return 12;
   }
-  return 0;
 }
 
 const UNARY_OPERATORS: UnaryOp[] = [

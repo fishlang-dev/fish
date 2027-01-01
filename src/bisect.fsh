@@ -315,7 +315,7 @@ function measureCommitInWorktree(
   summary: SampleSummary;
   comparison: ComparisonResult | undefined;
 } throws Error {
-  let worktreeDir = "";
+  let worktreeDir: string;
   try {
     worktreeDir = mkdtempSync(join(tmpdir(), "fishc-bisect-"));
   } catch (e) {

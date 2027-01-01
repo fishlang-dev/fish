@@ -49,7 +49,6 @@ export function knownKey(key: Ref<Expr>, leaf: KeyLeaf): string {
 // `leafOf` checks first. A template's parts are taken from a stack rather than by recursion, so
 // a leaf is called rather than handed on: Fish has no references to functions, and each closure
 // handed on would make another instance of a function.
-/** @throws {CompileError} */
 export function keyParts(key: Ref<Expr>): (string | Expr)[] {
   let parts: (string | Expr)[] = [];
   // What is left to read, last first: text as it is, or an expression to name.
@@ -192,7 +191,6 @@ export function unknownKey(
 }
 
 // The names a key there may read: top-level consts and enums, by their written literals.
-/** @throws {CompileError} */
 export function topKeys(program: Ref<Stmt[]>): TopKeys {
   let consts = new Map<string, Expr>();
   let enums = new Map<string, Extract<Stmt, { kind: "enum" }>>();

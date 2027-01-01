@@ -1876,7 +1876,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
   private changedBy(this: Mut<this>, held: Type, method: string): boolean {
     const found = this.classMethod(held, method);
     if (found !== undefined) {
-      const self = this.host.cx.tables.arenas.bodyOf(found).self;
+      const self = this.host.cx.tables.arenas.bodyOf(found).self?.clone();
       return self?.mutable === true || self?.owned === true;
     }
     const typing: Ref<Typing> = this.host.cx.tables.typing;

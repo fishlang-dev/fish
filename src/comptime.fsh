@@ -1875,7 +1875,7 @@ class Interpreter {
       };
       const broken = this.claimed(callee, args);
       let given = args;
-      const params = this.body(callee).params;
+      const params = this.body(callee).params.clone();
       const instance = this.host.tables.arenas.instanceOf(callee);
       for (let i: usize = 0; i < params.length; i++) {
         const v: Value = given.length > 0 ? (given.shift() ?? null) : null;
@@ -1947,7 +1947,7 @@ class Interpreter {
   // What is wrong if an `asserts c` function returns, or nothing where `c` is true.
   private claimed(callee: InstanceId, args: Ref<Value[]>): string | undefined {
     const body = this.body(callee);
-    const says = this.body(callee).returnType;
+    const says = this.body(callee).returnType?.clone();
     if (says?.kind !== "predicate" || !says.asserts || says.type !== undefined)
       return undefined;
     const at = body.params.findIndex(
@@ -4620,7 +4620,7 @@ class Interpreter {
     target: InstanceId,
     self: Place,
   ): Place {
-    const own = this.body(target).self;
+    const own = this.body(target).self?.clone();
     if (own?.owned !== true || !this.host.tables.typing.isCopy(own.type))
       return self;
     const v = copyValue(this.readValue(self));
@@ -5398,7 +5398,6 @@ class Interpreter {
       default: {
         // By squaring, as the program does, so a power that fits never overflows on the way.
         let [power, base, exponent] = [1n, a, b];
-        over = false;
         let past = false;
         while (exponent > 0n) {
           this.step(at);
@@ -5871,7 +5870,7 @@ class Interpreter {
   ): Value {
     const raw = this.valueOf(f, e.args[0]!);
     const text = typeof raw === "string" ? raw : "";
-    let parsed: Json = null;
+    let parsed: Json;
     try {
       parsed = JSON.parse(text);
     } catch (err) {
@@ -6224,7 +6223,6 @@ export function copyValue(v: Ref<Value>): Value {
     case "pointer":
       return movedTo(v, v.at[0]!.index);
   }
-  return null;
 }
 
 function copyNames(names: Ref<Free>): Free {
@@ -6285,8 +6283,6 @@ function copyPlace(p: Ref<Place>): Place {
         at: { start: p.at.start, end: p.at.end },
       };
   }
-  assert(false, "internal error: a place of no kind");
-  return { kind: "place", of: "temp", frame: 0, index: 0, path: [] };
 }
 
 function copySteps(steps: Ref<Step[]>): Step[] {
@@ -7247,7 +7243,7 @@ function precision(v: f64, digits: usize): string {
     power -= 1;
   }
   let whole = bigOf(x);
-  let exact = whole;
+  let exact: bigint;
   let ten: i64 = 0;
   if (power < 0) {
     exact = whole * 5n ** BigInt(-power);

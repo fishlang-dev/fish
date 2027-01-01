@@ -215,7 +215,7 @@ function lifted(ids: Mut<Ids>, name: string, body: Body, at: Ref<Span>): Func {
   if (b.throws !== undefined) placed.throws = b.throws;
   let param = b.params.shift()!;
   if (param.type === undefined) param.type = defaultParam.type;
-  let statements: Stmt[] = [];
+  let statements: Stmt[];
   if (Array.isArray(b.body)) statements = b.body;
   else {
     const start = b.body.start;

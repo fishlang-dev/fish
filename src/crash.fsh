@@ -159,7 +159,7 @@ export function parseHexU64(text: string): u64 | undefined {
   let value: u64 = 0 as u64;
   for (let i: usize = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);
-    let digit: u64 = 0 as u64;
+    let digit: u64;
     if (c >= 48 && c <= 57) digit = (c - 48) as u64;
     else if (c >= 65 && c <= 70) digit = (c - 55) as u64;
     else if (c >= 97 && c <= 102) digit = (c - 87) as u64;
@@ -248,8 +248,8 @@ function parseMachoSlice(
 ): void {
   if (end < start || end - start < 28) return;
   const magic = u32le(b, start);
-  let headerSize: usize = 0;
-  let le = true;
+  let headerSize: usize;
+  let le: boolean;
   if (magic === 0xfeedfacf) {
     headerSize = 32;
     le = true;
@@ -680,7 +680,7 @@ function searchDirectoryForDebug(
 
   // 3. Scan directory entries by build ID (prefer .dSYM and .debug before plain binaries).
   if (buildId !== undefined) {
-    let entries: string[] = [];
+    let entries: string[];
     try {
       entries = readdirSync(dir);
     } catch (e) {

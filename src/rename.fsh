@@ -851,7 +851,7 @@ function membersRefused(
 // Where a comment's `@throws {...}` names `name`.
 function thrownIn(src: string, name: string): usize[] {
   let out: usize[] = [];
-  let comments: Comment[] = [];
+  let comments: Comment[];
   try {
     comments = parseWithComments(src, { last: 0 }, true).comments;
   } catch (_e) {

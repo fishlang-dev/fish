@@ -222,6 +222,7 @@ export function expandMacros(
               tc39UsedNames.set(site.module, fresh);
             } else {
               for (const ln of tc39.localNames) modNames.add(ln);
+              tc39UsedNames.set(site.module, modNames);
             }
           } else {
             hasMacro = true;
@@ -262,7 +263,7 @@ export function expandMacros(
     }
     loaded.macroFiles = files;
     // Checked here rather than in a helper, as a function value can't be lent to one.
-    let checked: MacroHost | undefined = undefined;
+    let checked: MacroHost | undefined;
     try {
       const made = checkMacros(macroCompilation(compilation), forCheck);
       // The ids and counts the check took stay taken, so what the macros make doesn't reuse them.
@@ -313,7 +314,7 @@ export function expandMacros(
         const pending = pendingOf(prevDecl);
         const ready = prepared.get(pending.decorator.id);
         if (ready === undefined) break;
-        let out: Stmt[] = [];
+        let out: Stmt[];
         if (ready.builtin)
           out = derived(
             compilation,

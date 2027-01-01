@@ -1487,7 +1487,7 @@ export function links(
   path: string,
   text: string,
 ): { range: Range; target: string }[] {
-  let statements: Stmt[] = [];
+  let statements: Stmt[];
   try {
     statements = parse(text, { last: 0 });
   } catch (e) {
@@ -1499,7 +1499,7 @@ export function links(
     const specifier = specifierOf(s);
     if (specifier === undefined || !/^\.\.?(\/|$)/.test(specifier!)) continue;
     let looked: string[] = [];
-    let target = "";
+    let target: string;
     try {
       target = resolveSpecifier(
         path,
@@ -2184,7 +2184,7 @@ export function signatureHelp(
   if (found.length === 0) {
     const owner = member ? text.slice(c.from as i64, objectEnd as i64) : name;
     if (!/^[A-Za-z_$][\w$]*$/.test(owner)) return "null";
-    let loaded: Loaded | undefined = undefined;
+    let loaded: Loaded | undefined;
     try {
       let compilation = newCompilation(cachedSession());
       loaded = load(compilation, path, cut, (p) => open.get(p));
@@ -2287,7 +2287,7 @@ function signaturesIn(
   member: string | undefined,
   statics: boolean,
 ): Signature[] {
-  let program: Stmt[] = [];
+  let program: Stmt[];
   try {
     program = parse(src, { last: 0 });
   } catch (e) {
@@ -2404,7 +2404,7 @@ export function formatting(
   width: i64 = 80,
   selected?: [i64, i64],
 ): string {
-  let formatted = "";
+  let formatted: string;
   try {
     formatted =
       selected === undefined
@@ -2431,7 +2431,7 @@ export function formatting(
 // the bracket stays in sight, as TypeScript's server folds.
 export function foldingRanges(text: string): string {
   let ids: Ids = { last: 0 };
-  let program: Stmt[] = [];
+  let program: Stmt[];
   try {
     program = parse(text, ids);
   } catch (e) {
@@ -2469,7 +2469,7 @@ function closesLine(text: string, end: usize): boolean {
 // doesn't parse.
 export function selectionRanges(text: string, at: Ref<Position[]>): string {
   let ids: Ids = { last: 0 };
-  let program: Stmt[] = [];
+  let program: Stmt[];
   try {
     program = parse(text, ids);
   } catch (e) {
@@ -2523,7 +2523,7 @@ export function lenses(path: string, text: string): string {
   }[] = [];
   let lines = new Lines();
   let ids: Ids = { last: 0 };
-  let program: Stmt[] = [];
+  let program: Stmt[];
   try {
     program = parse(text, ids);
   } catch (e) {
@@ -2635,7 +2635,7 @@ export function outline(text: string): string {
 }
 
 function outlined(text: string): Outlined[] {
-  let program: Stmt[] = [];
+  let program: Stmt[];
   try {
     program = parse(text, { last: 0 });
   } catch (e) {
@@ -2733,7 +2733,7 @@ function fshFilesUnder(dir: string, out: Mut<string[]>): void {
   }
   for (const name of names) {
     const path = join(dir, name);
-    let directory = false;
+    let directory: boolean;
     try {
       const st = lstatSync(path);
       if (st.isFile() && name.endsWith(".fsh")) out.push(path);
@@ -3501,7 +3501,7 @@ export class Server {
     let rest: Program[] = [];
     while (this.programs.length > 0) {
       let p = this.programs.shift()!;
-      let stale = true;
+      let stale: boolean;
       try {
         stale = p.read === undefined || !unchanged(p.read!, open);
       } catch (_e) {
@@ -3656,7 +3656,7 @@ export class Server {
       cached!.version === version
     )
       return cached!.analysis.clone();
-    let path = "";
+    let path: string;
     try {
       path = fileURLToPath(uri);
     } catch (_e) {
@@ -3819,7 +3819,7 @@ export class Server {
         : "null";
     const held: Ref<Held> = this.held[this.indexed(uri)]!;
     const index: Ref<Index> = held.index[0]!;
-    let path = "";
+    let path: string;
     try {
       path = fileURLToPath(uri);
     } catch (e) {
@@ -4517,8 +4517,8 @@ export class Server {
       const body = ported!.text.endsWith("\n")
         ? ported!.text
         : ported!.text + "\n";
-      let resulting = "";
-      let changes = "";
+      let resulting: string;
+      let changes: string;
       if (existing === undefined) {
         resulting = body;
         const createOp = JSON.stringify({
@@ -4888,7 +4888,7 @@ export class Server {
 
   receive(this: Mut<this>, body: string) {
     logged("<-", body);
-    let message: Message | undefined = undefined;
+    let message: Message | undefined;
     try {
       message = JSON.parse<Message>(body);
     } catch (e) {
@@ -4924,7 +4924,8 @@ export class Server {
 }
 
 // Serves the protocol over stdin and stdout until input ends or the client says to exit, recording
-// the traffic to `log` when it is given.
+// the traffic to `log` when it is given. Processes one editor client's requests sequentially.
+@allow("blocking")
 export async function serveLsp(log?: string): Promise<void> {
   if (log !== undefined) {
     const refused = logTo(log!);

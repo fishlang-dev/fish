@@ -145,7 +145,7 @@ function served(
   const root = dirname(entry);
   while (pending.length > 0) {
     const dir = pending.shift()!;
-    let names: string[] = [];
+    let names: string[];
     try {
       names = readdirSync(join(root, dir));
     } catch (_e) {
@@ -156,7 +156,7 @@ function served(
       const below = dir === "" ? n : `${dir}/${n}`;
       if (n.startsWith(".") || n === "node_modules") continue;
       const full = join(root, below);
-      let directory = false;
+      let directory: boolean;
       try {
         directory = statSync(full).isDirectory();
       } catch (_e) {
