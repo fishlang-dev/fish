@@ -46,7 +46,16 @@ function first(bytes: Ref<u8[]>): u8 {
 
 function main() {
   const local = comptime readBytes("data.bin");
-  console.log(TOP.length, first(TOP), first(local), local[6]);
+  const p = ptrOf(TOP[0]);
+  const firstByte = unsafe { p.read() };
+  console.log(
+    TOP.length,
+    TOP.capacity,
+    first(TOP),
+    first(local),
+    local[6],
+    firstByte,
+  );
 }
 `;
   writeText(join(dir, "main.fsh"), src);
@@ -74,10 +83,29 @@ function main() {
     !mainBody.includes("@llvm.memcpy"),
     `fsh.main should not memcpy comptime readBytes:\n${mainBody}`,
   );
+  assert(
+    !mainBody.includes("@fsh_rt_array_detach"),
+    `fsh.main should not detach immutable TOP borrow (ptrOf(TOP[0])):\n${mainBody}`,
+  );
 
   const binary = built(dir, "main", src, true);
   const run = spawnSync(binary, [], { env: { FISH_LEAKS: "1" } });
-  same(text(run.stdout), "12 104 104 255\n", "program output");
+  same(text(run.stdout), "12 12 104 104 255 104\n", "program output");
   same(text(run.stderr), "", "no leaks under FISH_LEAKS=1");
+
+  const mutSrc = `import { readBytes } from "std:comptime";
+
+const TOP = readBytes("data.bin");
+
+function main() {
+  const replaced = (comptime readBytes("data.bin")).with(0, 65);
+  const unique = new Set<u8>(comptime readBytes("data.bin"));
+  console.log(replaced[0], TOP[0], unique.size, TOP.capacity);
+}
+`;
+  const mutBin = built(dir, "mut_cases", mutSrc, true);
+  const mutRun = spawnSync(mutBin, [], { env: { FISH_LEAKS: "1" } });
+  same(text(mutRun.stdout), "65 104 9 12\n", "with/Set/capacity output");
+  same(text(mutRun.stderr), "", "no leaks for with/Set under FISH_LEAKS=1");
   removed(dir);
 });

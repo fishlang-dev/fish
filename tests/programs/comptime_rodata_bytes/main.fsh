@@ -6,6 +6,10 @@
 // expect: mutated 65 104 13 42
 // expect: ops 12 9 7 7 104
 // expect: spread 12 104 100
+// expect: with 12 65 104
+// expect: set 9 true true
+// expect: ptr 104
+// expect: cap 12 12
 // expect: empty 0
 import { readBytes } from "std:comptime";
 
@@ -45,6 +49,18 @@ function main() {
 
   const spread = [...(comptime readBytes("data.bin"))];
   console.log("spread", spread.length, spread[0], spread[11]);
+
+  const replaced = (comptime readBytes("data.bin")).with(0, 65);
+  console.log("with", replaced.length, replaced[0], TOP[0]);
+
+  const unique = new Set<u8>(comptime readBytes("data.bin"));
+  console.log("set", unique.size, unique.has(0), unique.has(255));
+
+  const p = ptrOf(TOP[0]);
+  const firstByte = unsafe { p.read() };
+  console.log("ptr", firstByte);
+
+  console.log("cap", TOP.capacity, local.capacity);
 
   console.log("empty", EMPTY.length);
 }

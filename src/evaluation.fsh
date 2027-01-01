@@ -2080,11 +2080,12 @@ export class Evaluation<H extends CodegenHost> {
     target: Ref<Extract<Expr, { kind: "index" }>>,
     objType: ObjectType | ClassType,
     keyUnion: UnionType,
+    write = true,
   ): string {
     const holder = this.stored(target.object);
     let base = this.host.isRef(holder)
       ? this.host.evaluate(target.object)
-      : this.address(target.object);
+      : this.address(target.object, write);
     if (this.host.kindOf(this.host.referent(holder)) === "recursive") {
       const block = this.host.temp();
       this.host.emit(`${block} = load ptr, ptr ${base}`);
@@ -2139,7 +2140,7 @@ export class Evaluation<H extends CodegenHost> {
   }
 
   // Where an assignment target lives: a variable's slot, or a field inside one.
-  address(this: Mut<this>, targetGiven: Ref<Expr>): string {
+  address(this: Mut<this>, targetGiven: Ref<Expr>, write = true): string {
     const target = this.host.places().seenThrough(targetGiven);
     if (target.kind === "this") return "%this";
     if (this.unwrapsInPlace(target)) return this.unwrappedPlace(target);
@@ -2160,9 +2161,10 @@ export class Evaluation<H extends CodegenHost> {
           target,
           heldObj as ObjectType | ClassType,
           keyType as UnionType,
+          write,
         );
       }
-      return this.arrays().element(target, true);
+      return this.arrays().element(target, write);
     }
     if (target.kind !== "member") {
       const local = this.host.resolved(target);
@@ -2191,7 +2193,7 @@ export class Evaluation<H extends CodegenHost> {
       const at =
         opened.kind === "ident"
           ? this.host.slot(this.host.resolved(opened))
-          : this.address(opened);
+          : this.address(opened, write);
       const read = this.host.tables.typing.unfold(this.host.typeAt(opened)!);
       return this.statements().sharedAddress(at, whole, read, target.name);
     }
@@ -2248,7 +2250,7 @@ export class Evaluation<H extends CodegenHost> {
     // points at the place holding the block, not at the block.
     let base = this.host.isRef(holder)
       ? this.host.evaluate(target.object)
-      : this.address(target.object);
+      : this.address(target.object, write);
     if (this.host.kindOf(this.host.referent(holder)) === "recursive") {
       const block = this.host.temp();
       this.host.emit(`${block} = load ptr, ptr ${base}`);

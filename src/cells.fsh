@@ -644,7 +644,7 @@ export class Cells<H extends CodegenHost> {
       );
       new Cells(cg).inserted(t, made, key, v);
     });
-    this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
+    this.arrays().freeBuffer(fromType as ArrayType, whole, data);
     return made;
   }
 

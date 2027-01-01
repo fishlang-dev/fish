@@ -359,6 +359,25 @@ export class Arrays<H extends CodegenHost> {
     return "%v";
   }
 
+  // Frees an array's buffer, skipping static read-only u8[] buffers (capacity < 0).
+  freeBuffer(
+    this: Mut<this>,
+    type: ArrayType,
+    whole: string,
+    data: string,
+  ): void {
+    if (
+      this.host.tables.typing.rec(type).element === "u8" &&
+      !this.isHalf(type)
+    ) {
+      const cap = this.host.temp();
+      this.host.emit(`${cap} = extractvalue ${ARRAY} ${whole}, 2`);
+      this.freeIfOwned(data, cap);
+    } else {
+      this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
+    }
+  }
+
   // Frees an array's buffer unless it points to static read-only data (capacity < 0).
   private freeIfOwned(this: Mut<this>, data: string, cap: string): void {
     const isStatic = this.host.temp();
@@ -1697,6 +1716,7 @@ export class Arrays<H extends CodegenHost> {
     this.transfers().unpend(held.v, held.type);
     if (given !== undefined) this.transfers().unpend(given, element);
     if (index !== undefined) {
+      this.detach(copy, array);
       const [dataAt, data, slot, old] = [
         this.host.temp(),
         this.host.temp(),
@@ -2808,7 +2828,7 @@ export class Arrays<H extends CodegenHost> {
     let home: string | undefined = undefined;
     if (!this.host.lendable(e.object, false)) home = this.host.placed(e.object);
     else if (first && !this.host.known.has(e.object)) {
-      const at = this.host.address(e.object);
+      const at = this.host.address(e.object, write);
       const stored = this.host.stored(e.object);
       home = new Conversions(this.host).lend(at, stored, type);
     }
