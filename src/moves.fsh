@@ -503,8 +503,8 @@ class MoveCx<T extends Tables, B extends Body, I extends Instance> {
   statements: Ref<Stmt[]>;
   instance: Ref<I>;
   // Scratch locals created only for the duration of this move check, kept off the shared arenas.
-  private localBase: usize;
-  private scratchLocals: Local[] = [];
+  localBase: usize;
+  scratchLocals: Local[] = [];
 
   constructor(
     tables: Ref<T>,
@@ -527,14 +527,15 @@ class MoveCx<T extends Tables, B extends Body, I extends Instance> {
     return this.scratchLocals[this.scratchLocals.length - 1]!;
   }
 
-  localOf(id: LocalId): Ref<Local>;
-  localOf(id: LocalId | undefined): Ref<Local> | undefined;
-  localOf(id: LocalId | undefined): Ref<Local> | undefined {
-    if (id === undefined) return undefined;
-    if ((id as usize) >= this.localBase)
-      return this.scratchLocals[(id as usize) - this.localBase]!;
-    return this.tables.arenas.localOf(id);
-  }
+}
+
+function localOf<T extends Tables, B extends Body, I extends Instance>(
+  cx: Ref<MoveCx<T, B, I>>,
+  id: LocalId,
+): Ref<Local> {
+  if ((id as usize) >= cx.localBase)
+    return cx.scratchLocals[(id as usize) - cx.localBase]!;
+  return cx.tables.arenas.localOf(id);
 }
 
 // The move checker's own state, kept apart from what it reads, which its methods are given, so a
@@ -748,14 +749,14 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     for (const local of born.keys())
       if (
         uses.awaited.has(local) ||
-        cx.typing.readsWhenDropped(cx.localOf(local).type)
+        cx.typing.readsWhenDropped(localOf(cx, local).type)
       )
         disposers.add(local);
     let changers = new Set<LocalId>();
     for (const local of disposers)
       if (
         cx.typing.changesWhenDropped(
-          cx.localOf(local).type,
+          localOf(cx, local).type,
         )
       )
         changers.add(local);
@@ -784,7 +785,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     this.last = last;
     this.kept = kept;
     for (const l of instance.locals.values()) {
-      this.byId.set(cx.localOf(l).id, l);
+      this.byId.set(localOf(cx, l).id, l);
     }
   }
 
@@ -799,7 +800,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       if (id === undefined) continue;
       this.declare(id);
       this.addDropLocal(cx, id);
-      const type = cx.localOf(id).type;
+      const type = localOf(cx, id).type;
       if (!cx.typing.holdsRef(type) || this.state === null) continue;
       const mutable =
         this.isRef(cx, type) && cx.typing.rec(type).mutable;
@@ -819,7 +820,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   private isDroppableLocal(cx: Ref<MoveCx<T, B, I>>, l: LocalId): boolean {
     if (this.forTemporary(cx, l)) return false;
-    const local = cx.localOf(l);
+    const local = localOf(cx, l);
     if (!/^[A-Za-z_$][\w$]*$/.test(local.name)) return false;
     const type = local.type;
     return !cx.typing.isCopy(type) && needsDrop(cx.typing, type);
@@ -862,7 +863,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     for (let i = locals.length; i > 0; i--) {
       const l = locals[i - 1]!;
       if (!this.isDroppableLocal(cx, l) || !this.undropped(cx, l)) continue;
-      const name = cx.localOf(l).name;
+      const name = localOf(cx, l).name;
       if (!names.includes(name)) names.push(name);
     }
     if (names.length > 0) this.dropPoints.set(key, { at, kind, names });
@@ -1174,7 +1175,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         const id = this.localAt(cx, s)!;
         if (
           !refs ||
-          cx.typing.holdsRef(cx.localOf(id).type)
+          cx.typing.holdsRef(localOf(cx, id).type)
         )
           out.push(id);
         return;
@@ -1199,7 +1200,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         const each = cx.instance.locals.getById(s.left.id)!;
         if (
           !refs ||
-          cx.typing.holdsRef(cx.localOf(each).type)
+          cx.typing.holdsRef(localOf(cx, each).type)
         )
           out.push(each);
         for (const x of s.body) this.declaredIn(cx, x, out, refs);
@@ -1218,7 +1219,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         if (
           caught !== undefined &&
           (!refs ||
-            cx.typing.holdsRef(cx.localOf(caught).type))
+            cx.typing.holdsRef(localOf(cx, caught).type))
         )
           out.push(caught);
         if (s.handler !== undefined)
@@ -1260,7 +1261,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     for (const s of list) {
       if (s.kind !== "let") continue;
       const id = this.localAt(cx, s)!;
-      if (cx.typing.holdsRef(cx.localOf(id).type))
+      if (cx.typing.holdsRef(localOf(cx, id).type))
         this.release(cx, id);
     }
   }
@@ -1293,7 +1294,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         const local = cx.instance.locals.getById(p.id);
         if (local === undefined || !(split || copied || this.remade)) return;
         // A part that is a reference is held as it is.
-        const type = cx.localOf(local).type;
+        const type = localOf(cx, local).type;
         if (this.isRef(cx, type) && type !== info.type) out.push(local);
         return;
       }
@@ -1432,7 +1433,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (e.kind === "nonNull" || e.kind === "as") return this.unwrapsCopy(cx, e);
     const local = e.kind === "ident" ? this.localAt(cx, e) : undefined;
     if (local === undefined) return !this.readAsStored(cx, e);
-    const declared = cx.localOf(local).type;
+    const declared = localOf(cx, local).type;
     const whole = cx.typing.unfold(this.deref(cx, declared));
     const part = cx.typing.unfold(this.deref(cx, read));
     return cx.typing.lower(whole) !== cx.typing.lower(part);
@@ -1456,7 +1457,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const own = e.kind === "ident" ? this.localAt(cx, e) : undefined;
     const whole =
       own !== undefined
-        ? cx.localOf(own).type
+        ? localOf(cx, own).type
         : this.storedType(cx, e);
     const read = cx.instance.types.get(e);
     if (whole !== undefined && read !== undefined) {
@@ -1468,7 +1469,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       e.object.kind === "ident" ? this.localAt(cx, e.object) : undefined;
     const within =
       local !== undefined
-        ? cx.localOf(local).type
+        ? localOf(cx, local).type
         : (this.storedType(cx, e.object) ?? cx.instance.types.get(e.object));
     if (within === undefined) return true;
     const holder = cx.typing.unfold(this.deref(cx, within));
@@ -1505,7 +1506,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     this.remade = false;
     for (const name of copied) {
       if (this.state === null) return;
-      const id = cx.localOf(name).id;
+      const id = localOf(cx, name).id;
       const key = -(id as f64) - 1_000_000.25;
       const had = this.state.loans.get(key);
       if (had !== undefined) {
@@ -1514,7 +1515,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           throw catalogued(
             "E0204",
             "moves.copyKeptAcrossRuns",
-            [cx.localOf(other).name],
+            [localOf(cx, other).name],
             e.start,
             e.end,
           );
@@ -1563,7 +1564,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       end: s.right.end,
       holders: new Set([each]),
     };
-    if (!this.isRef(cx, cx.localOf(each).type))
+    if (!this.isRef(cx, localOf(cx, each).type))
       loan.indirect = new Set<LocalId>([each]);
     this.state.loans.set(key, loan);
   }
@@ -1591,7 +1592,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   ): boolean {
     const r = this.record(cx, iterable);
     if (r?.kind !== "array" && r?.kind !== "fixed") return false;
-    const type = cx.localOf(each).type;
+    const type = localOf(cx, each).type;
     return this.isRef(cx, type) && type !== r.element;
   }
 
@@ -1649,7 +1650,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   // The key of the i-th loan a pattern's name holds of its own on the subject, or on another name.
   private patternKey(cx: Ref<MoveCx<T, B, I>>, name: LocalId, i: usize): f64 {
-    const id = cx.localOf(name).id as f64;
+    const id = localOf(cx, name).id as f64;
     return -partKey(id as usize, i) - 1_000_000;
   }
 
@@ -1670,8 +1671,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       this.mutNames(cx, info.target, "", right, true);
       for (const [a, at] of left)
         for (const [b, bt] of right) {
-          const x = cx.localOf(a);
-          const y = cx.localOf(b);
+          const x = localOf(cx, a);
+          const y = localOf(cx, b);
           if (bt.startsWith(at) && this.mutHeld(cx, y.type))
             out.push([b, `${x.id}${bt.slice(at.length as i64)}`]);
           if (at.startsWith(bt) && this.mutHeld(cx, x.type))
@@ -1712,7 +1713,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       case "any": {
         const local = cx.instance.locals.getById(p.id);
         if (local === undefined) return;
-        const type = cx.localOf(local).type;
+        const type = localOf(cx, local).type;
         if (
           this.mutHeld(cx, type) ||
           (whole && cx.typing.holdsMut(this.deref(cx, type)))
@@ -1790,16 +1791,16 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       }
     }
     for (const local of bound)
-      this.revive(cx, String(cx.localOf(local).id));
+      this.revive(cx, String(localOf(cx, local).id));
     const places = this.givenPlaces(cx, e.expr);
     const lent =
       place ??
       (this.testsTemporary(cx, e.expr) ? `${MATCH_TEMP}${e.id}` : undefined);
     this.lendMuts(cx, e.pattern, e.expr, places);
     for (const holder of bound) {
-      const type = cx.localOf(holder).type;
+      const type = localOf(cx, holder).type;
       if (!cx.typing.holdsRef(type)) continue;
-      const key = -(cx.localOf(holder).id as f64) - 1_000_000;
+      const key = -(localOf(cx, holder).id as f64) - 1_000_000;
       if (
         this.isRef(cx, type) &&
         lent !== undefined &&
@@ -1835,7 +1836,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     this.disposed(cx, gone, end);
     if (this.state === null) return;
     let byName = new Map<string, LocalId>();
-    for (const l of gone) byName.set(String(cx.localOf(l).id), l);
+    for (const l of gone) byName.set(String(localOf(cx, l).id), l);
     // The first such loan, found before its message is built.
     let found:
       | {
@@ -1850,7 +1851,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const root = byName.get(loan.place.split(".")[0]!);
       if (
         root === undefined ||
-        this.isRef(cx, cx.localOf(root).type) ||
+        this.isRef(cx, localOf(cx, root).type) ||
         this.throughSharedRef(loan.place)
       )
         continue;
@@ -1883,7 +1884,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     out.notes.push(
       noted(
         "moves.droppedAtBlockEnd",
-        [cx.localOf(found.root).name, holders],
+        [localOf(cx, found.root).name, holders],
         end,
         end,
       ),
@@ -1917,7 +1918,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           for (const o of outer.holders)
             if (
               !reached.includes(o) &&
-              refersToHolder(cx.typing, cx.localOf(o).type)
+              refersToHolder(cx.typing, localOf(cx, o).type)
             )
               reached.push(o);
         }
@@ -1977,7 +1978,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (e.callee.name !== "return" || e.callee.object.kind !== "ident") return;
     const local = cx.instance.locals.get(e.callee.object);
     if (local === undefined) return;
-    const type = cx.localOf(local).type;
+    const type = localOf(cx, local).type;
     const r = cx.typing.recOf(type);
     if (
       r?.kind === "generator" &&
@@ -1989,19 +1990,19 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
 
   // Whether what a variable's drop runs is a `[Symbol.dispose]`, not only a generator's `finally`.
   private disposes(cx: Ref<MoveCx<T, B, I>>, l: LocalId): boolean {
-    return cx.typing.holdsMoveOnly(cx.localOf(l).type);
+    return cx.typing.holdsMoveOnly(localOf(cx, l).type);
   }
 
   // Whether a variable may still hold its value, to drop at its end.
   private undropped(cx: Ref<MoveCx<T, B, I>>, l: LocalId): boolean {
     if (this.state === null) return false;
     if (this.forTemporary(cx, l)) return this.undroppedTemporaries.includes(l);
-    const moved = this.state.moves.get(String(cx.localOf(l).id));
+    const moved = this.state.moves.get(String(localOf(cx, l).id));
     return moved === undefined || moved.maybe === true;
   }
 
   private forTemporary(cx: Ref<MoveCx<T, B, I>>, l: LocalId): boolean {
-    return cx.localOf(l).id >= SYNTHETIC * 5;
+    return localOf(cx, l).id >= SYNTHETIC * 5;
   }
 
   // Whether `e` leaves a value of its own to be dropped at its statement's end: one made only to be
@@ -2151,7 +2152,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     cx: Ref<MoveCx<T, B, I>>,
     d: LocalId,
   ): Set<string> | undefined {
-    const dt = cx.localOf(d).type;
+    const dt = localOf(cx, d).type;
     if (typeof dt === "string") return undefined;
     const r = cx.typing.rec(dt);
     if (r.kind !== "class" || r.changesLate !== true) return undefined;
@@ -2352,7 +2353,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             const type =
               h === this.kept
                 ? (cx.f.self?.type ?? "void")
-                : cx.localOf(h).type;
+                : localOf(cx, h).type;
             if (!this.freedBy(cx, place, loan, type)) continue;
             let alone = copyLoan(loan);
             alone.holders = new Set<LocalId>([h]);
@@ -2381,7 +2382,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const last = this.last.get(holder) ?? -1;
     if (last >= 1 && last !== FOREVER && last > (end as f64)) {
       const used = last as usize;
-      const name = cx.localOf(holder).name;
+      const name = localOf(cx, holder).name;
       if (!name.startsWith(PART))
         out.notes.push(
           noted("moves.stillUsedHere", [name, lent], used - 1, used),
@@ -2449,7 +2450,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   private changedBy(cx: Ref<MoveCx<T, B, I>>, by: LocalId, lent: string): Note {
     // A loop's holder is numbered by where the loop starts.
     const at = this.generatorLoops.has(by)
-      ? cx.localOf(by).id - SYNTHETIC
+      ? localOf(cx, by).id - SYNTHETIC
       : (this.born.get(by) ?? 0);
     const kind = this.generatorLoops.has(by)
       ? "moves.loopChanges"
@@ -2462,7 +2463,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           : this.disposes(cx, by)
             ? "moves.disposerChanges"
             : "moves.finallyChanges";
-    const name = cx.localOf(by).name;
+    const name = localOf(cx, by).name;
     return noted(kind, [lent, name], at, at);
   }
 
@@ -2529,7 +2530,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // included.
   private reaches(cx: Ref<MoveCx<T, B, I>>, l: LocalId): boolean {
     if (l !== this.kept)
-      return cx.typing.holdsRef(cx.localOf(l).type);
+      return cx.typing.holdsRef(localOf(cx, l).type);
     if (cx.f.self === undefined) return false;
     return (
       cx.f.self.owned !== true || cx.typing.holdsRef(cx.f.self.type)
@@ -2565,7 +2566,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       if (root !== undefined) {
         if (
           (gone === undefined || gone.includes(root)) &&
-          !this.isRef(cx, cx.localOf(root).type) &&
+          !this.isRef(cx, localOf(cx, root).type) &&
           !this.throughSharedRef(loan.place)
         )
           made = this.born.get(root);
@@ -2598,7 +2599,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     out.notes.push(
       noted(
         "moves.droppedAtBlockEnd",
-        [cx.localOf(root).name, holders],
+        [localOf(cx, root).name, holders],
         end,
         end,
       ),
@@ -2616,7 +2617,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const out = catalogued(
       "E0204",
       "moves.outlivedTemporary",
-      [cx.localOf(read.holder).name],
+      [localOf(cx, read.holder).name],
       start,
       end,
     );
@@ -2656,7 +2657,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           : this.disposes(cx, by)
             ? "moves.readByDisposer"
             : "moves.readByFinally",
-        [cx.localOf(by).name],
+        [localOf(cx, by).name],
         at,
         at,
       ),
@@ -2720,9 +2721,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         const d: Ref<Declarator> = s.declarations[0]!;
         const name = d.target.kind === "ident" ? d.target.name : "";
         const local = this.localAt(cx, s)!;
-        const place = String(cx.localOf(local).id);
+        const place = String(localOf(cx, local).id);
         const holds = cx.typing.holdsRef(
-          cx.localOf(local).type,
+          localOf(cx, local).type,
         );
         // A declaration run again by a loop makes a fresh variable, which holds nothing yet.
         this.release(cx, local);
@@ -2855,7 +2856,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             handlerEnd,
           );
           if (caught !== undefined) {
-            this.revive(cx, String(cx.localOf(caught).id));
+            this.revive(cx, String(localOf(cx, caught).id));
             this.addDropLocal(cx, caught);
           }
           this.statementsInScope(cx, s.handler);
@@ -2978,7 +2979,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         if (chosen?.passing === true) throw choiceCopied(s.right);
         const each = cx.instance.locals.getById(s.left.id)!;
         const eachRef = cx.typing.holdsRef(
-          cx.localOf(each).type,
+          localOf(cx, each).type,
         );
         // A string's loop holds a reference of its own, so its variable stays free to change.
         const text =
@@ -3114,7 +3115,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         // Each pass may end the loop, like a condition that may be false. Each pass gives a
         // string's variable a new string, and a Channel's the value it received, which it owns.
         const revived = owning
-          ? String(cx.localOf(each).id)
+          ? String(localOf(cx, each).id)
           : undefined;
         const temp = {
           id: s.id,
@@ -3306,7 +3307,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     this.headRead(cx, s.right, mark);
     // What the generator borrows stays lent until the loop ends.
     const holder = this.loopHolder(cx, s);
-    const eachName = cx.localOf(
+    const eachName = localOf(cx, 
       cx.instance.locals.getById(s.left.id)!,
     ).name;
     this.generatorLoops.set(holder, eachName === "%");
@@ -3316,10 +3317,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (s.await) this.suspended(cx, s.right, "await");
     // A reference it yields borrows what the generator does, as long as the loop's holder.
     const eachLocal = cx.instance.locals.getById(s.left.id)!;
-    if (cx.typing.holdsRef(cx.localOf(eachLocal).type))
+    if (cx.typing.holdsRef(localOf(cx, eachLocal).type))
       this.inheritFrom(cx, eachLocal, holder);
     // Each pass gives the variable a new value, which it owns.
-    const each = String(cx.localOf(eachLocal).id);
+    const each = String(localOf(cx, eachLocal).id);
     if (
       s.await
         ? cx.typing.changesWhenLeft(taken)
@@ -3869,13 +3870,16 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   ): void {
     const shifts = this.relocates(cx);
     if (this.state === null) return;
-    const first = cx.localOf(names[0]!);
+    const first = localOf(cx, names[0]!);
+    const firstName = first.name;
+    const firstType = first.type;
+    const firstId = first.id;
     const gathering = cx.addLocal({
-      name: first.name,
-      type: first.type,
+      name: firstName,
+      type: firstType,
       mutable: false,
       param: false,
-      id: SYNTHETIC * 2 + first.id,
+      id: SYNTHETIC * 2 + firstId,
     }).localId;
     // A name of a call's result that is a reference holds what it always did, a plain loan.
     const called = this.fromCallProjected(cx, subject);
@@ -3887,7 +3891,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     let inside: LocalId[] = [];
     let copied: LocalId[] = [];
     for (const n of names) {
-      const held = cx.localOf(n).type;
+      const held = localOf(cx, n).type;
       if (pointing.includes(n)) {
         if (!called && !cx.typing.holdsRef(this.deref(cx, held)))
           continue;
@@ -4129,26 +4133,26 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         }
         // Each time an arm is entered, its bindings are new, as a loop's `let` is.
         for (const local of bound) {
-          this.revive(cx, String(cx.localOf(local).id));
+          this.revive(cx, String(localOf(cx, local).id));
           this.declare(local);
         }
         // A name holding a value with references in it borrows no place itself, and holds what
         // the subject does as one that is a reference does.
         let borrowing: LocalId[] = [];
         for (const l of bound)
-          if (cx.typing.holdsRef(cx.localOf(l).type))
+          if (cx.typing.holdsRef(localOf(cx, l).type))
             borrowing.push(l);
         let pointing: LocalId[] = [];
         this.lendMuts(cx, arm.pattern, e.subject, places);
         for (const holderId of borrowing) {
-          const byRef = this.isRef(cx, cx.localOf(holderId).type);
+          const byRef = this.isRef(cx, localOf(cx, holderId).type);
           const key =
-            -(cx.localOf(holderId).id as f64) - 1_000_000;
+            -(localOf(cx, holderId).id as f64) - 1_000_000;
           if (
             byRef &&
             place !== undefined &&
             this.state !== null &&
-            !this.mutHeld(cx, cx.localOf(holderId).type)
+            !this.mutHeld(cx, localOf(cx, holderId).type)
           )
             this.state.loans.set(key, {
               place,
@@ -4165,7 +4169,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             cx.instance.patterns.getById(arm.pattern.id)?.kind === "array" &&
             subjectType !== undefined &&
             this.lendsBuffer(cx, subjectType);
-          const localType = cx.localOf(holderId).type;
+          const localType = localOf(cx, holderId).type;
           const patType = boundPatType.get(holderId);
           const copiedBinding = patType !== undefined && patType === localType;
           if (byRef || !freshSubject)
@@ -4597,7 +4601,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           const done = this.awaitedDisposer(cx, e.operand);
           if (
             done !== undefined &&
-            !cx.typing.disposable(cx.localOf(done).type)
+            !cx.typing.disposable(localOf(cx, done).type)
           )
             this.release(cx, done);
           if (cx.instance.raises.has(e)) this.raising(cx);
@@ -4754,9 +4758,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       // Like a `let`, the topic holds what its value borrows, until the pipe ends.
       case "pipe": {
         const local = this.localAt(cx, e)!;
-        const place = String(cx.localOf(local).id);
+        const place = String(localOf(cx, local).id);
         const holds = cx.typing.holdsRef(
-          cx.localOf(local).type,
+          localOf(cx, local).type,
         );
         this.release(cx, local);
         this.expr(cx, e.value, consumer("moves.movedPipe", [PLACE]));
@@ -4970,7 +4974,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       throw catalogued(
         "E0801",
         "moves.keepInCapture",
-        [cx.localOf(capture).name],
+        [localOf(cx, capture).name],
         target.start,
         target.end,
       );
@@ -4978,7 +4982,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (this.rootIsThis(cx, target)) return { self: true };
     const owner = capture;
     if (owner === undefined) return { self: false };
-    const type = cx.localOf(owner).type;
+    const type = localOf(cx, owner).type;
     return cx.typing.holdsRef(type) && !this.isRef(cx, type)
       ? { self: false, owner }
       : { self: false };
@@ -5099,7 +5103,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const field = this.metField(cx, literal, p.name);
     if (local === undefined || field === undefined) return;
     const ref = this.refMutability(cx, field);
-    const type = cx.localOf(local).type;
+    const type = localOf(cx, local).type;
     const held = this.refMutability(cx, type);
     const whole = this.optionWhole(cx, type, field);
     const place = this.key(cx, p);
@@ -5323,7 +5327,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const root = this.rootOf(place);
       if (
         root !== undefined &&
-        cx.typing.holdsRef(cx.localOf(root).type)
+        cx.typing.holdsRef(localOf(cx, root).type)
       )
         this.inheritFrom(cx, holder, root);
     }
@@ -5577,7 +5581,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const local = at.kind === "ident" ? this.localAt(cx, at) : undefined;
     const kept =
       local !== undefined
-        ? cx.localOf(local).type
+        ? localOf(cx, local).type
         : this.storedType(cx, at);
     return this.optionWhole(cx, kept, lentAs);
   }
@@ -5651,7 +5655,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const local = e.kind === "ident" ? this.localAt(cx, e) : undefined;
     const declared =
       local !== undefined
-        ? cx.localOf(local).type
+        ? localOf(cx, local).type
         : cx.instance.narrowedFields?.get(e);
     return this.refMutability(cx, declared) ?? read;
   }
@@ -5884,7 +5888,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     for (let i: usize = 0; i < captures.length; i++)
       captures[i]!.key = -((callee.start as f64) + ((i as f64) + 1) / 8192);
     for (const c of captures) {
-      const alias = cx.localOf(c.alias);
+      const alias = localOf(cx, c.alias);
       const at: Spot = {
         start: callee.start,
         end: callee.end,
@@ -6113,9 +6117,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const at: Spot = {
         start: callee.start,
         end: callee.end,
-        shown: cx.localOf(c.alias).name,
+        shown: localOf(cx, c.alias).name,
       };
-      const place = String(cx.localOf(c.alias).id);
+      const place = String(localOf(cx, c.alias).id);
       // A call of itself lends on only what the rest of the function does.
       const lent = this.lentOn.has(place);
       this.lend(cx, place, true, at, undefined, name, e.id, e.end - 1, c.key);
@@ -6545,7 +6549,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const root = this.rootLocal(cx, e);
       if (
         root !== undefined &&
-        cx.typing.holdsRef(cx.localOf(root).type) &&
+        cx.typing.holdsRef(localOf(cx, root).type) &&
         this.state !== null
       ) {
         let heldPlaces: string[] = [];
@@ -6583,7 +6587,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const partRoot = n !== undefined ? this.byId.get(n as usize) : undefined;
       if (
         partRoot !== undefined &&
-        cx.typing.holdsRef(cx.localOf(partRoot).type) &&
+        cx.typing.holdsRef(localOf(cx, partRoot).type) &&
         this.state !== null
       ) {
         for (const loan of this.state.loans.values()) {
@@ -6624,7 +6628,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     e: Ref<Named>,
     consume?: Consumer,
     type: Type = e.kind === "shorthand"
-      ? cx.localOf(this.localAt(cx, e)!).type
+      ? localOf(cx, this.localAt(cx, e)!).type
       : (cx.instance.types.get(e) ?? "void"),
   ): void {
     const place = this.key(cx, e)!;
@@ -6637,7 +6641,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (!moving || this.state === null) return;
     const rootId = this.rootLocal(cx, e);
     const root =
-      rootId !== undefined ? cx.localOf(rootId) : undefined;
+      rootId !== undefined ? localOf(cx, rootId) : undefined;
     const moveInfo = this.moveFixFor(cx, e, type);
     // A `using` binding's value stays in its scope, whose end disposes it.
     if (
@@ -6917,12 +6921,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (object.kind !== "ident") return undefined;
     const id = cx.instance.locals.get(object);
     if (id === undefined) return undefined;
-    const type = cx.localOf(id).type;
-    const whole = String(cx.localOf(id).id);
+    const type = localOf(cx, id).type;
+    const whole = String(localOf(cx, id).id);
     if (
       this.isRef(cx, type) ||
       cx.typing.optionRef(type) !== undefined ||
-      cx.localOf(id).using === true
+      localOf(cx, id).using === true
     )
       return undefined;
     // A closure moving out what it captures could run only once.
@@ -7025,7 +7029,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   named(cx: Ref<MoveCx<T, B, I>>, holders: Ref<LocalId[]>): string[] {
     let out: string[] = [];
     for (const id of holders) {
-      const name = cx.localOf(id).name;
+      const name = localOf(cx, id).name;
       const shown =
         name === "for...of"
           ? "a 'for...of' loop"
@@ -7165,7 +7169,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   ): void {
     const each = cx.instance.locals.getById(s.left.id)!;
     if (
-      !cx.typing.holdsMut(cx.localOf(each).type) ||
+      !cx.typing.holdsMut(localOf(cx, each).type) ||
       this.array(cx, s.right) ||
       this.mapped(cx, s.right)
     )
@@ -7326,7 +7330,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
               : this.disposes(cx, h)
                 ? "moves.disposerReads"
                 : "moves.finallyReads",
-            [cx.localOf(h).name, lent],
+            [localOf(cx, h).name, lent],
             born,
             born,
           ),
@@ -7341,7 +7345,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       }
       if (keeper !== undefined) {
         const end = keeper.at as usize;
-        const name = cx.localOf(keeper.id).name;
+        const name = localOf(cx, keeper.id).name;
         if (!name.startsWith(PART)) {
           out.notes.push(
             name.startsWith("lent ")
@@ -7349,7 +7353,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
               : noted("moves.stillUsedHere", [name, lent], end - 1, end),
           );
           if (!name.startsWith("lent ")) {
-            const keeperType = cx.localOf(keeper.id).type;
+            const keeperType = localOf(cx, keeper.id).type;
             if (this.isRef(cx, keeperType)) {
               const target = cx.typing.rec(keeperType).to;
               if (
@@ -7477,7 +7481,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     let last: f64 = -1;
     for (const h of holders) {
       // A variable given a new value gathers what it will hold under a stand-in nothing uses.
-      const id = cx.localOf(h).id;
+      const id = localOf(cx, h).id;
       const holder =
         id >= SYNTHETIC * 2 && id < SYNTHETIC * 3
           ? (this.byId.get(id - SYNTHETIC * 2) ?? h)
@@ -7696,7 +7700,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       return;
     }
     if (this.lentTemporary(cx, outer))
-      throw this.outlived(cx, e, cx.localOf(holder).name);
+      throw this.outlived(cx, e, localOf(cx, holder).name);
     // What `pop` takes out of an array of references borrows what the array did, not the array.
     const popped: Ref<Expr> = readFrom(e);
     if (
@@ -7742,7 +7746,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           }
           if (this.sourceTemporary(cx, e, s)) {
             if (!made)
-              throw this.outlived(cx, s, cx.localOf(holder).name);
+              throw this.outlived(cx, s, localOf(cx, holder).name);
             this.holdArray(cx, holder, s, true);
             continue;
           }
@@ -7810,7 +7814,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           );
         if (
           c.from !== undefined &&
-          cx.typing.holdsRef(cx.localOf(c.from).type)
+          cx.typing.holdsRef(localOf(cx, c.from).type)
         )
           this.inheritFrom(cx, holder, c.from);
       }
@@ -7827,8 +7831,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             this.localAt(cx, p) !== undefined
           ) {
             const localId = this.localAt(cx, p)!;
-            const type = cx.localOf(localId).type;
-            const place = String(cx.localOf(localId).id);
+            const type = localOf(cx, localId).type;
+            const place = String(localOf(cx, localId).id);
             // A shorthand lent to a reference field lends its variable; a mutable reference copied
             // lends itself mutably, as `{ m: m }` does, so only one of them is used at a time.
             // Meeting a union, the literal's own type is the member it went into.
@@ -7913,7 +7917,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     e: Ref<Expr>,
     lent: Ref<Expr> | undefined,
   ): void {
-    const id = cx.localOf(holder).id;
+    const id = localOf(cx, holder).id;
     // A reference a call or a choice gives is converted into a slot as a place is.
     const place = this.key(cx, e) !== undefined || this.readsReference(cx, e);
     const copy =
@@ -7949,10 +7953,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       if (had !== undefined && again && same)
         for (const h of had.holders) holders.add(h);
       else if (had !== undefined && again) {
-        let name = cx.localOf(holder).name;
+        let name = localOf(cx, holder).name;
         for (const h of had.holders)
           if ((this.last.get(h) ?? -1) > (e.start as f64))
-            name = cx.localOf(h).name;
+            name = localOf(cx, h).name;
         throw catalogued(
           "E0204",
           read ? "moves.copyKeptAcrossRuns" : "moves.convertedKeptAcrossRuns",
@@ -8003,7 +8007,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (at.kind === "ident") {
       const local = this.localAt(cx, at);
       if (local === undefined) return false;
-      const root = cx.localOf(local);
+      const root = localOf(cx, local);
       return !this.isRef(cx, root.type) || (root.param && !root.mutable);
     }
     if (at.kind !== "member" || cx.instance.calls.has(at)) return false;
@@ -8344,7 +8348,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           throw this.outlived(
             cx,
             e.callee.object,
-            cx.localOf(holder).name,
+            localOf(cx, holder).name,
           );
       }
       for (const a of e.args)
@@ -8376,7 +8380,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const root = this.rootLocal(cx, e);
     if (
       root !== undefined &&
-      cx.typing.holdsRef(cx.localOf(root).type)
+      cx.typing.holdsRef(localOf(cx, root).type)
     ) {
       const within = elements || this.inBuffer(cx, e);
       const apart = this.loopLoanApart(cx, e, root, copiedBinding);
@@ -8454,11 +8458,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         !(elements && loan.place.startsWith(MATCHED))
       )
         held.push(at);
-    const holderIsRef = this.isRef(cx, cx.localOf(holder).type);
-    const rootIsRef = this.isRef(cx, cx.localOf(root).type);
+    const holderIsRef = this.isRef(cx, localOf(cx, holder).type);
+    const rootIsRef = this.isRef(cx, localOf(cx, root).type);
     for (const at of held) {
       let loan = copyLoan(this.state.loans.get(at)!);
-      const to = cx.localOf(holder);
+      const to = localOf(cx, holder);
       const pointee = this.pointers.get(root);
       // A copy of a pointer into the kept subject points where it does. A variable of the frame is
       // moved with it, with the references in its own fields, or the one it is, which points where
@@ -9154,7 +9158,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const local = root.kind === "ident" ? this.localAt(cx, root) : undefined;
     // A variable read as narrowed holds its declared union, not the member it was narrowed to.
     const narrowedLocal =
-      local !== undefined && cx.localOf(local).type !== read;
+      local !== undefined && localOf(cx, local).type !== read;
     const target = cx.typing.rec(to).to;
     // A number lent out of an unknown to be changed is converted where it is held.
     if (!cx.typing.rec(to).mutable && this.readsNumber(cx, e, target))
@@ -9164,7 +9168,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       // Read at the type it was declared with, it is the reference it holds.
       const declared =
         local !== undefined
-          ? cx.localOf(local).type
+          ? localOf(cx, local).type
           : root.kind === "member"
             ? this.storedType(cx, root)
             : undefined;
@@ -9207,7 +9211,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       return false;
     // An instance may read a type parameter as a union, which `T | undefined` flattens into.
     if (local !== undefined && this.readsUnion(cx, read)) {
-      const localType = cx.localOf(local).type;
+      const localType = localOf(cx, local).type;
       if (cx.typing.lower(localType) !== cx.typing.lower(read)) return false;
     }
     if (cx.typing.partOfItself(type, target)) return true;
@@ -9231,7 +9235,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const local = e.kind === "ident" ? this.localAt(cx, e) : undefined;
     const declared =
       local !== undefined
-        ? cx.localOf(local).type
+        ? localOf(cx, local).type
         : e.kind === "member"
           ? this.storedType(cx, e)
           : undefined;
@@ -9389,7 +9393,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const local = e.kind === "ident" ? this.localAt(cx, e) : undefined;
     const stored =
       local !== undefined
-        ? cx.localOf(local).type
+        ? localOf(cx, local).type
         : this.storedType(cx, e);
     const read = cx.instance.types.get(e);
     if (stored === undefined || read === undefined) return false;
@@ -9444,7 +9448,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       operand.kind === "ident" ? this.localAt(cx, operand) : undefined;
     const stored =
       local !== undefined
-        ? cx.localOf(local).type
+        ? localOf(cx, local).type
         : this.storedType(cx, operand);
     if (
       this.coercions.get(from.id) !== undefined ||
@@ -9825,7 +9829,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         if (!c.held) out.push(c.place);
         else if (
           c.from !== undefined &&
-          cx.typing.holdsRef(cx.localOf(c.from).type)
+          cx.typing.holdsRef(localOf(cx, c.from).type)
         )
           for (const p of this.heldBy(cx, c.from)) out.push(p);
       }
@@ -9842,7 +9846,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         this.key(cx, popped.callee.object) === undefined
           ? this.pointsInto(cx, popped.callee.object, false)
           : root !== undefined &&
-              cx.typing.holdsRef(cx.localOf(root).type)
+              cx.typing.holdsRef(localOf(cx, root).type)
             ? this.heldBy(cx, root)
             : [];
       if (ARRAY_CALLBACKS.has(popped.callee.name)) {
@@ -9925,7 +9929,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           if (p.kind !== "shorthand") continue;
           const local = cx.instance.locals.getById(p.id);
           if (local === undefined) continue;
-          const type = cx.localOf(local).type;
+          const type = localOf(cx, local).type;
           // Meeting a union, the literal's own type is the member it went into.
           const shape = this.isUnion(cx, to) ? cx.instance.types.get(e)! : to;
           const field =
@@ -9937,7 +9941,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             this.isRef(cx, field.type) &&
             !this.isRef(cx, type)
           )
-            out.push(String(cx.localOf(local).id));
+            out.push(String(localOf(cx, local).id));
           for (const q of this.heldBy(cx, local)) out.push(q);
         }
         return out;
@@ -9956,7 +9960,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       }
       const root = this.rootLocal(cx, e);
       if (root === undefined) return this.pointsTemporary(cx, e, false);
-      if (!cx.typing.holdsRef(cx.localOf(root).type))
+      if (!cx.typing.holdsRef(localOf(cx, root).type))
         return [];
       if (this.leaving) this.lasts(root);
       return this.heldBy(cx, root);
@@ -10018,7 +10022,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   ): string[] {
     let refs = new Set<string>();
     for (const l of cx.instance.locals.values()) {
-      const local = cx.localOf(l);
+      const local = localOf(cx, l);
       if (
         this.isRef(cx, local.type) ||
         cx.typing.optionRef(local.type) !== undefined
@@ -10051,7 +10055,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   ): f64 | undefined {
     // A variable that is a value of its own, as a Map's entry is, holds what its fields do.
     if (
-      !this.isRef(cx, cx.localOf(root).type) ||
+      !this.isRef(cx, localOf(cx, root).type) ||
       this.state === null
     )
       return undefined;
@@ -10123,7 +10127,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const through = this.pointsTemporary(cx, e, false);
       return through.length > 0 ? through : [TEMPORARY];
     }
-    const type = cx.localOf(root).type;
+    const type = localOf(cx, root).type;
     if (!(
       this.isRef(cx, type) ||
       cx.typing.optionRef(type) !== undefined ||
@@ -10155,13 +10159,17 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     e: Ref<Expr>,
   ): void {
     if (this.state === null) return;
-    const was = cx.localOf(local);
+    const was = localOf(cx, local);
+    const wasName = was.name;
+    const wasType = was.type;
+    const wasMutable = was.mutable;
+    const wasParam = was.param;
     const id = was.id;
     const gathering = cx.addLocal({
-      name: was.name,
-      type: was.type,
-      mutable: was.mutable,
-      param: was.param,
+      name: wasName,
+      type: wasType,
+      mutable: wasMutable,
+      param: wasParam,
       id: SYNTHETIC * 2 + id,
     }).localId;
     this.hold(cx, gathering, e);
@@ -10283,7 +10291,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       )
         continue;
       if (!this.undropped(cx, d)) continue;
-      const type = cx.localOf(d).type;
+      const type = localOf(cx, d).type;
       for (const u of cx.typing.partsOf(type))
         if (this.isRef(cx, u) && parts.includes(cx.typing.rec(u).to))
           return false;
@@ -10308,7 +10316,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const root = this.rootOf(place);
     let type: Type | undefined =
       root !== undefined
-        ? cx.localOf(root).type
+        ? localOf(cx, root).type
         : place.startsWith("this.")
           ? cx.f.self?.type
           : undefined;
@@ -10921,7 +10929,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       this.keepOne(cx, target, e.value);
     if (
       local !== undefined &&
-      cx.typing.holdsRef(cx.localOf(local).type)
+      cx.typing.holdsRef(localOf(cx, local).type)
     )
       this.rehold(cx, local, e.value);
     if (
@@ -10983,7 +10991,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (e.kind !== "ident") return;
     const local = this.localAt(cx, e);
     if (local === undefined) return;
-    const type = cx.localOf(local).type;
+    const type = localOf(cx, local).type;
     if (typeof type === "string") return;
     if (cx.typing.kindOf(type) !== "class") return;
     const r = this.record(cx, type);
@@ -11148,7 +11156,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const local = e.kind === "ident" ? this.localAt(cx, e) : undefined;
     const held =
       local !== undefined
-        ? cx.localOf(local).type
+        ? localOf(cx, local).type
         : (this.storedType(cx, e) ?? cx.instance.types.get(e));
     if (held === undefined) return undefined;
     const whole = this.deref(cx, held);
@@ -11431,7 +11439,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         throw catalogued(
           "E0204",
           "moves.outlivedTemporary",
-          [cx.localOf(h).name],
+          [localOf(cx, h).name],
           t.at,
           t.to,
         );
@@ -11637,7 +11645,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
             catalogued(
               "E0204",
               "moves.outlivedTemporary",
-              [cx.localOf(h).name],
+              [localOf(cx, h).name],
               loan.start,
               loan.end,
             ),
@@ -11973,7 +11981,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (e.kind === "shorthand" || e.kind === "ident") {
       const local = cx.instance.locals.getById(e.id);
       return local !== undefined
-        ? String(cx.localOf(local).id)
+        ? String(localOf(cx, local).id)
         : undefined;
     }
     if (e.kind === "this" || e.kind === "super") return "this";
@@ -12084,8 +12092,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // Whether a closure holding a copy of this variable holds a mutable reference it lends again.
   reborrows(cx: Ref<MoveCx<T, B, I>>, from: LocalId): boolean {
     return (
-      cx.typing.isCopy(cx.localOf(from).type) &&
-      cx.typing.holdsMut(cx.localOf(from).type)
+      cx.typing.isCopy(localOf(cx, from).type) &&
+      cx.typing.holdsMut(localOf(cx, from).type)
     );
   }
 
@@ -12137,14 +12145,14 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     for (const c of parts) {
       if (
         !c.held ||
-        !cx.typing.isCopy(cx.localOf(c.from!).type)
+        !cx.typing.isCopy(localOf(cx, c.from!).type)
       )
         continue;
       let changed = false;
       for (const q of parts)
         if (q.place === c.place && q.mutable && !q.held) changed = true;
       if (!changed) continue;
-      const name = cx.localOf(c.from!).name;
+      const name = localOf(cx, c.from!).name;
       throw catalogued(
         "E0210",
         "moves.closureCopy",
@@ -12157,7 +12165,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       this.usable(cx, c.at, c.place);
       const copied =
         c.from !== undefined &&
-        cx.typing.isCopy(cx.localOf(c.from).type);
+        cx.typing.isCopy(localOf(cx, c.from).type);
       if (!c.held || copied) {
         const mutably = c.mutable || (c.held && this.reborrows(cx, c.from!));
         this.free(cx, c.place, c.at, mutably ? "lend mutably" : "read");
@@ -12165,7 +12173,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           this.lentOn.add(c.place);
       } else {
         this.free(cx, c.place, c.at, "move");
-        const name = cx.localOf(c.from!).name;
+        const name = localOf(cx, c.from!).name;
         const note = consumer("moves.movedIntoClosure", [name]);
         if (cx.tables.session.borrows !== undefined)
           this.borrowEvents.push({
@@ -12229,7 +12237,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         });
       else
         out.push({
-          place: String(cx.localOf(from).id),
+          place: String(localOf(cx, from).id),
           at: this.spot(cx, use as Named),
           from,
           mutable,
@@ -12257,9 +12265,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     for (const alias of inner.captures!.keys()) aliases.push(alias);
     for (let i: usize = 0; i < env.length; i++) {
       const id = env[i]!;
-      const name = cx.localOf(id).name;
+      const name = localOf(cx, id).name;
       out.push({
-        place: String(cx.localOf(id).id),
+        place: String(localOf(cx, id).id),
         at: { start: at.start, end: at.end, shown: name },
         from: id,
         mutable: changesCaptured(inner, aliases[i]!),
@@ -12448,11 +12456,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       }
       if (
         local === undefined ||
-        (this.isRef(cx, cx.localOf(local).type) &&
+        (this.isRef(cx, localOf(cx, local).type) &&
           !this.slotLoans.has(loan.start)) ||
         this.elsewhere(
           cx,
-          cx.localOf(local).type,
+          localOf(cx, local).type,
           false,
           parts,
           loan,
@@ -12509,7 +12517,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const n = parseInt(parts[0]!);
       const local = n !== undefined ? this.byId.get(n as usize) : undefined;
       if (local === undefined) return !loan.place.startsWith("param ");
-      type = cx.localOf(local).type;
+      type = localOf(cx, local).type;
     }
     let at: Type[] = [type];
     for (let i: usize = 1; i <= parts.length; i++) {
@@ -12552,7 +12560,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   private wholly(cx: Ref<MoveCx<T, B, I>>, loan: Ref<Loan>, t: Type): boolean {
     if (loan.call !== undefined) return false;
     for (const h of loan.holders) {
-      const type = cx.localOf(h).type;
+      const type = localOf(cx, h).type;
       if (!cx.typing.holdsRef(type) || !this.onlyPointsAt(cx, type, t))
         return false;
     }
@@ -12641,7 +12649,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (direct) return true;
     for (const h of loan.holders) {
       // Nothing loops over a closure or a generator no longer used, or points into one.
-      const kind = cx.typing.kindOf(cx.localOf(h).type);
+      const kind = cx.typing.kindOf(localOf(cx, h).type);
       const sealed =
         kind === "closure" || kind === "generator" || kind === "future";
       if (sealed && !used.includes(h)) continue;
@@ -12654,7 +12662,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // and an array loop keep one themselves. With `within`, also one that a value the holder keeps
   // or refers to has where the resume's walk reaches it.
   shifted(cx: Ref<MoveCx<T, B, I>>, h: LocalId, within: boolean): boolean {
-    const holder = cx.localOf(h);
+    const holder = localOf(cx, h);
     if (this.generatorLoops.has(h) || holder.id >= SYNTHETIC * 3) return false;
     const loop = holder.id >= SYNTHETIC && holder.id < SYNTHETIC * 2;
     const type = loop ? this.loopsOver.get(h) : holder.type;
@@ -12829,14 +12837,14 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       .map((part) => (part === "\0" ? "..." : part));
     let local: LocalId | undefined = undefined;
     for (const l of cx.instance.locals.values())
-      if (local === undefined && String(cx.localOf(l).id) === id)
+      if (local === undefined && String(localOf(cx, l).id) === id)
         local = l;
     const name =
-      local !== undefined ? cx.localOf(local).name : id;
+      local !== undefined ? localOf(cx, local).name : id;
     // A rest tuple's array is its elements from where its fixed ones end, as `t[1...]`.
     let lowered: Type | undefined = undefined;
     if (local !== undefined) {
-      const localType = cx.localOf(local).type;
+      const localType = localOf(cx, local).type;
       lowered = cx.typing.lower(localType);
     }
     const held = this.record(cx, lowered);

@@ -1083,7 +1083,7 @@ export function handleWorkerRequest(
       const parsedUnits = parseRuntimeUnitFlags(req.runtimeUnits!, {
         sourceRoot: sourceRoot(),
       });
-      if (!parsedUnits.ok)
+      if (parsedUnits.ok === false)
         return {
           id: req.id.clone(),
           exitCode: 2,
