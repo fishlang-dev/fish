@@ -80,6 +80,7 @@ export interface CodegenHost extends PrintHost {
   harness: boolean;
   fuzz: boolean;
   leaks: boolean;
+  ownership: boolean;
   profile: boolean;
   heapProfile: boolean;
   copies: boolean;
@@ -109,6 +110,7 @@ export interface CodegenHost extends PrintHost {
   self: ClassType | undefined;
   captured: Map<LocalId, string>;
   known: NodeMap<Expr, string>;
+  stackArrays: Set<usize>;
   // Where the Option an optional chain's link reads through lives, and what it is stored as.
   homes: Map<usize, [string, Type]>;
   // The operand of the `!` or narrowing `as` being evaluated as where its member lives.
@@ -1617,6 +1619,7 @@ export type Options = {
   sources?: Source[];
   harness?: boolean;
   leaks?: boolean;
+  ownership?: boolean;
   profile?: boolean | "heap" | "trace" | "copies";
   debug?: boolean;
   coverage?: boolean;

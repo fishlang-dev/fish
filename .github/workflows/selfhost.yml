@@ -37,6 +37,8 @@ jobs:
         run: sh scripts/bootstrap.sh
       - name: Check compiler with zero warnings
         run: build/fishc check --deny-warnings src/main.fsh
+      - name: Lint foreign code allowlist
+        run: build/fishc run scripts/foreign_lint.fsh -- --check
       - name: Golden programs
         run: build/fishc run tests/run.fsh -- --fishc "$PWD/build/fishc"
       - name: Release golden programs
@@ -83,6 +85,8 @@ jobs:
         run: sh scripts/bootstrap.sh
       - name: Check compiler with zero warnings
         run: build/fishc check --deny-warnings src/main.fsh
+      - name: Lint foreign code allowlist
+        run: build/fishc run scripts/foreign_lint.fsh -- --check
       - name: Upload built fishc
         uses: actions/upload-artifact@v4
         with:

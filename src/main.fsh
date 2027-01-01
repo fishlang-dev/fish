@@ -1662,6 +1662,7 @@ function compiledIn(
   profile: Profiling = false,
   keep: boolean = false,
   allowRuntimeExports: boolean = false,
+  ownership: boolean = false,
 ): Compiled {
   let program = compilation;
   program.session.build = buildFor(program.session.build, undefined, release);
@@ -1688,6 +1689,7 @@ function compiledIn(
     library,
     sources,
     leaks,
+    ownership,
     profile,
     debug,
     failed,
@@ -17839,6 +17841,9 @@ async function main(): Promise<void> {
         debugInfo,
         looked,
         profile,
+        false,
+        false,
+        sanitize !== undefined && sanitize.includes("ownership"),
       );
       reportTimings(
         made.checked.tables.session,

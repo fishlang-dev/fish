@@ -329,7 +329,7 @@ export class JsValues<H extends CodegenHost> {
         cg.emit(`${part} = load ${cg.llvm(r.element)}, ptr ${at}`);
         new JsValues(cg).leftover(part, r.element);
       });
-      this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
+      this.arrays().freeBuffer(type as ArrayType, v, data);
     } else if (r.kind === "fixed" || r.kind === "object") {
       const parts =
         r.kind === "fixed"
