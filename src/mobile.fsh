@@ -311,28 +311,55 @@ function headerOf(name: string, exports: Ref<Export[]>): string {
   ].join("\n");
 }
 
-const GLUE = String.raw`#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
+// The Fish glue for mobile targets: copies UTF-8 strings across the C ABI and holds the last
+// returned string buffer until the next call. Exported through Fish's --lib C-ABI pipeline.
+const GLUE = String.raw`declare function malloc(size: usize): MutPtr<u8>;
+declare function free(p: MutPtr<u8>): void;
+declare function memcpy(dst: MutPtr<u8>, src: Ptr<u8>, n: usize): MutPtr<u8>;
 
-static _Thread_local uint8_t *fishmobile_text_at;
-static _Thread_local int64_t fishmobile_text_size;
+const _fishmobile_text_at = new Atomic<usize>(0);
+const _fishmobile_text_size = new Atomic<i64>(0);
 
-void fishmobile_copy(const uint8_t *from, uint8_t *to, int64_t size) {
-  if (size > 0) memcpy(to, from, (size_t)size);
+export function fishmobile_copy(from: Ptr<u8>, to: MutPtr<u8>, size: i64): void {
+  if (size > 0) unsafe { memcpy(to, from, size as usize) };
 }
 
-void fishmobile_give(const uint8_t *text, int64_t size) {
-  free(fishmobile_text_at);
-  fishmobile_text_at = malloc((size_t)size + 1);
-  if (size > 0) memcpy(fishmobile_text_at, text, (size_t)size);
-  fishmobile_text_at[size] = 0;
-  fishmobile_text_size = size;
+export function fishmobile_give(text: Ptr<u8>, size: i64): void {
+  const prev = _fishmobile_text_at.load();
+  if (prev !== 0) unsafe { free(prev as MutPtr<u8>) };
+  const buf = unsafe { malloc((size as usize) + 1) };
+  if (size > 0) unsafe { memcpy(buf, text, size as usize) };
+  unsafe { buf.offset(size).write(0 as u8) };
+  _fishmobile_text_at.store(unsafe { buf as usize });
+  _fishmobile_text_size.store(size);
 }
 
-const uint8_t *fishmobile_result(int64_t *size) {
-  *size = fishmobile_text_size;
-  return fishmobile_text_at;
+export function fishmobile_result(size: MutPtr<i64>): Ptr<u8> {
+  unsafe { size.write(_fishmobile_text_size.load()) };
+  return unsafe { _fishmobile_text_at.load() as Ptr<u8> };
+}
+`;
+
+// Tiny unavoidable C shim for JNIEnv's indirect vtable calls on Android.
+export const JNI_SHIM_C = String.raw`#include <jni.h>
+#include <stdint.h>
+
+int64_t fishjni_array_len(JNIEnv *env, jbyteArray arr) {
+  return (int64_t)(*env)->GetArrayLength(env, arr);
+}
+
+const uint8_t *fishjni_get_bytes(JNIEnv *env, jbyteArray arr) {
+  return (const uint8_t *)(*env)->GetByteArrayElements(env, arr, NULL);
+}
+
+void fishjni_release_bytes(JNIEnv *env, jbyteArray arr, const uint8_t *at) {
+  (*env)->ReleaseByteArrayElements(env, arr, (jbyte *)at, JNI_ABORT);
+}
+
+jbyteArray fishjni_new_bytes(JNIEnv *env, const uint8_t *at, int64_t size) {
+  jbyteArray out = (*env)->NewByteArray(env, (jsize)size);
+  if (out != NULL && size > 0) (*env)->SetByteArrayRegion(env, out, 0, (jsize)size, (const jbyte *)at);
+  return out;
 }
 `;
 
@@ -441,8 +468,55 @@ function kotlinOf(name: string, exports: Ref<Export[]>): string {
   return `// Calls ${name}'s Fish exports in lib${name}.so.\npackage ${kotlinPackage(name)}\n\nobject ${type} {\n    init {\n        System.loadLibrary("${name}")\n    }\n\n${wrappers.join("\n")}\n\n${externals.join("\n")}\n}\n`;
 }
 
-function jniOf(name: string, exports: Ref<Export[]>, header: string): string {
+function jniFishType(t: string): string {
+  switch (t) {
+    case "i8":
+    case "u8":
+      return "i8";
+    case "i16":
+    case "u16":
+      return "i16";
+    case "i32":
+    case "u32":
+      return "i32";
+    case "i64":
+    case "u64":
+    case "isize":
+    case "usize":
+      return "i64";
+    case "f32":
+      return "f32";
+    case "f64":
+      return "f64";
+    case "boolean":
+      return "u8";
+    case "string":
+      return "Ptr<u8>";
+    default:
+      return "void";
+  }
+}
+
+function fishDecl(e: Ref<Export>): string {
+  let params: string[] = [];
+  for (let i = 0; i < e.params.length; i++) {
+    const t = e.params[i]!.type;
+    if (t === "string") params.push(`p${i}: Ptr<u8>, p${i}_size: i64`);
+    else if (t === "boolean") params.push(`p${i}: i32`);
+    else params.push(`p${i}: ${t}`);
+  }
+  const ret =
+    e.returns === "string"
+      ? "void"
+      : e.returns === "boolean"
+        ? "i32"
+        : e.returns;
+  return `declare function fishmobile_${e.name}(${params.join(", ")}): ${ret};`;
+}
+
+function jniOf(name: string, exports: Ref<Export[]>): string {
   const prefix = `Java_${kotlinPackage(name).replaceAll(".", "_")}_${typeName(name)}_`;
+  const decls = exports.map((e) => fishDecl(e)).join("\n");
   let funcs: string[] = [];
   for (const e of exports) {
     let params: string[] = [];
@@ -451,36 +525,50 @@ function jniOf(name: string, exports: Ref<Export[]>, header: string): string {
     let args: string[] = [];
     for (let i = 0; i < e.params.length; i++) {
       const t = e.params[i]!.type;
-      params.push(`${row(t)[5]} p${i}`);
+      params.push(`p${i}: ${jniFishType(t)}`);
       if (t === "string") {
-        before.push(`  jsize p${i}_size = (*env)->GetArrayLength(env, p${i});`);
-        before.push(
-          `  jbyte *p${i}_at = (*env)->GetByteArrayElements(env, p${i}, NULL);`,
-        );
-        after.push(
-          `  (*env)->ReleaseByteArrayElements(env, p${i}, p${i}_at, JNI_ABORT);`,
-        );
-        args.push(`(const uint8_t *)p${i}_at, (int64_t)p${i}_size`);
-      } else if (t === "boolean") args.push(`p${i} ? 1 : 0`);
-      else args.push(`(${row(t)[1]})p${i}`);
+        before.push(`  const p${i}_size = unsafe { fishjni_array_len(env, p${i}) };`);
+        before.push(`  const p${i}_at = unsafe { fishjni_get_bytes(env, p${i}) };`);
+        after.push(`  unsafe { fishjni_release_bytes(env, p${i}, p${i}_at) };`);
+        args.push(`p${i}_at, p${i}_size`);
+      } else if (t === "boolean") args.push(`p${i} !== 0 ? 1 : 0`);
+      else if (jniFishType(t) !== t) args.push(`p${i} as ${t}`);
+      else args.push(`p${i}`);
     }
-    const call = `fishmobile_${e.name}(${args.join(", ")})`;
+    const call = `unsafe { fishmobile_${e.name}(${args.join(", ")}) }`;
     let body = [...before];
     if (e.returns === "void" || e.returns === "string") body.push(`  ${call};`);
-    else body.push(`  ${row(e.returns)[1]} r = ${call};`);
+    else body.push(`  const r = ${call};`);
     for (const l of after) body.push(l);
-    if (e.returns === "string") body.push("  return fishmobile_bytes(env);");
+    if (e.returns === "string") body.push("  return _fishmobile_bytes(env);");
     else if (e.returns === "boolean")
-      body.push("  return r != 0 ? JNI_TRUE : JNI_FALSE;");
-    else if (e.returns !== "void")
-      body.push(`  return (${row(e.returns)[5]})r;`);
+      body.push("  return r !== 0 ? (1 as u8) : (0 as u8);");
+    else if (e.returns !== "void") {
+      const jt = jniFishType(e.returns);
+      body.push(jt !== e.returns ? `  return r as ${jt};` : "  return r;");
+    }
+    const envName =
+      e.returns === "string" || e.params.some((p) => p.type === "string")
+        ? "env"
+        : "_env";
     funcs.push(
-      `JNIEXPORT ${row(e.returns)[5]} JNICALL ${prefix}${jniName(nativeName(e))}(JNIEnv *env, jclass cls${params.map((p) => `, ${p}`).join("")}) {\n${body.join("\n")}\n}\n`,
+      `export function ${prefix}${jniName(nativeName(e))}(${envName}: Ptr<u8>, _cls: Ptr<u8>${params.map((p) => `, ${p}`).join("")}): ${jniFishType(e.returns)} {\n${body.join("\n")}\n}\n`,
     );
   }
-  const bytes =
-    "static jbyteArray fishmobile_bytes(JNIEnv *env) {\n  int64_t size = 0;\n  const uint8_t *at = fishmobile_result(&size);\n  jbyteArray out = (*env)->NewByteArray(env, (jsize)size);\n  if (out != NULL && size > 0) (*env)->SetByteArrayRegion(env, out, 0, (jsize)size, (const jbyte *)at);\n  return out;\n}\n";
-  return `${GLUE}\n#include <jni.h>\n\n${header}\n${bytes}\n${funcs.join("\n")}`;
+  const jniHelpers = `declare function fishjni_array_len(env: Ptr<u8>, arr: Ptr<u8>): i64;
+declare function fishjni_get_bytes(env: Ptr<u8>, arr: Ptr<u8>): Ptr<u8>;
+declare function fishjni_release_bytes(env: Ptr<u8>, arr: Ptr<u8>, at: Ptr<u8>): void;
+declare function fishjni_new_bytes(env: Ptr<u8>, at: Ptr<u8>, size: i64): Ptr<u8>;
+
+${decls}
+
+function _fishmobile_bytes(env: Ptr<u8>): Ptr<u8> {
+  let size: i64 = 0;
+  const at = fishmobile_result(unsafe { mutPtrOf(size) });
+  return unsafe { fishjni_new_bytes(env, at, size) };
+}
+`;
+  return `${GLUE}\n${jniHelpers}\n${funcs.join("\n")}`;
 }
 
 // The C++ Turbo Module. It fills methodMap_ itself, as React Native's codegen would, so the app
@@ -622,7 +710,7 @@ export function mobileOf(src: string, specifier: string, name: string): Mobile {
     header,
     modulemap: `module ${type}Native {\n  header "${type}.h"\n  export *\n}\n`,
     swift: swiftOf(name, exports),
-    jni: jniOf(name, exports, header),
+    jni: jniOf(name, exports),
     kotlin: kotlinOf(name, exports),
     module: moduleOf(name, exports),
     spec: specOf(name, exports),

@@ -208,10 +208,15 @@ import {
   writeNpmPackage,
   type NpmPackageMeta,
 } from "./npm.fsh";
-import { pythonOf } from "./python.fsh";
+import { pythonOf, PYTHON_SHIM_C } from "./python.fsh";
 import { componentOf } from "./component.fsh";
-import { mobileOf, typeName, type Mobile } from "./mobile.fsh";
-import { bareMetalRefusal, boardSource, linkerScript } from "./mcu.fsh";
+import { JNI_SHIM_C, mobileOf, typeName, type Mobile } from "./mobile.fsh";
+import {
+  bareMetalRefusal,
+  boardSource,
+  linkerScript,
+  startupShim,
+} from "./mcu.fsh";
 import { bundleKept, NPM_MARK, npmPartsIn, type NpmPart } from "./bundle.fsh";
 import { JS_NATIVE } from "./js_native.fsh";
 import {
@@ -1490,6 +1495,7 @@ export function buildLibrary(
   debug = false,
   glue?: string,
   glueFlags: string[] = [],
+  glueShim?: string,
 ): { warnings: CompileError[]; looked: string[] } {
   const src = readFileSync(file, "utf8");
   let { core, caches } = apart(session);
@@ -1548,22 +1554,58 @@ export function buildLibrary(
     );
     for (const o of cachedObjects(building, rtUnits)) objects.push(o);
     for (const o of mathObjects(building, [...target.compile])) objects.push(o);
+    let glueObj: string | undefined = undefined;
+    if (glue !== undefined && glue!.endsWith(".fsh")) {
+      const glueSrc = readFileSync(glue!, "utf8");
+      let glueCore = newSession();
+      glueCore.build = buildFor(glueCore.build, target.triple, release);
+      let glueLooked: string[] = [];
+      const glueMade = compiledIn(
+        newCompilation(glueCore),
+        glueSrc,
+        glue!,
+        release,
+        panic,
+        true,
+        false,
+        debug,
+        glueLooked,
+      );
+      const glueObject = join(dir, "glue.o");
+      run(
+        [
+          target.cc ?? "clang",
+          ...target.compile,
+          "-c",
+          "-fPIC",
+          "-x",
+          "ir",
+          "-",
+          "-o",
+          glueObject,
+          optimize,
+          ...g,
+        ],
+        glueMade.ir.join("\n"),
+      );
+      glueObj = glueObject;
+      objects.push(glueObject);
+    }
     if (kind === "shared") {
       const darwin =
         target.triple === ""
           ? process.platform === "darwin"
           : target.triple.includes("-apple-");
       const extension = darwin ? "dylib" : "so";
+      const cGluePath =
+        glue !== undefined && !glue!.endsWith(".fsh") ? glue! : glueShim;
       const glued =
         glue === undefined
           ? [...none]
           : [
-              ...glueFlags,
-              "-x",
-              "c",
-              glue!,
-              "-x",
-              "none",
+              ...(cGluePath !== undefined
+                ? [...glueFlags, "-x", "c", cGluePath!, "-x", "none"]
+                : none),
               ...(darwin ? ["-undefined", "dynamic_lookup"] : none),
             ];
       const written =
@@ -1617,7 +1659,9 @@ export function buildLibrary(
         ],
         ir,
       );
-      if (glue !== undefined) {
+      const cGluePath =
+        glue !== undefined && !glue!.endsWith(".fsh") ? glue! : glueShim;
+      if (cGluePath !== undefined && glueObj === undefined) {
         const glueObject = join(dir, "glue.o");
         run([
           target.cc ?? "clang",
@@ -1627,13 +1671,30 @@ export function buildLibrary(
           "-fPIC",
           "-x",
           "c",
-          glue!,
+          cGluePath!,
           "-o",
           glueObject,
           optimize,
           ...g,
         ]);
         objects.push(glueObject);
+      } else if (cGluePath !== undefined) {
+        const shimObject = join(dir, "shim.o");
+        run([
+          target.cc ?? "clang",
+          ...target.compile,
+          ...glueFlags,
+          "-c",
+          "-fPIC",
+          "-x",
+          "c",
+          cGluePath!,
+          "-o",
+          shimObject,
+          optimize,
+          ...g,
+        ]);
+        objects.push(shimObject);
       }
       const archive =
         shim !== undefined
@@ -1890,9 +1951,36 @@ function buildBareMetal(
     );
   const dir = scratchDir("fishc-mcu-");
   try {
-    const board = join(dir, "board.c");
+    const boardFsh = join(dir, "board.fsh");
+    const boardIr = join(dir, "board.ll");
+    const startup = join(dir, "startup.c");
     const script = join(dir, "link.ld");
-    writeFileSync(board, boardSource(arena));
+    const boardText = boardSource(arena);
+    writeFileSync(boardFsh, boardText);
+    let boardCore = newSession();
+    boardCore.build = buildFor(boardCore.build, target.triple, release);
+    let boardLooked: string[] = [];
+    const boardMade = compiledIn(
+      newCompilation(boardCore),
+      boardText,
+      boardFsh,
+      release,
+      "abort",
+      true,
+      false,
+      debug,
+      boardLooked,
+    );
+    writeFileSync(
+      boardIr,
+      boardMade.ir
+        .join("\n")
+        .replace(
+          "@fsh_rt_frames = external thread_local global ptr",
+          "@fsh_rt_frames = global ptr null",
+        ),
+    );
+    writeFileSync(startup, startupShim(arena));
     writeFileSync(script, linkerScript(target.triple));
     const none: string[] = [];
     const args = [
@@ -1901,9 +1989,10 @@ function buildBareMetal(
       "-x",
       "ir",
       "-",
+      boardIr,
       "-x",
       "c",
-      board,
+      startup,
       "-x",
       "none",
       `-Wl,-T,${script}`,
@@ -10543,7 +10632,7 @@ function buildAddon(
       output = building;
     }
     writeFileSync(entry, made.fish);
-    writeFileSync(join(dir, "glue.c"), made.glue);
+    writeFileSync(join(dir, "glue.fsh"), made.glue);
     const built = buildLibrary(
       session,
       entry,
@@ -10554,7 +10643,7 @@ function buildAddon(
       [],
       hostTarget(),
       debug,
-      join(dir, "glue.c"),
+      join(dir, "glue.fsh"),
     );
     for (const w of built.warnings)
       console.error(painted(w, file, src, "warning"));
@@ -10642,7 +10731,7 @@ function buildNpm(
     const from = relative(dir, resolve(file));
     const made = addonOf(src, from.startsWith(".") ? from : `./${from}`);
     writeFileSync(entry, made.fish);
-    writeFileSync(join(dir, "glue.c"), made.glue);
+    writeFileSync(join(dir, "glue.fsh"), made.glue);
     mkdirSync(dirname(addonPath), { recursive: true });
     const built = buildLibrary(
       session,
@@ -10654,7 +10743,7 @@ function buildNpm(
       [],
       hostTarget(),
       debug,
-      join(dir, "glue.c"),
+      join(dir, "glue.fsh"),
     );
     for (const w of built.warnings)
       console.error(painted(w, file, src, "warning"));
@@ -10708,7 +10797,6 @@ function buildPython(
   const dir = scratchDir("fishc-python-");
   const entry = join(dir, "python.fsh");
   try {
-    const includes = pythonIncludes();
     const from = relative(dir, resolve(file));
     const made = pythonOf(
       src,
@@ -10716,7 +10804,8 @@ function buildPython(
       module,
     );
     writeFileSync(entry, made.fish);
-    writeFileSync(join(dir, "glue.c"), made.glue);
+    writeFileSync(join(dir, "glue.fsh"), made.glue);
+    writeFileSync(join(dir, "shim.c"), PYTHON_SHIM_C);
     const warnings = buildLibrary(
       session,
       entry,
@@ -10727,8 +10816,9 @@ function buildPython(
       [],
       hostTarget(),
       debug,
-      join(dir, "glue.c"),
-      [...includes, "-DPy_LIMITED_API=0x030A0000"],
+      join(dir, "glue.fsh"),
+      [],
+      join(dir, "shim.c"),
     ).warnings;
     for (const w of warnings) console.error(painted(w, file, src, "warning"));
     writeFileSync(join(dirname(output), `${module}.pyi`), made.pyi);
@@ -10775,8 +10865,10 @@ function buildComponent(
       basename(file, ".fsh"),
     );
     writeFileSync(entry, made.fish);
-    const glue = join(dir, "glue.c");
+    const glue = join(dir, "glue.fsh");
     writeFileSync(glue, made.glue);
+    const shim = join(dir, "shim.c");
+    writeFileSync(shim, made.shim);
     const wit = join(dir, "world.wit");
     writeFileSync(wit, made.wit);
     const core = join(dir, "core.wasm");
@@ -10786,6 +10878,7 @@ function buildComponent(
       entry,
       core,
       glue,
+      shim,
       release,
       target,
       debug,
@@ -10830,6 +10923,7 @@ function linkedReactor(
   file: string,
   out: string,
   glue: string,
+  shim: string,
   release: boolean,
   target: Target,
   debug: boolean,
@@ -10849,6 +10943,23 @@ function linkedReactor(
     debug,
     looked,
   );
+  const glueSrc = readFileSync(glue, "utf8");
+  let glueCore = newSession();
+  glueCore.build = buildFor(glueCore.build, target.triple, release);
+  let glueLooked: string[] = [];
+  const glueMade = compiledIn(
+    newCompilation(glueCore),
+    glueSrc,
+    glue,
+    release,
+    "abort",
+    true,
+    false,
+    debug,
+    glueLooked,
+  );
+  const glueIr = `${glue}.ll`;
+  writeFileSync(glueIr, glueMade.ir.join("\n"));
   const pieces: Ref<string[]> = made.ir;
   if (rustShim(made.loaded.rust, made.checked) !== undefined)
     refuseForeignRust(target);
@@ -10870,9 +10981,10 @@ function linkedReactor(
       "-x",
       "ir",
       "-",
+      glueIr,
       "-x",
       "c",
-      glue,
+      shim,
       "-x",
       "none",
       ...objects,
@@ -11015,7 +11127,7 @@ function buildIos(
 ): CompileError[] {
   const type = typeName(made.name);
   const lib = `lib${made.name}.a`;
-  const glue = join(dir, "glue.c");
+  const glue = join(dir, "glue.fsh");
   writeFileSync(glue, made.glue);
   const slices: [string, string, string][] = [
     ["arm64-apple-ios13.0", "iphoneos", "device"],
@@ -11142,8 +11254,10 @@ function buildAndroid(
   sysroot: string | undefined,
 ): CompileError[] {
   const clang = ndkClang(sysroot);
-  const glue = join(dir, "jni.c");
+  const glue = join(dir, "jni.fsh");
+  const shim = join(dir, "jni_shim.c");
   writeFileSync(glue, made.jni);
+  writeFileSync(shim, JNI_SHIM_C);
   const abis: [string, string, string[]][] = [
     ["aarch64-linux-android28", "arm64-v8a", ["-fno-global-isel"]],
     ["x86_64-linux-android28", "x86_64", []],
@@ -11172,6 +11286,8 @@ function buildAndroid(
       target,
       debug,
       glue,
+      [],
+      shim,
     ).warnings;
   }
   writeFileSync(join(output, `${typeName(made.name)}.kt`), made.kotlin);

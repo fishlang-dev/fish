@@ -10,7 +10,6 @@
 // value as the zero-extended bits of its own type in a 64-bit slot, which reads back right whatever
 // type the slot was joined to, so only the call's edges care about the joined types.
 import { catalogued, CompileError } from "./diag.fsh";
-import { C_TYPES } from "./emit.fsh";
 import type { Ids } from "./nodes.fsh";
 import {
   parse,
@@ -21,10 +20,12 @@ import {
   type TypeNode,
 } from "./parser.fsh";
 
-// What a component build writes: the generated entry, the C glue, the WIT, and its world's name.
+// What a component build writes: the generated entry, the Fish canonical ABI glue, the tiny
+// wasm32 export/import attribute shim, the WIT, and its world's name.
 export type Component = {
   fish: string;
   glue: string;
+  shim: string;
   wit: string;
   world: string;
 };
@@ -1113,46 +1114,76 @@ function entryOf(specifier: string, exports: Ref<Exported[]>): string {
   return `import { ${names.join(", ")} } from ${JSON.stringify(specifier)};\n\n${FISH_DECLARED}\n${g.out.join("\n")}\n${wrappers.join("\n")}`;
 }
 
-const GLUE = `#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
+// Fish canonical ABI glue: arena allocation for host-visible buffers, bitcast helpers, and
+// flat-value marshaling. Compiled through Fish's --lib C-ABI pipeline.
+const GLUE = String.raw`declare function malloc(size: usize): MutPtr<u8>;
+declare function realloc(p: MutPtr<u8>, size: usize): MutPtr<u8>;
+declare function free(p: MutPtr<u8>): void;
 
-// What Fish allocates for the other side to read: released past a mark after an import's call, and
-// all of it by an export's post-return function once the host has read the results.
-static void **fishwit_held = 0;
-static uint32_t fishwit_count = 0;
-static uint32_t fishwit_room = 0;
+const _fishwit_held = new Atomic<usize>(0);
+const _fishwit_count = new Atomic<u32>(0);
+const _fishwit_room = new Atomic<u32>(0);
 
-uint32_t fishwit_alloc(uint32_t size, uint32_t align) {
-  if (size == 0) return align;
-  void *p = malloc(size);
-  if (fishwit_count == fishwit_room) {
-    fishwit_room = fishwit_room == 0 ? 16 : fishwit_room * 2;
-    fishwit_held = realloc(fishwit_held, fishwit_room * sizeof(void *));
+export function fishwit_alloc(size: u32, align: u32): u32 {
+  if (size === 0) return align;
+  const p = unsafe { malloc(size as usize) };
+  const count = _fishwit_count.load();
+  let room = _fishwit_room.load();
+  let held = unsafe { _fishwit_held.load() as MutPtr<usize> };
+  if (count === room) {
+    room = room === 0 ? 16 : room * 2;
+    held = unsafe { realloc(held as MutPtr<u8>, (room as usize) * 8) as MutPtr<usize> };
+    _fishwit_held.store(unsafe { held as usize });
+    _fishwit_room.store(room);
   }
-  fishwit_held[fishwit_count++] = p;
-  return (uint32_t)(uintptr_t)p;
+  unsafe { held.offset(count as i64).write(p as usize) };
+  _fishwit_count.store(count + 1);
+  return unsafe { p as usize } as u32;
 }
 
-uint32_t fishwit_mark(void) { return fishwit_count; }
-
-void fishwit_release(uint32_t mark) {
-  while (fishwit_count > mark) free(fishwit_held[--fishwit_count]);
+export function fishwit_mark(): u32 {
+  return _fishwit_count.load();
 }
 
-void fishwit_free(uint32_t p) { free((void *)(uintptr_t)p); }
+export function fishwit_release(mark: u32): void {
+  let count = _fishwit_count.load();
+  const held = unsafe { _fishwit_held.load() as MutPtr<usize> };
+  while (count > mark) {
+    count -= 1;
+    const addr = unsafe { held.offset(count as i64).read() };
+    if (addr !== 0) unsafe { free(addr as MutPtr<u8>) };
+  }
+  _fishwit_count.store(count);
+}
 
-static float fishwit_f32(uint32_t b) { float f; memcpy(&f, &b, 4); return f; }
-static double fishwit_f64(uint64_t b) { double f; memcpy(&f, &b, 8); return f; }
-static uint64_t fishwit_bits32(float f) { uint32_t b; memcpy(&b, &f, 4); return b; }
-static uint64_t fishwit_bits64(double f) { uint64_t b; memcpy(&b, &f, 8); return b; }
+export function fishwit_free(p: u32): void {
+  if (p !== 0) unsafe { free((p as usize) as MutPtr<u8>) };
+}
 
-// What the host allocates arguments and imports' results in. An empty one is given no memory, so
-// only a string or list with items is freed.
-__attribute__((export_name("cabi_realloc"))) void *cabi_realloc(void *old, size_t old_size, size_t align, size_t size) {
-  (void)old_size;
-  if (size == 0) return (void *)align;
-  return realloc(old, size);
+export function fishwit_cabi_realloc(
+  old: MutPtr<u8>,
+  _oldSize: usize,
+  align: usize,
+  size: usize,
+): MutPtr<u8> {
+  if (size === 0) return unsafe { align as MutPtr<u8> };
+  return unsafe { realloc(old, size) };
+}
+
+function fishwit_f32(b: u32): f32 {
+  return unsafe { (ptrOf(b) as Ptr<f32>).read() };
+}
+
+function fishwit_f64(b: u64): f64 {
+  return unsafe { (ptrOf(b) as Ptr<f64>).read() };
+}
+
+function fishwit_bits32(f: f32): u64 {
+  return unsafe { (ptrOf(f) as Ptr<u32>).read() } as u64;
+}
+
+function fishwit_bits64(f: f64): u64 {
+  return unsafe { (ptrOf(f) as Ptr<u64>).read() };
 }
 `;
 
@@ -1166,26 +1197,25 @@ const coreC = (ct: string) => CORE_C.get(ct)!;
 
 // A flat core value into its slot's bits, and a slot's bits back to a core value.
 function pack(ct: string, e: string): string {
-  if (ct === "i32") return `(uint32_t)(${e})`;
-  if (ct === "i64") return `(uint64_t)(${e})`;
+  if (ct === "i32") return `(${e} as u32) as u64`;
+  if (ct === "i64") return `${e} as u64`;
   return ct === "f32" ? `fishwit_bits32(${e})` : `fishwit_bits64(${e})`;
 }
 
 function unpack(ct: string, e: string): string {
-  if (ct === "i32") return `(int32_t)(uint32_t)${e}`;
-  if (ct === "i64") return `(int64_t)${e}`;
-  return ct === "f32" ? `fishwit_f32((uint32_t)${e})` : `fishwit_f64(${e})`;
+  if (ct === "i32") return `(${e} as u32) as i32`;
+  if (ct === "i64") return `${e} as i64`;
+  return ct === "f32" ? `fishwit_f32(${e} as u32)` : `fishwit_f64(${e})`;
 }
 
-const memC = (name: string) =>
-  name === "boolean" ? "uint8_t" : C_TYPES.get(name)!;
-const at = (base: string, off: usize) =>
-  off === 0 ? base : `(${base} + ${off})`;
+const memFish = (name: string) => (name === "boolean" ? "u8" : name);
 const signed = (name: string) =>
   name === "i8" || name === "i16" || name === "i32";
+const fAt = (base: string, off: usize) =>
+  off === 0 ? base : `unsafe { ${base}.offset(${off}) }`;
 
-// C writing a `t` to memory at `base` from the flat slots `s[k]` on.
-function cStore(
+// Fish writing a `t` to memory at `base` from the flat slots `s[k]` on.
+function fStore(
   t: Ref<Wit>,
   base: string,
   s: string,
@@ -1193,26 +1223,34 @@ function cStore(
   ind: string,
   out: Mut<string[]>,
 ): void {
-  const slot = `${s}[${k}]`;
+  const slot = `${s}[${k}]!`;
   if (t.kind === "prim") {
     if (t.name === "boolean")
-      out.push(`${ind}*(uint8_t *)${base} = (uint32_t)${slot} != 0;`);
-    else if (t.name === "f32")
-      out.push(`${ind}*(float *)${base} = fishwit_f32((uint32_t)${slot});`);
-    else if (t.name === "f64")
-      out.push(`${ind}*(double *)${base} = fishwit_f64(${slot});`);
-    else if (t.name === "i64" || t.name === "u64")
-      out.push(`${ind}*(uint64_t *)${base} = ${slot};`);
-    else
       out.push(
-        `${ind}*(${memC(t.name)} *)${base} = (${memC(t.name)})(uint32_t)${slot};`,
+        `${ind}unsafe { (${base} as MutPtr<u8>).write((${slot} as u32) !== 0 ? (1 as u8) : (0 as u8)) };`,
       );
+    else if (t.name === "f32")
+      out.push(
+        `${ind}unsafe { (${base} as MutPtr<f32>).write(fishwit_f32(${slot} as u32)) };`,
+      );
+    else if (t.name === "f64")
+      out.push(
+        `${ind}unsafe { (${base} as MutPtr<f64>).write(fishwit_f64(${slot})) };`,
+      );
+    else if (t.name === "i64" || t.name === "u64")
+      out.push(`${ind}unsafe { (${base} as MutPtr<u64>).write(${slot}) };`);
+    else {
+      const mt = memFish(t.name);
+      out.push(
+        `${ind}unsafe { (${base} as MutPtr<${mt}>).write((${slot} as u32) as ${mt}) };`,
+      );
+    }
     return;
   }
   if (t.kind === "string" || t.kind === "list") {
     add(out, [
-      `${ind}*(uint32_t *)${base} = (uint32_t)${slot};`,
-      `${ind}*(uint32_t *)${at(base, 4)} = (uint32_t)${s}[${k + 1}];`,
+      `${ind}unsafe { (${base} as MutPtr<u32>).write(${slot} as u32) };`,
+      `${ind}unsafe { (${fAt(base, 4)} as MutPtr<u32>).write(${s}[${k + 1}]! as u32) };`,
     ]);
     return;
   }
@@ -1221,28 +1259,32 @@ function cStore(
     let next = k;
     for (let i: usize = 0; i < t.fields.length; i++) {
       const f: Ref<Wit> = t.fields[i]!.type;
-      cStore(f, at(base, o.offsets[i]!), s, next, ind, out);
+      fStore(f, fAt(base, o.offsets[i]!), s, next, ind, out);
       next += flatOf(f).length;
     }
     return;
   }
   const cases = casesOf(t);
-  const d = memC(discType(cases.length));
-  out.push(`${ind}*(${d} *)${base} = (${d})(uint32_t)${slot};`);
+  const d = discType(cases.length);
+  out.push(
+    `${ind}unsafe { (${base} as MutPtr<${d}>).write((${slot} as u32) as ${d}) };`,
+  );
   if (!cases.some((p) => p.length > 0)) return;
   const off = payloadOffset(t);
-  out.push(`${ind}switch ((uint32_t)${slot}) {`);
+  out.push(`${ind}switch (${slot} as u32) {`);
   for (let i: usize = 0; i < cases.length; i++) {
     if (cases[i]!.length === 0) continue;
-    out.push(`${ind}case ${i}:`);
-    cStore(cases[i]![0]!, at(base, off), s, k + 1, `${ind}  `, out);
-    out.push(`${ind}  break;`);
+    out.push(`${ind}  case ${i}: {`);
+    fStore(cases[i]![0]!, fAt(base, off), s, k + 1, `${ind}    `, out);
+    out.push(`${ind}    break;`);
+    out.push(`${ind}  }`);
   }
+  out.push(`${ind}  default: break;`);
   out.push(`${ind}}`);
 }
 
-// C reading a `t` from memory at `base` into the flat slots `s[k]` on.
-function cLoad(
+// Fish reading a `t` from memory at `base` into the flat slots `s[k]` on.
+function fLoad(
   t: Ref<Wit>,
   base: string,
   s: string,
@@ -1253,22 +1295,29 @@ function cLoad(
   const slot = `${s}[${k}]`;
   if (t.kind === "prim") {
     if (t.name === "f32")
-      out.push(`${ind}${slot} = fishwit_bits32(*(float *)${base});`);
+      out.push(
+        `${ind}${slot} = fishwit_bits32(unsafe { (${base} as Ptr<f32>).read() });`,
+      );
     else if (t.name === "f64")
-      out.push(`${ind}${slot} = fishwit_bits64(*(double *)${base});`);
+      out.push(
+        `${ind}${slot} = fishwit_bits64(unsafe { (${base} as Ptr<f64>).read() });`,
+      );
     else if (t.name === "i64" || t.name === "u64")
-      out.push(`${ind}${slot} = *(uint64_t *)${base};`);
+      out.push(`${ind}${slot} = unsafe { (${base} as Ptr<u64>).read() };`);
     else if (signed(t.name))
       out.push(
-        `${ind}${slot} = (uint32_t)(int32_t)*(${memC(t.name)} *)${base};`,
+        `${ind}${slot} = ((unsafe { (${base} as Ptr<${memFish(t.name)}>).read() } as i32) as u32) as u64;`,
       );
-    else out.push(`${ind}${slot} = (uint32_t)*(${memC(t.name)} *)${base};`);
+    else
+      out.push(
+        `${ind}${slot} = (unsafe { (${base} as Ptr<${memFish(t.name)}>).read() } as u32) as u64;`,
+      );
     return;
   }
   if (t.kind === "string" || t.kind === "list") {
     add(out, [
-      `${ind}${slot} = *(uint32_t *)${base};`,
-      `${ind}${s}[${k + 1}] = *(uint32_t *)${at(base, 4)};`,
+      `${ind}${slot} = unsafe { (${base} as Ptr<u32>).read() } as u64;`,
+      `${ind}${s}[${k + 1}] = unsafe { (${fAt(base, 4)} as Ptr<u32>).read() } as u64;`,
     ]);
     return;
   }
@@ -1277,24 +1326,27 @@ function cLoad(
     let next = k;
     for (let i: usize = 0; i < t.fields.length; i++) {
       const f: Ref<Wit> = t.fields[i]!.type;
-      cLoad(f, at(base, o.offsets[i]!), s, next, ind, out);
+      fLoad(f, fAt(base, o.offsets[i]!), s, next, ind, out);
       next += flatOf(f).length;
     }
     return;
   }
   const cases = casesOf(t);
+  const d = discType(cases.length);
   out.push(
-    `${ind}${slot} = (uint32_t)*(${memC(discType(cases.length))} *)${base};`,
+    `${ind}${slot} = (unsafe { (${base} as Ptr<${d}>).read() } as u32) as u64;`,
   );
   if (!cases.some((p) => p.length > 0)) return;
   const off = payloadOffset(t);
-  out.push(`${ind}switch ((uint32_t)${slot}) {`);
+  out.push(`${ind}switch (${slot}! as u32) {`);
   for (let i: usize = 0; i < cases.length; i++) {
     if (cases[i]!.length === 0) continue;
-    out.push(`${ind}case ${i}:`);
-    cLoad(cases[i]![0]!, at(base, off), s, k + 1, `${ind}  `, out);
-    out.push(`${ind}  break;`);
+    out.push(`${ind}  case ${i}: {`);
+    fLoad(cases[i]![0]!, fAt(base, off), s, k + 1, `${ind}    `, out);
+    out.push(`${ind}    break;`);
+    out.push(`${ind}  }`);
   }
+  out.push(`${ind}  default: break;`);
   out.push(`${ind}}`);
 }
 
@@ -1311,7 +1363,13 @@ function paramsFlat(f: Ref<Fn>): string[] {
   return out;
 }
 
-function importGlue(own: string, i: Ref<Iface>): string {
+function zeroArray(n: usize): string {
+  let items: string[] = [];
+  for (let i: usize = 0; i < n; i++) items.push("0");
+  return `[${items.join(", ")}]`;
+}
+
+function importGlue(i: Ref<Iface>): string {
   let out: string[] = [];
   for (const f of i.fns) {
     const symbol = `fishwit_import_${i.name}_${f.name}`;
@@ -1320,109 +1378,187 @@ function importGlue(own: string, i: Ref<Iface>): string {
     const spill = flat.length > MAX_FLAT_PARAMS;
     const result = resultOf(f);
     const flatR: string[] = result.length === 0 ? [] : flatOf(result[0]!);
-    let rawParams: string[] = spill ? ["int32_t"] : flat.map((c) => coreC(c));
-    if (flatR.length > MAX_FLAT_RESULTS) rawParams.push("int32_t");
-    const rawReturns = flatR.length === 1 ? coreC(flatR[0]!) : "void";
-    out.push(
-      `__attribute__((import_module("${moduleOf(own, i)}"), import_name("${f.wit}"))) ${rawReturns} ${raw}(${listed(rawParams)});`,
-    );
+    let rawParams: string[] = spill
+      ? ["p0: i32"]
+      : flat.map((c, idx) => `p${idx}: ${c}`);
+    if (flatR.length > MAX_FLAT_RESULTS)
+      rawParams.push(`p${rawParams.length}: i32`);
+    const rawReturns = flatR.length === 1 ? flatR[0]! : "void";
+    out.push(`declare function ${raw}(${rawParams.join(", ")}): ${rawReturns};`);
     let body: string[] = [];
     let args: string[] = [];
-    if (f.params.length === 0) body.push("  (void)at;");
-    else if (spill) args.push("(int32_t)at");
-    else {
-      add(body, [
-        "  uint8_t *p = (uint8_t *)(uintptr_t)at;",
-        `  uint64_t s[${flat.length}] = {0};`,
-      ]);
-      cLoad(tupleOf(f), "p", "s", 0, "  ", body);
-      for (let n: usize = 0; n < flat.length; n++)
-        args.push(unpack(flat[n]!, `s[${n}]`));
+    if (f.params.length > 0) {
+      if (spill) args.push("at as i32");
+      else {
+        add(body, [
+          "  const p: Ptr<u8> = unsafe { (at as usize) as Ptr<u8> };",
+          `  let s: FixedArray<u64, ${flat.length}> = ${zeroArray(flat.length)};`,
+        ]);
+        fLoad(tupleOf(f), "p", "s", 0, "  ", body);
+        for (let n: usize = 0; n < flat.length; n++)
+          args.push(unpack(flat[n]!, `s[${n}]!`));
+      }
     }
     if (result.length === 0)
-      add(body, [`  ${raw}(${args.join(", ")});`, "  return 0;"]);
+      add(body, [`  unsafe { ${raw}(${args.join(", ")}) };`, "  return 0;"]);
     else {
       const l = layoutOf(result[0]!);
       if (flatR.length === 1) {
         add(body, [
-          `  uint64_t t[1] = { ${pack(flatR[0]!, `${raw}(${args.join(", ")})`)} };`,
-          `  uint8_t *out = (uint8_t *)(uintptr_t)fishwit_alloc(${l.size}, ${l.align});`,
+          `  let t: FixedArray<u64, 1> = [${pack(flatR[0]!, `unsafe { ${raw}(${args.join(", ")}) }`)}];`,
+          `  const outAddr = fishwit_alloc(${l.size}, ${l.align});`,
+          "  const out: MutPtr<u8> = unsafe { (outAddr as usize) as MutPtr<u8> };",
         ]);
-        cStore(result[0]!, "out", "t", 0, "  ", body);
-        body.push("  return (uint32_t)(uintptr_t)out;");
+        fStore(result[0]!, "out", "t", 0, "  ", body);
+        body.push("  return outAddr;");
       } else {
-        args.push("(int32_t)out");
+        args.push("out as i32");
         add(body, [
-          `  uint32_t out = fishwit_alloc(${l.size}, ${l.align});`,
-          `  ${raw}(${args.join(", ")});`,
+          `  const out = fishwit_alloc(${l.size}, ${l.align});`,
+          `  unsafe { ${raw}(${args.join(", ")}) };`,
           "  return out;",
         ]);
       }
     }
-    out.push(`uint32_t ${symbol}(uint32_t at) {\n${body.join("\n")}\n}`);
+    const paramName = f.params.length === 0 ? "_at" : "at";
+    out.push(`export function ${symbol}(${paramName}: u32): u32 {\n${body.join("\n")}\n}`);
   }
   return out.join("\n\n");
 }
 
-function exportGlue(own: string, k: usize, e: Ref<Exported>): string {
+function exportGlue(k: usize, e: Ref<Exported>): string {
   let out: string[] = [];
   for (let j: usize = 0; j < e.iface.fns.length; j++) {
     const f: Ref<Fn> = e.iface.fns[j]!;
     const fish = `fishwit_export_${k}_${j}`;
-    const name = `fish:${own}/${e.iface.wit}#${f.wit}`;
     const flat = paramsFlat(f);
     const spill = flat.length > MAX_FLAT_PARAMS;
     const result = resultOf(f);
     const flatR: string[] = result.length === 0 ? [] : flatOf(result[0]!);
-    out.push(`uint32_t ${fish}(uint32_t);`);
+    out.push(`declare function ${fish}(at: u32): u32;`);
     let params: string[] = [];
     let body: string[] = [];
-    if (f.params.length === 0) body.push(`  uint32_t r = ${fish}(0);`);
+    if (f.params.length === 0) body.push(`  const r = unsafe { ${fish}(0) };`);
     else if (spill) {
-      params.push("int32_t a0");
+      params.push("a0: i32");
       add(body, [
-        `  uint32_t r = ${fish}((uint32_t)a0);`,
-        "  free((void *)(uintptr_t)(uint32_t)a0);",
+        `  const r = unsafe { ${fish}(a0 as u32) };`,
+        "  fishwit_free(a0 as u32);",
       ]);
     } else {
       for (let n: usize = 0; n < flat.length; n++)
-        params.push(`${coreC(flat[n]!)} a${n}`);
+        params.push(`a${n}: ${flat[n]!}`);
       let packed: string[] = [];
       for (let n: usize = 0; n < flat.length; n++)
         packed.push(pack(flat[n]!, `a${n}`));
       add(body, [
-        `  uint64_t s[${flat.length}] = { ${packed.join(", ")} };`,
-        `  uint8_t *at = malloc(${layoutOf(tupleOf(f)).size});`,
+        `  let s: FixedArray<u64, ${flat.length}> = [${packed.join(", ")}];`,
+        `  const at: MutPtr<u8> = unsafe { malloc(${layoutOf(tupleOf(f)).size}) };`,
       ]);
-      cStore(tupleOf(f), "at", "s", 0, "  ", body);
+      fStore(tupleOf(f), "at", "s", 0, "  ", body);
       add(body, [
-        `  uint32_t r = ${fish}((uint32_t)(uintptr_t)at);`,
-        "  free(at);",
+        `  const r = unsafe { ${fish}((at as usize) as u32) };`,
+        "  unsafe { free(at) };",
       ]);
     }
     let returns = "void";
-    if (flatR.length === 0) add(body, ["  (void)r;", "  fishwit_release(0);"]);
+    if (flatR.length === 0) add(body, ["  const _unused = r;", "  fishwit_release(0);"]);
     else if (flatR.length === 1) {
-      returns = coreC(flatR[0]!);
-      body.push("  uint64_t t[1] = {0};");
-      cLoad(result[0]!, "((uint8_t *)(uintptr_t)r)", "t", 0, "  ", body);
+      returns = flatR[0]!;
+      body.push("  let t: FixedArray<u64, 1> = [0];");
+      body.push("  const rp: Ptr<u8> = unsafe { (r as usize) as Ptr<u8> };");
+      fLoad(result[0]!, "rp", "t", 0, "  ", body);
       add(body, [
         "  fishwit_release(0);",
-        `  return ${unpack(flatR[0]!, "t[0]")};`,
+        `  return ${unpack(flatR[0]!, "t[0]!")};`,
       ]);
     } else {
-      returns = "int32_t";
-      body.push("  return (int32_t)r;");
+      returns = "i32";
+      body.push("  return r as i32;");
     }
     out.push(
-      `__attribute__((export_name("${name}"))) ${returns} fishwit_x_${k}_${j}(${listed(params)}) {\n${body.join("\n")}\n}`,
+      `export function fishwit_x_${k}_${j}(${params.join(", ")}): ${returns} {\n${body.join("\n")}\n}`,
     );
     if (flatR.length > MAX_FLAT_RESULTS)
       out.push(
-        `__attribute__((export_name("cabi_post_${name}"))) void fishwit_post_${k}_${j}(int32_t r) {\n  (void)r;\n  fishwit_release(0);\n}`,
+        `export function fishwit_post_${k}_${j}(_r: i32): void {\n  fishwit_release(0);\n}`,
       );
   }
   return out.join("\n\n");
+}
+
+// Tiny unavoidable wasm32 attribute shim: clang's import_module/import_name/export_name attributes
+// for WIT names containing ':', '/', '#', and '-', forwarding directly to the Fish --lib functions.
+function shimOf(
+  own: string,
+  exports: Ref<Exported[]>,
+  imports: Ref<Iface[]>,
+): string {
+  let out: string[] = [
+    "#include <stddef.h>",
+    "#include <stdint.h>",
+    "void *fishwit_cabi_realloc(void *old, size_t old_size, size_t align, size_t size);",
+    '__attribute__((export_name("cabi_realloc"))) void *cabi_realloc(void *old, size_t old_size, size_t align, size_t size) { return fishwit_cabi_realloc(old, old_size, align, size); }',
+  ];
+  for (const i of imports) {
+    for (const f of i.fns) {
+      const raw = `fishwit_raw_${i.name}_${f.name}`;
+      const flat = paramsFlat(f);
+      const spill = flat.length > MAX_FLAT_PARAMS;
+      const result = resultOf(f);
+      const flatR: string[] = result.length === 0 ? [] : flatOf(result[0]!);
+      let rawParams: string[] = spill ? ["int32_t"] : flat.map((c) => coreC(c));
+      if (flatR.length > MAX_FLAT_RESULTS) rawParams.push("int32_t");
+      const rawReturns = flatR.length === 1 ? coreC(flatR[0]!) : "void";
+      out.push(
+        `__attribute__((import_module("${moduleOf(own, i)}"), import_name("${f.wit}"))) ${rawReturns} ${raw}(${listed(rawParams)});`,
+      );
+    }
+  }
+  for (let k: usize = 0; k < exports.length; k++) {
+    const e: Ref<Exported> = exports[k]!;
+    for (let j: usize = 0; j < e.iface.fns.length; j++) {
+      const f: Ref<Fn> = e.iface.fns[j]!;
+      const name = `fish:${own}/${e.iface.wit}#${f.wit}`;
+      const flat = paramsFlat(f);
+      const spill = flat.length > MAX_FLAT_PARAMS;
+      const result = resultOf(f);
+      const flatR: string[] = result.length === 0 ? [] : flatOf(result[0]!);
+      let params: string[] = [];
+      let args: string[] = [];
+      if (f.params.length > 0) {
+        if (spill) {
+          params.push("int32_t a0");
+          args.push("a0");
+        } else {
+          for (let n: usize = 0; n < flat.length; n++) {
+            params.push(`${coreC(flat[n]!)} a${n}`);
+            args.push(`a${n}`);
+          }
+        }
+      }
+      const returns =
+        flatR.length === 0
+          ? "void"
+          : flatR.length === 1
+            ? coreC(flatR[0]!)
+            : "int32_t";
+      const retPrefix = returns === "void" ? "" : "return ";
+      out.push(
+        `${returns} fishwit_x_${k}_${j}(${listed(params)});`,
+      );
+      out.push(
+        `__attribute__((export_name("${name}"))) ${returns} fishwit_w_${k}_${j}(${listed(params)}) { ${retPrefix}fishwit_x_${k}_${j}(${args.join(", ")}); }`,
+      );
+      if (flatR.length > MAX_FLAT_RESULTS) {
+        out.push(`void fishwit_post_${k}_${j}(int32_t r);`);
+        out.push(
+          `__attribute__((export_name("cabi_post_${name}"))) void fishwit_wp_${k}_${j}(int32_t r) { fishwit_post_${k}_${j}(r); }`,
+        );
+      }
+    }
+  }
+  return `${out.join("\n")}\n`;
 }
 
 // The component for the file `src`, whose generated entry imports it as `specifier`, in the WIT
@@ -1464,12 +1600,13 @@ export function componentOf(
     names.push(key);
   }
   let glue: string[] = [GLUE];
-  for (const i of imports) glue.push(importGlue(pkgName, i));
+  for (const i of imports) glue.push(importGlue(i));
   for (let k: usize = 0; k < exports.length; k++)
-    glue.push(exportGlue(pkgName, k, exports[k]!));
+    glue.push(exportGlue(k, exports[k]!));
   return {
     fish: entryOf(specifier, exports),
     glue: `${glue.join("\n\n")}\n`,
+    shim: shimOf(pkgName, exports, imports),
     wit: witOfComponent(pkgName, worldName, exports, imports),
     world: worldName,
   };
