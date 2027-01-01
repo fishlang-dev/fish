@@ -9,6 +9,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "std:fs";
 import { createServerAsync } from "std:http";
@@ -18,6 +19,8 @@ import { keptBuild } from "../goldencache.fsh";
 import {
   fetchMissingEntries,
   MANIFEST_FILE,
+  MAX_BLOB_BYTES,
+  MAX_SIGNATURE_BYTES,
   publishCacheBundle,
   remoteScopePath,
   SIGNATURE_FILE,
@@ -611,5 +614,204 @@ test("remoteScopePath formats generation, target, and mode cleanly", () => {
     assert(SIGNATURE_FILE === "manifest.sig", "signature filename");
   } catch (e) {
     assert(false, e.message);
+  }
+});
+
+test("HTTP 302 redirect responses are rejected without following", async () => {
+  let dir = "";
+  try {
+    dir = mkdtempSync(join(tmpdir(), "fishc-remotecache-redir-"));
+    const srcCache = join(dir, "ci-cache");
+    const bundleDir = join(dir, "bundle");
+    const devCache = join(dir, "dev-cache");
+    seedCacheEntry(srcCache, KEY_A, "prog_a", "bin-a", "a");
+
+    const keys = makeKeyPair();
+    publishCacheBundle(srcCache, bundleDir, META, keys.privPem);
+
+    const targetSrv = await startBundleServer(bundleDir);
+    const targetBase = targetSrv.baseUrl.clone();
+
+    const redirectServer = createServerAsync(async (req, res) => {
+      try {
+        res.setHeader("Location", `${targetBase}${req.url}`);
+        res.writeHead(302);
+        res.end();
+      } catch (_e) {}
+    });
+    const stopCtrl = new AbortController();
+    const stopForServer = stopCtrl.clone();
+    const found = shared({ port: new Atomic<i64>(0) });
+    const seen = found.clone();
+    const task = spawn(async () => {
+      try {
+        await redirectServer.listen(
+          { port: 0, host: "127.0.0.1", signal: stopForServer.signal },
+          (addr) => {
+            seen.port.store(addr.port);
+          },
+        );
+      } catch (_e) {}
+    });
+    while (found.port.load() === 0) await sleep(1);
+    const redirUrl = `http://127.0.0.1:${found.port.load()}`;
+
+    const res = await fetchMissingEntries(
+      devCache,
+      redirUrl,
+      META.clone(),
+      keys.pubPem,
+    );
+    const targetHits = targetSrv.requests.count.load();
+
+    stopCtrl.abort();
+    try {
+      await task.join();
+    } catch (_e) {}
+    await stopServer(targetSrv);
+
+    assert(res.error !== "", "302 redirect was rejected");
+    assert(res.fetched === 0, "nothing fetched across redirect");
+    assert(targetHits === 0, "redirect target was never contacted");
+    assert(!existsSync(join(devCache, KEY_A)), "no entry written");
+  } catch (e) {
+    assert(false, e.message);
+  } finally {
+    if (dir !== "") {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch (_e) {}
+    }
+  }
+});
+
+test("oversized signature, oversized blob, and oversized manifest file size are rejected", async () => {
+  let dir = "";
+  try {
+    dir = mkdtempSync(join(tmpdir(), "fishc-remotecache-size-"));
+    const srcCache = join(dir, "ci-cache");
+    const bundleDir = join(dir, "bundle");
+    seedCacheEntry(srcCache, KEY_A, "prog_a", "small", "ok");
+
+    const keys = makeKeyPair();
+    const published = publishCacheBundle(
+      srcCache,
+      bundleDir,
+      META,
+      keys.privPem,
+    );
+
+    // 1. Oversized blob (larger than manifest's declared file.size) is rejected by maxResponseBytes.
+    const binFile = published.manifest.entries[0]!.files.find(
+      (f) => f.name === "prog_a",
+    )!;
+    const blobPath = join(published.scopeDir, "blobs", binFile.sha256);
+    writeFileSync(blobPath, "x".repeat(4096));
+
+    const srv = await startBundleServer(bundleDir);
+    const blobCache = join(dir, "blob-oversize");
+    const blobRes = await fetchMissingEntries(
+      blobCache,
+      srv.baseUrl,
+      META.clone(),
+      keys.pubPem,
+    );
+    assert(blobRes.fetched === 0, "oversized blob was not accepted");
+    assert(blobRes.rejected === 1, "oversized blob counted as rejected");
+    assert(
+      !existsSync(join(blobCache, KEY_A)),
+      "no entry written for oversized blob",
+    );
+
+    // 2. Oversized manifest.sig (> MAX_SIGNATURE_BYTES) is rejected.
+    writeFileSync(
+      published.signaturePath,
+      "A".repeat((MAX_SIGNATURE_BYTES + 256) as usize),
+    );
+    const sigCache = join(dir, "sig-oversize");
+    const sigRes = await fetchMissingEntries(
+      sigCache,
+      srv.baseUrl,
+      META.clone(),
+      keys.pubPem,
+    );
+    await stopServer(srv);
+    assert(sigRes.error !== "", "oversized signature was rejected");
+    assert(sigRes.fetched === 0, "nothing fetched for oversized signature");
+
+    // 3. Manifest declaring a file larger than MAX_BLOB_BYTES is rejected even if signed.
+    const hugeSha =
+      "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const hugeManifest: CacheManifest = {
+      version: 1,
+      generation: META.generation,
+      target: META.target,
+      release: META.release,
+      entries: [
+        {
+          key: KEY_A,
+          files: [
+            {
+              name: "result.json",
+              sha256: hugeSha,
+              size: 10,
+              executable: false,
+            },
+            {
+              name: "huge_bin",
+              sha256: hugeSha,
+              size: MAX_BLOB_BYTES + 1,
+              executable: true,
+            },
+          ],
+        },
+      ],
+    };
+    const hugeJson = JSON.stringify(hugeManifest);
+    const hugeSig = signManifest(hugeJson, keys.privPem);
+    const hugeCheck = verifyManifest(hugeJson, hugeSig, META, keys.pubPem);
+    assert(!hugeCheck.ok, "manifest with file > MAX_BLOB_BYTES is rejected");
+  } catch (e) {
+    assert(false, e.message);
+  } finally {
+    if (dir !== "") {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch (_e) {}
+    }
+  }
+});
+
+test("publishCacheBundle skips symlinks inside the cache directory", () => {
+  let dir = "";
+  try {
+    dir = mkdtempSync(join(tmpdir(), "fishc-remotecache-symlink-"));
+    const srcCache = join(dir, "ci-cache");
+    const bundleDir = join(dir, "bundle");
+    const outsideSecret = join(dir, "outside-secret.txt");
+    writeFileSync(outsideSecret, "secret-data");
+    seedCacheEntry(srcCache, KEY_A, "prog_a", "bin-a", "ok");
+    symlinkSync(outsideSecret, join(srcCache, KEY_A, "linked_secret"));
+
+    const keys = makeKeyPair();
+    const published = publishCacheBundle(
+      srcCache,
+      bundleDir,
+      META,
+      keys.privPem,
+    );
+    assert(published.entryCount === 1, "one entry published");
+    const names = published.manifest.entries[0]!.files.map((f) => f.name);
+    assert(!names.includes("linked_secret"), "symlinked file was not packed");
+    assert(names.includes("prog_a"), "regular binary was packed");
+    assert(names.includes("result.json"), "result.json was packed");
+  } catch (e) {
+    assert(false, e.message);
+  } finally {
+    if (dir !== "") {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch (_e) {}
+    }
   }
 });

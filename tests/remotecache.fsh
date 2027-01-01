@@ -13,6 +13,7 @@ import {
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -27,6 +28,9 @@ const MANIFEST_VERSION: i64 = 1;
 const REMOTE_FORMAT = "1";
 const SIGNING_DOMAIN = "fish-golden-cache-v1\n";
 const DEFAULT_TIMEOUT_MS: i64 = 15000;
+export const MAX_SIGNATURE_BYTES: i64 = 4096;
+export const MAX_MANIFEST_BYTES: i64 = 16 * 1024 * 1024;
+export const MAX_BLOB_BYTES: i64 = 128 * 1024 * 1024;
 
 export const MANIFEST_FILE = "manifest.json";
 export const SIGNATURE_FILE = "manifest.sig";
@@ -357,11 +361,11 @@ export function verifyManifest(
           manifest: undefined,
           error: `invalid sha256 '${f.sha256}' for '${f.name}' in entry '${entry.key}'`,
         };
-      if (f.size < 0)
+      if (f.size < 0 || f.size > MAX_BLOB_BYTES)
         return {
           ok: false,
           manifest: undefined,
-          error: `negative size for '${f.name}' in entry '${entry.key}'`,
+          error: `invalid size ${f.size} for '${f.name}' in entry '${entry.key}'`,
         };
       if (f.name === "result.json") hasResult = true;
     }
@@ -415,8 +419,9 @@ export function publishCacheBundle(
     for (const key of dirNames) {
       if (!isSafeEntryKey(key)) continue;
       const entryDir = join(cacheDir, key);
-      const st = statSync(entryDir, { throwIfNoEntry: false });
-      if (st === undefined || !st!.isDirectory()) continue;
+      const st = lstatSync(entryDir, { throwIfNoEntry: false });
+      if (st === undefined || st!.isSymbolicLink() || !st!.isDirectory())
+        continue;
       if (!existsSync(join(entryDir, "result.json"))) continue;
 
       let fileNames = readdirSync(entryDir);
@@ -425,8 +430,9 @@ export function publishCacheBundle(
       for (const fname of fileNames) {
         if (!isSafeSegment(fname)) continue;
         const full = join(entryDir, fname);
-        const fst = statSync(full, { throwIfNoEntry: false });
-        if (fst === undefined || !fst!.isFile()) continue;
+        const fst = lstatSync(full, { throwIfNoEntry: false });
+        if (fst === undefined || fst!.isSymbolicLink() || !fst!.isFile())
+          continue;
         const bytes = readFileSync(full);
         const digest = sha256Hex(bytes);
         const executable = fname !== "result.json" || (fst!.mode & 0o111) !== 0;
@@ -480,20 +486,45 @@ function trimTrailingSlashes(url: string): string {
 async function downloadBytes(
   url: string,
   timeoutMs: i64,
+  maxBytes: i64,
 ): Promise<{ ok: boolean; bytes: u8[]; error: string }> {
   if (url.startsWith("file://")) {
     const path = url.slice(7);
     try {
-      return { ok: true, bytes: readFileSync(path), error: "" };
+      const st = statSync(path);
+      if ((st.size as i64) > maxBytes)
+        return {
+          ok: false,
+          bytes: [],
+          error: `file exceeds maximum size (${maxBytes} bytes): ${url}`,
+        };
+      const bytes = readFileSync(path);
+      if ((bytes.length as i64) > maxBytes)
+        return {
+          ok: false,
+          bytes: [],
+          error: `file exceeds maximum size (${maxBytes} bytes): ${url}`,
+        };
+      return { ok: true, bytes, error: "" };
     } catch (e) {
       return { ok: false, bytes: [], error: e.message };
     }
   }
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetch(url, {
+      redirect: "error",
+      maxResponseBytes: maxBytes > 0 ? maxBytes : 1,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
     if (res.status !== 200)
       return { ok: false, bytes: [], error: `HTTP ${res.status} for ${url}` };
     const bytes = await res.bytes();
+    if ((bytes.length as i64) > maxBytes)
+      return {
+        ok: false,
+        bytes: [],
+        error: `response exceeds maximum size (${maxBytes} bytes) for ${url}`,
+      };
     return { ok: true, bytes, error: "" };
   } catch (e) {
     return { ok: false, bytes: [], error: e.message };
@@ -556,6 +587,7 @@ export async function fetchMissingEntries(
   const manifestRes = await downloadBytes(
     `${base}/${MANIFEST_FILE}`,
     timeoutMs,
+    MAX_MANIFEST_BYTES,
   );
   if (!manifestRes.ok) {
     return {
@@ -566,7 +598,11 @@ export async function fetchMissingEntries(
       error: manifestRes.error,
     };
   }
-  const sigRes = await downloadBytes(`${base}/${SIGNATURE_FILE}`, timeoutMs);
+  const sigRes = await downloadBytes(
+    `${base}/${SIGNATURE_FILE}`,
+    timeoutMs,
+    MAX_SIGNATURE_BYTES,
+  );
   if (!sigRes.ok) {
     return {
       fetched: 0,
@@ -621,6 +657,7 @@ export async function fetchMissingEntries(
         const blobRes = await downloadBytes(
           `${base}/${BLOBS_DIR}/${file.sha256}`,
           timeoutMs,
+          file.size,
         );
         if (!blobRes.ok) {
           entryOk = false;

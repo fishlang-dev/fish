@@ -36,37 +36,67 @@ async function main(): Promise<void> throws Error | IoError | KeyError {
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === "--out" || a.startsWith("--out=")) {
-      outDir =
+      const val =
         a === "--out" ? (i + 1 < args.length ? args[++i]! : "") : a.slice(6);
+      if (val === "") {
+        console.error("--out needs a directory path");
+        process.exit(2);
+      }
+      outDir = val;
     } else if (a === "--fishc" || a.startsWith("--fishc=")) {
-      fishc =
+      const val =
         a === "--fishc" ? (i + 1 < args.length ? args[++i]! : "") : a.slice(8);
+      if (val === "") {
+        console.error("--fishc needs a path");
+        process.exit(2);
+      }
+      fishc = val;
     } else if (a === "--cache-dir" || a.startsWith("--cache-dir=")) {
-      cacheDir =
+      const val =
         a === "--cache-dir"
           ? i + 1 < args.length
             ? args[++i]!
             : ""
           : a.slice(12);
+      if (val === "") {
+        console.error("--cache-dir needs a directory path");
+        process.exit(2);
+      }
+      cacheDir = val;
     } else if (a === "--generation" || a.startsWith("--generation=")) {
-      genId =
+      const val =
         a === "--generation"
           ? i + 1 < args.length
             ? args[++i]!
             : ""
           : a.slice(13);
+      if (val === "") {
+        console.error("--generation needs a value");
+        process.exit(2);
+      }
+      genId = val;
     } else if (a === "--target" || a.startsWith("--target=")) {
-      target =
+      const val =
         a === "--target" ? (i + 1 < args.length ? args[++i]! : "") : a.slice(9);
+      if (val === "") {
+        console.error("--target needs a value");
+        process.exit(2);
+      }
+      target = val;
     } else if (a === "--release") {
       release = true;
     } else if (a === "--signing-key" || a.startsWith("--signing-key=")) {
-      signingKeyRaw =
+      const val =
         a === "--signing-key"
           ? i + 1 < args.length
             ? args[++i]!
             : ""
           : a.slice(14);
+      if (val === "") {
+        console.error("--signing-key needs a PEM string or path");
+        process.exit(2);
+      }
+      signingKeyRaw = val;
     } else {
       console.error(`unknown option '${a}'`);
       process.exit(2);

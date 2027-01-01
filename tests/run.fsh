@@ -1418,14 +1418,27 @@ async function main(): Promise<void> throws IoError {
               if (!offline && remoteCacheUrl !== "") {
                 try {
                   const gen = remoteGeneration(fishc, clang.stdout);
-                  await fetchMissingEntries(
+                  const remoteRes = await fetchMissingEntries(
                     cache,
                     remoteCacheUrl,
                     { generation: gen, target: defaultTarget(), release },
                     remoteCacheKey,
                     { offline },
                   );
-                } catch (_e) {}
+                  if (remoteRes.error !== "") {
+                    console.error(
+                      `warning: remote golden cache skipped: ${remoteRes.error}`,
+                    );
+                  } else if (remoteRes.rejected > 0) {
+                    console.error(
+                      `warning: remote golden cache rejected ${remoteRes.rejected} invalid entries`,
+                    );
+                  }
+                } catch (e) {
+                  console.error(
+                    `warning: remote golden cache skipped: ${e.message}`,
+                  );
+                }
               }
             }
           } catch (_e) {}
