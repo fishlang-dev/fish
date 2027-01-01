@@ -432,7 +432,7 @@ export class Interop<C extends Context> {
       false,
       undefined,
     );
-    if (made !== undefined) this.ctx.tables().fnValueBodies.setId(made.id, fId);
+    if (made !== undefined) this.ctx.tables().fnValueBodies.set(made.id, fId);
     return made;
   }
 

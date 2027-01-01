@@ -693,7 +693,7 @@ export class Evaluation<H extends CodegenHost> {
       case "arrow": {
         const inner = this.host.callOf(e)!;
         const list = [...this.host.inst(inner).captures!.values()];
-        const fnBody = this.host.tables.fnValueBodies.get(e);
+        const fnBody = this.host.tables.fnValueBodies.get(e.id);
         const fnId = this.host.temp();
         if (fnBody !== undefined) {
           const sym = this.host.fnIdentityGlobal(fnBody);
@@ -1066,7 +1066,7 @@ export class Evaluation<H extends CodegenHost> {
         if (typeof newTarget === "boolean") return newTarget ? "1" : "0";
         if (this.host.tables.presenceTests.has(e))
           return this.dynamic().presence(e);
-        const weakTest = this.host.tables.weakTests.get(e);
+        const weakTest = this.host.tables.weakTests.get(e.id);
         if (weakTest !== undefined) {
           const out = this.host.temp();
           const sym = this.host.symbol(weakTest.instance);

@@ -896,7 +896,7 @@ export type Tables = {
   madeArrows: NodeSet<Expr>;
   // Synthetic arrows standing for a top-level declared function named as a value, mapped to that
   // function's body id so repeated references to the same function share one identity.
-  fnValueBodies: NodeMap<Expr, BodyId>;
+  fnValueBodies: Map<usize, BodyId>;
   // The calls `f.call`, `f.apply` and `f.bind` make of a function with a `this` parameter, the
   // only calls it takes.
   thisCalls: NodeSet<Expr>;
@@ -1110,7 +1110,7 @@ export type Tables = {
   presenceTests: NodeMap<Expr, { object: Expr; name: string; when: boolean }>;
   // Each test of whether a `@weak declare function` symbol resolved at link time:
   // `fn !== null` or `fn === null`.
-  weakTests: NodeMap<Expr, { instance: InstanceId; when: boolean }>;
+  weakTests: Map<usize, { instance: InstanceId; when: boolean }>;
 
   // Each generic class's statics, declared with its first instance.
   genericStatics: NodeMap<ClassNode, Map<string, BodyId>>;
@@ -1348,7 +1348,7 @@ export function newTables({
     >(),
     presetParams: new NodeMap<Param, Type>(),
     madeArrows: new NodeSet<Expr>(),
-    fnValueBodies: new NodeMap<Expr, BodyId>(),
+    fnValueBodies: new Map<usize, BodyId>(),
     thisCalls: new NodeSet<Expr>(),
     arrowNames: new NodeMap<Expr, string>(),
     jsThrowing: new NodeSet<Expr>(),
@@ -1457,7 +1457,7 @@ export function newTables({
       Expr,
       { object: Expr; name: string; when: boolean }
     >(),
-    weakTests: new NodeMap<Expr, { instance: InstanceId; when: boolean }>(),
+    weakTests: new Map<usize, { instance: InstanceId; when: boolean }>(),
     genericStatics: new NodeMap<ClassNode, Map<string, BodyId>>(),
     classScopes: new NodeMap<TypeParam, Map<string, Type>>(),
     expanding: new Set<string>(),

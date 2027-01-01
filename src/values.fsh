@@ -4743,7 +4743,7 @@ export class Expressions<C extends Context> implements Union<C> {
     const b = this.ctx.view().arenas.bodyOf(fId);
     if (b.foreign !== true || b.weak !== true) return false;
     const instance = this.ctx.instanceOf(fId, undefined);
-    this.ctx.tables().weakTests.setId(e.id, {
+    this.ctx.tables().weakTests.set(e.id, {
       instance,
       when: e.op === "!==",
     });
