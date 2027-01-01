@@ -1619,6 +1619,7 @@ export type Options = {
   leaks?: boolean;
   profile?: boolean | "heap" | "trace" | "copies";
   debug?: boolean;
+  sampleProfile?: boolean;
   coverage?: boolean;
   failed?: string[];
   prior?: Emitted;
