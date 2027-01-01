@@ -2,7 +2,6 @@
 // using `fishc bind c`. Keeps header parsing, unit filtering, CLI flag parsing, and statistics
 // deterministic and testable without invoking the compiler binary.
 import {
-  hasFishRuntimePort,
   isKnownRuntimeUnit,
   RUNTIME_UNITS,
   runtimeUnitNames,
@@ -96,8 +95,31 @@ export function countPrototypeDecls(lines: Ref<string[]>): i64 {
   return count;
 }
 
+// Returns true when `trimmed` opens a C preprocessor conditional (`#if`, `#ifdef`, `#ifndef`).
+function isPreprocessorIf(trimmed: string): boolean {
+  if (!trimmed.startsWith("#")) return false;
+  const rest = trimmed.slice(1).trim();
+  return (
+    rest === "if" ||
+    rest.startsWith("if ") ||
+    rest.startsWith("if(") ||
+    rest.startsWith("ifdef ") ||
+    rest.startsWith("ifndef ")
+  );
+}
+
+// Returns true when `trimmed` closes a C preprocessor conditional (`#endif`).
+function isPreprocessorEndif(trimmed: string): boolean {
+  if (!trimmed.startsWith("#")) return false;
+  const rest = trimmed.slice(1).trim();
+  return (
+    rest === "endif" || rest.startsWith("endif ") || rest.startsWith("endif/")
+  );
+}
+
 // Parses a consolidated runtime ABI header into preamble, unit sections, and `#endif` epilogue.
-// Rejects unknown runtime unit names and duplicate unit sections.
+// Tracks `#if`/`#ifdef`/`#ifndef` nesting so nested conditionals inside a unit section do not
+// end the section early. Rejects unknown runtime unit names and duplicate unit sections.
 export function parseAbiHeader(text: string): ParseHeaderResult {
   const rawLines = text.replaceAll("\r\n", "\n").split("\n");
   let preamble: string[] = [];
@@ -108,6 +130,7 @@ export function parseAbiHeader(text: string): ParseHeaderResult {
   let currentUnit: string | undefined = undefined;
   let currentLines: string[] = [];
   let inEpilogue = false;
+  let ppDepth: i64 = 0;
 
   for (let i: usize = 0; i < rawLines.length; i++) {
     const line = rawLines[i]!;
@@ -116,6 +139,7 @@ export function parseAbiHeader(text: string): ParseHeaderResult {
       continue;
     }
 
+    const trimmed = line.trim();
     const marker = parseUnitMarker(line);
     if (marker !== undefined) {
       const unitName = marker!;
@@ -145,18 +169,23 @@ export function parseAbiHeader(text: string): ParseHeaderResult {
       continue;
     }
 
-    if (currentUnit !== undefined && line.trim().startsWith("#endif")) {
-      const declCount = countPrototypeDecls(currentLines);
-      sections.push({
-        unit: currentUnit!,
-        lines: currentLines,
-        declCount,
-      });
-      currentUnit = undefined;
-      currentLines = [];
-      inEpilogue = true;
-      epilogue.push(line);
-      continue;
+    if (isPreprocessorIf(trimmed)) {
+      ppDepth++;
+    } else if (isPreprocessorEndif(trimmed)) {
+      if (ppDepth > 0) ppDepth--;
+      if (currentUnit !== undefined && ppDepth === 0) {
+        const declCount = countPrototypeDecls(currentLines);
+        sections.push({
+          unit: currentUnit!,
+          lines: currentLines,
+          declCount,
+        });
+        currentUnit = undefined;
+        currentLines = [];
+        inEpilogue = true;
+        epilogue.push(line);
+        continue;
+      }
     }
 
     if (currentUnit === undefined) preamble.push(line);
@@ -186,7 +215,9 @@ export function parseAbiHeader(text: string): ParseHeaderResult {
 }
 
 // Resolves the complete set of excluded runtime units from explicit `--exclude-unit` flags and
-// (when `autoExcludeFish` is true) units whose Fish port is active.
+// (when `autoExcludeFish` is true) units whose default backend has switched to Fish, or units
+// explicitly listed in `options.availableFishPorts`. Opt-in Fish port files on disk whose
+// `defaultBackend` is still `"c"` are not auto-excluded.
 export function resolveExcludedUnits(
   explicitExcluded: Ref<string[]>,
   autoExcludeFish: boolean,
@@ -204,19 +235,38 @@ export function resolveExcludedUnits(
     excluded.add(unit);
   }
   if (autoExcludeFish) {
+    const explicitPorts =
+      options !== undefined ? options!.availableFishPorts : undefined;
     for (const spec of RUNTIME_UNITS) {
       if (
         spec.defaultBackend === "fish" ||
-        hasFishRuntimePort(
-          spec,
-          options !== undefined ? options!.clone() : undefined,
-        )
+        (explicitPorts !== undefined && explicitPorts!.has(spec.name))
       ) {
         excluded.add(spec.name);
       }
     }
   }
   return { ok: true, excluded };
+}
+
+// Resolves which `fishc` executable to invoke: ignores empty `FISHC` env values, and keeps bare
+// command names (without path separators) untouched so `PATH` lookup works.
+export function resolveFishcCommand(
+  flag: string | undefined,
+  envFishc: string | undefined,
+  defaultPath: string,
+  resolvePath: (p: string) => string,
+): string {
+  const chosen =
+    flag !== undefined && flag!.trim() !== ""
+      ? flag!.trim()
+      : envFishc !== undefined && envFishc!.trim() !== ""
+        ? envFishc!.trim()
+        : defaultPath;
+  if (chosen.includes("/") || chosen.includes("\\")) {
+    return resolvePath(chosen);
+  }
+  return chosen;
 }
 
 // Builds a filtered C header containing only non-excluded runtime unit sections.

@@ -22,6 +22,7 @@ import {
   parseAbiHeader,
   parseRtBindArgs,
   resolveExcludedUnits,
+  resolveFishcCommand,
 } from "./rtbind_lib.fsh";
 
 function fail(message: string): never {
@@ -43,10 +44,12 @@ function main(): void throws IoError | Error {
     opts.out !== undefined
       ? resolve(opts.out!)
       : join(repoRoot, "src", "std", "rt_bindings.fsh");
-  const fishcPath =
-    opts.fishc !== undefined
-      ? resolve(opts.fishc!)
-      : (process.env.FISHC ?? join(repoRoot, "build", "fishc"));
+  const fishcPath = resolveFishcCommand(
+    opts.fishc,
+    process.env.FISHC,
+    join(repoRoot, "build", "fishc"),
+    (p) => resolve(p),
+  );
 
   if (!existsSync(headerPath)) {
     fail(`ABI header not found: ${headerPath}`);
@@ -78,6 +81,7 @@ function main(): void throws IoError | Error {
 
   const tempDir = mkdtempSync(join(tmpdir(), "fish-rtbind-"));
   let generated = "";
+  let runError: string | undefined = undefined;
   try {
     const filteredHeaderPath = join(tempDir, "fish_rt_abi.h");
     const rawOutPath = join(tempDir, "rt_bindings_raw.fsh");
@@ -94,31 +98,28 @@ function main(): void throws IoError | Error {
     ]);
     if (bindRun.status !== 0) {
       const errText = new TextDecoder().decode(bindRun.stderr).trim();
-      fail(
-        `fishc bind c failed (exit ${bindRun.status ?? -1})${errText !== "" ? `:\n${errText}` : ""}`,
+      runError = `fishc bind c failed (exit ${bindRun.status ?? -1})${errText !== "" ? `:\n${errText}` : ""}`;
+    } else {
+      const rawBind = readFileSync(rawOutPath, "utf8");
+      const normalized = formatGeneratedBindings(
+        rawBind,
+        headerLabel,
+        filtered.excludedUnits,
       );
+      writeFileSync(formattedOutPath, normalized);
+
+      const fmtRun = spawnSync(fishcPath, ["fmt", formattedOutPath]);
+      if (fmtRun.status !== 0) {
+        const errText = new TextDecoder().decode(fmtRun.stderr).trim();
+        runError = `fishc fmt failed (exit ${fmtRun.status ?? -1})${errText !== "" ? `:\n${errText}` : ""}`;
+      } else {
+        generated = readFileSync(formattedOutPath, "utf8");
+      }
     }
-
-    const rawBind = readFileSync(rawOutPath, "utf8");
-    const normalized = formatGeneratedBindings(
-      rawBind,
-      headerLabel,
-      filtered.excludedUnits,
-    );
-    writeFileSync(formattedOutPath, normalized);
-
-    const fmtRun = spawnSync(fishcPath, ["fmt", formattedOutPath]);
-    if (fmtRun.status !== 0) {
-      const errText = new TextDecoder().decode(fmtRun.stderr).trim();
-      fail(
-        `fishc fmt failed (exit ${fmtRun.status ?? -1})${errText !== "" ? `:\n${errText}` : ""}`,
-      );
-    }
-
-    generated = readFileSync(formattedOutPath, "utf8");
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
+  if (runError !== undefined) fail(runError!);
 
   if (opts.check) {
     if (!existsSync(outPath)) {

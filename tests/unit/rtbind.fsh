@@ -1,6 +1,13 @@
 // Standalone unit tests for runtime C ABI binding generation (`scripts/rtbind_lib.fsh`),
 // unit-section filtering, shrinkage tracking, CLI flag parsing, and the generated bindings module.
-import { readFileSync } from "std:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "std:fs";
+import { tmpdir } from "std:os";
 import { join } from "std:path";
 import {
   computeUnitStats,
@@ -12,6 +19,7 @@ import {
   parseRtBindArgs,
   parseUnitMarker,
   resolveExcludedUnits,
+  resolveFishcCommand,
 } from "../../scripts/rtbind_lib.fsh";
 import { isKnownRuntimeUnit } from "../../src/runtime_units.fsh";
 import { fsh_rt_worker_count } from "../../src/std/rt_bindings.fsh";
@@ -296,5 +304,97 @@ test("real fish_rt_abi.h validates against runtime_units registry and shrinks pe
   assert(
     unsafe { fsh_rt_worker_count() } >= 1,
     "generated fsh_rt_worker_count binding works",
+  );
+});
+
+test("handles nested #ifdef/#endif inside a unit section without premature epilogue", () => {
+  const nested = [
+    "#ifndef NESTED_H",
+    "#define NESTED_H",
+    "/* unit: prelude */",
+    "#ifdef __APPLE__",
+    "void fsh_rt_black_box(void *at);",
+    "#endif",
+    "/* unit: fs */",
+    "int64_t fsh_rt_fs_exists(const char *path);",
+    "#endif /* NESTED_H */",
+  ].join("\n");
+
+  const parsed = parseAbiHeader(nested);
+  assert(parsed.ok, "nested conditional header should parse");
+  if (!parsed.ok) return;
+  assert(parsed.header.sections.length === 2, "both sections parsed");
+  assert(parsed.header.sections[0]!.unit === "prelude", "first unit prelude");
+  assert(parsed.header.sections[0]!.declCount === 1, "prelude decl counted");
+  assert(parsed.header.sections[1]!.unit === "fs", "second unit fs");
+  assert(parsed.header.sections[1]!.declCount === 1, "fs decl counted");
+  assert(
+    parsed.header.epilogue.length === 1 &&
+      parsed.header.epilogue[0]!.includes("NESTED_H"),
+    "only outer #endif is in epilogue",
+  );
+});
+
+test("does not auto-exclude opt-in Fish port files on disk while defaultBackend is c", () => {
+  let root = "";
+  try {
+    root = mkdtempSync(join(tmpdir(), "fish-rtbind-test-"));
+    mkdirSync(join(root, "src", "runtime", "fish"), { recursive: true });
+    writeFileSync(
+      join(root, "src", "runtime", "fish", "zones.fsh"),
+      "// opt-in port\n",
+    );
+
+    const res = resolveExcludedUnits([], true, { sourceRoot: root });
+    assert(res.ok, "resolveExcludedUnits with sourceRoot succeeds");
+    if (!res.ok) return;
+    assert(
+      !res.excluded.has("zones"),
+      "opt-in zones.fsh must not be auto-excluded while defaultBackend is c",
+    );
+  } catch (e) {
+    assert(false, `unexpected io error: ${e.message}`);
+  } finally {
+    if (root !== "") {
+      try {
+        rmSync(root, { recursive: true, force: true });
+      } catch (_e) {}
+    }
+  }
+});
+
+test("resolves fishc command preserving bare PATH names and ignoring empty FISHC env", () => {
+  const fakeResolve = (p: string): string => `/abs/${p}`;
+  assert(
+    resolveFishcCommand(
+      "fishc",
+      undefined,
+      "/repo/build/fishc",
+      fakeResolve,
+    ) === "fishc",
+    "bare --fishc command stays untouched for PATH",
+  );
+  assert(
+    resolveFishcCommand(
+      "./build/fishc",
+      undefined,
+      "/repo/build/fishc",
+      fakeResolve,
+    ) === "/abs/./build/fishc",
+    "relative path --fishc is resolved",
+  );
+  assert(
+    resolveFishcCommand(undefined, "", "/repo/build/fishc", fakeResolve) ===
+      "/abs//repo/build/fishc",
+    "empty FISHC env falls back to defaultPath",
+  );
+  assert(
+    resolveFishcCommand(
+      undefined,
+      "fishc",
+      "/repo/build/fishc",
+      fakeResolve,
+    ) === "fishc",
+    "bare FISHC env stays untouched for PATH",
   );
 });
