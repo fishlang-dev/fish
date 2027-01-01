@@ -571,13 +571,23 @@ fsh_str *fsh_rt_tls_client(fsh_socket *s, fsh_str *name, fsh_str *packed, fsh_st
   return fsh_tls_said("");
 }
 
-// A server's choice from what a client offers: h2 before http/1.1, and nothing when it offers
-// neither, so a client that asked for something else carries on without ALPN.
+// A server's choice from what a client offers: h2 before http/1.1, or acme-tls/1 when the active
+// server certificate carries the RFC 8737 id-pe-acmeIdentifier extension (1.3.6.1.5.5.7.1.31),
+// and nothing when none match so a client that asked for something else carries on without ALPN.
 static int fsh_tls_alpn_select(SSL *ssl, const unsigned char **out, unsigned char *outlen, const unsigned char *in, unsigned int inlen, void *arg) {
   static const unsigned char ours[] = "\x02h2\x08http/1.1";
-  (void)ssl;
+  static const unsigned char acme[] = "\x0aacme-tls/1";
   (void)arg;
   if (SSL_select_next_proto((unsigned char **)out, outlen, ours, sizeof ours - 1, in, inlen) == OPENSSL_NPN_NEGOTIATED) return SSL_TLSEXT_ERR_OK;
+  X509 *cert = SSL_get_certificate(ssl);
+  if (cert) {
+    ASN1_OBJECT *oid = OBJ_txt2obj("1.3.6.1.5.5.7.1.31", 1);
+    int has_acme = oid && X509_get_ext_by_OBJ(cert, oid, -1) >= 0;
+    ASN1_OBJECT_free(oid);
+    if (has_acme && SSL_select_next_proto((unsigned char **)out, outlen, acme, sizeof acme - 1, in, inlen) == OPENSSL_NPN_NEGOTIATED) {
+      return SSL_TLSEXT_ERR_OK;
+    }
+  }
   return SSL_TLSEXT_ERR_NOACK;
 }
 

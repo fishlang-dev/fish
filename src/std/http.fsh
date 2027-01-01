@@ -2625,6 +2625,63 @@ type ServeInfo = { hostname: string; port: i64 };
 // it runs as a task of its own, and if it panics too the client gets the empty 500. reusePort:
 // true binds with SO_REUSEPORT, so several processes, or servers, can listen on one port and the
 // system shares connections among them, as Bun's does; each binding the port must ask for it.
+type AcmeChallengeType = "http-01" | "tls-alpn-01";
+
+type AcmeAccountRecord = {
+  accountUrl: string;
+  privateKeyPem: string;
+  directory: string;
+};
+
+type AcmeCertRecord = {
+  certPem: string;
+  keyPem: string;
+  domains: string[];
+  expiresAt: i64;
+  issuedAt: i64;
+};
+
+interface AcmeStore {
+  getAccount(key: string): Promise<AcmeAccountRecord | null | Error>;
+  setAccount(key: string, account: AcmeAccountRecord): Promise<null | Error>;
+  getCertificate(key: string): Promise<AcmeCertRecord | null | Error>;
+  setCertificate(key: string, cert: AcmeCertRecord): Promise<null | Error>;
+  cloneStore(): Dyn<AcmeStore>;
+}
+
+type AcmeStatus = {
+  ok: boolean;
+  domains: string[];
+  expiresAt: i64;
+  lastRenewedAt: i64;
+  lastError: string | null;
+  renewals: i64;
+  failures: i64;
+};
+
+type AcmeOptions = {
+  domains: string[];
+  email?: string;
+  directory?: string;
+  termsOfServiceAgreed?: boolean;
+  challenge?: AcmeChallengeType;
+  storageDir?: string;
+  store?: Dyn<AcmeStore>;
+  ca?: string;
+  insecure?: boolean;
+  httpChallengePort?: i64;
+  httpChallengeHost?: string;
+  tlsAlpnChallengePort?: i64;
+  tlsAlpnChallengeHost?: string;
+  renewBeforeMs?: i64;
+  checkIntervalMs?: i64;
+  pollIntervalMs?: i64;
+  maxPollAttempts?: i64;
+  retryBaseMs?: i64;
+  retryMaxMs?: i64;
+  onStatus?: (status: AcmeStatus) => void;
+};
+
 type ServeOptions = {
   reusePort?: boolean;
   listen?: { hostname?: string; port?: i64 }[];
@@ -2632,12 +2689,13 @@ type ServeOptions = {
   hostname?: string;
   unix?: string;
   tls?: {
-    cert: string;
-    key: string;
+    cert?: string;
+    key?: string;
     ca?: string | u8[];
     clientAuth?: TlsClientAuth;
     requestCert?: boolean;
     rejectUnauthorized?: boolean;
+    acme?: AcmeOptions;
   };
   listener?: TlsListener;
   signal?: AbortSignal;
@@ -2834,17 +2892,27 @@ class HttpServer {
   #stopper: AbortController;
   #ended: Channel<boolean>;
   #listeners: Lock<TlsListener[]>;
+  #acme: __AcmeHandle | null;
 
   constructor(
     port: i64,
     stopper: AbortController,
     ended: Channel<boolean>,
     listeners?: TlsListener[],
+    acme?: __AcmeHandle,
   ) {
     this.port = port;
     this.#stopper = stopper;
     this.#ended = ended;
     this.#listeners = new Lock<TlsListener[]>(listeners ?? []);
+    this.#acme = acme ?? null;
+  }
+
+  // Returns the current ACME certificate status when serve() was started with tls.acme, or null.
+  acmeStatus(): AcmeStatus | null {
+    const h: Ref<__AcmeHandle | null> = this.#acme;
+    if (h === null) return null;
+    return __acmeHandleStatus(h);
   }
 
   // Stops the server as a shutdown signal would: nothing new is accepted, requests in flight are
@@ -3058,10 +3126,32 @@ async function serve(
   let key = "";
   let ca = "";
   let clientAuthMode = "0";
+  let acmeHandle: __AcmeHandle | null = null;
   const tls = options.tls;
   if (tls !== null) {
-    cert = tls.cert;
-    key = tls.key;
+    const acmeOpts = tls.acme;
+    if (acmeOpts !== null && acmeOpts !== undefined) {
+      if (
+        (tls.cert !== null && tls.cert !== undefined && tls.cert.length > 0) ||
+        (tls.key !== null && tls.key !== undefined && tls.key.length > 0)
+      ) {
+        throw new IoError(
+          "serve's tls.acme cannot be combined with static tls.cert or tls.key",
+        );
+      }
+      const prepared = await __acmePrepare(acmeOpts, stop.clone());
+      cert = __acmeCertPem(prepared);
+      key = __acmeKeyPem(prepared);
+      acmeHandle = prepared;
+    } else {
+      cert = tls.cert ?? "";
+      key = tls.key ?? "";
+      if (cert.length === 0 || key.length === 0) {
+        throw new IoError(
+          "serve's tls option requires both 'cert' and 'key', or 'acme'",
+        );
+      }
+    }
     ca = __tlsCaPem(tls.ca);
     clientAuthMode = __tlsClientAuthMode(
       tls.clientAuth,
@@ -3124,6 +3214,8 @@ async function serve(
   }
   let serverListeners: TlsListener[] = [];
   for (const l of listeners) serverListeners.push(l.clone());
+  let renewalListeners: TlsListener[] = [];
+  for (const l of listeners) renewalListeners.push(l.clone());
   let ports: i64[] = [];
   const listen = options.onListen;
   for (let i: usize = 0; i < listeners.length; i++) {
@@ -3139,7 +3231,24 @@ async function serve(
     fsh_rt_restart_ready();
   }
   if (restart) spawn(__serveRestarts(bound, restarted, stop.clone()));
-  const boxed: ServeHandler = __proxyServed(handler);
+  let servedHandler: ServeHandler = handler;
+  if (acmeHandle !== null) {
+    const chHandle = __acmeCloneHandle(acmeHandle);
+    const innerHandler = handler;
+    servedHandler = async (req: Request): Promise<Response> => {
+      const chRes = __acmeChallengeResponse(chHandle, req);
+      if (chRes !== null) return chRes;
+      return await innerHandler(req);
+    };
+    await __acmeStartRenewal(
+      __acmeCloneHandle(acmeHandle),
+      renewalListeners,
+      ca.clone(),
+      clientAuthMode.clone(),
+      stop.clone(),
+    );
+  }
+  const boxed: ServeHandler = __proxyServed(servedHandler);
   if (limits.trace) spawn(__traceMetricsEvery(stop.clone()));
   const ended = new Channel<boolean>(1);
   const live = shared({ count: new Atomic(0) });
@@ -3173,6 +3282,9 @@ async function serve(
     );
     socket = null;
     socketIno = null;
+  }
+  if (acmeHandle !== null) {
+    return new HttpServer(bound, stopper, ended, serverListeners, acmeHandle);
   }
   return new HttpServer(bound, stopper, ended, serverListeners);
 }

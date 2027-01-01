@@ -77,6 +77,13 @@ const DIAG_CHANNEL = readText("src/std/diag-channel.fsh");
 // The hooks serve and fetch call from DIAG_CHANNEL, as stubs, in a program without diagnostics_channel.
 const DIAG_CHANNEL_NONE = readText("src/std/diag-channel-none.fsh");
 
+// Automatic HTTPS certificates over ACME v2 (RFC 8555 / RFC 8737), in a program that configures
+// serve({ tls: { acme: ... } }) or imports std:acme.
+const ACME = readText("src/std/acme.fsh");
+
+// The hooks serve calls from ACME, as stubs, in a program without ACME.
+const ACME_NONE = readText("src/std/acme-none.fsh");
+
 // fetch, whose URLs the URL library's parser reads, and the WebSocket and EventSource clients,
 // which read their URLs as fetch does.
 const FETCH = readText("src/std/fetch.fsh");
@@ -796,6 +803,8 @@ export const STD_MODULES: Record<string, string> = {
   // TLS client streams as a global module: tls.connect gives a TcpStream whose bytes are
   // encrypted, once the handshake has verified the server's certificate.
   tls: readText("src/std/modules/tls.fsh"),
+  // Automatic HTTPS certificates via ACME v2 (RFC 8555 / RFC 8737), imported as std:acme.
+  acme: readText("src/std/modules/acme.fsh"),
   // Postgres over its wire protocol: a pool of connections, statements with parameters sent apart from
   // their text, and rows read by column name into a type.
   postgres: readText("src/std/modules/postgres.fsh"),
@@ -1127,6 +1136,7 @@ export const STD_ONLY = new Set<string>([
   "worker",
   "updater",
   "admin",
+  "acme",
 ]);
 
 // Exports of a std module that Node's module of the same name lacks, as `<module>.<name>`: only
@@ -1328,6 +1338,8 @@ export const STD_SOURCE =
   ERRORS_NONE +
   DIAG_CHANNEL +
   DIAG_CHANNEL_NONE +
+  ACME +
+  ACME_NONE +
   FETCH +
   SERVED +
   URL_CORE +
@@ -1426,6 +1438,8 @@ export function stdFor(
     ERRORS_NONE,
     DIAG_CHANNEL,
     DIAG_CHANNEL_NONE,
+    ACME,
+    ACME_NONE,
     FETCH,
     SERVED,
     URL_CORE,
@@ -1509,6 +1523,8 @@ export function stdFor(
   let noReporting = sections.shift()!;
   let diagChannel = sections.shift()!;
   let noDiagChannel = sections.shift()!;
+  let acme = sections.shift()!;
+  let noAcme = sections.shift()!;
   let fetching = sections.shift()!;
   let served = sections.shift()!;
   let core = sections.shift()!;
@@ -1596,8 +1612,25 @@ export function stdFor(
   // path rules.
   // The std:trace module's code names __traceOn, and what it wraps is sent through Http1.
   const devHostUsed = uses(compilation, seen, devHost, ["__devHost"]);
+  const acmeUsed =
+    seen.acme ||
+    uses(compilation, seen, acme, [
+      "__acmeUsed",
+      "AcmeError",
+      "__AcmeClient",
+      "__AcmeManager",
+      "__MemoryAcmeStore",
+      "__FileAcmeStore",
+      "__acmeJwkThumbprint",
+      "__acmeTlsAlpn01Digest",
+      "__acmeBuildCsrDer",
+      "__acmeBuildSelfSignedCertPem",
+      "__acmeBuildTlsAlpn01CertPem",
+      "__acmeParseCertExpiryMs",
+    ]);
   const httpUsed =
     devHostUsed ||
+    acmeUsed ||
     uses(compilation, seen, http, [
       ...HTTP_NAMES,
       "__traceOn",
@@ -1636,6 +1669,7 @@ export function stdFor(
     (lambdaBuild ||
       reported ||
       forwarded ||
+      acmeUsed ||
       uses(compilation, seen, fetching, [
         "fetch",
         "WebSocket",
@@ -1681,6 +1715,7 @@ export function stdFor(
     fuzzed ||
     forwarded ||
     diagUsed ||
+    acmeUsed ||
     uses(compilation, seen, json, ["Json", "JSON"]);
   const jsonNameUsed = uses(compilation, seen, jsonName, ["Json"]);
   const astUsed = uses(compilation, seen, ast, [
@@ -1789,6 +1824,8 @@ export function stdFor(
   else if (httpUsed || spansNeeded) take(compilation, chosen, noReporting);
   if (diagUsed) take(compilation, chosen, diagChannel);
   else if (httpUsed) take(compilation, chosen, noDiagChannel);
+  if (acmeUsed) take(compilation, chosen, acme);
+  else if (httpUsed) take(compilation, chosen, noAcme);
   if (devHostUsed) take(compilation, chosen, devHost);
   if (fetchUsed) take(compilation, chosen, fetching);
   // std:postgres, std:mysql, std:sqlite, std:mongodb, std:redis and std:kafka call trace span hooks.
@@ -2057,6 +2094,7 @@ type Seen = {
   zoned: boolean;
   sockets: boolean;
   timing: boolean;
+  acme: boolean;
   declared: Set<string>;
   foreign: Map<string, string>;
 };
@@ -2068,6 +2106,7 @@ function seenIn(written: Ref<Stmt[]>): Seen {
   let pattern = false;
   let zoned = false;
   let sockets = false;
+  let acme = false;
   // performance's names against its now() calls, which the checker reads as the clock without std.
   let performances = 0;
   let clocks = 0;
@@ -2075,8 +2114,9 @@ function seenIn(written: Ref<Stmt[]>): Seen {
     const name = nameOf(n);
     if (name !== undefined) names.add(name);
     if (name === "performance") performances++;
-    if (propertyOf(n) === "timeZone" || propertyOf(n) === "timezone")
-      zoned = true;
+    const prop = propertyOf(n);
+    if (prop === "timeZone" || prop === "timezone") zoned = true;
+    if (prop === "acme") acme = true;
     if (n.of === "expr" && n.node.kind === "matches") pattern = true;
     if (n.of === "expr" && n.node.kind === "member") {
       const m = n.node;
@@ -2110,6 +2150,7 @@ function seenIn(written: Ref<Stmt[]>): Seen {
     zoned,
     sockets,
     timing: performances > clocks,
+    acme,
     declared,
     foreign: foreignShapes(written),
   };
@@ -2129,7 +2170,8 @@ export function needsOtherStd(
     (has.pattern && !had.pattern) ||
     (has.zoned && !had.zoned) ||
     (has.sockets && !had.sockets) ||
-    (has.timing && !had.timing)
+    (has.timing && !had.timing) ||
+    (has.acme && !had.acme)
   )
     return true;
   for (const n of has.names)
