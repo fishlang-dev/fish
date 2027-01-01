@@ -43,9 +43,11 @@ export const COMMANDS: Command[] = [
   {
     name: "debug",
     summary:
-      "build a program with debug info and open it in lldb, showing Fish values",
+      "open a program, a running process, or a core dump in lldb, showing Fish values",
     usage: [
       "fishc debug [<file.fsh>] [--release] [--offline] [--locked] [-- <args>...]",
+      "fishc debug --attach <pid> [--symbols <dir>]",
+      "fishc debug --core <file> <binary> [--symbols <dir>]",
     ],
   },
   {
