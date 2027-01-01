@@ -217,6 +217,7 @@ import { JS_NATIVE } from "./js_native.fsh";
 import {
   BROTLI_NATIVE,
   brotliStub,
+  HOTPATCH_NATIVE,
   IMAGE_NATIVE,
   imageStub,
   NATIVE,
@@ -687,8 +688,15 @@ import {
   snapshot,
   watchedFiles,
   watchProgram,
+  type PatchResult,
   type Rebuilt,
 } from "./watch.fsh";
+import {
+  buildPatchIr,
+  classifyHotPatch,
+  compilePatchLibrary,
+  snapshotProgram,
+} from "./hotpatch.fsh";
 import {
   develop,
   HANDLERS_C,
@@ -2147,7 +2155,7 @@ export function build(
 // `build`, giving the session back, with its caches and the build's timings. `looked` is given the
 // files the program was read from, or looked for, even when it doesn't build.
 /** @throws {CompileError | Error | IoError | JsonError} */
-function built(
+export function built(
   session: BuildSession,
   file: string,
   out: string,
@@ -2159,6 +2167,7 @@ function built(
   debug: boolean,
   looked: Mut<string[]>,
   profile: Profiling = false,
+  hotPatch: boolean = false,
 ): {
   warnings: CompileError[];
   session: BuildSession;
@@ -2180,6 +2189,7 @@ function built(
     libs,
     target,
     profile,
+    hotPatch,
   );
   let { natives, split, shim, warnings, building, names, npm } = ready;
   linked(
@@ -2215,6 +2225,7 @@ function readied(
   links: Mut<string[]>,
   target: Ref<Target>,
   profile: Profiling = false,
+  hotPatch: boolean = false,
 ): {
   natives: Natives;
   split: { cached: Unit[]; program: string; times: [string, f64][] };
@@ -2236,7 +2247,7 @@ function readied(
     if (!links.includes(l)) links.push(l);
   // An unchanged program built the same way links from what its last build kept, unchecked.
   const key =
-    prepared.key === ""
+    prepared.key === "" || hotPatch
       ? ""
       : outputKey(
           prepared.key,
@@ -2276,7 +2287,8 @@ function readied(
     profile,
     // Debug info and a sanitizer rewrite the whole text. Any smaller program is held whole, which a
     // release build takes as one module.
-    debug || instruments(target) ? 0 : RELEASE_MODULE_LENGTH,
+    debug || instruments(target) || hotPatch ? 0 : RELEASE_MODULE_LENGTH,
+    hotPatch,
   );
   const instrumenting = stageStart(made.kept.checked.tables.session);
   const ir = instrumentedPieces(made.ir, target);
@@ -2472,6 +2484,7 @@ export function builtKept(
   manifest: string | undefined,
   keep = true,
   profile: Profiling = false,
+  hotPatch = false,
 ): {
   ir: string[];
   warnings: CompileError[];
@@ -2492,6 +2505,7 @@ export function builtKept(
     manifest,
     keep,
     profile,
+    hotPatch,
   );
   const instrumenting = stageStart(made.kept.checked.tables.session);
   const ir = instrumentedPieces(made.ir, target);
@@ -2580,6 +2594,7 @@ export function compiledKept(
   manifest: string | undefined,
   keep = true,
   profile: Profiling = false,
+  hotPatch = false,
 ): {
   ir: string[];
   warnings: CompileError[];
@@ -2619,6 +2634,8 @@ export function compiledKept(
     reusing,
     keep,
     profile,
+    0,
+    hotPatch,
   );
 }
 
@@ -2637,6 +2654,7 @@ function generatedKept(
   keep: boolean,
   profile: Profiling,
   holds: usize = 0,
+  hotPatch: boolean = false,
 ): {
   ir: string[];
   warnings: CompileError[];
@@ -2664,6 +2682,7 @@ function generatedKept(
     keep,
     records: true,
     holds,
+    hotPatch,
   });
   let warnings = [...made.checked.warnings];
   // A clean check gives its warnings in the order they are written in, which a kept one's
@@ -6426,6 +6445,8 @@ type Rebuild = {
   verify: boolean;
   manifest: string | undefined;
   flags: BuildFlag[];
+  hotPatch: boolean;
+  patchDir: string | undefined;
 };
 
 // One of `fishc watch`'s builds: whether it built, and the files it read or looked for.
@@ -6455,6 +6476,7 @@ function rebuilt(r: Ref<Rebuild>, kept: Kept | undefined): Rebuilt {
       r.manifest,
       true,
       r.profile,
+      r.hotPatch,
     );
     const stages = [
       "reload",
@@ -6501,6 +6523,12 @@ function rebuilt(r: Ref<Rebuild>, kept: Kept | undefined): Rebuilt {
     if (made.kept.carried > 0 && r.verify)
       verified(r, { ir: made.ir.join("\n"), warnings: [...made.warnings] });
     if (r.manifest !== undefined) refreshImports(dirname(r.manifest!));
+    if (r.hotPatch)
+      made.kept.hotPatchSnapshot = snapshotProgram(
+        made.kept.checked,
+        made.kept.loaded,
+        made.ir,
+      );
     return { built: true, loaded, kept: made.kept };
   } catch (e) {
     if (e instanceof CompileError) {
@@ -6508,6 +6536,92 @@ function rebuilt(r: Ref<Rebuild>, kept: Kept | undefined): Rebuilt {
       verified(r, e);
     } else console.error(`fishc: ${(e as { message: string }).message}`);
     return { built: false, loaded, kept: undefined };
+  }
+}
+
+// Attempts to hot-patch only changed function bodies into the running watched binary, falling
+// back to a full rebuild and restart when signatures, types, top-level state, or patching fail.
+function patched(r: Ref<Rebuild>, kept: Kept | undefined): PatchResult {
+  if (!r.hotPatch || r.patchDir === undefined || kept === undefined)
+    return { kind: "restart", reason: "hot-patch unavailable", kept };
+  if (kept.hotPatchSnapshot === undefined)
+    return { kind: "restart", reason: "no prior snapshot", kept };
+  const prevSnapshot = kept.hotPatchSnapshot!.clone();
+  let loaded: string[] = [];
+  try {
+    let session = sessionWith(
+      r.locked,
+      r.timed,
+      false,
+      undefined,
+      undefined,
+      flagsCopy(r.flags),
+    );
+    let { core } = apart(session);
+    core.build = buildFor(core.build, hostTarget().triple, r.release);
+    let made = compiledKept(
+      core,
+      r.entry,
+      r.release,
+      r.panic,
+      r.leaks,
+      r.debug,
+      loaded,
+      kept,
+      r.manifest,
+      true,
+      r.profile,
+      true,
+    );
+    const nextSnapshot = snapshotProgram(
+      made.kept.checked,
+      made.kept.loaded,
+      made.ir,
+    );
+    const decision = classifyHotPatch(prevSnapshot!, nextSnapshot);
+    if (decision.kind === "restart") {
+      made.kept.hotPatchSnapshot = nextSnapshot;
+      return { kind: "restart", reason: decision.reason, kept: made.kept };
+    }
+    if (decision.kind === "noop") {
+      made.kept.hotPatchSnapshot = nextSnapshot;
+      return { kind: "noop", loaded, kept: made.kept };
+    }
+    const patchIr = buildPatchIr(made.ir, decision.symbols);
+    if (patchIr === undefined) {
+      made.kept.hotPatchSnapshot = nextSnapshot;
+      return {
+        kind: "restart",
+        reason: "changed symbol missing from IR",
+        kept: made.kept,
+      };
+    }
+    const suffix = process.platform === "darwin" ? "dylib" : "so";
+    const libPath = join(
+      r.patchDir!,
+      `patch-${Date.now()}-${made.kept.carried}.${suffix}`,
+    );
+    compilePatchLibrary(patchIr!, libPath);
+    for (const w of made.warnings)
+      console.error(painted(w, r.entry, textOf(r.entry), "warning"));
+    made.kept.hotPatchSnapshot = nextSnapshot;
+    return {
+      kind: "patched",
+      names: decision.names,
+      library: libPath,
+      loaded,
+      kept: made.kept,
+    };
+  } catch (e) {
+    if (e instanceof CompileError) {
+      console.error(painted(e, r.entry, textOf(r.entry)));
+      return { kind: "restart", reason: "compile error", kept: undefined };
+    }
+    return {
+      kind: "restart",
+      reason: `hot-patch failed: ${(e as { message: string }).message}`,
+      kept: undefined,
+    };
   }
 }
 
@@ -6719,6 +6833,12 @@ export const callsZlib = (ir: Ref<string[]>) =>
     /^\s+(?:%\S+ = )?(?:call|invoke) [^"\n]*@"?fsh_rt_zlib_/.test(l),
   );
 
+// Whether the IR calls into the hot-patch runtime.
+export const callsHotPatch = (ir: Ref<string[]>) =>
+  linesWith(ir, "fsh_rt_hotpatch_").some((l) =>
+    /^\s+(?:%\S+ = )?(?:call|invoke) [^"\n]*@"?fsh_rt_hotpatch_/.test(l),
+  );
+
 // Whether the IR calls into the brotli half of the runtime, as the compress and zlib modules do.
 export const callsBrotli = (ir: Ref<string[]>) =>
   linesWith(ir, "fsh_rt_brotli_").some((l) =>
@@ -6896,6 +7016,17 @@ function wasmUnits(target: Ref<Target>, flags: Ref<string[]>): Unit[] {
 export function runtimeLinks(ir: Ref<string[]>, target: Ref<Target>): string[] {
   let libraries: string[] = [];
   if (callsZlib(ir) && !bundlesZlib(target.triple)) libraries.push("-lz");
+  if (callsHotPatch(ir)) {
+    const darwin =
+      target.triple === ""
+        ? process.platform === "darwin"
+        : target.triple.includes("-apple-");
+    if (darwin) libraries.push("-Wl,-export_dynamic");
+    else if (elf(target)) {
+      libraries.push("-ldl");
+      libraries.push("-rdynamic");
+    }
+  }
   // Where brotli is missing, runtimeUnits gives stubs that say so when called.
   const brotli = callsBrotli(ir) ? findBrotli(target) : undefined;
   if (brotli !== undefined && "link" in brotli)
@@ -7209,6 +7340,16 @@ export function runtimeUnits(
     });
   }
   const shim = cShimLines(ir);
+  const hotpatch: Unit[] = callsHotPatch(ir)
+    ? [
+        {
+          name: "hotpatch",
+          args: ["-x", "c", "-", ...flags],
+          stdin: HOTPATCH_NATIVE,
+          inputs: [],
+        },
+      ]
+    : [];
   const identity: Unit[] = callsIdentity(ir)
     ? [
         {
@@ -7248,6 +7389,7 @@ export function runtimeUnits(
     ...zones,
     ...wasm,
     ...c,
+    ...hotpatch,
     ...identity,
   ];
 }
@@ -11866,6 +12008,7 @@ async function main(): Promise<void> {
           range: { type: "string" },
           fix: { type: "boolean" },
           leaks: { type: "boolean" },
+          "hot-patch": { type: "boolean" },
           copies: { type: "boolean" },
           profile: { type: "boolean" },
           "heap-profile": { type: "boolean" },
@@ -16055,6 +16198,7 @@ async function main(): Promise<void> {
       "error-format",
       "all-errors",
       "explain-errors",
+      "hot-patch",
     ]);
     if (flags.some((k) => !buildAllowed.has(k))) fail(usageOf("build"));
   }
@@ -16217,6 +16361,7 @@ async function main(): Promise<void> {
       "error-format",
       "all-errors",
       "explain-errors",
+      "hot-patch",
     ]);
     if (
       target === undefined ||
@@ -16286,6 +16431,7 @@ async function main(): Promise<void> {
       "error-format",
       "all-errors",
       "explain-errors",
+      "hot-patch",
     ]);
     if (
       target === undefined ||
@@ -16513,8 +16659,13 @@ async function main(): Promise<void> {
     lib === undefined
   ) {
     const entry = target;
-    const scratch = out === undefined ? scratchDir("fishc-watch-") : undefined;
-    const binary = out ?? join(scratch!, stem(entry));
+    const scratch = scratchDir("fishc-watch-");
+    const binary = out ?? join(scratch, stem(entry));
+    const hotPatch =
+      !release &&
+      !(values.verify === true || process.env.FISH_WATCH_VERIFY !== undefined) &&
+      process.platform !== "win32";
+    const hotPatchFile = hotPatch ? join(scratch, "hotpatch.ctl") : undefined;
     // What each build takes, the callback's own, since it may run on another thread.
     const manifest = findManifest(dirname(resolve(entry)));
     const rebuild: Rebuild = {
@@ -16532,6 +16683,26 @@ async function main(): Promise<void> {
         values.verify === true || process.env.FISH_WATCH_VERIFY !== undefined,
       manifest,
       flags: flagsCopy(buildFlags),
+      hotPatch,
+      patchDir: hotPatch ? `${scratch}` : undefined,
+    };
+    const patchRebuild: Rebuild = {
+      entry: `${entry}`,
+      binary: `${binary}`,
+      links: [...links],
+      release,
+      panic,
+      leaks,
+      profile,
+      debug: debugInfo,
+      locked,
+      timed,
+      verify:
+        values.verify === true || process.env.FISH_WATCH_VERIFY !== undefined,
+      manifest,
+      flags: flagsCopy(buildFlags),
+      hotPatch,
+      patchDir: hotPatch ? `${scratch}` : undefined,
     };
     await watchProgram({
       entry,
@@ -16542,11 +16713,14 @@ async function main(): Promise<void> {
       settle:
         debounce === undefined ? SETTLE_MS : ((Number(debounce) ?? 0) as i64),
       clear: values.clear === true,
+      hotPatchFile,
       build: (kept) => rebuilt(rebuild, kept),
+      patch: hotPatch
+        ? (kept: Kept | undefined) => patched(patchRebuild, kept)
+        : undefined,
       done: () => {
         try {
-          if (scratch !== undefined)
-            rmSync(scratch, { recursive: true, force: true });
+          rmSync(scratch, { recursive: true, force: true });
         } catch (_e) {
           // The scratch directory is the system's temporary one, which it clears in time.
         }
@@ -17163,6 +17337,7 @@ async function main(): Promise<void> {
             debug,
             looked,
             profile,
+            values["hot-patch"] === true,
           );
           reportTimings(
             made.session,

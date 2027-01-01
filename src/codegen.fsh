@@ -1,4 +1,5 @@
 import { elided } from "./elide.fsh";
+import { hotPatchExportName, hotPatchSlotName } from "./hotpatch.fsh";
 import { tailCalls, threadedTailCalls } from "./tails.fsh";
 import assert from "std:assert";
 import {
@@ -509,6 +510,8 @@ class Codegen implements PrintHost, CodegenHost {
   main: InstanceId;
   start: string[];
   filled: string[];
+  hotPatch: boolean;
+  hotPatchSlots: Map<string, string>;
 
   constructor(checked: Checked, options: Options) {
     const first = checked.instances[0]!;
@@ -530,6 +533,8 @@ class Codegen implements PrintHost, CodegenHost {
     this.release = options.release;
     this.panic = options.panic;
     this.library = options.library ?? false;
+    this.hotPatch = options.hotPatch === true && !(options.library ?? false);
+    this.hotPatchSlots = new Map<string, string>();
     this.sources = options.sources !== undefined ? options.sources : [];
     this.newlines = new Map<string, usize[]>();
     this.refusals = new Map<string, usize>();
@@ -1479,12 +1484,21 @@ class Codegen implements PrintHost, CodegenHost {
             : this.futures().resultType(instance);
         const linkage =
           this.bodyAt(instance).weak === true ? "weak" : "internal";
+        const patchable = this.isHotPatchable(instance);
+        if (patchable) this.hotPatchSlot(instance);
         const addr =
+          !patchable &&
           linkage === "internal" &&
           (this.release || this.inst(instance).bindings.size > 0)
             ? "unnamed_addr "
             : "";
-        const line7 = `define ${linkage} ${gives} ${named}(${params.join(", ")}) ${addr}${this.hinted(instance)}${this.featureAttrs()}${this.unwinds} {`;
+        const rawHinted = this.hinted(instance);
+        const hinted = patchable
+          ? rawHinted.replace("alwaysinline ", "")
+          : rawHinted;
+        const noinlineAttr =
+          patchable && !hinted.includes("noinline") ? "noinline " : "";
+        const line7 = `define ${linkage} ${gives} ${named}(${params.join(", ")}) ${addr}${hinted}${noinlineAttr}${this.featureAttrs()}${this.unwinds} {`;
         const frame = this.pushFrame(instance);
         const budget = this.pushBudget(instance);
         this.out.push(line7);
@@ -1552,12 +1566,14 @@ class Codegen implements PrintHost, CodegenHost {
     this.main =
       this.instances.find((i) => this.inst(i).symbol === "main") ?? this.main;
 
+    const hotPatchReg = this.emitHotPatchRegistration();
+
     // Built before the module is put together, since its message adds a global.
     this.start = this.library
       ? this.instances
           .filter((i) => this.bodyAt(i).exported === true)
           .flatMap((i) => this.futures().exported(i))
-      : this.entry();
+      : [...hotPatchReg, ...this.entry()];
 
     this.filled = this.fillConstants();
     const entries = this.out.length;
@@ -1778,7 +1794,12 @@ class Codegen implements PrintHost, CodegenHost {
       lines.push(`  store ${value}, ptr ${at}`);
       given.push(`ptr ${at}`);
     }
-    const call = `${pointerSymbol(this.symbol(i))}(${given.join(", ")})`;
+    const hpSlot = this.hotPatchSlot(i);
+    if (hpSlot !== undefined)
+      lines.push(`  %hp.fn = load atomic ptr, ptr ${hpSlot} acquire, align 8`);
+    const callee =
+      hpSlot !== undefined ? "%hp.fn" : pointerSymbol(this.symbol(i));
+    const call = `${callee}(${given.join(", ")})`;
     const symbol = this.symbol(i);
     const hinted = this.hinted(i);
     const linkage = this.bodyAt(i).weak === true ? "weak" : "internal";
@@ -1832,6 +1853,59 @@ class Codegen implements PrintHost, CodegenHost {
   valueSymbol(this: Mut<this>, i: InstanceId): string {
     if (this.pointers(i).any) this.wanted.add(i);
     return this.symbol(i);
+  }
+
+  // Whether `i` is a user function eligible for live hot-patching through an atomic slot.
+  isHotPatchable(i: InstanceId): boolean {
+    if (!this.hotPatch) return false;
+    const x = this.inst(i);
+    if (x.symbol === "main") return false;
+    if (x.future !== undefined || x.generator !== undefined) return false;
+    const b = this.bodyAt(i);
+    if (b.name === "main" || b.start >= STD_BASE) return false;
+    if (b.foreign === true || b.rust !== undefined || b.probe === true)
+      return false;
+    if (b.comptime !== undefined || b.init === true) return false;
+    if (b.closure !== undefined) return false;
+    return true;
+  }
+
+  // The mutable global slot holding the active function pointer for `i`, or undefined.
+  hotPatchSlot(this: Mut<this>, i: InstanceId): string | undefined {
+    if (!this.isHotPatchable(i)) return undefined;
+    const actualSym = this.pointers(i).any
+      ? pointerSymbol(this.symbol(i))
+      : this.symbol(i);
+    const slot = hotPatchSlotName(actualSym);
+    if (!this.hotPatchSlots.has(slot)) this.hotPatchSlots.set(slot, actualSym);
+    return slot;
+  }
+
+  // Emits the dispatch slots and startup registration function for hot-patchable binaries.
+  private emitHotPatchRegistration(this: Mut<this>): string[] {
+    if (!this.hotPatch) return [];
+    const instances = [...this.instances];
+    for (const inst of instances) {
+      if (this.isHotPatchable(inst)) this.hotPatchSlot(inst);
+    }
+    const entries = [...this.hotPatchSlots];
+    let body: string[] = [];
+    for (const [slot, actualSym] of entries) {
+      this.globals.push(`${slot} = global ptr ${actualSym}, align 8`);
+      const nameStr = this.cString(hotPatchExportName(actualSym));
+      body.push(
+        `  call void @fsh_rt_hotpatch_register(ptr ${nameStr}, ptr ${slot})`,
+      );
+    }
+    body.push("  call void @fsh_rt_hotpatch_init()");
+    body.push("  ret void");
+    return [
+      `define internal void @"fsh.hotpatch.register"() ${this.unwinds} {`,
+      "entry:",
+      ...body,
+      "}",
+      "",
+    ];
   }
 
   // What of a function goes through pointers: nothing for C and Rust functions, generators and
@@ -2911,20 +2985,21 @@ class Codegen implements PrintHost, CodegenHost {
       lazily || this.startUpConsts.has(c) ? undefined : this.constantData(c);
     if (data !== undefined) this.dataConsts.add(c);
     const gAlign = this.alignOf(part);
+    const gLinkage = this.hotPatch ? "" : "internal ";
     this.globals.push(
-      `${name} = internal global ${this.llvm(part)} ${data ?? "zeroinitializer"}${gAlign !== undefined ? `, align ${gAlign}` : ""}`,
+      `${name} = ${gLinkage}global ${this.llvm(part)} ${data ?? "zeroinitializer"}${gAlign !== undefined ? `, align ${gAlign}` : ""}`,
     );
     const inTurn = data === undefined && this.dropRuns(part);
     if (inTurn)
       this.globals.push(
-        `${madeNode(name)} = internal global { ptr, ptr } { ptr null, ptr ${madeDrop(name)} }`,
+        `${madeNode(name)} = ${gLinkage}global { ptr, ptr } { ptr null, ptr ${madeDrop(name)} }`,
       );
     // One filled before main is ready from the start, and has a state only to tell once it is gone.
     if (lazily || this.startUpConsts.has(c))
-      this.globals.push(`${lazyState(name)} = internal global i32 0`);
+      this.globals.push(`${lazyState(name)} = ${gLinkage}global i32 0`);
     else if (inTurn) {
       this.filledConsts.add(c);
-      this.globals.push(`${lazyState(name)} = internal global i32 2`);
+      this.globals.push(`${lazyState(name)} = ${gLinkage}global i32 2`);
     }
     return name;
   }
@@ -2948,7 +3023,7 @@ class Codegen implements PrintHost, CodegenHost {
     } catch (_e) {
       data = undefined;
     }
-    const linkage = info.exported ? "" : "internal ";
+    const linkage = info.exported || this.hotPatch ? "" : "internal ";
     const tAlign = this.alignOf(type);
     this.globals.push(
       `${symbol} = ${linkage}thread_local global ${this.llvm(type)} ${data ?? "zeroinitializer"}${tAlign !== undefined ? `, align ${tAlign}` : ""}`,
@@ -4049,11 +4124,15 @@ class Codegen implements PrintHost, CodegenHost {
             "  %code = call i32 @fsh_rt_exiting(i32 0, i32 0)",
             "  ret i32 %code",
           ];
+      const hpCall: string[] = this.hotPatch
+        ? ['  call void @"fsh.hotpatch.register"()']
+        : [];
       const initCall: string[] =
         this.tables.inits.length > 0 ? ['  call void @"fsh.init"()'] : [];
       return [
         this.mainHead(),
         "  call void @fsh_rt_args(i32 %argc, ptr %argv)",
+        ...hpCall,
         ...initCall,
         ...call,
         "}",
@@ -4076,6 +4155,7 @@ class Codegen implements PrintHost, CodegenHost {
       this.temp(),
     ];
     this.emit("call void @fsh_rt_args(i32 %argc, ptr %argv)");
+    if (this.hotPatch) this.emit('call void @"fsh.hotpatch.register"()');
     if (this.tables.inits.length > 0) this.emit('call void @"fsh.init"()');
     const main = this.valueSymbol(this.main);
     this.emit(`${result} = call ${type} ${main}()`);
@@ -4201,6 +4281,7 @@ class Codegen implements PrintHost, CodegenHost {
     );
     this.allocas.push(`  ${out} = alloca ${type}`);
     this.emit("call void @fsh_rt_args(i32 %argc, ptr %argv)");
+    if (this.hotPatch) this.emit('call void @"fsh.hotpatch.register"()');
     if (this.tables.inits.length > 0) this.emit('call void @"fsh.init"()');
     const mainName = this.taskName(future);
     if (this.tables.typing.rec(future).gives === "i32")
