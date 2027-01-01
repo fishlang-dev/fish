@@ -2069,6 +2069,7 @@ function scanForClones(
         body.js !== undefined ||
         body.rust !== undefined ||
         body.probe === true ||
+        body.weak === true ||
         body.comptime !== undefined ||
         body.accessor === true ||
         body.closure !== undefined ||

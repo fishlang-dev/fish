@@ -363,7 +363,12 @@ function statement(s: Ref<Stmt>, found: Mut<Found>): void {
         for (const d of s.marks!)
           refuse(found, "portable.decoratorPlace", [], d.start, d.end);
       // The parser keeps these as flags, not decorators, so the first '@' stands for them.
-      if (s.blocking === true || s.noPanic === true || s.hints !== undefined)
+      if (
+        s.blocking === true ||
+        s.noPanic === true ||
+        s.weak === true ||
+        s.hints !== undefined
+      )
         refuse(found, "portable.decoratorPlace", [], s.start, s.start + 1);
       break;
     case "class":

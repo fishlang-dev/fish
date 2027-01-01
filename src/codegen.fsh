@@ -1031,7 +1031,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
             continue;
           }
           if (!DECLARED.has(this.bodyAt(instance).name)) {
-            const line2 = `declare ${crossed(this.tables.typing, this.inst(instance).returns)} ${this.symbol(instance)}(${this.stdCalls().cParams(instance)})`;
+            const linkage =
+              this.bodyAt(instance).weak === true ? "extern_weak " : "";
+            const line2 = `declare ${linkage}${crossed(this.tables.typing, this.inst(instance).returns)} ${this.symbol(instance)}(${this.stdCalls().cParams(instance)})`;
             this.out.push(line2);
             this.out.push("");
           }
@@ -1434,7 +1436,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
                 ? `ptr %frame, ${this.llvm(sends)} %sent, i1 %sent.has`
                 : "ptr %frame";
           const pollType = this.futures().resultType(instance);
-          const line6 = `define internal ${pollType} ${this.symbol(instance)}(${takes}) ${this.hinted(instance)}${this.unwinds} {`;
+          const linkage =
+            this.bodyAt(instance).weak === true ? "weak" : "internal";
+          const line6 = `define ${linkage} ${pollType} ${this.symbol(instance)}(${takes}) ${this.hinted(instance)}${this.unwinds} {`;
           this.out.push(line6);
           this.out.push("entry:");
           for (const pushed of this.allocas) this.out.push(pushed);
@@ -1454,7 +1458,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           pointers.result !== undefined
             ? "void"
             : this.futures().resultType(instance);
-        const line7 = `define internal ${gives} ${named}(${params.join(", ")}) ${this.hinted(instance)}${this.unwinds} {`;
+        const linkage =
+          this.bodyAt(instance).weak === true ? "weak" : "internal";
+        const line7 = `define ${linkage} ${gives} ${named}(${params.join(", ")}) ${this.hinted(instance)}${this.unwinds} {`;
         const frame = this.pushFrame(instance);
         const budget = this.pushBudget(instance);
         this.out.push(line7);
@@ -1711,8 +1717,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     const call = `${pointerSymbol(this.symbol(i))}(${given.join(", ")})`;
     const symbol = this.symbol(i);
     const hinted = this.hinted(i);
+    const linkage = this.bodyAt(i).weak === true ? "weak" : "internal";
     this.out.push(
-      `define internal ${result} ${symbol}(${taken.join(", ")}) ${hinted}${this.unwinds} {`,
+      `define ${linkage} ${result} ${symbol}(${taken.join(", ")}) ${hinted}${this.unwinds} {`,
     );
     this.out.push("entry:");
     for (const line of lines) this.out.push(line);

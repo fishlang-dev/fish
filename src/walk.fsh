@@ -9347,6 +9347,9 @@ function fieldsOfFunc_function(n: Ref<Extract<Func, { kind: "function" }>>): Quo
   if (n.probe !== undefined) {
     out.push({ name: "probe", value: { kind: "boolean", value: n.probe } });
   }
+  if (n.weak !== undefined) {
+    out.push({ name: "weak", value: { kind: "boolean", value: n.weak } });
+  }
   if (n.doc !== undefined) {
     out.push({ name: "doc", value: { kind: "text", value: n.doc } });
   }

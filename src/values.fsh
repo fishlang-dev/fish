@@ -4267,12 +4267,41 @@ export class Expressions<C extends Context> implements Union<C> {
     return type === "never" && this.operations().beforeChecks(e) !== undefined;
   }
 
+  // `fn !== null` or `fn === null` (either order) for a `@weak declare function`: tests whether
+  // the weak external symbol resolved at link time.
+  /** @throws {CompileError} */
+  private weakPresence(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "binary" }>>,
+  ): boolean {
+    if (e.op !== "===" && e.op !== "!==") return false;
+    const ident: Ref<Expr> | undefined =
+      e.left.kind === "ident" && e.right.kind === "null"
+        ? e.left
+        : e.right.kind === "ident" && e.left.kind === "null"
+          ? e.right
+          : undefined;
+    if (ident === undefined || ident.kind !== "ident") return false;
+    if (this.ctx.lookup(ident.name, undefined) !== undefined) return false;
+    const fId = this.ctx.byName().get(ident.name);
+    if (fId === undefined) return false;
+    const b = this.ctx.view().arenas.bodyOf(fId);
+    if (b.foreign !== true || b.weak !== true) return false;
+    const instance = this.ctx.instanceOf(fId, undefined);
+    this.ctx.tables().weakTests.setId(e.id, {
+      instance,
+      when: e.op === "!==",
+    });
+    return true;
+  }
+
   /** @throws {CompileError} */
   binaryValue(
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "binary" }>>,
   ): Type {
     if (this.receivers().presence(e)) return "boolean";
+    if (this.weakPresence(e)) return "boolean";
     // The migration lint rewrites loose equality to strict, so native code never uses it.
     if (e.op === "==" || e.op === "!=")
       throw catalogued("E0802", "expr.looseEquality", [e.op], e.start, e.end);

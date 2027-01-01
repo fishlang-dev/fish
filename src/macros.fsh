@@ -309,9 +309,7 @@ export function expandMacros(
         const prevNames = namesOf(s);
         const prevDecl = declOf(s);
         const prevEnumMembers: string[] =
-          prevDecl.kind === "enum"
-            ? prevDecl.members.map((em) => em.name)
-            : [];
+          prevDecl.kind === "enum" ? prevDecl.members.map((em) => em.name) : [];
         const pending = pendingOf(prevDecl);
         const ready = prepared.get(pending.decorator.id);
         if (ready === undefined) break;
@@ -2601,7 +2599,16 @@ function macroOf(d: Ref<Expr>, macros: Ref<Map<string, Func>>): Func {
       written(callee.name),
       [...macros.keys()]
         .map(written)
-        .concat(["derive", "durable", "actor", "blocking", "noPanic", "probe", "budget"]),
+        .concat([
+          "derive",
+          "durable",
+          "actor",
+          "blocking",
+          "noPanic",
+          "probe",
+          "weak",
+          "budget",
+        ]),
     );
     throw hint !== ""
       ? catalogued(
@@ -2903,10 +2910,14 @@ function collectBlock(
 ): void {
   let scope = copyNames(outer);
   for (const st of stmts) {
-    if (st.kind === "function" || st.kind === "typeAlias" || st.kind === "interface" || st.kind === "enum")
+    if (
+      st.kind === "function" ||
+      st.kind === "typeAlias" ||
+      st.kind === "interface" ||
+      st.kind === "enum"
+    )
       scope.add(st.name);
-    else if (st.kind === "class" && st.name !== undefined)
-      scope.add(st.name);
+    else if (st.kind === "class" && st.name !== undefined) scope.add(st.name);
   }
   for (const st of stmts) {
     if (st.kind === "let") {
@@ -3115,8 +3126,7 @@ function collectFree(
     collectPattern(n.node.pattern, sub, used);
     if (n.node.guard !== undefined)
       collectFree({ of: "expr", node: n.node.guard! }, true, sub, used);
-    if (n.node.body.kind === "block")
-      collectBlock(n.node.body.body, sub, used);
+    if (n.node.body.kind === "block") collectBlock(n.node.body.body, sub, used);
     else collectFree({ of: "expr", node: n.node.body }, true, sub, used);
     return;
   } else if (n.of === "objectProp") {

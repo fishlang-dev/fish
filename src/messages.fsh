@@ -79,6 +79,9 @@ export const ENGLISH: Record<string, string> = {
   "parser.inlineCold": "a function takes one '@inline' and one '@cold'",
   "parser.probe":
     "'@probe' marks a 'declare function', the tracepoint its calls fire, as in '@probe declare function requestDone(path: string, status: i64): void;'",
+  "parser.weak": "'@weak' marks a top-level function or a 'declare function'",
+  "parser.weakArg": "'@weak' takes no arguments",
+  "parser.weakProbe": "'@weak' and '@probe' can't mark the same declaration",
   "parser.markFunction": "'@{0}' marks a function, a method or a class",
   "parser.hintsBody": "'@inline' and '@cold' mark a function with a body",
   "parser.mustUseNote":
