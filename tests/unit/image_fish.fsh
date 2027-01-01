@@ -669,3 +669,57 @@ test("C-ABI fsh_rt_image_resize and fsh_rt_image_crop", () => {
   const resExp = makeSolidRgba(2, 2, 77, 88, 99, 255);
   expectBytesEqual(resized, resExp);
 });
+
+test("Crop overflow and extreme aspect-ratio resize rejection", () => {
+  let img = makeSolidRgba(2, 2, 10, 20, 30, 255);
+  const maxI64: i64 = 0x7fffffffffffffff;
+
+  // Signed i64 overflow in cropRgba (x + w or y + h would wrap negative)
+  expect(cropRgba(img, 2, 2, maxI64, 0, 1, 1).length as i64).toBe(0);
+  expect(cropRgba(img, 2, 2, 0, maxI64, 1, 1).length as i64).toBe(0);
+  expect(cropRgba(img, 2, 2, 1, 0, maxI64, 1).length as i64).toBe(0);
+  expect(cropRgba(img, 2, 2, 0, 1, 1, maxI64).length as i64).toBe(0);
+
+  // Signed i64 overflow in C-ABI fsh_rt_image_crop leaves output untouched
+  let untouched: u8[] = [99, 99, 99, 99];
+  unsafe {
+    fsh_rt_image_crop(
+      ptrOf(img[0]),
+      2,
+      maxI64,
+      0,
+      1,
+      1,
+      mutPtrOf(untouched[0]),
+    );
+    fsh_rt_image_crop(
+      ptrOf(img[0]),
+      2,
+      0,
+      maxI64,
+      1,
+      1,
+      mutPtrOf(untouched[0]),
+    );
+  }
+  const untouchedExp: u8[] = [99, 99, 99, 99];
+  expectBytesEqual(untouched, untouchedExp);
+
+  // Extreme aspect-ratio resize where toWidth * height > max pixels (even though
+  // width * height and toWidth * toHeight are each small) is rejected cleanly.
+  let tall = makeSolidRgba(1, 2000, 11, 22, 33, 255);
+  expect(resizeRgba(tall, 1, 2000, 1000000, 1).length as i64).toBe(0);
+  let outSentinel: u8[] = [42, 42, 42, 42];
+  unsafe {
+    fsh_rt_image_resize(
+      ptrOf(tall[0]),
+      1,
+      2000,
+      mutPtrOf(outSentinel[0]),
+      1000000,
+      1,
+    );
+  }
+  const sentinelExp: u8[] = [42, 42, 42, 42];
+  expectBytesEqual(outSentinel, sentinelExp);
+});

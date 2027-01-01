@@ -1494,12 +1494,18 @@ export function decodeJpeg(
               br.marker = 0;
               br.eof = false;
             } else if (
-              br.pos + 1 < br.len &&
+              br.pos < br.len &&
               data[br.pos as usize] === (0xff as u8)
             ) {
-              const rst = data[(br.pos + 1) as usize] as i64;
-              if (rst >= 0xd0 && rst <= 0xd7) {
-                br.pos += 2;
+              let scan = br.pos;
+              while (scan < br.len && data[scan as usize] === (0xff as u8)) {
+                scan += 1;
+              }
+              if (scan < br.len) {
+                const rst = data[scan as usize] as i64;
+                if (rst >= 0xd0 && rst <= 0xd7) {
+                  br.pos = scan + 1;
+                }
               }
             }
           }
@@ -2016,6 +2022,7 @@ export function resizeRgba(
     toHeight <= 0 ||
     width > IMAGE_HARD_MAX_PIXELS / height ||
     toWidth > IMAGE_HARD_MAX_PIXELS / toHeight ||
+    toWidth > IMAGE_HARD_MAX_PIXELS / height ||
     (src.length as i64) < width * height * 4
   ) {
     return [];
@@ -2100,6 +2107,7 @@ export function resizeRgbaNearest(
     toHeight <= 0 ||
     width > IMAGE_HARD_MAX_PIXELS / height ||
     toWidth > IMAGE_HARD_MAX_PIXELS / toHeight ||
+    toWidth > IMAGE_HARD_MAX_PIXELS / height ||
     (src.length as i64) < width * height * 4
   ) {
     return [];
@@ -2138,8 +2146,10 @@ export function cropRgba(
     y < 0 ||
     w <= 0 ||
     h <= 0 ||
-    x + w > width ||
-    y + h > height ||
+    x > width ||
+    w > width - x ||
+    y > height ||
+    h > height - y ||
     width > IMAGE_HARD_MAX_PIXELS / height ||
     (src.length as i64) < width * height * 4
   ) {

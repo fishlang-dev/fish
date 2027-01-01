@@ -21,7 +21,8 @@ export function fsh_rt_image_resize(
     toWidth <= 0 ||
     toHeight <= 0 ||
     width > PIXELS_MAX_COUNT / height ||
-    toWidth > PIXELS_MAX_COUNT / toHeight
+    toWidth > PIXELS_MAX_COUNT / toHeight ||
+    toWidth > PIXELS_MAX_COUNT / height
   ) {
     return;
   }
@@ -57,7 +58,12 @@ export function fsh_rt_image_crop(
     y < 0 ||
     w <= 0 ||
     h <= 0 ||
-    x + w > width
+    x > width ||
+    w > width - x ||
+    w > PIXELS_MAX_COUNT / h ||
+    width > PIXELS_MAX_COUNT ||
+    y > PIXELS_MAX_COUNT / width ||
+    h > PIXELS_MAX_COUNT / width - y
   ) {
     return;
   }
