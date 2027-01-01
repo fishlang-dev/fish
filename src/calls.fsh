@@ -3353,6 +3353,13 @@ export class Calls<C extends Context> {
     }
     // A parameter of a function type calls it through its signature; its instance, the
     // closure it was given.
+    if (this.typing().isPoison(held)) {
+      for (const a of e.args) {
+        if (a.kind === "spread") this.ctx.value(a.value);
+        else this.ctx.value(a);
+      }
+      return { type: held, what: "value" };
+    }
     const bound = boundFunction(this.typing(), held);
     const type = recOf(this.typing(), bound !== undefined ? bound : held);
     if (

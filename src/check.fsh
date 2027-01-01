@@ -2994,6 +2994,7 @@ export type CheckerParts = {
   claimErrors: CompileError[];
   refused: Refused[];
   tryCallees: [CompileError, BodyId[]][];
+  bodyCauses: [CompileError, CompileError][];
   failed: Map<BodyId, CompileError>;
   declaredClasses: Set<ClassId>;
 };
@@ -3047,6 +3048,7 @@ function checkerApart(c: Checker): { tables: Tables; parts: CheckerParts } {
       claimErrors: c.claimErrors,
       refused: c.refused,
       tryCallees: c.tryCallees,
+      bodyCauses: c.bodyCauses,
       failed: c.failed,
       declaredClasses: c.declaredClasses,
     },
@@ -3198,6 +3200,9 @@ class Checker
   refused: Refused[] = [];
   // Each such `try`'s error, with the bodies its block calls.
   tryCallees: [CompileError, BodyId[]][] = [];
+  // Errors collected during the current body check pass, and follow-on errors within bodies.
+  bodyErrors: CompileError[] = [];
+  bodyCauses: [CompileError, CompileError][] = [];
   // The error each failed body's check gave, which a call of it gives again rather than another.
   failed = new Map<BodyId, CompileError>();
   // The instances the last `recheck` checked again, which codegen emits again.
@@ -3322,6 +3327,7 @@ class Checker
     c.claimErrors = p.claimErrors;
     c.refused = p.refused;
     c.tryCallees = p.tryCallees;
+    c.bodyCauses = p.bodyCauses;
     c.failed = p.failed;
     c.declaredClasses = p.declaredClasses;
     return c;
@@ -4209,6 +4215,10 @@ class Checker
   }
 
   recover(this: Mut<this>, e: CompileError): void {
+    if (e.errors.length > 0) {
+      for (const x of e.errors) this.recover(x.clone());
+      return;
+    }
     const checking = this.beingChecked;
     const placeholder =
       checking !== undefined &&
@@ -4251,6 +4261,9 @@ class Checker
           )
             return x.clone();
       }
+    }
+    for (const [x, cause] of this.bodyCauses) {
+      if (sameError(x, e)) return cause.clone();
     }
     for (const [x, callees] of this.tryCallees) {
       if (!sameError(x, e)) continue;
@@ -5745,6 +5758,11 @@ class Checker
     id: InstanceId,
     e: CompileError,
   ): CompileError throws CompileError {
+    if (e.errors.length > 0) {
+      let mapped: CompileError[] = [];
+      for (const x of e.errors) mapped.push(this.atCall(id, x.clone()));
+      return compileErrors(mapped);
+    }
     if (!this.inStd(e.start)) return e;
     const body = this.tables.arenas.instanceOf(id).body;
     const owner = this.tables.arenas.bodyOf(body).owner;
@@ -8829,6 +8847,7 @@ class Checker
     this.selfRecursed = undefined;
     this.recursivePasses = 0;
     const outerSuspects = this.suspects.splice(0);
+    const outerBodyErrors = this.bodyErrors.splice(0);
     const outerNeeded = [...this.needed];
     const outerDoubted = this.doubted.splice(0);
     const outerBlamed = this.blamed.clone();
@@ -8879,6 +8898,8 @@ class Checker
         this.selfRecursed = undefined;
         this.suspects = [];
         this.doubted = [];
+        this.bodyErrors = [];
+        const causesBefore = this.bodyCauses.length;
         this.blamed = { sides: [], message: "", start: 0 };
         const failedBefore = new Set<BodyId>([...this.failed.keys()]);
         const madeBefore = this.tables.arenas.instanceCount();
@@ -8899,6 +8920,11 @@ class Checker
             this.resolverState.sight = outerSight;
           }
           this.assumesSuspects();
+          if (this.demanded === 0 && this.bodyErrors.length > 0) {
+            this.done.delete(id);
+            let errs = this.bodyErrors.splice(0);
+            throw errs.length === 1 ? errs.pop()! : compileErrors(errs);
+          }
         } catch (e) {
           this.inProgress.delete(id);
           // An assumption made by a check that failed is no result, for whoever reads it next.
@@ -8931,10 +8957,14 @@ class Checker
                 lender!.from,
                 `its own check fails: ${e.message}`,
               );
-            const thrown =
-              this.tables.arenas.bodyOf(body).signature === true
-                ? this.incompatible(body, e)
-                : e;
+            let thrown: CompileError;
+            if (this.tables.arenas.bodyOf(body).signature === true)
+              thrown = this.incompatible(body, e);
+            else if (this.bodyErrors.length > 0) {
+              this.addBodyError(e.clone());
+              let errs = this.bodyErrors.splice(0);
+              thrown = errs.length === 1 ? errs.pop()! : compileErrors(errs);
+            } else thrown = e;
             this.failed.set(body, thrown.clone());
             throw thrown;
           }
@@ -8947,6 +8977,7 @@ class Checker
           return;
         }
         const misled = this.misled;
+        this.bodyCauses.splice(causesBefore as i64);
         // A function the pass called may have failed only for a type the next one doesn't give it.
         for (const f of [...this.failed.keys()])
           if (!failedBefore.has(f)) this.failed.delete(f);
@@ -8968,6 +8999,7 @@ class Checker
       this.selfRecursed = outerSelfRecursed;
       this.recursivePasses = outerRecursivePasses;
       this.suspects = outerSuspects;
+      this.bodyErrors = outerBodyErrors;
       this.needed.clear();
       for (const side of outerNeeded) this.needed.add(side);
       this.doubted = outerDoubted;
@@ -8978,6 +9010,21 @@ class Checker
       this.reduceDemands = outerReduce;
       this.selfChanges = outerChanges;
     }
+  }
+
+  addBodyError(this: Mut<this>, e: CompileError): void {
+    if (e.errors.length > 0) {
+      for (const x of e.errors) this.addBodyError(x.clone());
+      return;
+    }
+    const files: Ref<SourceFile[]> = this.tables.files;
+    const at = writtenSpan(files, { start: e.start, end: e.end });
+    for (const x of this.bodyErrors) {
+      if (x.message !== e.message) continue;
+      const was = writtenSpan(files, { start: x.start, end: x.end });
+      if (was.start === at.start && was.end === at.end) return;
+    }
+    this.bodyErrors.push(e);
   }
 
   // Whether the answers an error may be due to are already known.
@@ -8992,7 +9039,7 @@ class Checker
   // Whether an error may come of reading a value as its type argument under a predicate's answer
   // that says it is something else. The next pass checks what is under that answer as the
   // definition was, and has the answer panic instead of running it.
-  private needsDoubted(this: Mut<this>, e: Ref<CompileError>): boolean {
+  needsDoubted(this: Mut<this>, e: Ref<CompileError>): boolean {
     let sides = this.blames(e)
       ? this.blamed.sides.slice()
       : leastTried(this.doubted);
@@ -11399,9 +11446,11 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       (this.cx.demanded > 0 || this.cx.suspects.length > 0)
     )
       return;
-    const stale = this.state.copiedParams.find((c) =>
-      this.st.changedParams.has(c.local.localId),
-    );
+    const stale = this.state.stopped
+      ? undefined
+      : this.state.copiedParams.find((c) =>
+          this.st.changedParams.has(c.local.localId),
+        );
     if (stale !== undefined)
       throw catalogued(
         "E0210",
@@ -11413,7 +11462,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     // An inferred error is every one the body lets out, widened as a `let` is, except in an arrow
     // made to call a declared function, which throws what that function declares.
     let inferring: [Expr | Stmt, Type][] =
-      this.state.inferring !== undefined ? this.state.inferring.splice(0) : [];
+      !this.state.stopped && this.state.inferring !== undefined
+        ? this.state.inferring.splice(0)
+        : [];
     if (inferring.length > 0) {
       const made = this.f().closure?.made === true;
       let widened: Type[] = [];
@@ -11427,7 +11478,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       }
       this.instance().throws = errorType;
     }
-    if (this.state.unset.size > 0) {
+    if (!this.state.stopped && this.state.unset.size > 0) {
       const selfType = this.f().self!.type;
       const missing = this.cx
         .registry()
@@ -11441,7 +11492,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         missing.end,
       );
     }
-    const generatorType = this.state.generatorType;
+    const generatorType = this.state.stopped
+      ? undefined
+      : this.state.generatorType;
     if (generatorType !== undefined) {
       const yielded = this.state.yielded;
       const trait = this.state.yieldedTrait;
@@ -11519,7 +11572,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       return;
     }
     if (this.state.declared === undefined) this.givesNarrowed(gives);
-    const future = this.state.future;
+    const future = this.state.stopped ? undefined : this.state.future;
     if (future !== undefined) {
       if (this.cx.tables.typing.holdsRef(gives))
         throw unsupported(
@@ -11563,15 +11616,20 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
           ? future
           : gives;
     // What its statements that failed hold is unknown, so nothing more is read from them.
-    if (this.state.stopped) {
+    if (
+      this.state.stopped ||
+      (this.state.outer === undefined && this.cx.bodyErrors.length > 0)
+    ) {
       if (
         this.state.gaveNone !== undefined &&
-        this.state.declared === undefined
+        this.state.declared === undefined &&
+        this.cx.bodyErrors.length === 0
       )
         throw this.state.gaveNone!.clone();
       this.replacesTrusted();
       this.instance().returns = type;
-      this.cx.done.add(this.state.instanceId);
+      if (this.state.outer !== undefined || this.cx.bodyErrors.length === 0)
+        this.cx.done.add(this.state.instanceId);
       this.cx.inProgress.delete(this.state.instanceId);
       return;
     }
@@ -11794,6 +11852,101 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     };
   }
 
+  recordBodyError(this: Mut<this>, e: Ref<CompileError>): boolean {
+    this.assumesFrom(e);
+    if (this.hasSelfRecursed() !== undefined) return false;
+    if (this.cx.misled || this.cx.suspects.length > 0) return false;
+    if (this.cx.doubted.length > 0 && this.cx.needsDoubted(e)) {
+      this.cx.demanded++;
+      this.cx.misled = true;
+      return false;
+    }
+    const body = this.f().bodyId;
+    if (
+      !this.instance().concrete &&
+      (perInstance(e) ||
+        perInstanceBody(this.cx.tables, this.cx.instancingState, body))
+    )
+      return false;
+    if (this.f().signature === true || e.code === "E0113") return false;
+    this.cx.addBodyError(e.clone());
+    this.stops();
+    return true;
+  }
+
+  bindFailed(this: Mut<this>, s: Ref<Stmt>): void {
+    const poison: Type = this.cx.tables.typing.poisonType();
+    if (s.kind === "let" && s.keyword !== "var") {
+      const mutable = s.keyword === "let" || isUsing(s.keyword);
+      for (const first of s.declarations) {
+        const peeked = this.cx.tables.rewrites.rewrittenDeclarator(first);
+        const d: Ref<Declarator> = peeked !== undefined ? peeked : first;
+        if (d.target.kind === "ident") {
+          if (this.innerScope().has(d.target.name)) continue;
+          let t: Type = poison;
+          if (d.type !== undefined) {
+            try {
+              const declared = this.declaredType(s, d);
+              if (declared !== undefined) t = declared;
+            } catch {
+              t = poison;
+            }
+          }
+          try {
+            this.declare(
+              d.target.name,
+              t,
+              mutable,
+              false,
+              { ...s },
+              undefined,
+              undefined,
+            );
+          } catch {
+            // Redeclaration or invalid scope.
+          }
+        } else if (d.target.kind === "array" || d.target.kind === "object") {
+          for (const b of bindings(d.target)) {
+            if (this.innerScope().has(b.name)) continue;
+            try {
+              this.declare(
+                b.name,
+                poison,
+                mutable,
+                false,
+                { ...s },
+                undefined,
+                undefined,
+              );
+            } catch {
+              // Ignore if already bound.
+            }
+          }
+        }
+      }
+      return;
+    }
+    if (
+      s.kind === "function" &&
+      s.name !== "" &&
+      !this.innerScope().has(s.name)
+    ) {
+      try {
+        this.declare(
+          s.name,
+          poison,
+          false,
+          false,
+          { ...s },
+          undefined,
+          undefined,
+        );
+      } catch {
+        // Ignore if already bound.
+      }
+    }
+  }
+
   goesOn(
     this: Mut<this>,
     s: Ref<Stmt>,
@@ -11805,11 +11958,16 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       this.goBack(from);
       return true;
     }
-    if (!this.cx.misled && this.cx.suspects.length === 0) return false;
-    if (this.state.gaveNone === undefined && givesValue(s))
-      this.state.gaveNone = e.clone();
+    if (this.cx.misled || this.cx.suspects.length > 0) {
+      if (this.state.gaveNone === undefined && givesValue(s))
+        this.state.gaveNone = e.clone();
+      this.goBack(from);
+      this.stops();
+      return true;
+    }
+    if (!this.recordBodyError(e)) return false;
     this.goBack(from);
-    this.stops();
+    this.bindFailed(s);
     return true;
   }
 

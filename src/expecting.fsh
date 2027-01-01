@@ -3855,6 +3855,7 @@ export class Expecting<C extends Context> {
       throw catalogued("E0801", "expr.awaitHere", [], e.start, e.end);
     this.ctx.tables().awaitedNow.addId(e.operand.id);
     let t = this.ctx.value(e.operand);
+    if (this.typing().isPoison(t)) return t;
     if (isClassType(this.typing(), t) && this.cls(t).methods.has("__awaited")) {
       const through = this.awaitedThrough(e);
       if (through.kind === "unary") return this.awaited(through);

@@ -2758,6 +2758,14 @@ export class Coercion<C extends Context> {
     const indexed =
       target.kind === "index" ? this.ctx.read(target.object) : undefined;
     if (
+      target.kind === "index" &&
+      indexed !== undefined &&
+      this.typing().isPoison(indexed)
+    ) {
+      this.ctx.value(target.index);
+      return indexed;
+    }
+    if (
       indexed !== undefined &&
       stringLike(this.ctx.tables().typing, indexed)
     ) {
@@ -2785,6 +2793,7 @@ export class Coercion<C extends Context> {
       target.kind === "member"
         ? this.ctx.held().types.get(target.object)
         : undefined;
+    if (holder !== undefined && this.typing().isPoison(holder)) return holder;
     if (
       target.kind === "member" &&
       holder !== undefined &&
@@ -5592,6 +5601,7 @@ export class Coercion<C extends Context> {
     if (numbers.length === 1)
       this.expecting().choicesCast(e.expr, numbers[0]! as Numeric);
     const from = this.ctx.operand(e.expr);
+    if (this.typing().isPoison(from)) return to;
     // A conversion the compiler wrote for a function taking a number checks nothing at run time:
     // a union that can be absent, or anything but a number, is refused here rather than failing as
     // the program runs.

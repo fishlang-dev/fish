@@ -734,8 +734,17 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       this.host.exprsState.bindingTest = s.cond.id;
       this.host.pushScope(new Map<string, LocalId>());
     }
-    this.exprs().condition(s.cond);
-    const proven = this.host.proves(s.cond);
+    let condFailed = false;
+    try {
+      this.exprs().condition(s.cond);
+    } catch (e) {
+      if (!(e instanceof CompileError)) throw e;
+      if (!this.host.recordBodyError(e)) throw e;
+      condFailed = true;
+    }
+    const proven = condFailed
+      ? { yes: new Map<string, Type>(), no: new Map<string, Type>() }
+      : this.host.proves(s.cond);
     const entry = [...this.host.state.facts];
     const thenEnds = this.host.scopedAssuming(proven.yes, s.id, "then", s.then);
     if (binds) this.host.popScope();
@@ -1381,13 +1390,23 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       }
       case "if":
         return this.host.ifStatement(s);
-      case "while":
-        this.exprs().condition(s.cond);
+      case "while": {
+        let condFailed = false;
+        try {
+          this.exprs().condition(s.cond);
+        } catch (e) {
+          if (!(e instanceof CompileError)) throw e;
+          if (!this.host.recordBodyError(e)) throw e;
+          condFailed = true;
+        }
         this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
-        const holds = this.host.proves(s.cond).yes;
+        const holds = condFailed
+          ? new Map<string, Type>()
+          : this.host.proves(s.cond).yes;
         this.host.scopedAssuming(holds, s.id, "body", s.body);
         this.host.leaveTarget();
         return undefined;
+      }
       // A nested function is a closure under its name, lending what it uses per call.
       case "function": {
         if (s.body === undefined)
@@ -1532,11 +1551,33 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           throw usingInHead(s.init);
         // A name declared in the head is scoped to the loop.
         this.host.pushScope(new Map<string, LocalId>());
-        if (s.init !== undefined) this.host.statement(s.init);
-        if (s.test !== undefined) this.exprs().condition(s.test);
-        if (s.update !== undefined && s.update.kind === "sequence")
-          for (const part of s.update.exprs) this.exprs().effect(part);
-        else if (s.update !== undefined) this.exprs().effect(s.update);
+        if (s.init !== undefined) {
+          try {
+            this.host.statement(s.init);
+          } catch (e) {
+            if (!(e instanceof CompileError)) throw e;
+            if (!this.host.recordBodyError(e)) throw e;
+            this.host.bindFailed(s.init);
+          }
+        }
+        if (s.test !== undefined) {
+          try {
+            this.exprs().condition(s.test);
+          } catch (e) {
+            if (!(e instanceof CompileError)) throw e;
+            if (!this.host.recordBodyError(e)) throw e;
+          }
+        }
+        if (s.update !== undefined) {
+          try {
+            if (s.update.kind === "sequence")
+              for (const part of s.update.exprs) this.exprs().effect(part);
+            else this.exprs().effect(s.update);
+          } catch (e) {
+            if (!(e instanceof CompileError)) throw e;
+            if (!this.host.recordBodyError(e)) throw e;
+          }
+        }
         this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
         this.host.scoped(s.id, "body", s.body);
         this.host.leaveTarget();
@@ -1657,7 +1698,31 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             d.type.end,
           );
         actsOnPlace(this.host.cx.tables, s.right);
-        const through = this.exprs().value(s.right);
+        let through: Type;
+        try {
+          through = this.exprs().value(s.right);
+        } catch (e) {
+          if (!(e instanceof CompileError)) throw e;
+          if (!this.host.recordBodyError(e)) throw e;
+          through = this.host.cx.tables.typing.poisonType();
+        }
+        if (this.host.cx.tables.typing.isPoison(through)) {
+          this.host.pushScope(new Map<string, LocalId>());
+          this.host.declare(
+            d.target.name,
+            through,
+            left.keyword === "let",
+            false,
+            { ...left },
+            undefined,
+            undefined,
+          );
+          this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
+          this.host.scoped(s.id, "body", s.body);
+          this.host.leaveTarget();
+          this.host.popScope();
+          return undefined;
+        }
         // A wrapper checking took off is off the loop's own source too, which is looked at below.
         const source = this.host.cx.tables.rewrites.rewritten(s.right);
         if (
@@ -2119,7 +2184,15 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         this.exprs().condition(s.cond);
         return undefined;
       case "switch": {
-        const type = this.exprs().read(s.discriminant);
+        let type: Type;
+        try {
+          type = this.exprs().read(s.discriminant);
+        } catch (e) {
+          if (!(e instanceof CompileError)) throw e;
+          if (!this.host.recordBodyError(e)) throw e;
+          type = this.host.cx.tables.typing.poisonType();
+        }
+        const poisonDisc = this.host.cx.tables.typing.isPoison(type);
         // Where a generic body itself is checked, `typeof` has every name it can give, so one it lacks
         // is wrong for each type argument.
         const named =
@@ -2129,6 +2202,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         const r = recOf(this.host.cx.tables.typing, type);
         const union = r?.kind === "union" ? (type as UnionType) : undefined;
         if (
+          !poisonDisc &&
           r !== undefined &&
           union === undefined &&
           r.kind !== "literal" &&
@@ -2172,10 +2246,19 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         let keys = new Set<string>();
         for (const c of s.cases) {
           const before = new Set(this.host.innerLocals());
-          let test =
-            c.test !== undefined ? this.exprs().value(c.test) : undefined;
+          let test: Type | undefined = undefined;
+          let testFailed = false;
+          if (c.test !== undefined) {
+            try {
+              test = this.exprs().value(c.test);
+            } catch (e) {
+              if (!(e instanceof CompileError)) throw e;
+              if (!this.host.recordBodyError(e)) throw e;
+              testFailed = true;
+            }
+          }
           const key =
-            c.test !== undefined
+            c.test !== undefined && !testFailed
               ? caseKey(this.host.cx.tables.typing, c.test, test)
               : undefined;
           if (key !== undefined) keys.add(key);
@@ -2186,6 +2269,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
               ? numberMembers(this.host.cx.tables.typing, union)
               : [this.host.cx.tables.typing.unbranded(type)];
           if (
+            !poisonDisc &&
             test !== undefined &&
             test !== type &&
             numbers.length === 1 &&
@@ -2194,6 +2278,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             test = numbers[0]!;
           // A discriminant whose type is still open takes an integer case's.
           if (
+            !poisonDisc &&
             test !== undefined &&
             test !== type &&
             isInteger(test) &&
@@ -2202,11 +2287,18 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           )
             test = type;
           if (
+            !poisonDisc &&
             test !== undefined &&
+            !this.host.cx.tables.typing.isPoison(test) &&
             objectsMeet(this.host.cx.tables.typing, type, test)
           )
             throw unsupported("unsupported.comparisonsObjects", c.test!);
-          if (test !== undefined && test !== type) {
+          if (
+            !poisonDisc &&
+            test !== undefined &&
+            !this.host.cx.tables.typing.isPoison(test) &&
+            test !== type
+          ) {
             const loweredType = this.host.cx.tables.typing.lower(type);
             if (
               !comparable(this.host.cx.tables.typing, loweredType, test) &&
@@ -2231,7 +2323,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
               );
           }
           let tested: Facts = new Map<string, Type>();
-          if (c.test !== undefined) {
+          if (c.test !== undefined && !poisonDisc && !testFailed) {
             const compared: Expr = {
               id: nextId(this.host.cx.tables.ids),
               kind: "binary",
@@ -2436,6 +2528,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             s.paramType.end,
           );
         // What the block raises goes to the catch, which takes the union of it.
+        const blockErrorsBefore = this.host.cx.bodyErrors.length;
         this.host.state.handlers.push([]);
         this.host.scoped(s.id, "block", s.block);
         let sites = this.host.state.handlers.pop()!;
@@ -2494,6 +2587,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             );
           return undefined;
         }
+        let caughtFromError = false;
         if (sites.length === 0) {
           const never = catalogued(
             "E0603",
@@ -2502,17 +2596,26 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             s.start,
             s.start + 3,
           );
-          let callees: BodyId[] = [];
-          const calls = this.host.instance().calls;
-          for (const at of calls.ids()) {
-            const x = calls.spanById(at);
-            if (x !== undefined && x.start >= s.start && x.end <= s.end)
-              callees.push(
-                this.host.cx.tables.arenas.instanceOf(calls.getById(at)!).body,
-              );
+          if (this.host.cx.bodyErrors.length > blockErrorsBefore) {
+            this.host.cx.bodyCauses.push([
+              never.clone(),
+              this.host.cx.bodyErrors[blockErrorsBefore]!.clone(),
+            ]);
+          } else {
+            let callees: BodyId[] = [];
+            const calls = this.host.instance().calls;
+            for (const at of calls.ids()) {
+              const x = calls.spanById(at);
+              if (x !== undefined && x.start >= s.start && x.end <= s.end)
+                callees.push(
+                  this.host.cx.tables.arenas.instanceOf(calls.getById(at)!)
+                    .body,
+                );
+            }
+            this.host.cx.tryCallees.push([never.clone(), callees]);
           }
-          this.host.cx.tryCallees.push([never.clone(), callees]);
-          throw never;
+          if (!this.host.recordBodyError(never)) throw never;
+          caughtFromError = true;
         }
         // Such a scope only passes an error on, so where the function itself is what takes it, each
         // error is checked and converted where it is raised, as it would be with no scope there.
@@ -2523,8 +2626,9 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           this.host.f().comptime === undefined &&
           this.host.state.comptimeDepth === 0;
         const errorType = this.host.state.errorType;
-        const caught =
-          passing && errorType !== undefined
+        const caught: Type = caughtFromError
+          ? this.host.cx.tables.typing.poisonType()
+          : passing && errorType !== undefined
             ? errorType
             : this.host.cx.tables.typing.unionType(sites.map(([, t]) => t));
         while (sites.length > 0) {

@@ -102,6 +102,8 @@ export interface CheckerHost extends RegistryHost {
   firstTypes: Map<usize, Type>;
   exhaustive: NodeSet<Stmt>;
   tryCallees: [CompileError, BodyId[]][];
+  bodyErrors: CompileError[];
+  bodyCauses: [CompileError, CompileError][];
 }
 
 // What the body checker's parts reach on the body checker they are views over: its state, the
@@ -142,6 +144,8 @@ export interface BodyHost<X extends CheckerHost> extends Context {
     e: Ref<CompileError>,
     from: Ref<Standing>,
   ): boolean;
+  recordBodyError(this: Mut<this>, e: Ref<CompileError>): boolean;
+  bindFailed(this: Mut<this>, s: Ref<Stmt>): void;
   // The bindings the innermost scope holds.
   innerLocals(): LocalId[];
   narrowableId(this: Mut<this>, lId: LocalId): boolean;

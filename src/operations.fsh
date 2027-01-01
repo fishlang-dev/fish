@@ -857,6 +857,7 @@ export class Operations<C extends Context> {
     const tr = recOf(this.typing(), through);
     const object = this.typing().unfold(tr?.kind === "ref" ? tr.to : through);
     if (object === "never") return "never";
+    if (this.typing().isPoison(object)) return object;
     const or = recOf(this.typing(), object);
     const orKind = or !== undefined ? or.kind : undefined;
     const dict = or !== undefined && or.kind === "map" && or.dict !== undefined;
@@ -1644,6 +1645,10 @@ export class Operations<C extends Context> {
       }
     }
     const place = this.expecting().bare(e.target);
+    if (this.typing().isPoison(target)) {
+      this.ctx.value(e.value);
+      return target;
+    }
     this.coercion().setterRaises(e, e.target);
     const untyped = op === "=" ? this.ctx.untyped(place) : undefined;
     if (untyped?.waiting === true) return this.typesFirst(e, place);
@@ -2682,6 +2687,8 @@ export class Operations<C extends Context> {
     right: Type,
     at: Ref<Expr>,
   ): Type {
+    if (this.typing().isPoison(left)) return left;
+    if (this.typing().isPoison(right)) return right;
     // A bigint's exponent is a bigint, as in JavaScript.
     if (left === "bigint" || right === "bigint")
       return binaryType(this.ctx.tables().typing, "*", left, right, {
@@ -2735,6 +2742,10 @@ export class Operations<C extends Context> {
   /** @throws {CompileError} */
   orElse(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>): Type {
     const left = this.ctx.read(e.left);
+    if (this.typing().isPoison(left)) {
+      this.ctx.value(e.right);
+      return left;
+    }
     // A destructuring default in a generic instance meets the Option, or the null, its type
     // parameter is, in a declaration too when the instance lowers a body of its own.
     const held = this.ctx.tables().typing.lowerKeepingBrands(left, true);
@@ -3249,7 +3260,8 @@ export class Operations<C extends Context> {
       isNumeric(type) ||
       type === "boolean" ||
       type === "bigint" ||
-      type === "never"
+      type === "never" ||
+      this.typing().isPoison(type)
     )
       return;
     // A union of those is written as whichever it holds, but not under an answer nothing checks yet:
