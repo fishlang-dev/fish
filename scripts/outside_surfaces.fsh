@@ -15,6 +15,8 @@ import {
   formatJsonReport,
   formatTextReport,
   parseOutsideSurfacesArgs,
+  resolveFishcPath,
+  splitNulPaths,
   type GeneratorCheck,
   type GeneratorCheckResult,
   type PathWithLines,
@@ -29,18 +31,13 @@ function fail(message: string): never {
 }
 
 function listTrackedFiles(root: string): string[] throws Error {
-  const res = spawnSync("git", ["ls-files"], { cwd: root });
+  const res = spawnSync("git", ["ls-files", "-z"], { cwd: root });
   if (res.status !== 0) {
     const err = new TextDecoder().decode(res.stderr).trim();
-    throw new Error(`git ls-files failed: ${err}`);
+    throw new Error(`git ls-files -z failed: ${err}`);
   }
   const stdout = new TextDecoder().decode(res.stdout);
-  let out: string[] = [];
-  for (const raw of stdout.split("\n")) {
-    const line = raw.trim();
-    if (line !== "") out.push(line);
-  }
-  return out;
+  return splitNulPaths(stdout);
 }
 
 function runGeneratorChecks(
@@ -123,8 +120,9 @@ function main(): void {
   }
 
   const summary = auditFiles(items);
+  const fishcBin = resolveFishcPath(parsed.fishc, process.cwd());
   const genResults: GeneratorCheckResult[] = parsed.checkGenerators
-    ? runGeneratorChecks(root, parsed.fishc)
+    ? runGeneratorChecks(root, fishcBin)
     : [];
 
   if (parsed.json) {

@@ -1,5 +1,6 @@
 // Pure inventory, classification, ceiling-check, CLI-arg, and reporting helpers for
 // auditing non-Fish outside surface files across the repository.
+import { resolve } from "std:path";
 
 export type SurfaceCategory =
   | "generated"
@@ -219,11 +220,26 @@ export function normalizeRepoPath(path: string): string {
 }
 
 export function isAuditedExtension(path: string): boolean {
-  const normalized = normalizeRepoPath(path);
+  const lowered = normalizeRepoPath(path).toLowerCase();
   for (let i: usize = 0; i < AUDITED_EXTENSIONS.length; i++) {
-    if (normalized.endsWith(AUDITED_EXTENSIONS[i]!)) return true;
+    if (lowered.endsWith(AUDITED_EXTENSIONS[i]!)) return true;
   }
   return false;
+}
+
+export function resolveFishcPath(fishc: string, cwd: string): string {
+  if (fishc.includes("/") || fishc.includes("\\")) {
+    return resolve(cwd, fishc);
+  }
+  return fishc;
+}
+
+export function splitNulPaths(raw: string): string[] {
+  let out: string[] = [];
+  for (const entry of raw.split("\0")) {
+    if (entry !== "") out.push(entry);
+  }
+  return out;
 }
 
 export function isIgnoredPath(path: string): boolean {

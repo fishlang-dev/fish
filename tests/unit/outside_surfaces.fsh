@@ -13,6 +13,8 @@ import {
   formatJsonReport,
   formatTextReport,
   parseOutsideSurfacesArgs,
+  resolveFishcPath,
+  splitNulPaths,
   type GeneratorCheckResult,
   type PathWithLines,
 } from "../../scripts/outside_surfaces_lib.fsh";
@@ -133,6 +135,38 @@ test("classifyPath categorizes generated, bootstrap, host-adapter, reference, ig
     classifyPath("Formula/stray.rb").category === "unexpected",
     "stray .rb is unexpected",
   );
+  assert(
+    classifyPath("scripts/stray.SH").category === "unexpected",
+    "uppercase .SH is unexpected",
+  );
+  assert(
+    classifyPath("editors/stray.JS").category === "unexpected",
+    "uppercase .JS is unexpected",
+  );
+  assert(
+    classifyPath("scripts/stray.Py").category === "unexpected",
+    "mixed-case .Py is unexpected",
+  );
+  assert(
+    classifyPath("bun/stray.TS").category === "unexpected",
+    "uppercase .TS is unexpected",
+  );
+  assert(
+    classifyPath("Formula/stray.RB").category === "unexpected",
+    "uppercase .RB is unexpected",
+  );
+  assert(
+    classifyPath("tests_foo/evil.js").category === "unexpected",
+    "prefix-confused tests_foo/evil.js is unexpected",
+  );
+  assert(
+    classifyPath("vendor2/tool.py").category === "unexpected",
+    "prefix-confused vendor2/tool.py is unexpected",
+  );
+  assert(
+    classifyPath("docs-extra/app.ts").category === "unexpected",
+    "prefix-confused docs-extra/app.ts is unexpected",
+  );
 });
 
 test("countFileLines and host-adapter line-count ceiling enforcement", () => {
@@ -217,19 +251,57 @@ test("parseOutsideSurfacesArgs parses flags and rejects unknown arguments", () =
   }
   assert(rejectedMissingVal, "rejects --fishc without value");
 
+  let rejectedEquals = false;
+  try {
+    const bad: string[] = ["--fishc=/tmp/fishc"];
+    parseOutsideSurfacesArgs(bad, "fishc");
+  } catch (_) {
+    rejectedEquals = true;
+  }
+  assert(rejectedEquals, "rejects --fishc= form");
+
+  let rejectedEmpty = false;
+  try {
+    const bad: string[] = ["--fishc", ""];
+    parseOutsideSurfacesArgs(bad, "fishc");
+  } catch (_) {
+    rejectedEmpty = true;
+  }
+  assert(rejectedEmpty, "rejects empty --fishc value");
+
+  let rejectedFlagVal = false;
+  try {
+    const bad: string[] = ["--fishc", "--json"];
+    parseOutsideSurfacesArgs(bad, "fishc");
+  } catch (_) {
+    rejectedFlagVal = true;
+  }
+  assert(rejectedFlagVal, "rejects --fishc followed by another flag");
+
+  assert(
+    resolveFishcPath("fishc", "/work/sub") === "fishc",
+    "bare fishc name stays untouched for PATH lookup",
+  );
+  assert(
+    resolveFishcPath("./build/fishc", "/work/sub") === "/work/sub/build/fishc",
+    "relative --fishc resolves against caller cwd",
+  );
+  assert(
+    resolveFishcPath("/abs/bin/fishc", "/work/sub") === "/abs/bin/fishc",
+    "absolute --fishc stays absolute",
+  );
+
   const checks = defaultGeneratorChecks();
   assert(checks.length === 5, "five generator checks configured");
 });
 
 test("live repository scan passes with zero unexpected files and all host adapters within ceilings", () => {
-  const res = spawnSync("git", ["ls-files"], { cwd: REPO_ROOT });
-  assert(res.status === 0, "git ls-files succeeds");
+  const res = spawnSync("git", ["ls-files", "-z"], { cwd: REPO_ROOT });
+  assert(res.status === 0, "git ls-files -z succeeds");
   const stdout = new TextDecoder().decode(res.stdout);
 
   let items: PathWithLines[] = [];
-  for (const raw of stdout.split("\n")) {
-    const rel = raw.trim();
-    if (rel === "") continue;
+  for (const rel of splitNulPaths(stdout)) {
     const kind = classifyPath(rel);
     if (kind.category === "ignored") continue;
     let lines: usize = 0;
