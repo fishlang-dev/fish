@@ -8,6 +8,7 @@ import { numbersOf, withNumbers } from "./narrow.fsh";
 import { STD_BASE } from "./std.fsh";
 import { docsPage } from "./apidocs.fsh";
 import {
+  fakeSchemaOf,
   infoOf,
   openapiOf,
   panicTestsPlace,
@@ -640,7 +641,7 @@ export class StdCalls<H extends CodegenHost> {
       );
     }
     const target = this.host.callOf(e);
-    // std:mcp's and std:llm's schemas: the JSON Schema of the type argument, written while compiling.
+    // std:mcp's, std:llm's, and std:test's schemas: the JSON Schema of the type argument, written while compiling.
     const calledAt =
       target !== undefined ? this.host.bodyAt(target).start : undefined;
     if (
@@ -654,6 +655,17 @@ export class StdCalls<H extends CodegenHost> {
     )
       return this.host.text(
         toolSchemaOf(
+          this.host.tables.typing,
+          this.host.inst(target!).bindings.get("T")!,
+        ),
+      );
+    if (
+      calledAt !== undefined &&
+      stdModuleAt(this.host.tables.files, calledAt) === "std:test" &&
+      this.host.bodyAt(target!).name.replace(/-fsh\d+$/, "") === "__fakeSchema"
+    )
+      return this.host.text(
+        fakeSchemaOf(
           this.host.tables.typing,
           this.host.inst(target!).bindings.get("T")!,
         ),
@@ -1518,7 +1530,9 @@ export class StdCalls<H extends CodegenHost> {
         if (e.callee.name === "valueOf")
           return this.transfers().chained(e, sym, "symbol");
         const made = this.host.temp();
-        this.host.emit(`${made} = call ptr @fsh_rt_symbol_to_string(i64 ${sym})`);
+        this.host.emit(
+          `${made} = call ptr @fsh_rt_symbol_to_string(i64 ${sym})`,
+        );
         if (!this.host.typed(e))
           this.host.pending.push({ v: made, type: "string" });
         return this.transfers().chained(e, made, "string");
