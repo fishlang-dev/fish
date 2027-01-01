@@ -1189,6 +1189,42 @@ export type Tables = {
   // Every function run while compiling, whose result may be any const's, enum's or comptime
   // argument's value.
   ranWhileCompiling: Set<InstanceId>;
+  // Compiled bytecode chunks for comptime functions, cached per InstanceId so each function is
+  // lowered once and reused across repeated calls.
+  comptimeBytecode: BytecodeCache;
+};
+
+// A try/catch handler range in a compiled comptime bytecode chunk.
+export type BcTryHandler = {
+  tryStart: usize;
+  tryEnd: usize;
+  catchPc: usize;
+  catchReg: i64;
+};
+
+// A compiled comptime function: flat 4-word register bytecode (`[op, a, b, c]`) with side tables.
+export type BytecodeChunk = {
+  code: i64[];
+  spans: Span[];
+  intConsts: i64[];
+  floatConsts: f64[];
+  strConsts: string[];
+  callTargets: InstanceId[];
+  types: Type[];
+  paramCount: usize;
+  numLocals: usize;
+  numRegs: usize;
+  handlers: BcTryHandler[];
+};
+
+export type BytecodeEntry =
+  | { kind: "compiled"; chunk: BytecodeChunk }
+  | { kind: "unsupported" };
+
+export type BytecodeCache = {
+  entries: Map<InstanceId, BytecodeEntry>;
+  compiles: usize;
+  hits: usize;
 };
 
 /** @throws {CompileError} */
@@ -1495,6 +1531,11 @@ export function newTables({
     constants: new Map<InstanceId, Value>(),
     computing: new Set<InstanceId>(),
     ranWhileCompiling: new Set<InstanceId>(),
+    comptimeBytecode: {
+      entries: new Map<InstanceId, BytecodeEntry>(),
+      compiles: 0,
+      hits: 0,
+    },
   };
 }
 
