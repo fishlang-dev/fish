@@ -686,6 +686,8 @@ export type Body = Span &
     probe?: true;
     // Whether `@weak` marks it: weak external declaration (`extern_weak`) or weak definition (`weak`).
     weak?: true;
+    // Whether `@init` marks it: runs before `main` in import-graph then source order.
+    init?: true;
     // The JSDoc `@deprecated` tag on its declaration, or its class's for a constructor, so a call of
     // it warns.
     deprecated?: Deprecation;

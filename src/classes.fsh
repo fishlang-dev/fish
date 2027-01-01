@@ -3457,6 +3457,7 @@ export function cloneSignature(f: Ref<Body>): Body {
   if (f.hints !== undefined) out.hints = [...f.hints];
   if (f.probe !== undefined) out.probe = f.probe;
   if (f.weak !== undefined) out.weak = f.weak;
+  if (f.init !== undefined) out.init = f.init;
   if (f.js !== undefined) out.js = cloneJsName(f.js);
   if (f.rust !== undefined)
     out.rust = {

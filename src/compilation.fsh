@@ -231,6 +231,7 @@ export type Compilation = {
   generated: Generated;
   looked: string[];
   published?: Set<string>;
+  initOrder?: string[];
   editionWarnings?: CompileError[];
   syntax?: CompileError[];
   importWarnings?: CompileError[];
@@ -525,6 +526,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
     versionSpecs: new Map<usize, VersionSpec>(),
     strictJsonTypes: new Set<usize>(),
     fileNames,
+    initOrder: c.initOrder === undefined ? undefined : [...c.initOrder!],
     generated: c.generated.copy(),
     looked: [...c.looked],
     reads:
@@ -676,6 +678,9 @@ export type Tables = {
   versionedTypes: TypeMap<Type, VersionInfo>;
   fileNames?: Compilation["fileNames"];
   published?: Compilation["published"];
+  initOrder?: Compilation["initOrder"];
+  // `@init` function instances to run before `main`, in import-graph then source order.
+  inits: InstanceId[];
   editionWarnings?: Compilation["editionWarnings"];
   checkFloor?: usize;
   syntax?: Compilation["syntax"];
@@ -1175,6 +1180,7 @@ export function newTables({
   strictJsonTypes,
   fileNames,
   published,
+  initOrder,
   editionWarnings,
   syntax,
   importWarnings,
@@ -1207,6 +1213,8 @@ export function newTables({
     versionedTypes: new TypeMap<Type, VersionInfo>(),
     fileNames,
     published,
+    initOrder,
+    inits: [],
     editionWarnings,
     syntax,
     importWarnings,

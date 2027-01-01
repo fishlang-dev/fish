@@ -694,6 +694,8 @@ export type Func = Span &
     probe?: true;
     // `@weak` on a `declare function` or top-level `function`: weak symbol linkage.
     weak?: true;
+    // `@init` on a top-level `function`: runs before `main` in import-graph then source order.
+    init?: true;
     doc?: string;
     // Decorators the checker reads rather than run as macros, as `@mustUse`, taken off `decorators`
     // when compiling; formatting keeps them where they are written.
@@ -1739,6 +1741,13 @@ export function isWeakMark(d: Ref<Expr>): boolean {
   );
 }
 
+export function isInitMark(d: Ref<Expr>): boolean {
+  if (d.kind === "ident") return d.name === "init";
+  return (
+    d.kind === "call" && d.callee.kind === "ident" && d.callee.name === "init"
+  );
+}
+
 // The LLVM attribute a decorator asks for when it is `@inline`, `@inline("always")`,
 // `@inline("never")` or `@cold`, which the compiler reads as `@blocking` is read, not as macros.
 /** @throws {CompileError} */
@@ -1768,8 +1777,8 @@ function hintOf(d: Ref<Expr>): string | undefined {
 /** @throws {CompileError} */
 export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
   const next = c.token(1);
-  // `@blocking`, `@noPanic`, `@probe` and `@weak` are no macros: the compiler reads them, so they
-  // cost no macro round.
+  // `@blocking`, `@noPanic`, `@probe`, `@weak` and `@init` are no macros: the compiler reads
+  // them, so they cost no macro round.
   const blocking = given.some((d) => isMark(d, "blocking"));
   const noPanic = given.some((d) => isMark(d, "noPanic"));
   const probe = given.some((d) => isMark(d, "probe"));
@@ -1779,6 +1788,13 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     if (d.kind === "call")
       throw catalogued("E1104", "parser.weakArg", [], d.start, d.end);
     weak = true;
+  }
+  let init = false;
+  for (const d of given) {
+    if (!isInitMark(d)) continue;
+    if (d.kind === "call")
+      throw catalogued("E1104", "parser.initArg", [], d.start, d.end);
+    init = true;
   }
   let hints: string[] = [];
   for (const d of given) {
@@ -1799,6 +1815,7 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
         !isMark(d, "noPanic") &&
         !isMark(d, "probe") &&
         !isWeakMark(d) &&
+        !isInitMark(d) &&
         !isHintMark(d),
     ),
   );
@@ -1816,17 +1833,20 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     ambient;
   if (!at) {
     if (weak) throw catalogued("E1104", "parser.weak", [], start, c.peek().end);
+    if (init) throw catalogued("E1104", "parser.init", [], start, c.peek().end);
     throw c.error("parser.afterDecorators", []);
   }
   let s = statement(c);
   // `@component.import declare interface`: the decorators are the interface's.
   if (s.kind === "declare" && s.body.kind === "interface") {
     if (weak) throw catalogued("E1104", "parser.weak", [], start, s.end);
+    if (init) throw catalogued("E1104", "parser.init", [], start, s.end);
     s.start = start;
     s.body.decorators = decorators;
     return s;
   }
   if (s.kind === "declare" && s.body.kind === "function") {
+    if (init) throw catalogued("E1104", "parser.init", [], start, s.end);
     if (noPanic) throw catalogued("E1104", "parser.noPanic", [], start, s.end);
     if (weak && probe)
       throw catalogued("E1104", "parser.weakProbe", [], start, s.end);
@@ -1853,6 +1873,8 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
   if (probe) throw catalogued("E1104", "parser.probe", [], start, s.end);
   if (weak && (s.kind !== "function" || s.body === undefined))
     throw catalogued("E1104", "parser.weak", [], start, s.end);
+  if (init && (s.kind !== "function" || s.body === undefined || s.macro))
+    throw catalogued("E1104", "parser.init", [], start, s.end);
   if (blocking && s.kind !== "function")
     throw catalogued("E1104", "parser.blocking", [], start, s.end);
   if (noPanic && s.kind !== "function")
@@ -1887,6 +1909,7 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     if (blocking) s.blocking = true;
     if (noPanic) s.noPanic = true;
     if (weak) s.weak = true;
+    if (init) s.init = true;
     if (hints.length > 0) s.hints = hints;
     s.decorators = decorators.length > 0 ? decorators : undefined;
     if (marks !== undefined) s.marks = marks;
