@@ -538,7 +538,7 @@ export class Evaluation<H extends CodegenHost> {
           }
         }
         // A nested function used as a value is its closure, made here.
-        const built = this.host.cur().envs?.get(e);
+        const built = this.host.tree().envOf(e.id);
         if (built !== undefined) {
           const froms: (LocalId | "this")[] = [...built.env];
           const inner = this.host.tables.arenas.instanceOf(built.of).id;
@@ -593,7 +593,7 @@ export class Evaluation<H extends CodegenHost> {
         const part4 = this.host.loc(local).type;
         const line5 = `${t} = load ${this.host.llvm(part4)}, ptr ${this.host.slot(local)}`;
         this.host.emit(line5);
-        if (this.host.cur().copiesOut.has(e)) {
+        if (this.host.tree().copiesOut(e.id)) {
           // The box, through a reference and out of a union holding it.
           let held = t;
           let type: Type = this.host.loc(local).type;
@@ -629,7 +629,7 @@ export class Evaluation<H extends CodegenHost> {
         return this.host.convert(t, part3, get10);
       }
       case "member": {
-        const newTarget = this.host.cur().newTargets?.get(e);
+        const newTarget = this.host.tree().newTargetOf(e.id);
         if (typeof newTarget === "string") return this.host.text(newTarget);
         if (this.host.tables.maths.has(e))
           return floatConstant(MATH_CONSTANTS[e.name]!, "f64");
@@ -871,7 +871,7 @@ export class Evaluation<H extends CodegenHost> {
           assert(false, "internal error: void call used as a value");
           return "undef";
         }
-        if (this.host.cur().predicates?.has(e) === true)
+        if (this.host.tree().predicateOf(e.id) !== undefined)
           this.stdCalls().predicateCheck(e, result);
         return result;
       }
@@ -1062,7 +1062,7 @@ export class Evaluation<H extends CodegenHost> {
         return result;
       }
       case "binary": {
-        const newTarget = this.host.cur().newTargets?.get(e);
+        const newTarget = this.host.tree().newTargetOf(e.id);
         if (typeof newTarget === "boolean") return newTarget ? "1" : "0";
         if (this.host.tables.presenceTests.has(e))
           return this.dynamic().presence(e);
@@ -1077,7 +1077,7 @@ export class Evaluation<H extends CodegenHost> {
         }
         if (e.op === "&&" || e.op === "||") {
           const operand6 = this.host.value(e.left, false);
-          if (this.host.cur().unrun?.has(e.right) === true) return operand6;
+          if (this.host.tree().isUnrun(e.right.id)) return operand6;
           return this.invocation().logical(
             e.op,
             operand6,
@@ -1118,7 +1118,7 @@ export class Evaluation<H extends CodegenHost> {
           const b = this.host.value(e.right, false);
           return this.numbers().simdBinary(e.op, a, b, vectorType!);
         }
-        const empty = this.host.cur().jsEmptyTests?.get(e);
+        const empty = this.host.tree().jsEmptyTestOf(e.id);
         if (empty !== undefined) {
           const [found, same] = [this.host.temp(), this.host.temp()];
           let box = this.host.value(empty[0], false);
@@ -1204,7 +1204,7 @@ export class Evaluation<H extends CodegenHost> {
       const p: Ref<ObjectProp> = e.props[pi]!;
       if (p.kind === "spread") {
         const spelled =
-          this.host.cur().spelled?.get(p.value) ?? this.host.typeAt(p.value)!;
+          this.host.tree().spelledOf(p.value.id) ?? this.host.typeAt(p.value)!;
         const source = this.spreadSource(p.value);
         for (const f of this.spreadFields(source)) {
           if ((f.access ?? "public") !== "public") continue;
@@ -1242,7 +1242,7 @@ export class Evaluation<H extends CodegenHost> {
         continue;
       }
       const held = this.host.typeAt(p.value)!;
-      const spelled = this.host.cur().spelled?.get(p.value) ?? held;
+      const spelled = this.host.tree().spelledOf(p.value.id) ?? held;
       const source = this.spreadSource(p.value);
       const taken = this.host.fresh(p.value);
       let whole = taken
@@ -1396,7 +1396,7 @@ export class Evaluation<H extends CodegenHost> {
     if (
       !this.transfers().rebuilds(part3, to) &&
       (this.host.moveOnly(part3) ||
-        (this.host.cur().consumes.has(p.id) &&
+        (this.host.tree().consumes(p.id) &&
           this.transfers().keepsAll(part3, to)))
     ) {
       const shorthand2 = this.shorthand(p, local);
@@ -1431,7 +1431,7 @@ export class Evaluation<H extends CodegenHost> {
     const line = `${read} = load ${this.host.llvm(part2)}, ptr ${this.host.slot(local)}`;
     this.host.emit(line);
     const part3 = this.host.loc(local).type;
-    if (!this.host.cur().consumes.has(p.id)) {
+    if (!this.host.tree().consumes(p.id)) {
       if (this.host.moveOnly(part3))
         assert(
           false,
@@ -1601,7 +1601,7 @@ export class Evaluation<H extends CodegenHost> {
     if (
       !this.host.places().unknownNumber(e) &&
       (e.kind !== "member" ||
-        this.host.cur().narrowedFields?.has(e) !== true ||
+        this.host.tree().narrowedFieldOf(e.id) === undefined ||
         !this.lendable(e.object, true))
     )
       return undefined;

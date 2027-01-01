@@ -59,227 +59,368 @@ SECTIONS
 `;
 }
 
-const BOARD = String.raw`#include <stddef.h>
+// Fish board library: freestanding memory routines, panic handlers, runtime stubs, startup
+// data/bss initialization, and the optional fixed-size arena allocator. Compiled through Fish's
+// --lib C-ABI pipeline; the paired hardware startup shim forwards reserved C/runtime/EABI names
+// and provides non-atomic single-core static storage so bare-metal targets emit no libatomic calls.
+const BOARD_CORE = String.raw`declare function mcu_halt_hw(): void;
+declare function mcu_set_panic_message(message: Ptr<u8>): void;
+declare function mcu_set_panic_values(index: i64, length: i64): void;
+
+export function mcu_memcpy(to: MutPtr<u8>, from: Ptr<u8>, n: usize): MutPtr<u8> {
+  let i: usize = 0;
+  while (i < n) {
+    unsafe { to.offset(i as i64).write(from.offset(i as i64).read()) };
+    i += 1;
+  }
+  return to;
+}
+
+export function mcu_memmove(to: MutPtr<u8>, from: Ptr<u8>, n: usize): MutPtr<u8> {
+  const dstAddr = unsafe { to as usize };
+  const srcAddr = unsafe { from as usize };
+  if (dstAddr < srcAddr) {
+    let i: usize = 0;
+    while (i < n) {
+      unsafe { to.offset(i as i64).write(from.offset(i as i64).read()) };
+      i += 1;
+    }
+  } else {
+    let i: usize = n;
+    while (i > 0) {
+      i -= 1;
+      unsafe { to.offset(i as i64).write(from.offset(i as i64).read()) };
+    }
+  }
+  return to;
+}
+
+export function mcu_memset(to: MutPtr<u8>, c: i32, n: usize): MutPtr<u8> {
+  const byte = (c & 255) as u8;
+  let i: usize = 0;
+  while (i < n) {
+    unsafe { to.offset(i as i64).write(byte) };
+    i += 1;
+  }
+  return to;
+}
+
+export function mcu_memcmp(a: Ptr<u8>, b: Ptr<u8>, n: usize): i32 {
+  let i: usize = 0;
+  while (i < n) {
+    const x = unsafe { a.offset(i as i64).read() } as i32;
+    const y = unsafe { b.offset(i as i64).read() } as i32;
+    if (x !== y) return x - y;
+    i += 1;
+  }
+  return 0;
+}
+
+// Startup data copy and BSS zeroing called by the hardware reset trampoline.
+export function mcu_init_memory(
+  dataStart: MutPtr<u8>,
+  dataEnd: MutPtr<u8>,
+  dataLoad: Ptr<u8>,
+  bssStart: MutPtr<u8>,
+  bssEnd: MutPtr<u8>,
+): void {
+  const dataLen = unsafe { (dataEnd as usize) - (dataStart as usize) };
+  if (dataLen > 0) mcu_memcpy(dataStart, dataLoad, dataLen);
+  const bssLen = unsafe { (bssEnd as usize) - (bssStart as usize) };
+  if (bssLen > 0) mcu_memset(bssStart, 0, bssLen);
+}
+
+// Panic routines: record the message and indices for a debugger, then halt.
+export function mcu_panic(message: Ptr<u8>): void {
+  unsafe {
+    mcu_set_panic_message(message);
+    mcu_halt_hw();
+  }
+}
+
+export function mcu_panic_bounds(message: Ptr<u8>, index: i64, length: i64): void {
+  unsafe { mcu_set_panic_values(index, length) };
+  mcu_panic(message);
+}
+
+export function mcu_panic_index(message: Ptr<u8>, index: i64, length: i64): void {
+  mcu_panic_bounds(message, index, length);
+}
+
+export function mcu_panic_assert(at: Ptr<u8>, _message: Ptr<u8>): void {
+  mcu_panic(at);
+}
+
+export function mcu_exit_code(): i32 {
+  return 0;
+}
+
+export function mcu_exiting(returned: i32, code: i32): i32 {
+  return returned !== 0 ? code : 0;
+}
+
+export function mcu_exit_hook(_block: MutPtr<u8>, _vtable: MutPtr<u8>, _before: i32): void {}
+
+export function mcu_constants(_drop: Ptr<u8>): void {}
+
+export function mcu_args(_argc: i32, _argv: MutPtr<u8>): void {}
+`;
+
+const BOARD_ARENA = String.raw`
+declare function mcu_arena_base(): MutPtr<u8>;
+declare function mcu_arena_used_get(): usize;
+declare function mcu_arena_used_set(used: usize): void;
+
+@c
+class FishMcuArray {
+  data: MutPtr<u8> = unsafe { nullPtr<u8>() };
+  length: i64 = 0;
+  capacity: i64 = 0;
+}
+
+export function mcu_alloc(size: i64): MutPtr<u8> {
+  if (size < 0) mcu_panic(cString("out of memory: the arena is full\n"));
+  const used = unsafe { mcu_arena_used_get() };
+  const avail = FSH_ARENA_BYTES - used;
+  const req = size as usize;
+  if (avail < 8 || req > avail - 8)
+    mcu_panic(cString("out of memory: the arena is full\n"));
+  const rem = req % 8;
+  const pad: usize = rem === 0 ? 0 : 8 - rem;
+  if (pad > avail - 8 - req)
+    mcu_panic(cString("out of memory: the arena is full\n"));
+  const need: usize = req + pad + 8;
+  const base = unsafe { mcu_arena_base() };
+  const block = unsafe { base.offset(used as i64) };
+  unsafe {
+    (block as MutPtr<usize>).write(need);
+    mcu_arena_used_set(used + need);
+    return block.offset(8);
+  }
+}
+
+export function mcu_free(p: MutPtr<u8>): void {
+  if (unsafe { (p as usize) === 0 }) return;
+  const base = unsafe { mcu_arena_base() };
+  const block = unsafe { p.offset(-8) };
+  const need = unsafe { (block as Ptr<usize>).read() };
+  const used = unsafe { mcu_arena_used_get() };
+  if (unsafe { (block as usize) + need === (base as usize) + used })
+    unsafe { mcu_arena_used_set(used - need) };
+}
+
+export function mcu_calloc(n: usize, size: usize): MutPtr<u8> {
+  if (size !== 0 && n > FSH_ARENA_BYTES / size)
+    mcu_panic(cString("out of memory: the arena is full\n"));
+  const total = n * size;
+  return mcu_memset(mcu_alloc(total as i64), 0, total);
+}
+
+export function mcu_realloc(p: MutPtr<u8>, size: usize): MutPtr<u8> {
+  if (size > FSH_ARENA_BYTES)
+    mcu_panic(cString("out of memory: the arena is full\n"));
+  const q = mcu_alloc(size as i64);
+  if (unsafe { (p as usize) !== 0 }) {
+    const had = unsafe { (p.offset(-8) as Ptr<usize>).read() } - 8;
+    const copyLen = had < size ? had : size;
+    if (copyLen > 0) mcu_memcpy(q, unsafe { p as Ptr<u8> }, copyLen);
+    mcu_free(p);
+  }
+  return q;
+}
+
+// FishMcuArray layout: data(0), length(8), capacity(16).
+function _mcu_array_resize(a: MutPtr<u8>, capacity: i64, size: i64): void {
+  const oldData = unsafe { (a.offset(0) as Ptr<MutPtr<u8>>).read() };
+  const length = unsafe { (a.offset(8) as Ptr<i64>).read() };
+  const oldCap = unsafe { (a.offset(16) as Ptr<i64>).read() };
+  const data = capacity !== 0 ? mcu_alloc(capacity * size) : unsafe { nullPtr<u8>() };
+  if (length > 0) mcu_memcpy(data, unsafe { oldData as Ptr<u8> }, (length * size) as usize);
+  if (oldCap >= 0) mcu_free(oldData);
+  unsafe {
+    (a.offset(0) as MutPtr<MutPtr<u8>>).write(data);
+    (a.offset(16) as MutPtr<i64>).write(capacity);
+  }
+}
+
+export function mcu_array_detach(a: MutPtr<u8>, size: i64): void {
+  const length = unsafe { (a.offset(8) as Ptr<i64>).read() };
+  const cap = unsafe { (a.offset(16) as Ptr<i64>).read() };
+  if (cap >= 0) return;
+  _mcu_array_resize(a, length, size);
+}
+
+export function mcu_array_reserve(a: MutPtr<u8>, size: i64): void {
+  const length = unsafe { (a.offset(8) as Ptr<i64>).read() };
+  const cap = unsafe { (a.offset(16) as Ptr<i64>).read() };
+  if (length < cap) return;
+  const base = cap < 0 ? length : cap;
+  _mcu_array_resize(a, base !== 0 ? base * 2 : 4, size);
+}
+
+export function mcu_array_grow(a: MutPtr<u8>, more: i64, size: i64, at: Ptr<u8>): void {
+  const length = unsafe { (a.offset(8) as Ptr<i64>).read() };
+  const cap = unsafe { (a.offset(16) as Ptr<i64>).read() };
+  const denom = size !== 0 ? size : 1;
+  if (more < 0 || more > 9223372036854775807 / denom - length) mcu_panic(at);
+  if (length + more <= cap) return;
+  const base = cap < 0 ? 0 : cap;
+  const doubled = base * 2;
+  const target = length + more;
+  _mcu_array_resize(a, doubled > target ? doubled : target, size);
+}
+
+export function mcu_array_alloc(bytes: i64): MutPtr<u8> {
+  return bytes === 0 ? unsafe { nullPtr<u8>() } : mcu_alloc(bytes);
+}
+
+export function mcu_array_zeroed(bytes: i64): MutPtr<u8> {
+  const p = mcu_array_alloc(bytes);
+  if (unsafe { (p as usize) !== 0 }) mcu_memset(p, 0, bytes as usize);
+  return p;
+}
+
+export function mcu_bytes_copy(to: MutPtr<u8>, from: Ptr<u8>, count: i64): void {
+  if (count > 0) mcu_memmove(to, from, count as usize);
+}
+`;
+
+// Minimal unavoidable hardware startup shim: linker-script symbols, forwarding aliases for
+// reserved libc/EABI/runtime names, Cortex-M .vectors section / FPU CPACR enable, RISC-V naked
+// gp/sp entry, wfi halt instruction, and the optional arena buffer.
+const STARTUP_SHIM = String.raw`#include <stddef.h>
 #include <stdint.h>
 
 int main(int argc, char **argv);
 extern char __data_load[], __data_start[], __data_end[], __bss_start[], __bss_end[], __stack_top[];
 extern void (*__init_array_start[])(void), (*__init_array_end[])(void);
+void mcu_init_memory(char *data_start, char *data_end, const char *data_load, char *bss_start, char *bss_end);
+void *mcu_memcpy(void *to, const void *from, size_t n);
+void *mcu_memmove(void *to, const void *from, size_t n);
+void *mcu_memset(void *to, int c, size_t n);
+int mcu_memcmp(const void *a, const void *b, size_t n);
+void mcu_panic(const char *message);
+void mcu_panic_bounds(const char *message, int64_t index, int64_t length);
+void mcu_panic_index(const char *message, int64_t index, int64_t length);
+void mcu_panic_assert(const char *at, const char *message);
+int32_t mcu_exit_code(void);
+int32_t mcu_exiting(int32_t returned, int32_t code);
+void mcu_exit_hook(void *block, void **vtable, int32_t before);
+void mcu_constants(void (*drop)(void));
+void mcu_args(int32_t argc, char **argv);
 
-void *memcpy(void *to, const void *from, size_t n) {
-  unsigned char *d = to;
-  const unsigned char *s = from;
-  while (n--) *d++ = *s++;
-  return to;
-}
-
-void *memmove(void *to, const void *from, size_t n) {
-  unsigned char *d = to;
-  const unsigned char *s = from;
-  if (d < s) while (n--) *d++ = *s++;
-  else while (n--) d[n] = s[n];
-  return to;
-}
-
-void *memset(void *to, int c, size_t n) {
-  unsigned char *d = to;
-  while (n--) *d++ = (unsigned char)c;
-  return to;
-}
-
-int memcmp(const void *a, const void *b, size_t n) {
-  const unsigned char *x = a, *y = b;
-  for (; n--; x++, y++) if (*x != *y) return *x - *y;
-  return 0;
-}
+void *memcpy(void *to, const void *from, size_t n) { return mcu_memcpy(to, from, n); }
+void *memmove(void *to, const void *from, size_t n) { return mcu_memmove(to, from, n); }
+void *memset(void *to, int c, size_t n) { return mcu_memset(to, c, n); }
+int memcmp(const void *a, const void *b, size_t n) { return mcu_memcmp(a, b, n); }
+void fsh_rt_panic(const char *message) { mcu_panic(message); }
+void fsh_rt_panic_bounds(const char *message, int64_t index, int64_t length) { mcu_panic_bounds(message, index, length); }
+void fsh_rt_panic_index(const char *message, int64_t index, int64_t length) { mcu_panic_index(message, index, length); }
+void fsh_rt_panic_assert(const char *at, const char *message) { mcu_panic_assert(at, message); }
+int32_t fsh_rt_exit_code(void) { return mcu_exit_code(); }
+int32_t fsh_rt_exiting(int32_t returned, int32_t code) { return mcu_exiting(returned, code); }
+void fsh_rt_exit_hook(void *block, void **vtable, int32_t before) { mcu_exit_hook(block, vtable, before); }
+void fsh_rt_constants(void (*drop)(void)) { mcu_constants(drop); }
+void fsh_rt_args(int32_t argc, char **argv) { mcu_args(argc, argv); }
 
 #ifdef __ARM_EABI__
-// The ARM EABI's names for the same, which clang calls on ARM, with memset's arguments swapped.
-void __aeabi_memcpy(void *to, const void *from, size_t n) { memcpy(to, from, n); }
-void __aeabi_memcpy4(void *to, const void *from, size_t n) { memcpy(to, from, n); }
-void __aeabi_memcpy8(void *to, const void *from, size_t n) { memcpy(to, from, n); }
-void __aeabi_memmove(void *to, const void *from, size_t n) { memmove(to, from, n); }
-void __aeabi_memmove4(void *to, const void *from, size_t n) { memmove(to, from, n); }
-void __aeabi_memmove8(void *to, const void *from, size_t n) { memmove(to, from, n); }
-void __aeabi_memset(void *to, size_t n, int c) { memset(to, c, n); }
-void __aeabi_memset4(void *to, size_t n, int c) { memset(to, c, n); }
-void __aeabi_memset8(void *to, size_t n, int c) { memset(to, c, n); }
-void __aeabi_memclr(void *to, size_t n) { memset(to, 0, n); }
-void __aeabi_memclr4(void *to, size_t n) { memset(to, 0, n); }
-void __aeabi_memclr8(void *to, size_t n) { memset(to, 0, n); }
-// Unwind tables name these, though nothing unwinds: a panic halts.
+void __aeabi_memcpy(void *to, const void *from, size_t n) { mcu_memcpy(to, from, n); }
+void __aeabi_memcpy4(void *to, const void *from, size_t n) { mcu_memcpy(to, from, n); }
+void __aeabi_memcpy8(void *to, const void *from, size_t n) { mcu_memcpy(to, from, n); }
+void __aeabi_memmove(void *to, const void *from, size_t n) { mcu_memmove(to, from, n); }
+void __aeabi_memmove4(void *to, const void *from, size_t n) { mcu_memmove(to, from, n); }
+void __aeabi_memmove8(void *to, const void *from, size_t n) { mcu_memmove(to, from, n); }
+void __aeabi_memset(void *to, size_t n, int c) { mcu_memset(to, c, n); }
+void __aeabi_memset4(void *to, size_t n, int c) { mcu_memset(to, c, n); }
+void __aeabi_memset8(void *to, size_t n, int c) { mcu_memset(to, c, n); }
+void __aeabi_memclr(void *to, size_t n) { mcu_memset(to, 0, n); }
+void __aeabi_memclr4(void *to, size_t n) { mcu_memset(to, 0, n); }
+void __aeabi_memclr8(void *to, size_t n) { mcu_memset(to, 0, n); }
 __attribute__((weak)) void __aeabi_unwind_cpp_pr0(void) {}
 __attribute__((weak)) void __aeabi_unwind_cpp_pr1(void) {}
 __attribute__((weak)) void __aeabi_unwind_cpp_pr2(void) {}
 #endif
 
-// The last panic's message, "panicked at file:line:col:" and its reason, for a debugger to read.
 volatile const char *fsh_mcu_panic_message;
 volatile int64_t fsh_mcu_panic_values[2];
 
-__attribute__((noreturn)) static void fsh_mcu_halt(void) {
+void mcu_set_panic_message(const char *message) { fsh_mcu_panic_message = message; }
+void mcu_set_panic_values(int64_t index, int64_t length) {
+  fsh_mcu_panic_values[0] = index;
+  fsh_mcu_panic_values[1] = length;
+}
+
+__attribute__((noreturn)) void mcu_halt_hw(void) {
   for (;;) __asm__ volatile("wfi");
 }
 
-__attribute__((noreturn)) void fsh_rt_panic(const char *message) {
-  fsh_mcu_panic_message = message;
-  fsh_mcu_halt();
-}
-
-__attribute__((noreturn)) void fsh_rt_panic_bounds(const char *message, int64_t index, int64_t length) {
-  fsh_mcu_panic_values[0] = index;
-  fsh_mcu_panic_values[1] = length;
-  fsh_rt_panic(message);
-}
-
-__attribute__((noreturn)) void fsh_rt_panic_index(const char *message, int64_t index, int64_t length) {
-  fsh_rt_panic_bounds(message, index, length);
-}
-
-__attribute__((noreturn)) void fsh_rt_panic_assert(const char *at, const char *message) {
-  (void)message;
-  fsh_rt_panic(at);
-}
-
-// process.exitCode: a board's program never exits.
-int32_t fsh_rt_exit_code(void) { return 0; }
-int32_t fsh_rt_exiting(int32_t returned, int32_t code) { return returned ? code : 0; }
-void fsh_rt_exit_hook(void *block, void **vtable, int32_t before) {
-  (void)block;
-  (void)vtable;
-  (void)before;
-}
-void fsh_rt_constants(void (*drop)(void)) {
-  (void)drop;
-}
-
-// A program's arguments: a board has none.
-void fsh_rt_args(int32_t argc, char **argv) {
-  (void)argc;
-  (void)argv;
-}
-
 #ifdef FSH_ARENA_BYTES
-// The declared arena, given out from the bottom. Each block keeps its size before it, so freeing
-// the newest block gives its room back; any other freed block's room stays used.
 static _Alignas(8) unsigned char fsh_arena[FSH_ARENA_BYTES];
 static size_t fsh_arena_used;
-
-void *fsh_rt_alloc(int64_t size) {
-  size_t need = ((size_t)size + 7) / 8 * 8 + 8;
-  if (size < 0 || need > sizeof fsh_arena - fsh_arena_used) fsh_rt_panic("out of memory: the arena is full\n");
-  unsigned char *block = fsh_arena + fsh_arena_used;
-  *(size_t *)block = need;
-  fsh_arena_used += need;
-  return block + 8;
-}
-
-void fsh_rt_free(void *p) {
-  if (!p) return;
-  unsigned char *block = (unsigned char *)p - 8;
-  if (block + *(size_t *)block == fsh_arena + fsh_arena_used) fsh_arena_used -= *(size_t *)block;
-}
-
-void *malloc(size_t size) { return fsh_rt_alloc((int64_t)size); }
-void free(void *p) { fsh_rt_free(p); }
-void *calloc(size_t n, size_t size) { return memset(fsh_rt_alloc((int64_t)(n * size)), 0, n * size); }
-void *realloc(void *p, size_t size) {
-  void *q = fsh_rt_alloc((int64_t)size);
-  if (p) {
-    size_t had = *(size_t *)((unsigned char *)p - 8) - 8;
-    memcpy(q, p, had < size ? had : size);
-    fsh_rt_free(p);
-  }
-  return q;
-}
-
-typedef struct { char *data; int64_t length; int64_t capacity; } fsh_array;
-
-static void fsh_array_resize(fsh_array *a, int64_t capacity, int64_t size) {
-  char *data = capacity ? fsh_rt_alloc(capacity * size) : NULL;
-  if (a->length) memcpy(data, a->data, (size_t)(a->length * size));
-  if (a->capacity >= 0) fsh_rt_free(a->data);
-  a->data = data;
-  a->capacity = capacity;
-}
-
-void fsh_rt_array_detach(fsh_array *a, int64_t size) {
-  if (a->capacity >= 0) return;
-  fsh_array_resize(a, a->length, size);
-}
-
-void fsh_rt_array_reserve(fsh_array *a, int64_t size) {
-  if (a->length < a->capacity) return;
-  int64_t cur = a->capacity < 0 ? a->length : a->capacity;
-  fsh_array_resize(a, cur ? cur * 2 : 4, size);
-}
-
-void fsh_rt_array_grow(fsh_array *a, int64_t more, int64_t size, const char *at) {
-  if (more < 0 || more > INT64_MAX / (size ? size : 1) - a->length) fsh_rt_panic(at);
-  if (a->length + more <= a->capacity) return;
-  int64_t cur = a->capacity < 0 ? 0 : a->capacity;
-  fsh_array_resize(a, cur * 2 > a->length + more ? cur * 2 : a->length + more, size);
-}
-
-void *fsh_rt_array_alloc(int64_t bytes) {
-  return bytes == 0 ? NULL : fsh_rt_alloc(bytes);
-}
-
-void *fsh_rt_array_zeroed(int64_t bytes) {
-  void *p = fsh_rt_array_alloc(bytes);
-  if (p) memset(p, 0, (size_t)bytes);
-  return p;
-}
-
-void fsh_rt_bytes_copy(void *to, const void *from, int64_t count) {
-  if (count > 0) memmove(to, from, (size_t)count);
-}
+unsigned char *mcu_arena_base(void) { return fsh_arena; }
+size_t mcu_arena_used_get(void) { return fsh_arena_used; }
+void mcu_arena_used_set(size_t used) { fsh_arena_used = used; }
+void *mcu_alloc(int64_t size);
+void mcu_free(void *p);
+void *mcu_calloc(size_t n, size_t size);
+void *mcu_realloc(void *p, size_t size);
+void mcu_array_detach(void *a, int64_t size);
+void mcu_array_reserve(void *a, int64_t size);
+void mcu_array_grow(void *a, int64_t more, int64_t size, const char *at);
+void *mcu_array_alloc(int64_t bytes);
+void *mcu_array_zeroed(int64_t bytes);
+void mcu_bytes_copy(void *to, const void *from, int64_t count);
+void *fsh_rt_alloc(int64_t size) { return mcu_alloc(size); }
+void fsh_rt_free(void *p) { mcu_free(p); }
+void *malloc(size_t size) { return mcu_alloc((int64_t)size); }
+void free(void *p) { mcu_free(p); }
+void *calloc(size_t n, size_t size) { return mcu_calloc(n, size); }
+void *realloc(void *p, size_t size) { return mcu_realloc(p, size); }
+void fsh_rt_array_detach(void *a, int64_t size) { mcu_array_detach(a, size); }
+void fsh_rt_array_reserve(void *a, int64_t size) { mcu_array_reserve(a, size); }
+void fsh_rt_array_grow(void *a, int64_t more, int64_t size, const char *at) { mcu_array_grow(a, more, size, at); }
+void *fsh_rt_array_alloc(int64_t bytes) { return mcu_array_alloc(bytes); }
+void *fsh_rt_array_zeroed(int64_t bytes) { return mcu_array_zeroed(bytes); }
+void fsh_rt_bytes_copy(void *to, const void *from, int64_t count) { mcu_bytes_copy(to, from, count); }
 #endif
 
 static void fsh_mcu_start(void) {
-  for (char *d = __data_start, *s = __data_load; d < __data_end;) *d++ = *s++;
-  for (char *d = __bss_start; d < __bss_end;) *d++ = 0;
+  mcu_init_memory(__data_start, __data_end, __data_load, __bss_start, __bss_end);
 #ifdef __ARM_FP
-  // The FPU is off at reset; code built for hard floats faults until CP10 and CP11 are on.
   *(volatile uint32_t *)0xE000ED88 |= 0xFu << 20;
   __asm__ volatile("dsb\n\tisb");
 #endif
   for (void (**f)(void) = __init_array_start; f < __init_array_end; f++) (*f)();
   main(0, 0);
-  fsh_mcu_halt();
+  mcu_halt_hw();
 }
 
 #ifdef __ARM_EABI__
-// A Cortex-M starts with the stack pointer and the reset handler from the vector table.
-void fsh_mcu_reset(void) {
-  fsh_mcu_start();
-}
-
-// A fault halts as a panic does.
-static void fsh_mcu_fault(void) {
-  fsh_mcu_halt();
-}
-
+void fsh_mcu_reset(void) { fsh_mcu_start(); }
+static void fsh_mcu_fault(void) { mcu_halt_hw(); }
 __attribute__((section(".vectors"), used)) static void *const fsh_mcu_vectors[16] = {
   [0] = __stack_top, [1] = (void *)fsh_mcu_reset, [2 ... 15] = (void *)fsh_mcu_fault,
 };
 #else
-// A RISC-V core starts at the entry with no stack: set it, and the global pointer, first.
 __attribute__((naked, section(".text.start"))) void fsh_mcu_reset(void) {
   __asm__ volatile(".option push\n\t.option norelax\n\tla gp, __global_pointer$\n\t.option pop\n\tla sp, __stack_top\n\tj fsh_mcu_start_c");
 }
-
-void fsh_mcu_start_c(void) {
-  fsh_mcu_start();
-}
+void fsh_mcu_start_c(void) { fsh_mcu_start(); }
 #endif
 `;
 
-// The board file, with the arena when one is declared.
+// The Fish board library, with the arena allocator when one is declared.
 export function boardSource(arena: usize | undefined): string {
   return arena === undefined
-    ? BOARD
-    : `#define FSH_ARENA_BYTES ${arena}\n${BOARD}`;
+    ? BOARD_CORE
+    : `const FSH_ARENA_BYTES: usize = ${arena};\n${BOARD_CORE}${BOARD_ARENA}`;
+}
+
+// The tiny hardware startup shim that pairs with boardSource(arena).
+export function startupShim(arena: usize | undefined): string {
+  return arena === undefined
+    ? STARTUP_SHIM
+    : `#define FSH_ARENA_BYTES ${arena}\n${STARTUP_SHIM}`;
 }
 
 // What the arena gives a program, so a link missing them without one says to declare it.

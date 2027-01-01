@@ -1312,7 +1312,7 @@ export class Rendering<H extends CodegenHost> {
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "call" }>>,
   ): string {
-    const type = this.host.cur().spelled?.get(e) ?? this.host.typeAt(e)!;
+    const type = this.host.tree().spelledOf(e.id) ?? this.host.typeAt(e)!;
     const s = this.host.value(e.args[0]!, false);
     const r = this.host.temp();
     this.host.emit(`${r} = call ptr @fsh_rt_json_in(ptr ${s})`);
@@ -1335,7 +1335,7 @@ export class Rendering<H extends CodegenHost> {
     this.host.startBlock(bad);
     const message = this.host.temp();
     this.host.emit(`${message} = call ptr @fsh_rt_json_close(ptr ${r})`);
-    const failure = this.host.cur().raises.get(e)!.from;
+    const failure = this.host.tree().raiseOf(e.id)!.from;
     const error = this.host.errorStruct(
       failure as ClassType,
       "JsonError",

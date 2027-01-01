@@ -43,7 +43,7 @@ function made(src: string, world = "calc-app"): Component {
     return componentOf(src, "./calc.fsh", "calc", world);
   } catch (e) {
     assert(false, `the component: ${e.message}`);
-    return { fish: "", glue: "", wit: "", world: "" };
+    return { fish: "", glue: "", shim: "", wit: "", world: "" };
   }
 }
 
@@ -114,48 +114,56 @@ test("the entry calls each exported function on a class made for the call", () =
 });
 
 test("the glue exports each function under its component name and imports the host's", () => {
-  const glue = made(CALC).glue;
+  const c = made(CALC);
+  const glue = c.glue;
+  const shim = c.shim;
   assert(
-    glue.includes(
-      '__attribute__((export_name("fish:calc/calc#add"))) int32_t fishwit_x_0_0(int32_t a0, int32_t a1)',
-    ),
-    glue,
+    glue.includes("export function fishwit_x_0_0(a0: i32, a1: i32): i32") &&
+      shim.includes('__attribute__((export_name("fish:calc/calc#add")))'),
+    `${glue}\n${shim}`,
+  );
+  assert(
+    glue.includes("export function fishwit_x_0_1(a0: i32, a1: i32): i32") &&
+      shim.includes('__attribute__((export_name("fish:calc/calc#greet")))'),
+    `${glue}\n${shim}`,
+  );
+  assert(
+    glue.includes("export function fishwit_post_0_1(_r: i32): void") &&
+      shim.includes(
+        '__attribute__((export_name("cabi_post_fish:calc/calc#greet")))',
+      ),
+    `${glue}\n${shim}`,
+  );
+  assert(
+    glue.includes("export function fishwit_x_0_2(a0: i32): i32") &&
+      shim.includes('__attribute__((export_name("fish:calc/calc#is-even")))'),
+    `${glue}\n${shim}`,
+  );
+  assert(
+    glue.includes("declare function fishwit_raw_Host_scale(p0: i32): i32;") &&
+      shim.includes(
+        '__attribute__((import_module("fish:calc/host"), import_name("scale"))) int32_t fishwit_raw_Host_scale(int32_t);',
+      ),
+    `${glue}\n${shim}`,
   );
   assert(
     glue.includes(
-      '__attribute__((export_name("fish:calc/calc#greet"))) int32_t fishwit_x_0_1(int32_t a0, int32_t a1)',
-    ),
+      "declare function fishwit_raw_Host_echo(p0: i32, p1: i32, p2: i32): void;",
+    ) &&
+      shim.includes(
+        '__attribute__((import_module("fish:calc/host"), import_name("echo"))) void fishwit_raw_Host_echo(int32_t, int32_t, int32_t);',
+      ),
+    `${glue}\n${shim}`,
+  );
+  assert(
+    glue.includes("export function fishwit_import_Host_echo(at: u32): u32 {"),
     glue,
   );
   assert(
-    glue.includes(
-      '__attribute__((export_name("cabi_post_fish:calc/calc#greet")))',
-    ),
-    glue,
+    glue.includes("export function fishwit_cabi_realloc(") &&
+      shim.includes('__attribute__((export_name("cabi_realloc")))'),
+    `${glue}\n${shim}`,
   );
-  assert(
-    glue.includes(
-      '__attribute__((export_name("fish:calc/calc#is-even"))) int32_t fishwit_x_0_2(int32_t a0)',
-    ),
-    glue,
-  );
-  assert(
-    glue.includes(
-      '__attribute__((import_module("fish:calc/host"), import_name("scale"))) int32_t fishwit_raw_Host_scale(int32_t);',
-    ),
-    glue,
-  );
-  assert(
-    glue.includes(
-      '__attribute__((import_module("fish:calc/host"), import_name("echo"))) void fishwit_raw_Host_echo(int32_t, int32_t, int32_t);',
-    ),
-    glue,
-  );
-  assert(
-    glue.includes("uint32_t fishwit_import_Host_echo(uint32_t at) {"),
-    glue,
-  );
-  assert(glue.includes('__attribute__((export_name("cabi_realloc")))'), glue);
 });
 
 test("an imported interface becomes a class of static methods over the imports", () => {
@@ -266,16 +274,20 @@ test("the canonical ABI's layout and flat values decide the glue's signatures an
   // of a record is four, so it comes back through memory.
   assert(
     c.glue.includes(
-      '__attribute__((export_name("fish:calc/calc#moved"))) int32_t fishwit_x_0_0(int32_t a0, int32_t a1, int32_t a2, int32_t a3, int32_t a4)',
-    ),
+      "export function fishwit_x_0_0(a0: i32, a1: i32, a2: i32, a3: i32, a4: i32): i32",
+    ) &&
+      c.shim.includes('__attribute__((export_name("fish:calc/calc#moved")))'),
+    `${c.glue}\n${c.shim}`,
+  );
+  assert(
+    c.glue.includes("const at: MutPtr<u8> = unsafe { malloc(20) };"),
     c.glue,
   );
-  assert(c.glue.includes("  uint8_t *at = malloc(20);"), c.glue);
   assert(
-    c.glue.includes(
+    c.shim.includes(
       '__attribute__((export_name("cabi_post_fish:calc/calc#moved")))',
     ),
-    c.glue,
+    c.shim,
   );
   // result<shape, string>: shape's f64 aligns its case to 8, and the result's to 8 again.
   assert(
@@ -292,10 +304,10 @@ test("the canonical ABI's layout and flat values decide the glue's signatures an
     c.fish,
   );
   assert(
-    c.glue.includes(
+    c.shim.includes(
       '__attribute__((import_module("wasi:demo/logger@0.1.0"), import_name("log"))) void fishwit_raw_Logger_log(int32_t, int32_t);',
     ),
-    c.glue,
+    c.shim,
   );
 });
 
@@ -322,16 +334,21 @@ export interface Calc {
 `;
   const c = made(src);
   assert(
-    c.glue.includes("int32_t fishwit_x_0_0(int32_t a0, int64_t a1)"),
+    c.glue.includes("export function fishwit_x_0_0(a0: i32, a1: i64): i32"),
     c.glue,
   );
   assert(
-    c.glue.includes("*(float *)(at + 8) = fishwit_f32((uint32_t)s[1]);"),
+    c.glue.includes(
+      "unsafe { (unsafe { at.offset(8) } as MutPtr<f32>).write(fishwit_f32(s[1]! as u32)) };",
+    ),
     c.glue,
   );
-  assert(c.glue.includes("int32_t fishwit_x_0_1(int32_t a0)"), c.glue);
-  assert(c.glue.includes("free((void *)(uintptr_t)(uint32_t)a0);"), c.glue);
-  assert(c.glue.includes("int32_t fishwit_raw_Host_wide(int32_t);"), c.glue);
+  assert(c.glue.includes("export function fishwit_x_0_1(a0: i32): i32"), c.glue);
+  assert(c.glue.includes("fishwit_free(a0 as u32);"), c.glue);
+  assert(
+    c.glue.includes("declare function fishwit_raw_Host_wide(p0: i32): i32;"),
+    c.glue,
+  );
 });
 
 test("a component refuses what it can't pass or name", () => {
