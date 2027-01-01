@@ -5,71 +5,197 @@
 # is fixed, not listed here.
 
 ## an empty Option prints as null, where JavaScript prints undefined
+abort.fsh > abort_reason
 array.fsh > array_at
 array.fsh > array_mutators
 array.fsh > array_reverse_callbacks
+generator.fsh > generator_send_nothing_is_undefined
 index_signatures.fsh > index_signatures_entries
 iterator.fsh > iterator_eager
+json.fsh > json_untyped_parse_own_json
+object_from_entries.fsh > object_from_entries_dict
+option.fsh > option_chain_dyn
+optional.fsh > optional_chain_temp_ref
+optional_reference_chains.fsh > optional_chain_calls_through_a_dyn
+optional_reference_chains.fsh > optional_chain_number_text_and_regex
+optional_reference_chains.fsh > optional_reference_chain_reads_a_number
+optional_reference_chains.fsh > optional_reference_chain_reads_a_string
+optional_reference_chains.fsh > optional_reference_chain_reads_a_union
 optionalmethods.fsh > optionalmethods_call
 optionalmethods.fsh > optionalmethods_dyn_call
 optionalmethods.fsh > optionalmethods_moved_argument
 string.fsh > string_chain_temporary
+string.fsh > string_literal_option_chain
 string.fsh > string_reading_methods
+tuple.fsh > tuple_mapped_utilities
 tuple.fsh > tuple_optional
 tuple.fsh > tuple_spread_args
+void.fsh > void_type_argument_values
 
-## an object type's fields print and serialize sorted by name, where JavaScript keeps the order written
+## an object type's fields print, serialize and iterate sorted by name, where JavaScript keeps the order written
 bigint.fsh > bigint_values
 computed_keys.fsh > computed_keys_spread_and_const
+console.fsh > console_optional_in_recursive_types
+for_in.fsh > for_in_object
 intersection.fsh > intersection_union_generic
 intersection.fsh > intersection_union_literals
 intersection.fsh > intersection_union_literals_plain
 intersection.fsh > intersection_union_recursive
 iterable.fsh > iterable_method_call
+json.fsh > declared_key_order_not_overridden_by_literal
+json.fsh > json_union_members_ruled_out
+mut.fsh > mut_kept_by_the_value_assigned_through_it
+nullish_keeps_fields.fsh > literal_in_another_order_leaves_its_type_s_order
+recursive_types_across.fsh > mutually_recursive_types_given_as_another
+recursive_types_across.fsh > recursive_type_given_as_another
+recursive_types_across.fsh > shallower_value_read_as_a_recursive_field_through_a_parameter
 ref_arrays.fsh > ref_arrays_gave_ok_object_result
 ref_arrays.fsh > ref_arrays_show_print_obj_elems
+refinement.fsh > refinement_and_its_base_as_class_arguments
+refinement.fsh > refinement_union_generator_result
 typed_arrays.fsh > typed_array_constructors
 union_bounds.fsh > union_bounds_brands
 
 ## a disposer runs whenever its value is dropped, where JavaScript runs it only for a using declaration
+as.fsh > as_bound_union_through_bang
+as.fsh > as_member_that_fits
+as.fsh > as_temporary_never_copied
+as.fsh > as_temporary_never_copied_beside_text
+as.fsh > as_temporary_never_copied_read_as_less
+choices_of_moved_values.fsh > loop_over_a_fixed_array_reference_or_variable
+choices_of_moved_values.fsh > loop_over_a_map_reference_or_variable
+choices_of_moved_values.fsh > loop_over_a_reference_or_a_variable
+choices_of_moved_values.fsh > loop_over_a_reference_or_a_variable_yields
+choices_of_moved_values.fsh > use_of_a_reference_or_a_variable
+conditional.fsh > conditional_field_laid_out_by_a_class_argument
+const_destructuring.fsh > const_destructuring_disposer
+destructure.fsh > destructure_holes
 dispose.fsh > await_using_both_disposers_declared_other_ways
 dispose.fsh > dispose_abstract_base
+dispose.fsh > dispose_across_an_async_yield
 dispose.fsh > dispose_array_elements
 dispose.fsh > dispose_borrowed
 dispose.fsh > dispose_borrowed_by_a_closure
 dispose.fsh > dispose_break
+dispose.fsh > dispose_checked_field_copied_out_of_a_disposable_storing_it_as_one_member_dev
+dispose.fsh > dispose_checked_field_copied_out_of_a_disposable_storing_it_as_one_member_release
+dispose.fsh > dispose_converted_into_a_union_member_dev
+dispose.fsh > dispose_converted_into_a_union_member_release
+dispose.fsh > dispose_converted_keeping_some_fields_dev
+dispose.fsh > dispose_converted_keeping_some_fields_release
 dispose.fsh > dispose_declared
+dispose.fsh > dispose_disposable_field_of_a_type_argument_made_in_place_read_as_plain_data
 dispose.fsh > dispose_early_return
+dispose.fsh > dispose_field_copied_out_of_a_disposable_through_a_wrapped_unwrap_dev
+dispose.fsh > dispose_field_copied_out_of_a_disposable_through_a_wrapped_unwrap_release
+dispose.fsh > dispose_field_copied_out_of_a_disposable_through_an_unwrap_or_a_cast_dev
+dispose.fsh > dispose_field_copied_out_of_a_disposable_through_an_unwrap_or_a_cast_release
+dispose.fsh > dispose_field_moved_out_through_a_bang
+dispose.fsh > dispose_field_of_a_type_argument_read_in_part_leaving_plain_data
 dispose.fsh > dispose_field_of_another
+dispose.fsh > dispose_field_returned_through_a_bang
+dispose.fsh > dispose_generic_body_taking_a_field_of_a_type_argument_apart_dev
+dispose.fsh > dispose_generic_body_taking_a_field_of_a_type_argument_apart_release
+dispose.fsh > dispose_generic_body_taking_a_type_argument_apart_dev
+dispose.fsh > dispose_generic_body_taking_a_type_argument_apart_release
 dispose.fsh > dispose_generic_class
+dispose.fsh > dispose_in_a_generator_held_in_dyn
+dispose.fsh > dispose_in_an_async_closure
+dispose.fsh > dispose_in_an_async_closure_never_called
+dispose.fsh > dispose_inherited_own_generic
+dispose.fsh > dispose_inherited_own_generic_super
+dispose.fsh > dispose_inherited_own_lends_generic
+dispose.fsh > dispose_made_into_a_recursive_type_that_copies
 dispose.fsh > dispose_map_values
 dispose.fsh > dispose_moved_into_function
 dispose.fsh > dispose_moved_out_and_back
+dispose.fsh > dispose_moved_out_of_a_temporary_partly_dev
+dispose.fsh > dispose_moved_out_of_a_temporary_partly_release
+dispose.fsh > dispose_moved_out_of_a_temporary_through_wrappers_dev
+dispose.fsh > dispose_moved_out_of_a_temporary_through_wrappers_release
+dispose.fsh > dispose_moved_out_of_narrowing
 dispose.fsh > dispose_narrowed_to_an_object
 dispose.fsh > dispose_not_printed
 dispose.fsh > dispose_own_clone
 dispose.fsh > dispose_owned_receiver
 dispose.fsh > dispose_read_only_receiver
+dispose.fsh > dispose_reads_a_list_emptied_first
 dispose.fsh > dispose_reassigned
+dispose.fsh > dispose_recursive_field_moved_out_through_a_bang
+dispose.fsh > dispose_recursive_field_of_a_temporary_with_fewer_fields
+dispose.fsh > dispose_recursive_inside_what_keeps_fewer_fields
+dispose.fsh > dispose_recursive_made_into_fewer_fields
+dispose.fsh > dispose_recursive_read_as_the_same_fields_written_out
 dispose.fsh > dispose_scope_end
 dispose.fsh > dispose_subclass_and_base
 dispose.fsh > dispose_subclass_of_plain_base
 dispose.fsh > dispose_temporary
+dispose.fsh > disposer_mutating_unrelated_field_keeps_loan
+dispose_chains.fsh > chain_of_disposers_assigned_to_a_field
+dispose_chains.fsh > chain_of_disposers_beside_a_read
+dispose_chains.fsh > destructured_number_out_of_a_disposer
+dispose_chains.fsh > loop_beside_disposers_of_other_values
+dispose_chains.fsh > loop_over_copies_beside_disposers
+dispose_chains.fsh > unused_result_of_an_optional_call_dropped
+dyn.fsh > dyn_setter_taking_less_disposes
+generator_frame_references.fsh > async_two_panics_drop_the_rest
+generic_base_lowered.fsh > generic_base_levels_and_disposers
+generic_bound_layouts.fsh > bound_layout_optional_field_moves
+generic_bound_layouts.fsh > bound_layout_recursive_field_moves
+generic_bound_layouts.fsh > bound_layout_temporary_field
+mut.fsh > part_of_a_value_just_made_lent_mutably
+recursive_types_across.fsh > recursive_type_never_copied
+recursive_types_across.fsh > shallower_value_with_a_disposer_read_as_a_recursive_field
+spread.fsh > spread_replaces_an_instance_field_with_a_disposer
+startup_dispose.fsh > startup_dispose_at_exit
+startup_dispose.fsh > startup_dispose_at_exit_dropped
+startup_dispose.fsh > startup_dispose_at_exit_own
+startup_dispose.fsh > startup_dispose_kept
+startup_dispose.fsh > startup_dispose_part_after_exit
+startup_dispose.fsh > startup_dispose_parts_at_exit
+union_field_layouts.fsh > union_read_as_its_member_drops_the_rest
+wider_results.fsh > callback_result_block_handed_into_option
+wider_results.fsh > callback_result_keeps_a_never_copied_field
+wider_results.fsh > callback_result_nested_disposer
+wider_results.fsh > callback_result_option_of_a_disposer
+wider_results.fsh > callback_result_own_disposer_keeps_containers
+wider_results.fsh > callback_result_rest_dropped
+wider_results.fsh > callback_result_rest_dropped_in_release
+wider_results.fsh > dyn_result_keeps_a_never_copied_field
+wider_results.fsh > interface_method_and_getter_results_rest_dropped
+wider_results.fsh > reduce_and_map_callback_results_rest_dropped
+wider_results.fsh > shared_callback_result_rest_dropped
+wrapped_place_changes.fsh > assigned_disposable_handed_on
+wrapped_place_changes.fsh > choice_under_a_bang_bound_to_a_reference
+wrapped_place_changes.fsh > new_value_lent_as_a_wider_type_is_replaced
+wrapped_place_references.fsh > loop_over_an_unwrapped_array_with_disposers
 
 ## the program catches an error and prints it, and under Bun the error is that a name only Fish has is missing
 async.fsh > async_task_panic_all_joins
 async.fsh > async_task_panic_chained
 async.fsh > async_task_panic_long_reason
+async_generator.fsh > async_generator_panic_in_spawn_no_leak
 base64.fsh > base64_decode_errors
 base64.fsh > base64_last_chunk
 base64.fsh > base64_url_strict
+dispose.fsh > dispose_panics_and_the_rest_are_disposed
 http.fsh > http_bad_options
+http.fsh > http_failed_body_reads
+json.fsh > json_pointer_edges
+predicates.fsh > predicate_reads_what_a_container_holds
+process.fsh > process_set_user_not_root
+refinement.fsh > refinement_as_takes_the_member_out_of_a_union
+request_query.fsh > request_query_bad_value
+request_query.fsh > request_query_missing
+schedule.fsh > schedule_invalid
+serve_limits.fsh > serve_limits_bad
+supervise.fsh > supervise_never
 taskgroup.fsh > taskgroup_body_error
 tcp.fsh > tcp_error_fields
+timers_promises.fsh > timers_promises_abort
 
 ## the program prints its own file's name, which is main.ts under Bun
 import_meta.fsh > import_meta_keys
-import_meta.fsh > import_meta_main_entry
 import_meta.fsh > import_meta_names
 import_meta.fsh > import_meta_top_level
 
@@ -79,49 +205,123 @@ array.fsh > array_concat_flat
 array.fsh > array_constructors
 array.fsh > array_copying
 array.fsh > array_reading
+closure_copies.fsh > stale_copy_async_arrow
+closure_copies.fsh > stale_copy_changed_by_another
+closure_copies.fsh > stale_copy_done
+closure_copies.fsh > stale_copy_kept
+closure_copies.fsh > stale_copy_loop
+closure_copies.fsh > stale_copy_other_names
 object.fsh > object_spread
 object_keys.fsh > object_keys_nested
+optional_chain_places.fsh > optional_chain_method_changes_a_temporary
 spread.fsh > spread_arrays
 tuple.fsh > tuple_optional_write
 tuple.fsh > tuple_readonly
 typed_arrays.fsh > typed_array_subarray_reads
+warnings.fsh > warn_lost_copy
 
 ## a Mut reference writes through to what it borrows, where JavaScript rebinds a name or changes a copy
+async.fsh > async_changes_a_place_as_it_is_after_an_await
+closure_lends_parameter.fsh > argument_changed_by_closure_argument
+closure_lends_parameter.fsh > argument_lent_beside_itself_through_bang
+closure_lends_parameter.fsh > bigint_parameter_lent_in_closure
+closure_lends_parameter.fsh > closure_parameter_lent_in_closure
+closure_lends_parameter.fsh > generic_parameter_lent_in_closure
+closure_lends_parameter.fsh > parameter_lent_in_callback
+closure_lends_parameter.fsh > parameter_lent_in_closure
+closure_lends_parameter.fsh > parameter_lent_in_closure_release
+closure_lends_parameter.fsh > parameter_lent_in_method_closure
+closure_lends_parameter.fsh > parameter_lent_in_nested_function
+closure_lends_parameter.fsh > parameter_lent_through_bang
+closure_lends_parameter.fsh > parameter_lent_two_closures_down
+dispose.fsh > await_using_reads_what_outlives_it
+dispose.fsh > dispose_reads_what_outlives_it
+map.fsh > map_get_or_insert
+narrowed_copies_lent.fsh > field_lent_mutably_through_a_narrowed_reference_field
+narrowed_copies_lent.fsh > field_lent_mutably_through_an_optional_narrowed_reference_field
 narrowing.fsh > narrowing_lent_as_member
 narrowing.fsh > narrowing_lent_mutably_in_loop
 narrowing.fsh > narrowing_lent_mutably_runs
+optional_reference_chains.fsh > optional_mut_is_checked_again_when_lent
 parameter.fsh > parameter_mut_replace
 recursive.fsh > recursive_named_member_lend_field
+refinement.fsh > refinement_references_that_fit
+relent_async.fsh > relent_async_generator
+relent_async.fsh > relent_async_generic_arrow
+relent_async.fsh > relent_async_generic_nested
+relent_closures.fsh > relent_after_a_first_type
+relent_closures.fsh > relent_beside_a_capture_that_keeps
+relent_closures.fsh > relent_closure_first_type
+relent_closures.fsh > relent_closure_helper
+relent_closures.fsh > relent_closure_instances
+relent_closures.fsh > relent_closure_keeps
+relent_closures.fsh > relent_closure_lowered
+relent_closures.fsh > relent_closure_recursive
+relent_closures.fsh > relent_closure_typeof
+relent_closures.fsh > relent_destructuring_default
+relent_closures.fsh > relent_nested_each_level
+relent_closures.fsh > relent_nested_generic
+relent_closures.fsh > relent_nested_generic_per_instance
 string.fsh > string_length_receivers
 string.fsh > string_mut
 string.fsh > string_operand_changed
+unknown_type.fsh > unknown_type_assign_through
+unknown_type.fsh > unknown_type_change_several
 unknown_type.fsh > unknown_type_references
+wrapped_place_changes.fsh > wrapped_assignments_choices_and_new_values_lent
 
 ## integers are exact and whole: i64, i128 and bigint don't round past 2^53, and dividing two integers gives an integer
 bigint.fsh > bigint_format
+buffer.fsh > buffer_read_float_errors_release
+comptime.fsh > comptime_folded_wraps
+comptime.fsh > comptime_operator_given_to_union
+comptime.fsh > comptime_operator_given_to_union_release
 i128.fsh > i128_arithmetic
 i128.fsh > i128_json_range
+i128.fsh > i128_to_fixed
 i128.fsh > i128_wrap
 infer.fsh > infer_from_use
+json.fsh > json_wide_integers_and_infinity
+math.fsh > math_whole_rounding
 math.fsh > parse_int_range
 math.fsh > parse_like_javascript
 math.fsh > to_fixed
+number_tostring.fsh > number_tostring_integers
+overflow_checks.fsh > overflow_checks_off_wraps
+predicates.fsh > guard_given_with_no_return_type
+predicates.fsh > guard_takes_more_than_its_type
+predicates.fsh > guard_takes_more_than_its_type_release
+predicates.fsh > guard_unknown_inexact_other_read
+predicates.fsh > predicate_number_converts
+predicates.fsh > predicate_number_converts_release
+predicates.fsh > refinement_guard_bounds
 tuple.fsh > tuple_basics
 tuple.fsh > tuple_destructure
 unknown_type.fsh > unknown_type_compare_integers
 unknown_type.fsh > unknown_type_exact_integer
 
 ## === compares values, so two objects holding the same fields are equal
+array.fsh > array_includes_nan_objects_release
+array.fsh > array_search_start_up_objects
 eq.fsh > eq_object_params
 eq.fsh > eq_own_equals
 eq.fsh > eq_through_refs
+equal_across_types.fsh > array_and_tuple_equal_in_unions
 intersection.fsh > intersection_union_equal
+recursive.fsh > recursive_tuple_member_holding_brands
+recursive_types_across.fsh > recursive_types_compared
+recursive_types_across.fsh > recursive_unions_given_as_another
 ref_arrays.fsh > ref_arrays_show_eq_string
+union.fsh > union_numbers_found_in_array
+union.fsh > union_numbers_found_in_array_release
+union_refs.fsh > union_refs_narrowed_through_reference
 
 ## JSON.parse<T> checks the text against T and throws where JavaScript gives back whatever was there
 json.fsh > json_parse
+json.fsh > json_parse_fixed_failures
 json.fsh > json_parse_literal_union
 json.fsh > json_parse_union_messages
+json.fsh > json_recursive_union_time
 
 ## Bun's node:util prints errors, typed arrays and buffers differently from Node, which fishc follows
 dataview.fsh > dataview_widths
@@ -129,19 +329,28 @@ error.fsh > error_depth
 error.fsh > error_multiline
 error.fsh > error_name_after_super
 error.fsh > error_null_cause
+error.fsh > error_standard_classes
+error.fsh > error_type_error_printed
 typed_arrays.fsh > typed_array_long
 
 ## null and undefined are one empty value, so a check, a default or a typeof meant for one meets the other
 bun.fsh > bun_global_values
 bun.fsh > bun_imports
 destructure.fsh > destructure_declarations
+destructure.fsh > destructure_getter
 destructure.fsh > destructuring_assignment_generic_default
 generic_unions.fsh > generic_unions_option_argument
+inferred_type_predicates.fsh > inferred_filter_nullish
 json.fsh > json_kind_narrowing
 print.fsh > required_keeps_undefined
 process.fsh > process_named_values
+recursive.fsh > large_member_returned_into_its_tree
+refinement.fsh > refined_recursive_literal_flatmap_iterable_default
 regex.fsh > regex_exec
+regex.fsh > regex_match_indices
+switch.fsh > switch_on_a_value_that_is_always_null
 unknown_type.fsh > unknown_type_typeof
+void.fsh > void_type_argument_unions
 
 ## a Map is JSON's object: an untyped JSON.parse gives Maps and JSON.stringify writes a Map's entries, where JavaScript gives plain objects and writes a Map as {}
 json.fsh > json_dynamic
@@ -149,10 +358,12 @@ json.fsh > json_dynamic_map_annotations
 json.fsh > json_dynamic_narrowed_places
 json.fsh > json_dynamic_scalars_and_compare
 json.fsh > json_stringify_map
+json_stringify_replacer.fsh > json_stringify_replacer_transform_and_replace
 
 ## a Promise is lazy: an async call runs when it is awaited, so one never awaited never runs, where JavaScript starts it at once
 async.fsh > async_reassign_promise
 callback_shared.fsh > callback_shared_async_closures_called_for_a_future
+promise_unions.fsh > promise_union_lazy
 
 ## Math's functions are correctly rounded, where Bun's can give a neighbouring double
 math.fsh > math_correctly_rounded
@@ -160,10 +371,14 @@ math.fsh > math_float
 math.fsh > math_release
 
 ## a typed array or ArrayBuffer is an array of its element type, so an array literal makes one, where JavaScript's array literal stays a plain Array
+text_codec.fsh > text_decoder_fatal_utf16le
+typed_arrays.fsh > typed_array_float64_helpers
 typed_arrays.fsh > typed_array_members
 typed_arrays.fsh > typed_array_usize_positions
 
 ## Bun departs from the WHATWG standard here, which fishc follows as Node does
+blob.fsh > blob_from_body
+http.fsh > http_headers_iteration
 http.fsh > http_sync_main
 readable_stream.fsh > readable_stream_pipe_aborts_on_error
 
@@ -189,16 +404,110 @@ http.fsh > http_response_clone
 index_signatures.fsh > index_signatures_order
 
 ## JSON.parse's errors are worded as V8 worded them before Node 20, where Bun's are JavaScriptCore's
+json.fsh > json_parse_number_edges
 json.fsh > json_parse_statement
+json.fsh > json_parse_string_edges
+json.fsh > json_parse_unknown_key_malformed
 
 ## an f32 computes in f32 and prints f32's shortest digits, where JavaScript computes in f64
 math.fsh > math_pow_js
+to_precision.fsh > to_precision_values
 
 ## Number(text) is null when the text isn't a number, where JavaScript gives NaN
+callback.fsh > callback_conversions
 math.fsh > parse_lone_sign
 
-## a private field is private when the program runs, so a spread leaves it out, where TypeScript's private is only checked
+## a private field is private when the program runs, so a spread or for...in leaves it out, where TypeScript's private is only checked
+for_in.fsh > for_in_class
 object.fsh > object_spread_private
 
 ## isTTY is false when a stream isn't a terminal, where Node and Bun leave it undefined
 process.fsh > process_stream_is_tty
+
+## console.table, console.dir and function formatting follow Node, where Bun formats them differently
+console.fsh > console_dir
+console.fsh > console_table_cells
+console.fsh > console_table_collections
+console.fsh > console_table_rows
+print.fsh > print_function
+print.fsh > print_function_format_appended
+print.fsh > print_function_names
+print.fsh > print_function_stored
+util.fsh > util_format_function
+
+## narrowing an object or recursive value to a type with fewer fields drops the extra fields, where JavaScript keeps every property at runtime
+nullish_keeps_fields.fsh > callback_returns_what_its_type_declares
+nullish_keeps_fields.fsh > choice_of_references_of_different_widths
+nullish_keeps_fields.fsh > concat_declared
+recursive_types_across.fsh > recursive_type_dropping_a_field
+
+## a dropped generator runs its pending finally blocks, where JavaScript leaves them unrun unless return() is called
+finally.fsh > finally_generator_dropped
+finally.fsh > finally_generator_dropped_reads_what_lives
+generator.fsh > generator_asked_to_end_runs_no_later_finally
+generator.fsh > generator_delegate_drop_keeps_borrowed
+
+## Date.parse accepts only ISO 8601 and RFC 9110 HTTP dates in UTC and returns null on invalid input, where JavaScript parses loose local formats and returns NaN
+date_parse.fsh > date_parse_http
+date_parse.fsh > date_parse_option
+date_parse.fsh > date_parse_refused
+
+## numeric enums have no reverse mappings, so Object.keys and Object.values list only member names and values
+enum.fsh > enum_keys
+enum.fsh > enum_values_computed
+enum.fsh > enum_values_numeric
+
+## AbortSignal's reason is an Option<string> defaulting to "This operation was aborted" and throwIfAborted throws an AbortError, where JavaScript uses DOMException and throws the raw reason
+abort.fsh > abort_reason_static
+abort.fsh > abort_reason_throw
+
+## an integer cast with as converts or truncates at runtime, where TypeScript erases type assertions
+bigint.fsh > bigint_as_int_n
+integer_conversions.fsh > integer_as_truncates
+
+## Error.stack's frame count reflects native frames, and release builds omit stack frames
+error.fsh > error_stack_release
+error.fsh > error_stack_type_error
+
+## std:zod's parse takes a JSON string directly, where JavaScript's zod parses an already-decoded value
+zod.fsh > zod_inline_parse
+zod.fsh > zod_parse
+
+## Bun.CryptoHasher.digest leaves the hasher state intact for further updates, where Bun resets it
+bun.fsh > bun_crypto_hasher
+
+## super.field reads the base class's instance field on this, where JavaScript reads from the prototype
+class.fsh > class_super_closure
+
+## new Hash(algorithm, key) accepts an HMAC key directly, where Node and Bun require createHmac
+crypto.fsh > crypto_hash_class
+
+## Object.groupBy returns a plain dictionary, where JavaScript returns a null-prototype object
+group_by.fsh > group_by_object
+
+## JSON.parse caps nesting at 512 levels, where Bun allows deeper nesting
+json.fsh > json_depth_limit
+
+## reading a missing property on a Json value gives null, where JavaScript throws TypeError
+json.fsh > json_path_reads
+
+## Math.imul preserves the width and signedness of its integer operands, where JavaScript always returns i32
+math.fsh > math_imul
+
+## float.toString(radix) matches V8 and Node, where JavaScriptCore rounds large base-36 floats differently
+number_tostring.fsh > number_tostring_floats
+
+## path.matchesGlob follows Node's glob rules, where Bun's implementation differs on dot-files and braces
+path.fsh > path_matches_glob
+
+## Request has a Fish-specific path property, where WHATWG Request leaves it undefined
+session.fsh > session_own_class
+
+## setTimeout returns a numeric timer handle, where Bun and Node return a Timeout object
+timers.fsh > timers_const
+
+## URIError's message is "URI malformed" as in V8 and Node, where Bun's JavaScriptCore says "URI error"
+uri.fsh > uri_errors
+
+## URLPattern's error messages are Fish's own and runtime regex groups are rejected, where Bun uses JavaScriptCore's messages
+urlpattern.fsh > urlpattern_errors
