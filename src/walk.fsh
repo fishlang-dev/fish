@@ -8699,6 +8699,9 @@ function fieldsOfStmt_let(n: Ref<Extract<Stmt, { kind: "let" }>>): QuoteField[] 
     items37.push({ kind: "node", of: "declarator", fields: fieldsOfDeclarator(x37) });
   }
   out.push({ name: "declarations", value: { kind: "list", items: items37 } });
+  if (n.threadLocal !== undefined) {
+    out.push({ name: "threadLocal", value: { kind: "boolean", value: n.threadLocal } });
+  }
   if (n.doc !== undefined) {
     out.push({ name: "doc", value: { kind: "text", value: n.doc } });
   }

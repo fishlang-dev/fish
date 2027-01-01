@@ -592,6 +592,33 @@ export class Operations<C extends Context> {
     return type;
   }
 
+  // A `@threadLocal let` global read, written, or addressed inside `unsafe`.
+  /** @throws {CompileError} */
+  threadLocal(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "ident" }>>,
+    writing: boolean,
+  ): Type {
+    const info = this.ctx.tables().threadLocals.get(e.name)!;
+    this.expecting().needsUnsafe(
+      `${writing ? "writing" : "reading"} the '@threadLocal' variable '${e.name}'`,
+      { start: e.start, end: e.end },
+      "a thread-local static is mutable global state per thread",
+    );
+    const body = info.body;
+    const instance = this.ctx.instanceOf(body, undefined);
+    const raw = this.ctx.returnOf(instance, e);
+    const hasWrittenType =
+      this.ctx.view().arenas.bodyOf(body).returnType !== undefined;
+    const type = hasWrittenType ? raw : this.typing().widenLet(raw);
+    let entry = this.ctx.tables().threadLocals.get(e.name)!;
+    entry.instance = instance;
+    entry.type = type;
+    this.ctx.tables().threadLocalUses.addId(e.id);
+    this.ctx.types().set(e, type);
+    return type;
+  }
+
   // A name no local binds: `undefined`, a package's const, a top-level const or function, or
   // nothing it can read.
   /** @throws {CompileError} */
@@ -601,6 +628,8 @@ export class Operations<C extends Context> {
   ): Type {
     if (e.name === "undefined") return "null";
     if (this.ctx.tables().cGlobals.has(e.name)) return this.cGlobal(e, false);
+    if (this.ctx.tables().threadLocals.has(e.name))
+      return this.threadLocal(e, false);
     // A package's const, read from JS.
     const jsConst = this.ctx
       .view()

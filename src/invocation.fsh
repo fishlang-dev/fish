@@ -462,6 +462,7 @@ export class Invocation<H extends CodegenHost> {
     if (target.kind === "ident") {
       return (
         !this.host.tables.cGlobalUses.has(target) &&
+        !this.host.tables.threadLocalUses.has(target) &&
         this.host.loc(this.host.resolved(target)).type === "string"
       );
     }

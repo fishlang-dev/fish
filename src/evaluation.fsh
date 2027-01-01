@@ -559,6 +559,13 @@ export class Evaluation<H extends CodegenHost> {
           this.host.emit(line);
           return loaded;
         }
+        if (this.host.tables.threadLocalUses.has(e)) {
+          const loaded = this.host.temp();
+          const global = this.host.threadLocalGlobal(e.name);
+          const line = `${loaded} = load ${this.host.llvm(this.host.valueType(e))}, ptr ${global}`;
+          this.host.emit(line);
+          return loaded;
+        }
         const exported = this.host.tables.jsExports.get(e);
         if (exported !== undefined) {
           const jsExport2 = this.jsValues().jsExport(exported, {
@@ -1446,6 +1453,16 @@ export class Evaluation<H extends CodegenHost> {
       this.host.emit(line);
       return result;
     }
+    if (
+      target.kind === "ident" &&
+      this.host.tables.threadLocalUses.has(target)
+    ) {
+      const type = this.host.typeAt(target)!;
+      const global = this.host.threadLocalGlobal(target.name);
+      const line = `store ${this.host.llvm(type)} ${result}, ptr ${global}`;
+      this.host.emit(line);
+      return result;
+    }
     const setter = this.host.setterOf(target);
     if (setter !== undefined && target.kind === "member") {
       const type = this.host.typeAt(target)!;
@@ -2192,6 +2209,11 @@ export class Evaluation<H extends CodegenHost> {
       return this.arrays().element(target, write);
     }
     if (target.kind !== "member") {
+      if (
+        target.kind === "ident" &&
+        this.host.tables.threadLocalUses.has(target)
+      )
+        return this.host.threadLocalGlobal(target.name);
       const local = this.host.resolved(target);
       const slot2 = this.host.slot(local);
       if (this.host.places().unknownNumber(target)) return slot2;

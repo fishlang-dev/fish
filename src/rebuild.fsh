@@ -4673,7 +4673,7 @@ export function cloneStmt(n: Ref<Stmt>): Stmt {
     case "expr":
       return { kind: "expr" as const, start: n.start, end: n.end, id: n.id, expr: cloneExpr(n.expr) };
     case "let":
-      return { kind: "let" as const, start: n.start, end: n.end, id: n.id, keyword: n.keyword, declarations: n.declarations.map((x1) => cloneDeclarator(x1)), doc: n.doc };
+      return { kind: "let" as const, start: n.start, end: n.end, id: n.id, keyword: n.keyword, declarations: n.declarations.map((x1) => cloneDeclarator(x1)), threadLocal: n.threadLocal, doc: n.doc };
     case "return":
       return { kind: "return" as const, start: n.start, end: n.end, id: n.id, value: n.value !== undefined ? cloneExpr(n.value!) : undefined };
     case "if":
@@ -4913,7 +4913,7 @@ export function cloneOneOf1(n: Ref<Stmt | Pattern>): Stmt | Pattern {
     case "expr":
       return { kind: "expr" as const, start: n.start, end: n.end, id: n.id, expr: cloneExpr(n.expr) };
     case "let":
-      return { kind: "let" as const, start: n.start, end: n.end, id: n.id, keyword: n.keyword, declarations: n.declarations.map((x1) => cloneDeclarator(x1)), doc: n.doc };
+      return { kind: "let" as const, start: n.start, end: n.end, id: n.id, keyword: n.keyword, declarations: n.declarations.map((x1) => cloneDeclarator(x1)), threadLocal: n.threadLocal, doc: n.doc };
     case "return":
       return { kind: "return" as const, start: n.start, end: n.end, id: n.id, value: n.value !== undefined ? cloneExpr(n.value!) : undefined };
     case "if":

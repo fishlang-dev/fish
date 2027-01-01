@@ -145,6 +145,16 @@ export class Constants<H extends CodegenHost> {
     const v = plain(tagged);
     const scalar = this.scalar(v, type);
     if (scalar !== undefined) return scalar;
+    if (
+      typeof v === "object" &&
+      v !== null &&
+      v.kind === "pointer" &&
+      r?.kind === "pointer" &&
+      v.at.length === 1 &&
+      v.at[0]!.to === undefined &&
+      v.at[0]!.index === 0n
+    )
+      return "null";
     // An Atomic is its value; an atomic boolean a byte. A lock is its word, free, then its value.
     if (
       typeof v === "object" &&
@@ -293,6 +303,16 @@ export class Constants<H extends CodegenHost> {
     const v = plain(tagged);
     const scalar = this.scalar(v, type);
     if (scalar !== undefined) return scalar;
+    if (
+      typeof v === "object" &&
+      v !== null &&
+      v.kind === "pointer" &&
+      r?.kind === "pointer" &&
+      v.at.length === 1 &&
+      v.at[0]!.to === undefined &&
+      v.at[0]!.index === 0n
+    )
+      return "null";
     if (
       typeof v === "object" &&
       v.kind === "interior" &&

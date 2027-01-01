@@ -84,6 +84,8 @@ export const ENGLISH: Record<string, string> = {
   "parser.weakProbe": "'@weak' and '@probe' can't mark the same declaration",
   "parser.init": "'@init' marks a top-level function with a body",
   "parser.initArg": "'@init' takes no arguments",
+  "parser.threadLocal": "'@threadLocal' marks a top-level 'let' declaration",
+  "parser.threadLocalArg": "'@threadLocal' takes no arguments",
   "parser.markFunction": "'@{0}' marks a function, a method or a class",
   "parser.hintsBody": "'@inline' and '@cold' mark a function with a body",
   "parser.mustUseNote":
@@ -2163,6 +2165,12 @@ export const ENGLISH: Record<string, string> = {
   "check.initThrows": "'@init' function can't throw",
   "check.initReturns": "'@init' function must return 'void'",
   "check.initMain": "'@init' can't mark 'main'",
+  "check.threadLocalName":
+    "a '@threadLocal' variable is declared by its name, as in '@threadLocal let x: i64 = 0;'",
+  "check.threadLocalValue":
+    "the '@threadLocal' variable '{0}' needs a compile-time constant initializer",
+  "check.threadLocalConst":
+    "the '@threadLocal' variable '{0}' needs a compile-time constant initializer of primitives, null pointers, fixed arrays, or plain structs",
   "check.linkNoRoute":
     "the link to '{0}' reaches no route the program adds; link to a path one of its routes serves",
   "check.linkMethod":

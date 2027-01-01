@@ -210,6 +210,7 @@ function bare(s: Ref<Stmt>, module: boolean, ids: Mut<Ids>): Stmt | undefined {
       return d;
     }
     case "let":
+      d.threadLocal = undefined;
       for (let i: usize = 0; i < d.declarations.length; i++) {
         d.declarations[i]!.init = undefined;
         if (d.declarations[i]!.type === undefined)
