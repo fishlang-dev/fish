@@ -360,114 +360,301 @@ function wrapper(e: Ref<Export>, conv: Mut<PyConverters>): string {
   return `export function fishpy_${e.name}(args: Ptr<u8>): Ptr<u8> {\n${body.join("\n")}\n}\n`;
 }
 
-// The C half: the conversions on the stable ABI, a function per export checking its argument
-// count, and the module definition. Errors raised are TypeError, OverflowError for type 2, and
-// RuntimeError for anything a Fish function throws.
-const GLUE = String.raw`#define PY_SSIZE_T_CLEAN
-#include <Python.h>
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
+// The Fish glue for the CPython 3.10+ stable ABI (Py_LIMITED_API). CPython's C macros
+// (PyModuleDef_HEAD_INIT, Py_INCREF, Py_DECREF, Py_XDECREF, Py_None, PyBool_Check, PyLong_Check,
+// PyFloat_Check, PyUnicode_Check, PyBytes_Check, PyDict_Check, PyList_Check, PyModule_Create)
+// are expanded by hand in Fish using @c structs and stable-ABI functions.
+const GLUE = String.raw`const METH_VARARGS: i32 = 1;
+const PYTHON_ABI_VERSION: i32 = 3;
 
-PyObject *fishpy_arg(PyObject *args, int64_t i) { return PyTuple_GetItem(args, (Py_ssize_t)i); }
+@c
+class PyModuleDefBase {
+  ob_refcnt: isize = 1;
+  ob_type: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  m_init: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  m_index: isize = 0;
+  m_copy: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+}
+
+@c
+class PyMethodDef {
+  ml_name: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  ml_meth: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  ml_flags: i32 = 0;
+  ml_doc: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+}
+
+@c
+class PyModuleDef {
+  m_base: PyModuleDefBase = new PyModuleDefBase();
+  m_name: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  m_doc: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  m_size: isize = -1;
+  m_methods: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  m_slots: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  m_traverse: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  m_clear: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  m_free: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+}
+
+declare function malloc(size: usize): MutPtr<u8>;
+declare function calloc(n: usize, size: usize): MutPtr<u8>;
+declare function free(p: MutPtr<u8>): void;
+declare function memcpy(dst: MutPtr<u8>, src: Ptr<u8>, n: usize): MutPtr<u8>;
+
+declare function PyTuple_GetItem(args: Ptr<u8>, i: isize): Ptr<u8>;
+declare function PyTuple_Size(args: Ptr<u8>): isize;
+declare function PyEval_GetBuiltins(): Ptr<u8>;
+declare function PyDict_GetItemString(d: Ptr<u8>, key: Ptr<u8>): Ptr<u8>;
+declare function PyDict_SetItemString(d: Ptr<u8>, key: Ptr<u8>, v: Ptr<u8>): i32;
+declare function PyDict_New(): Ptr<u8>;
+declare function PyObject_IsInstance(v: Ptr<u8>, cls: Ptr<u8>): i32;
+declare function PyLong_AsLongLong(v: Ptr<u8>): i64;
+declare function PyLong_AsUnsignedLongLong(v: Ptr<u8>): u64;
+declare function PyLong_AsLongLongAndOverflow(v: Ptr<u8>, overflow: MutPtr<i32>): i64;
+declare function PyLong_FromLongLong(n: i64): Ptr<u8>;
+declare function PyLong_FromUnsignedLongLong(n: u64): Ptr<u8>;
+declare function PyLong_FromString(s: Ptr<u8>, pend: MutPtr<Ptr<u8>>, base: i32): Ptr<u8>;
+declare function PyFloat_AsDouble(v: Ptr<u8>): f64;
+declare function PyFloat_FromDouble(n: f64): Ptr<u8>;
+declare function PyBool_FromLong(b: isize): Ptr<u8>;
+declare function PyUnicode_AsUTF8AndSize(v: Ptr<u8>, size: MutPtr<isize>): Ptr<u8>;
+declare function PyUnicode_FromStringAndSize(text: Ptr<u8>, size: isize): Ptr<u8>;
+declare function PyObject_Str(v: Ptr<u8>): Ptr<u8>;
+declare function PyBytes_Size(v: Ptr<u8>): isize;
+declare function PyBytes_AsString(v: Ptr<u8>): Ptr<u8>;
+declare function PyBytes_FromStringAndSize(data: Ptr<u8>, size: isize): Ptr<u8>;
+declare function PyList_Size(v: Ptr<u8>): isize;
+declare function PyList_GetItem(v: Ptr<u8>, i: isize): Ptr<u8>;
+declare function PyList_New(len: isize): Ptr<u8>;
+declare function PyList_Append(l: Ptr<u8>, v: Ptr<u8>): i32;
+declare function Py_IncRef(v: Ptr<u8>): void;
+declare function Py_DecRef(v: Ptr<u8>): void;
+declare function PyErr_Occurred(): Ptr<u8>;
+declare function PyErr_Clear(): void;
+declare function PyErr_SetObject(exc: Ptr<u8>, val: Ptr<u8>): void;
+declare function PyErr_NoMemory(): Ptr<u8>;
+declare function Py_BuildValue(fmt: Ptr<u8>): Ptr<u8>;
+declare function PyModule_Create2(def: MutPtr<PyModuleDef>, apiVersion: i32): Ptr<u8>;
+declare function PyModule_AddObject(mod: Ptr<u8>, name: Ptr<u8>, val: Ptr<u8>): i32;
+declare function PyCFunction_NewEx(ml: MutPtr<PyMethodDef>, self: Ptr<u8>, mod: Ptr<u8>): Ptr<u8>;
+declare function fishpy_set_method(
+  slot: MutPtr<PyMethodDef>,
+  name: Ptr<u8>,
+  meth: (self: Ptr<u8>, args: Ptr<u8>) => Ptr<u8>,
+  flags: i32,
+): void;
+
+function _fishpy_builtin(name: Ptr<u8>): Ptr<u8> {
+  const b = unsafe { PyEval_GetBuiltins() };
+  if (unsafe { (b as usize) === 0 }) return unsafe { nullPtr<u8>() as Ptr<u8> };
+  return unsafe { PyDict_GetItemString(b, name) };
+}
+
+function _fishpy_none_borrowed(): Ptr<u8> {
+  const n = unsafe { Py_BuildValue(cString("")) };
+  unsafe { Py_DecRef(n) };
+  return n;
+}
+
+export function fishpy_arg(args: Ptr<u8>, i: i64): Ptr<u8> {
+  return unsafe { PyTuple_GetItem(args, i as isize) };
+}
 
 // None or a missing dict key is 0; bool is 1 before int's 2, since a bool is an int.
-int32_t fishpy_kind(PyObject *v) {
-  if (v == NULL || v == Py_None) return 0;
-  if (PyBool_Check(v)) return 1;
-  if (PyLong_Check(v)) return 2;
-  if (PyFloat_Check(v)) return 3;
-  if (PyUnicode_Check(v)) return 4;
-  if (PyBytes_Check(v)) return 5;
-  if (PyDict_Check(v)) return 6;
-  if (PyList_Check(v)) return 7;
+export function fishpy_kind(v: Ptr<u8>): i32 {
+  if (unsafe { (v as usize) === 0 }) return 0;
+  if (unsafe { (v as usize) === (_fishpy_none_borrowed() as usize) }) return 0;
+  if (unsafe { PyObject_IsInstance(v, _fishpy_builtin(cString("bool"))) } > 0) return 1;
+  if (unsafe { PyObject_IsInstance(v, _fishpy_builtin(cString("int"))) } > 0) return 2;
+  if (unsafe { PyObject_IsInstance(v, _fishpy_builtin(cString("float"))) } > 0) return 3;
+  if (unsafe { PyObject_IsInstance(v, _fishpy_builtin(cString("str"))) } > 0) return 4;
+  if (unsafe { PyObject_IsInstance(v, _fishpy_builtin(cString("bytes"))) } > 0) return 5;
+  if (unsafe { PyObject_IsInstance(v, _fishpy_builtin(cString("dict"))) } > 0) return 6;
+  if (unsafe { PyObject_IsInstance(v, _fishpy_builtin(cString("list"))) } > 0) return 7;
   return 8;
 }
 
 // Whether a number fits an i64 (as 0), a u64 (1) or a double (2).
-int32_t fishpy_fits(PyObject *v, int32_t mode) {
-  int fits = 1;
-  if (mode == 2) fits = !(PyFloat_AsDouble(v) == -1.0 && PyErr_Occurred());
-  else if (mode == 1) fits = !(PyLong_AsUnsignedLongLong(v) == (unsigned long long)-1 && PyErr_Occurred());
-  else {
-    int overflow = 0;
-    PyLong_AsLongLongAndOverflow(v, &overflow);
-    fits = overflow == 0 && !PyErr_Occurred();
+export function fishpy_fits(v: Ptr<u8>, mode: i32): i32 {
+  let fits: i32 = 1;
+  if (mode === 2) {
+    const d = unsafe { PyFloat_AsDouble(v) };
+    if (d === -1.0 && unsafe { (PyErr_Occurred() as usize) !== 0 }) fits = 0;
+  } else if (mode === 1) {
+    const u = unsafe { PyLong_AsUnsignedLongLong(v) };
+    if (u === (0 as u64) - (1 as u64) && unsafe { (PyErr_Occurred() as usize) !== 0 }) fits = 0;
+  } else {
+    let overflow: i32 = 0;
+    unsafe { PyLong_AsLongLongAndOverflow(v, mutPtrOf(overflow)) };
+    if (overflow !== 0 || unsafe { (PyErr_Occurred() as usize) !== 0 }) fits = 0;
   }
-  PyErr_Clear();
+  unsafe { PyErr_Clear() };
   return fits;
 }
 
-int64_t fishpy_long(PyObject *v) { return PyLong_AsLongLong(v); }
-uint64_t fishpy_ulong(PyObject *v) { return PyLong_AsUnsignedLongLong(v); }
-double fishpy_float(PyObject *v) { return PyFloat_AsDouble(v); }
+export function fishpy_long(v: Ptr<u8>): i64 {
+  return unsafe { PyLong_AsLongLong(v) };
+}
+
+export function fishpy_ulong(v: Ptr<u8>): u64 {
+  return unsafe { PyLong_AsUnsignedLongLong(v) };
+}
+
+export function fishpy_float(v: Ptr<u8>): f64 {
+  return unsafe { PyFloat_AsDouble(v) };
+}
 
 // -1 for a str that isn't valid Unicode, as one holding a lone surrogate isn't.
-int64_t fishpy_text_size(PyObject *v) {
-  if (v == NULL) return -1;
-  Py_ssize_t n = 0;
-  if (PyUnicode_AsUTF8AndSize(v, &n) == NULL) {
-    PyErr_Clear();
+export function fishpy_text_size(v: Ptr<u8>): i64 {
+  if (unsafe { (v as usize) === 0 }) return -1;
+  let n: isize = 0;
+  const s = unsafe { PyUnicode_AsUTF8AndSize(v, mutPtrOf(n)) };
+  if (unsafe { (s as usize) === 0 }) {
+    unsafe { PyErr_Clear() };
     return -1;
   }
-  return (int64_t)n;
+  return n as i64;
 }
 
-void fishpy_text_copy(PyObject *v, char *out, int64_t size) {
-  Py_ssize_t n = 0;
-  const char *s = PyUnicode_AsUTF8AndSize(v, &n);
-  if (s != NULL) memcpy(out, s, (size_t)(n < size ? n : size));
+export function fishpy_text_copy(v: Ptr<u8>, out: MutPtr<u8>, size: i64): void {
+  let n: isize = 0;
+  const s = unsafe { PyUnicode_AsUTF8AndSize(v, mutPtrOf(n)) };
+  if (unsafe { (s as usize) !== 0 }) {
+    const count = (n as i64) < size ? (n as usize) : (size as usize);
+    if (count > 0) unsafe { memcpy(out, s, count) };
+  }
 }
 
-PyObject *fishpy_int_text(PyObject *v) { return PyObject_Str(v); }
-void fishpy_release(PyObject *v) { Py_XDECREF(v); }
-int64_t fishpy_bytes_size(PyObject *v) { return (int64_t)PyBytes_Size(v); }
-void fishpy_bytes_copy(PyObject *v, void *out, int64_t size) { memcpy(out, PyBytes_AsString(v), (size_t)size); }
-int64_t fishpy_length(PyObject *v) { return (int64_t)PyList_Size(v); }
-PyObject *fishpy_element(PyObject *v, int64_t i) { return PyList_GetItem(v, (Py_ssize_t)i); }
-PyObject *fishpy_item(PyObject *v, const char *name) { return PyDict_GetItemString(v, name); }
-
-PyObject *fishpy_make_long(int64_t n) { return PyLong_FromLongLong(n); }
-PyObject *fishpy_make_ulong(uint64_t n) { return PyLong_FromUnsignedLongLong(n); }
-PyObject *fishpy_make_float(double n) { return PyFloat_FromDouble(n); }
-PyObject *fishpy_make_bool(int32_t b) { return PyBool_FromLong(b); }
-PyObject *fishpy_make_string(const char *text, int64_t size) { return PyUnicode_FromStringAndSize(size == 0 ? "" : text, (Py_ssize_t)size); }
-PyObject *fishpy_make_bytes(const char *data, int64_t size) { return PyBytes_FromStringAndSize(size == 0 ? "" : data, (Py_ssize_t)size); }
-
-PyObject *fishpy_make_int(const char *text, int64_t size) {
-  char *s = malloc((size_t)size + 1);
-  if (!s) return PyErr_NoMemory();
-  memcpy(s, text, (size_t)size);
-  s[size] = 0;
-  PyObject *v = PyLong_FromString(s, NULL, 10);
-  free(s);
-  return v;
+export function fishpy_int_text(v: Ptr<u8>): Ptr<u8> {
+  return unsafe { PyObject_Str(v) };
 }
 
-PyObject *fishpy_none(void) {
-  Py_INCREF(Py_None);
-  return Py_None;
+export function fishpy_release(v: Ptr<u8>): void {
+  unsafe { Py_DecRef(v) };
 }
 
-PyObject *fishpy_make_dict(void) { return PyDict_New(); }
-PyObject *fishpy_make_list(void) { return PyList_New(0); }
-
-void fishpy_set_item(PyObject *d, const char *name, PyObject *v) {
-  if (d && v && !PyErr_Occurred()) PyDict_SetItemString(d, name, v);
-  Py_XDECREF(v);
+export function fishpy_bytes_size(v: Ptr<u8>): i64 {
+  return unsafe { PyBytes_Size(v) } as i64;
 }
 
-void fishpy_push(PyObject *l, PyObject *v) {
-  if (l && v && !PyErr_Occurred()) PyList_Append(l, v);
-  Py_XDECREF(v);
+export function fishpy_bytes_copy(v: Ptr<u8>, out: MutPtr<u8>, size: i64): void {
+  if (size > 0) unsafe { memcpy(out, PyBytes_AsString(v), size as usize) };
 }
 
-PyObject *fishpy_raise(int32_t type, const char *text, int64_t size) {
-  if (type == 3 && PyErr_Occurred()) return NULL;
-  PyObject *message = PyUnicode_FromStringAndSize(size == 0 ? "" : text, (Py_ssize_t)size);
-  PyErr_SetObject(type == 1 ? PyExc_TypeError : type == 2 ? PyExc_OverflowError : PyExc_RuntimeError, message);
-  Py_XDECREF(message);
-  return NULL;
+export function fishpy_length(v: Ptr<u8>): i64 {
+  return unsafe { PyList_Size(v) } as i64;
+}
+
+export function fishpy_element(v: Ptr<u8>, i: i64): Ptr<u8> {
+  return unsafe { PyList_GetItem(v, i as isize) };
+}
+
+export function fishpy_item(v: Ptr<u8>, name: Ptr<u8>): Ptr<u8> {
+  return unsafe { PyDict_GetItemString(v, name) };
+}
+
+export function fishpy_make_long(n: i64): Ptr<u8> {
+  return unsafe { PyLong_FromLongLong(n) };
+}
+
+export function fishpy_make_ulong(n: u64): Ptr<u8> {
+  return unsafe { PyLong_FromUnsignedLongLong(n) };
+}
+
+export function fishpy_make_float(n: f64): Ptr<u8> {
+  return unsafe { PyFloat_FromDouble(n) };
+}
+
+export function fishpy_make_bool(b: i32): Ptr<u8> {
+  return unsafe { PyBool_FromLong(b as isize) };
+}
+
+export function fishpy_make_string(text: Ptr<u8>, size: i64): Ptr<u8> {
+  return unsafe { PyUnicode_FromStringAndSize(size === 0 ? cString("") : text, size as isize) };
+}
+
+export function fishpy_make_bytes(data: Ptr<u8>, size: i64): Ptr<u8> {
+  return unsafe { PyBytes_FromStringAndSize(size === 0 ? cString("") : data, size as isize) };
+}
+
+export function fishpy_make_int(text: Ptr<u8>, size: i64): Ptr<u8> {
+  const s = unsafe { malloc((size as usize) + 1) };
+  if (unsafe { (s as usize) === 0 }) return unsafe { PyErr_NoMemory() };
+  unsafe {
+    if (size > 0) memcpy(s, text, size as usize);
+    s.offset(size).write(0 as u8);
+    const v = PyLong_FromString(s as Ptr<u8>, nullPtr<u8>() as MutPtr<Ptr<u8>>, 10);
+    free(s);
+    return v;
+  }
+}
+
+export function fishpy_none(): Ptr<u8> {
+  return unsafe { Py_BuildValue(cString("")) };
+}
+
+export function fishpy_make_dict(): Ptr<u8> {
+  return unsafe { PyDict_New() };
+}
+
+export function fishpy_make_list(): Ptr<u8> {
+  return unsafe { PyList_New(0) };
+}
+
+export function fishpy_set_item(d: Ptr<u8>, name: Ptr<u8>, v: Ptr<u8>): void {
+  if (unsafe { (d as usize) !== 0 && (v as usize) !== 0 && (PyErr_Occurred() as usize) === 0 })
+    unsafe { PyDict_SetItemString(d, name, v) };
+  unsafe { Py_DecRef(v) };
+}
+
+export function fishpy_push(l: Ptr<u8>, v: Ptr<u8>): void {
+  if (unsafe { (l as usize) !== 0 && (v as usize) !== 0 && (PyErr_Occurred() as usize) === 0 })
+    unsafe { PyList_Append(l, v) };
+  unsafe { Py_DecRef(v) };
+}
+
+export function fishpy_raise(kind: i32, text: Ptr<u8>, size: i64): Ptr<u8> {
+  const zero: Ptr<u8> = unsafe { nullPtr<u8>() as Ptr<u8> };
+  if (kind === 3 && unsafe { (PyErr_Occurred() as usize) !== 0 }) return zero;
+  const message = unsafe { PyUnicode_FromStringAndSize(size === 0 ? cString("") : text, size as isize) };
+  const exc =
+    kind === 1
+      ? _fishpy_builtin(cString("TypeError"))
+      : kind === 2
+        ? _fishpy_builtin(cString("OverflowError"))
+        : _fishpy_builtin(cString("RuntimeError"));
+  unsafe {
+    PyErr_SetObject(exc, message);
+    Py_DecRef(message);
+  }
+  return zero;
+}
+
+function _fishpy_arity_error(msg: string): Ptr<u8> {
+  const bytes = new TextEncoder().encode(msg);
+  return fishpy_raise(
+    1,
+    bytes.length === 0 ? unsafe { nullPtr<u8>() as Ptr<u8> } : ptrOf(bytes[0]),
+    bytes.length as i64,
+  );
+}
+`;
+
+// Tiny unavoidable C shim to write a C function pointer into PyMethodDef.ml_meth.
+export const PYTHON_SHIM_C = String.raw`#include <stdint.h>
+typedef struct {
+  const char *ml_name;
+  void *(*ml_meth)(void *, void *);
+  int32_t ml_flags;
+  const char *ml_doc;
+} fishpy_method_def;
+
+void fishpy_set_method(fishpy_method_def *slot, const char *name, void *(*meth)(void *, void *), int32_t flags) {
+  slot->ml_name = name;
+  slot->ml_meth = meth;
+  slot->ml_flags = flags;
+  slot->ml_doc = 0;
 }
 `;
 
@@ -475,27 +662,31 @@ function glue(exports: Ref<Export[]>, module: string): string {
   let parts: string[] = [];
   for (const e of exports) {
     const n = e.params.length;
-    parts.push(`PyObject *fishpy_${e.name}(PyObject *args);
+    const plural = n === 1 ? "" : "s";
+    parts.push(`declare function fishpy_${e.name}(args: Ptr<u8>): Ptr<u8>;
 
-static PyObject *fishpy_call_${e.name}(PyObject *self, PyObject *args) {
-  Py_ssize_t given = PyTuple_Size(args);
-  if (given != ${n}) {
-    PyErr_Format(PyExc_TypeError, "${e.name}() takes ${n} positional argument${n === 1 ? "" : "s"} but %zd were given", given);
-    return NULL;
+function fishpy_call_${e.name}(_self: Ptr<u8>, args: Ptr<u8>): Ptr<u8> {
+  const given = unsafe { PyTuple_Size(args) } as i64;
+  if (given !== ${n}) {
+    return _fishpy_arity_error(\`${e.name}() takes ${n} positional argument${plural} but \${given} were given\`);
   }
-  PyObject *r = fishpy_${e.name}(args);
-  if (r != NULL && PyErr_Occurred()) {
-    Py_DECREF(r);
-    return NULL;
+  const r = unsafe { fishpy_${e.name}(args) };
+  if (unsafe { (r as usize) !== 0 && (PyErr_Occurred() as usize) !== 0 }) {
+    unsafe { Py_DecRef(r) };
+    return unsafe { nullPtr<u8>() as Ptr<u8> };
   }
   return r;
 }
 `);
   }
-  const methods = exports
-    .map((e) => `  {"${e.name}", fishpy_call_${e.name}, METH_VARARGS, NULL},\n`)
-    .join("");
-  return `${GLUE}\n${parts.join("\n")}\nstatic PyMethodDef fishpy_methods[] = {\n${methods}  {NULL, NULL, 0, NULL},\n};\n\nstatic struct PyModuleDef fishpy_module = {PyModuleDef_HEAD_INIT, "${module}", NULL, -1, fishpy_methods};\n\nPyMODINIT_FUNC PyInit_${module}(void) { return PyModule_Create(&fishpy_module); }\n`;
+  let regLines: string[] = [];
+  for (let i = 0; i < exports.length; i++) {
+    const e: Ref<Export> = exports[i]!;
+    regLines.push(
+      `  unsafe { fishpy_set_method(methods.offset(${i}), cString(${JSON.stringify(e.name)}), fishpy_call_${e.name}, METH_VARARGS) };`,
+    );
+  }
+  return `${GLUE}\n${parts.join("\n")}\nexport function PyInit_${module}(): Ptr<u8> {\n  const methods: MutPtr<PyMethodDef> = unsafe { calloc(${exports.length + 1}, 32) as MutPtr<PyMethodDef> };\n${regLines.join("\n")}\n  // PyModuleDef layout on 64-bit: ob_refcnt(0)=1, m_name(40), m_size(56)=-1, m_methods(64).\n  const defRaw = unsafe { calloc(1, 104) };\n  unsafe {\n    (defRaw.offset(0) as MutPtr<isize>).write(1);\n    (defRaw.offset(40) as MutPtr<Ptr<u8>>).write(cString(${JSON.stringify(module)}));\n    (defRaw.offset(56) as MutPtr<isize>).write(-1);\n    (defRaw.offset(64) as MutPtr<Ptr<u8>>).write(methods as Ptr<u8>);\n    return PyModule_Create2(defRaw as MutPtr<PyModuleDef>, PYTHON_ABI_VERSION);\n  }\n}\n`;
 }
 
 // The stub's spellings, with each object type a TypedDict declared before its first use: under

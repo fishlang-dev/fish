@@ -118,6 +118,10 @@ export function tlsStub(why: string): string {
 // then a second copies it out.
 export const ZLIB_NATIVE = readText("src/runtime/zlib.c");
 
+// Hot-patch runtime: registers atomic function-pointer dispatch slots, listens on SIGUSR1 and
+// FISH_HOTPATCH_FILE, and swaps patched function pointers from dlopen'd shared libraries.
+export const HOTPATCH_NATIVE = readText("src/runtime/hotpatch.c");
+
 // The brotli half where libbrotli wasn't found: std:zlib's brotli functions are compiled into every
 // program importing it, so only a call of one says how to install it.
 const BROTLI_STUB = readText("src/runtime/brotli_stub.c");

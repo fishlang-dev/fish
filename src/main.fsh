@@ -208,15 +208,21 @@ import {
   writeNpmPackage,
   type NpmPackageMeta,
 } from "./npm.fsh";
-import { pythonOf } from "./python.fsh";
+import { pythonOf, PYTHON_SHIM_C } from "./python.fsh";
 import { componentOf } from "./component.fsh";
-import { mobileOf, typeName, type Mobile } from "./mobile.fsh";
-import { bareMetalRefusal, boardSource, linkerScript } from "./mcu.fsh";
+import { JNI_SHIM_C, mobileOf, typeName, type Mobile } from "./mobile.fsh";
+import {
+  bareMetalRefusal,
+  boardSource,
+  linkerScript,
+  startupShim,
+} from "./mcu.fsh";
 import { bundleKept, NPM_MARK, npmPartsIn, type NpmPart } from "./bundle.fsh";
 import { JS_NATIVE } from "./js_native.fsh";
 import {
   BROTLI_NATIVE,
   brotliStub,
+  HOTPATCH_NATIVE,
   IMAGE_NATIVE,
   imageStub,
   NATIVE,
@@ -240,7 +246,10 @@ import {
   runtimeUnitCacheKey,
   type RuntimeUnitOverride,
 } from "./runtime_units.fsh";
-import { objectOf } from "./macho.fsh";
+import { elfArm64ObjectOf, elfX86_64ObjectOf } from "./elf.fsh";
+import { refuse } from "./irread.fsh";
+import { machoX86_64ObjectOf, objectOf } from "./macho.fsh";
+import { buildMirUnit, type MirUnit } from "./mir.fsh";
 import { evaluate } from "./eval.fsh";
 import {
   cachedObjects,
@@ -275,6 +284,7 @@ import {
   fuzzerTarget,
   hostTarget,
   hostTriple,
+  icfFlags,
   forTarget,
   instrumented,
   isLambda,
@@ -297,6 +307,7 @@ import {
   type Target,
 } from "./target.fsh";
 import { browserFiles, loader } from "./wasi.fsh";
+import { foldIdenticalFunctions } from "./fold.fsh";
 import { zipped } from "./serverless.fsh";
 import {
   type Excluded,
@@ -685,8 +696,15 @@ import {
   snapshot,
   watchedFiles,
   watchProgram,
+  type PatchResult,
   type Rebuilt,
 } from "./watch.fsh";
+import {
+  buildPatchIr,
+  classifyHotPatch,
+  compilePatchLibrary,
+  snapshotProgram,
+} from "./hotpatch.fsh";
 import {
   develop,
   HANDLERS_C,
@@ -715,6 +733,7 @@ import { type Kept } from "./incremental.fsh";
 import {
   checkedProgram,
   checkedSource,
+  checkedSourceAsync,
   Queries,
   type Prepared,
 } from "./queries.fsh";
@@ -1384,6 +1403,7 @@ function apart(session: BuildSession): { core: Session; caches: Caches } {
       comptimeSteps: session.comptimeSteps,
       comptimeDepth: session.comptimeDepth,
       layoutSeed: session.layoutSeed,
+      moveWorkers: session.moveWorkers,
       runtimeUnits: session.runtimeUnits,
       buildScripts: session.buildScripts,
     },
@@ -1410,6 +1430,7 @@ function together(core: Session, caches: Caches): BuildSession {
     comptimeSteps: core.comptimeSteps,
     comptimeDepth: core.comptimeDepth,
     layoutSeed: core.layoutSeed,
+    moveWorkers: core.moveWorkers,
     runtimeUnits: core.runtimeUnits,
     buildScripts: core.buildScripts,
     clang: caches.clang,
@@ -1489,6 +1510,34 @@ function checkedFile(
     return { warnings, session: back };
   }
   const kept = queries.checkedPrepared(prepared);
+  let { checked } = kept;
+  return { warnings: checked.warnings, session: checked.tables.session };
+}
+
+/** @throws {CompileError | Error | IoError} */
+async function checkedFileAsync(
+  session: Session,
+  file: string,
+): Promise<{ warnings: CompileError[]; session: Session }> {
+  let looked: string[] = [];
+  let queries = new Queries(file, undefined, new Map<string, string>());
+  let prepared = queries.prepared(session, looked);
+  const found =
+    prepared.key === ""
+      ? undefined
+      : readCheck(checkPath(prepared.key), prepared.key);
+  const replayed = found === undefined ? undefined : readWarnings(found!.state);
+  if (replayed !== undefined) {
+    let warnings = replayed!;
+    for (let i: usize = 0; i < warnings.length; i++)
+      warnings[i]!.sources = [...prepared.loaded.sources];
+    let { compilation } = prepared;
+    let back = compilation.session;
+    if (back.timings !== undefined)
+      back.timings!.notes.set("check", "cache hit");
+    return { warnings, session: back };
+  }
+  const kept = await queries.checkedPreparedAsync(prepared);
   let { checked } = kept;
   return { warnings: checked.warnings, session: checked.tables.session };
 }
@@ -1892,6 +1941,7 @@ export function buildLibrary(
   debug = false,
   glue?: string,
   glueFlags: string[] = [],
+  glueShim?: string,
 ): { warnings: CompileError[]; looked: string[] } {
   const src = readFileSync(file, "utf8");
   let { core, caches } = apart(session);
@@ -1950,22 +2000,58 @@ export function buildLibrary(
     );
     for (const o of cachedObjects(building, rtUnits)) objects.push(o);
     for (const o of mathObjects(building, [...target.compile])) objects.push(o);
+    let glueObj: string | undefined = undefined;
+    if (glue !== undefined && glue!.endsWith(".fsh")) {
+      const glueSrc = readFileSync(glue!, "utf8");
+      let glueCore = newSession();
+      glueCore.build = buildFor(glueCore.build, target.triple, release);
+      let glueLooked: string[] = [];
+      const glueMade = compiledIn(
+        newCompilation(glueCore),
+        glueSrc,
+        glue!,
+        release,
+        panic,
+        true,
+        false,
+        debug,
+        glueLooked,
+      );
+      const glueObject = join(dir, "glue.o");
+      run(
+        [
+          target.cc ?? "clang",
+          ...target.compile,
+          "-c",
+          "-fPIC",
+          "-x",
+          "ir",
+          "-",
+          "-o",
+          glueObject,
+          optimize,
+          ...g,
+        ],
+        glueMade.ir.join("\n"),
+      );
+      glueObj = glueObject;
+      objects.push(glueObject);
+    }
     if (kind === "shared") {
       const darwin =
         target.triple === ""
           ? process.platform === "darwin"
           : target.triple.includes("-apple-");
       const extension = darwin ? "dylib" : "so";
+      const cGluePath =
+        glue !== undefined && !glue!.endsWith(".fsh") ? glue! : glueShim;
       const glued =
         glue === undefined
           ? [...none]
           : [
-              ...glueFlags,
-              "-x",
-              "c",
-              glue!,
-              "-x",
-              "none",
+              ...(cGluePath !== undefined
+                ? [...glueFlags, "-x", "c", cGluePath!, "-x", "none"]
+                : none),
               ...(darwin ? ["-undefined", "dynamic_lookup"] : none),
             ];
       const written =
@@ -2019,7 +2105,9 @@ export function buildLibrary(
         ],
         ir,
       );
-      if (glue !== undefined) {
+      const cGluePath =
+        glue !== undefined && !glue!.endsWith(".fsh") ? glue! : glueShim;
+      if (cGluePath !== undefined && glueObj === undefined) {
         const glueObject = join(dir, "glue.o");
         run([
           target.cc ?? "clang",
@@ -2029,13 +2117,30 @@ export function buildLibrary(
           "-fPIC",
           "-x",
           "c",
-          glue!,
+          cGluePath!,
           "-o",
           glueObject,
           optimize,
           ...g,
         ]);
         objects.push(glueObject);
+      } else if (cGluePath !== undefined) {
+        const shimObject = join(dir, "shim.o");
+        run([
+          target.cc ?? "clang",
+          ...target.compile,
+          ...glueFlags,
+          "-c",
+          "-fPIC",
+          "-x",
+          "c",
+          cGluePath!,
+          "-o",
+          shimObject,
+          optimize,
+          ...g,
+        ]);
+        objects.push(shimObject);
       }
       const archive =
         shim !== undefined
@@ -2292,9 +2397,36 @@ function buildBareMetal(
     );
   const dir = scratchDir("fishc-mcu-");
   try {
-    const board = join(dir, "board.c");
+    const boardFsh = join(dir, "board.fsh");
+    const boardIr = join(dir, "board.ll");
+    const startup = join(dir, "startup.c");
     const script = join(dir, "link.ld");
-    writeFileSync(board, boardSource(arena));
+    const boardText = boardSource(arena);
+    writeFileSync(boardFsh, boardText);
+    let boardCore = newSession();
+    boardCore.build = buildFor(boardCore.build, target.triple, release);
+    let boardLooked: string[] = [];
+    const boardMade = compiledIn(
+      newCompilation(boardCore),
+      boardText,
+      boardFsh,
+      release,
+      "abort",
+      true,
+      false,
+      debug,
+      boardLooked,
+    );
+    writeFileSync(
+      boardIr,
+      boardMade.ir
+        .join("\n")
+        .replace(
+          "@fsh_rt_frames = external thread_local global ptr",
+          "@fsh_rt_frames = global ptr null",
+        ),
+    );
+    writeFileSync(startup, startupShim(arena));
     writeFileSync(script, linkerScript(target.triple));
     const none: string[] = [];
     const args = [
@@ -2303,9 +2435,10 @@ function buildBareMetal(
       "-x",
       "ir",
       "-",
+      boardIr,
       "-x",
       "c",
-      board,
+      startup,
       "-x",
       "none",
       `-Wl,-T,${script}`,
@@ -2549,7 +2682,7 @@ export function build(
 // `build`, giving the session back, with its caches and the build's timings. `looked` is given the
 // files the program was read from, or looked for, even when it doesn't build.
 /** @throws {CompileError | Error | IoError | JsonError} */
-function built(
+export function built(
   session: BuildSession,
   file: string,
   out: string,
@@ -2561,6 +2694,7 @@ function built(
   debug: boolean,
   looked: Mut<string[]>,
   profile: Profiling = false,
+  hotPatch: boolean = false,
 ): {
   warnings: CompileError[];
   session: BuildSession;
@@ -2582,6 +2716,7 @@ function built(
     libs,
     target,
     profile,
+    hotPatch,
   );
   let { natives, split, shim, warnings, building, names, npm } = ready;
   linked(
@@ -2617,6 +2752,7 @@ function readied(
   links: Mut<string[]>,
   target: Ref<Target>,
   profile: Profiling = false,
+  hotPatch: boolean = false,
 ): {
   natives: Natives;
   split: { cached: Unit[]; program: string; times: [string, f64][] };
@@ -2638,7 +2774,7 @@ function readied(
     if (!links.includes(l)) links.push(l);
   // An unchanged program built the same way links from what its last build kept, unchecked.
   const key =
-    prepared.key === ""
+    prepared.key === "" || hotPatch
       ? ""
       : outputKey(
           prepared.key,
@@ -2678,7 +2814,8 @@ function readied(
     profile,
     // Debug info and a sanitizer rewrite the whole text. Any smaller program is held whole, which a
     // release build takes as one module.
-    debug || instruments(target) ? 0 : RELEASE_MODULE_LENGTH,
+    debug || instruments(target) || hotPatch ? 0 : RELEASE_MODULE_LENGTH,
+    hotPatch,
   );
   const instrumenting = stageStart(made.kept.checked.tables.session);
   const ir = instrumentedPieces(made.ir, target);
@@ -2874,6 +3011,7 @@ export function builtKept(
   manifest: string | undefined,
   keep = true,
   profile: Profiling = false,
+  hotPatch = false,
 ): {
   ir: string[];
   warnings: CompileError[];
@@ -2894,6 +3032,7 @@ export function builtKept(
     manifest,
     keep,
     profile,
+    hotPatch,
   );
   const instrumenting = stageStart(made.kept.checked.tables.session);
   const ir = instrumentedPieces(made.ir, target);
@@ -2982,6 +3121,7 @@ export function compiledKept(
   manifest: string | undefined,
   keep = true,
   profile: Profiling = false,
+  hotPatch = false,
 ): {
   ir: string[];
   warnings: CompileError[];
@@ -3021,6 +3161,8 @@ export function compiledKept(
     reusing,
     keep,
     profile,
+    0,
+    hotPatch,
   );
 }
 
@@ -3039,6 +3181,7 @@ function generatedKept(
   keep: boolean,
   profile: Profiling,
   holds: usize = 0,
+  hotPatch: boolean = false,
 ): {
   ir: string[];
   warnings: CompileError[];
@@ -3066,6 +3209,7 @@ function generatedKept(
     keep,
     records: true,
     holds,
+    hotPatch,
   });
   let warnings = [...made.checked.warnings];
   // A clean check gives its warnings in the order they are written in, which a kept one's
@@ -3367,6 +3511,7 @@ const EMIT_FLAGS = [
   "offline",
   "flag",
   "layout-seed",
+  "move-workers",
 ];
 
 // `fishc build --emit-asm` or `--emit-obj`: the program's IR compiled by clang for `triple`, or
@@ -3521,13 +3666,18 @@ function parts(
   defines: Functions = new Functions(0),
   keeping = false,
 ): { cached: Unit[]; program: string; times: [string, f64][] } {
-  if (release && lengthOf(pieces) < RELEASE_MODULE_LENGTH)
-    return { cached: [], program: pieces.join("\n"), times: [] };
+  if (release && lengthOf(pieces) < RELEASE_MODULE_LENGTH) {
+    const joined = pieces.join("\n");
+    const program = debug ? joined : foldIdenticalFunctions(joined).ir;
+    return { cached: [], program, times: [] };
+  }
   // The selectors that stand in for GlobalISel drop a branch on a constant and keep the block it
   // never takes, and clang 18 passes over that block's return as it writes the unwind table, so
   // the code after it unwinds as if its frame were gone. A synchronous table says nothing at a
   // return, and a panic unwinds only from calls.
   const limit = debug ? 0 : UNIT_LENGTH;
+  const foldUnit = (text: string): string =>
+    release && !debug ? foldIdenticalFunctions(text).ir : text;
   const halves = split(
     pieces,
     symbols.std,
@@ -3536,7 +3686,7 @@ function parts(
     limit,
     instruments(target) ? new Functions(0) : defines,
     withoutGlobalIsel(release, target),
-    (text) => (keeping ? keptUnit(text) : text),
+    (text) => (keeping ? keptUnit(foldUnit(text)) : foldUnit(text)),
   );
   const args = [
     ...target.compile,
@@ -3559,7 +3709,7 @@ function parts(
     cached.push(unit(`file-${file.replace(/[^\w.-]/g, "_")}`, text));
   return {
     cached,
-    program: halves.program,
+    program: foldUnit(halves.program),
     times: [["split names", symbols.ms], ...halves.times],
   };
 }
@@ -3811,9 +3961,9 @@ function splitDebug(out: string) {
 // opt-in until the ones it builds with values in registers are measured against clang's.
 const DEFAULT_BACKEND = "llvm";
 
-// Whether a build's IR goes to the native backend: a plain dev build for this machine, an arm64
-// Mac, when the native backend is chosen. Release builds, `-g`, sanitizers, `--leaks` and other
-// targets always go to clang.
+// Whether a build's IR goes to the native backend: a plain dev build for this machine on macOS
+// or Linux (arm64 or x86-64) when the native backend is chosen. Release builds, `-g`, sanitizers,
+// `--leaks` and cross targets always go to clang.
 function nativeBuild(
   session: Ref<BuildSession>,
   release: boolean,
@@ -3829,7 +3979,31 @@ function nativeBuild(
     target.ownership === true
   )
     return false;
-  return process.platform === "darwin" && process.arch === "arm64";
+  return (
+    (process.platform === "darwin" || process.platform === "linux") &&
+    (process.arch === "arm64" || process.arch === "x64")
+  );
+}
+
+// Emits a native object file for the given target triple (defaulting to the host triple).
+function nativeObjectForTarget(
+  src: u8[],
+  triple: string | undefined,
+): u8[] {
+  const t = triple ?? hostTriple();
+  if (t === "aarch64-apple-darwin") return objectOf(src);
+  if (t === "x86_64-apple-darwin") return machoX86_64ObjectOf(src);
+  if (
+    t === "aarch64-unknown-linux-gnu" ||
+    t === "aarch64-unknown-linux-musl"
+  )
+    return elfArm64ObjectOf(src);
+  if (
+    t === "x86_64-unknown-linux-gnu" ||
+    t === "x86_64-unknown-linux-musl"
+  )
+    return elfX86_64ObjectOf(src);
+  return refuse(`unsupported native-object target '${t ?? "unknown"}'`);
 }
 
 // The units' objects with every IR unit compiled by the native backend. Its objects and clang's
@@ -3841,19 +4015,27 @@ function nativeObjects(
   units: Ref<Unit[]>,
   known: Mut<Map<string, string[]>> | undefined,
 ): string[] {
+  let mirNames: string[] = [];
+  let mirUnits: MirUnit[] = [];
   let native: Unit[] = [];
-  for (const u of units)
-    native.push(
-      isIr(u)
-        ? {
-            name: u.name,
-            args: [NATIVE_UNIT],
-            stdin: u.stdin,
-            kept: u.kept,
-            inputs: [],
-          }
-        : u.clone(),
-    );
+  for (const u of units) {
+    if (isIr(u)) {
+      const nu: Unit = {
+        name: u.name,
+        args: [NATIVE_UNIT],
+        stdin: u.stdin,
+        kept: u.kept,
+        inputs: [],
+      };
+      if (!existsSync(objectPath(session, nu))) {
+        mirNames.push(nu.name);
+        mirUnits.push(buildMirUnit(unitText(nu)));
+      }
+      native.push(nu);
+    } else native.push(u.clone());
+  }
+  session.mirNames = mirNames;
+  session.mirUnits = mirUnits;
   try {
     return knownObjects(session, [...native], known);
   } catch (e) {
@@ -3872,6 +4054,9 @@ function nativeObjects(
           : native[i]!.clone(),
       );
     return knownObjects(session, mixed, known);
+  } finally {
+    session.mirNames = undefined;
+    session.mirUnits = undefined;
   }
 }
 
@@ -3954,17 +4139,32 @@ export async function buildAsync(
 ): Promise<CompileError[]> {
   let { core, caches } = apart(session);
   let looked: string[] = [];
-  let made = compiledIn(
-    newCompilation(core),
-    readFileSync(file, "utf8"),
+  let program = newCompilation(core);
+  program.session.build = buildFor(program.session.build, undefined, release);
+  const failed = program.session.failed;
+  program.session.failed = undefined;
+  const src = readFileSync(file, "utf8");
+  let checkedSrc = await checkedSourceAsync(
+    program,
     file,
-    release,
-    panic,
-    false,
-    false,
+    src,
     false,
     looked,
   );
+  const sources = [...checkedSrc.loaded.sources];
+  let made = generated(checkedSrc.checked, checkedSrc.loaded, {
+    src,
+    file,
+    release,
+    panic,
+    library: false,
+    sources,
+    leaks: false,
+    profile: false,
+    debug: false,
+    keep: false,
+    failed,
+  });
   const host = hostTarget();
   const halves = parts(
     made.ir,
@@ -6823,6 +7023,8 @@ type Rebuild = {
   verify: boolean;
   manifest: string | undefined;
   flags: BuildFlag[];
+  hotPatch: boolean;
+  patchDir: string | undefined;
 };
 
 // One of `fishc watch`'s builds: whether it built, and the files it read or looked for.
@@ -6852,6 +7054,7 @@ function rebuilt(r: Ref<Rebuild>, kept: Kept | undefined): Rebuilt {
       r.manifest,
       true,
       r.profile,
+      r.hotPatch,
     );
     const stages = [
       "reload",
@@ -6898,6 +7101,12 @@ function rebuilt(r: Ref<Rebuild>, kept: Kept | undefined): Rebuilt {
     if (made.kept.carried > 0 && r.verify)
       verified(r, { ir: made.ir.join("\n"), warnings: [...made.warnings] });
     if (r.manifest !== undefined) refreshImports(dirname(r.manifest!));
+    if (r.hotPatch)
+      made.kept.hotPatchSnapshot = snapshotProgram(
+        made.kept.checked,
+        made.kept.loaded,
+        made.ir,
+      );
     return { built: true, loaded, kept: made.kept };
   } catch (e) {
     if (e instanceof CompileError) {
@@ -6905,6 +7114,92 @@ function rebuilt(r: Ref<Rebuild>, kept: Kept | undefined): Rebuilt {
       verified(r, e);
     } else console.error(`fishc: ${(e as { message: string }).message}`);
     return { built: false, loaded, kept: undefined };
+  }
+}
+
+// Attempts to hot-patch only changed function bodies into the running watched binary, falling
+// back to a full rebuild and restart when signatures, types, top-level state, or patching fail.
+function patched(r: Ref<Rebuild>, kept: Kept | undefined): PatchResult {
+  if (!r.hotPatch || r.patchDir === undefined || kept === undefined)
+    return { kind: "restart", reason: "hot-patch unavailable", kept };
+  if (kept.hotPatchSnapshot === undefined)
+    return { kind: "restart", reason: "no prior snapshot", kept };
+  const prevSnapshot = kept.hotPatchSnapshot!.clone();
+  let loaded: string[] = [];
+  try {
+    let session = sessionWith(
+      r.locked,
+      r.timed,
+      false,
+      undefined,
+      undefined,
+      flagsCopy(r.flags),
+    );
+    let { core } = apart(session);
+    core.build = buildFor(core.build, hostTarget().triple, r.release);
+    let made = compiledKept(
+      core,
+      r.entry,
+      r.release,
+      r.panic,
+      r.leaks,
+      r.debug,
+      loaded,
+      kept,
+      r.manifest,
+      true,
+      r.profile,
+      true,
+    );
+    const nextSnapshot = snapshotProgram(
+      made.kept.checked,
+      made.kept.loaded,
+      made.ir,
+    );
+    const decision = classifyHotPatch(prevSnapshot!, nextSnapshot);
+    if (decision.kind === "restart") {
+      made.kept.hotPatchSnapshot = nextSnapshot;
+      return { kind: "restart", reason: decision.reason, kept: made.kept };
+    }
+    if (decision.kind === "noop") {
+      made.kept.hotPatchSnapshot = nextSnapshot;
+      return { kind: "noop", loaded, kept: made.kept };
+    }
+    const patchIr = buildPatchIr(made.ir, decision.symbols);
+    if (patchIr === undefined) {
+      made.kept.hotPatchSnapshot = nextSnapshot;
+      return {
+        kind: "restart",
+        reason: "changed symbol missing from IR",
+        kept: made.kept,
+      };
+    }
+    const suffix = process.platform === "darwin" ? "dylib" : "so";
+    const libPath = join(
+      r.patchDir!,
+      `patch-${Date.now()}-${made.kept.carried}.${suffix}`,
+    );
+    compilePatchLibrary(patchIr!, libPath);
+    for (const w of made.warnings)
+      console.error(painted(w, r.entry, textOf(r.entry), "warning"));
+    made.kept.hotPatchSnapshot = nextSnapshot;
+    return {
+      kind: "patched",
+      names: decision.names,
+      library: libPath,
+      loaded,
+      kept: made.kept,
+    };
+  } catch (e) {
+    if (e instanceof CompileError) {
+      console.error(painted(e, r.entry, textOf(r.entry)));
+      return { kind: "restart", reason: "compile error", kept: undefined };
+    }
+    return {
+      kind: "restart",
+      reason: `hot-patch failed: ${(e as { message: string }).message}`,
+      kept: undefined,
+    };
   }
 }
 
@@ -7116,6 +7411,12 @@ export const callsZlib = (ir: Ref<string[]>) =>
     /^\s+(?:%\S+ = )?(?:call|invoke) [^"\n]*@"?fsh_rt_zlib_/.test(l),
   );
 
+// Whether the IR calls into the hot-patch runtime.
+export const callsHotPatch = (ir: Ref<string[]>) =>
+  linesWith(ir, "fsh_rt_hotpatch_").some((l) =>
+    /^\s+(?:%\S+ = )?(?:call|invoke) [^"\n]*@"?fsh_rt_hotpatch_/.test(l),
+  );
+
 // Whether the IR calls into the brotli half of the runtime, as the compress and zlib modules do.
 export const callsBrotli = (ir: Ref<string[]>) =>
   linesWith(ir, "fsh_rt_brotli_").some((l) =>
@@ -7293,6 +7594,17 @@ function wasmUnits(target: Ref<Target>, flags: Ref<string[]>): Unit[] {
 export function runtimeLinks(ir: Ref<string[]>, target: Ref<Target>): string[] {
   let libraries: string[] = [];
   if (callsZlib(ir) && !bundlesZlib(target.triple)) libraries.push("-lz");
+  if (callsHotPatch(ir)) {
+    const darwin =
+      target.triple === ""
+        ? process.platform === "darwin"
+        : target.triple.includes("-apple-");
+    if (darwin) libraries.push("-Wl,-export_dynamic");
+    else if (elf(target)) {
+      libraries.push("-ldl");
+      libraries.push("-rdynamic");
+    }
+  }
   // Where brotli is missing, runtimeUnits gives stubs that say so when called.
   const brotli = callsBrotli(ir) ? findBrotli(target) : undefined;
   if (brotli !== undefined && "link" in brotli)
@@ -7606,6 +7918,16 @@ export function runtimeUnits(
     });
   }
   const shim = cShimLines(ir);
+  const hotpatch: Unit[] = callsHotPatch(ir)
+    ? [
+        {
+          name: "hotpatch",
+          args: ["-x", "c", "-", ...flags],
+          stdin: HOTPATCH_NATIVE,
+          inputs: [],
+        },
+      ]
+    : [];
   const identity: Unit[] = callsIdentity(ir)
     ? [
         {
@@ -7645,6 +7967,7 @@ export function runtimeUnits(
     ...zones,
     ...wasm,
     ...c,
+    ...hotpatch,
     ...identity,
   ];
 }
@@ -7757,6 +8080,7 @@ function clangArgs(
     ...target.link,
     ...chosen,
     ...reproducibleFlags(target, chosen),
+    ...icfFlags(target, chosen, release),
     ...buildIdFlags(target),
     ...program,
     "-x",
@@ -10939,7 +11263,7 @@ function buildAddon(
       output = building;
     }
     writeFileSync(entry, made.fish);
-    writeFileSync(join(dir, "glue.c"), made.glue);
+    writeFileSync(join(dir, "glue.fsh"), made.glue);
     const built = buildLibrary(
       session,
       entry,
@@ -10950,7 +11274,7 @@ function buildAddon(
       [],
       hostTarget(),
       debug,
-      join(dir, "glue.c"),
+      join(dir, "glue.fsh"),
     );
     for (const w of built.warnings)
       console.error(painted(w, file, src, "warning"));
@@ -11038,7 +11362,7 @@ function buildNpm(
     const from = relative(dir, resolve(file));
     const made = addonOf(src, from.startsWith(".") ? from : `./${from}`);
     writeFileSync(entry, made.fish);
-    writeFileSync(join(dir, "glue.c"), made.glue);
+    writeFileSync(join(dir, "glue.fsh"), made.glue);
     mkdirSync(dirname(addonPath), { recursive: true });
     const built = buildLibrary(
       session,
@@ -11050,7 +11374,7 @@ function buildNpm(
       [],
       hostTarget(),
       debug,
-      join(dir, "glue.c"),
+      join(dir, "glue.fsh"),
     );
     for (const w of built.warnings)
       console.error(painted(w, file, src, "warning"));
@@ -11104,7 +11428,6 @@ function buildPython(
   const dir = scratchDir("fishc-python-");
   const entry = join(dir, "python.fsh");
   try {
-    const includes = pythonIncludes();
     const from = relative(dir, resolve(file));
     const made = pythonOf(
       src,
@@ -11112,7 +11435,8 @@ function buildPython(
       module,
     );
     writeFileSync(entry, made.fish);
-    writeFileSync(join(dir, "glue.c"), made.glue);
+    writeFileSync(join(dir, "glue.fsh"), made.glue);
+    writeFileSync(join(dir, "shim.c"), PYTHON_SHIM_C);
     const warnings = buildLibrary(
       session,
       entry,
@@ -11123,8 +11447,9 @@ function buildPython(
       [],
       hostTarget(),
       debug,
-      join(dir, "glue.c"),
-      [...includes, "-DPy_LIMITED_API=0x030A0000"],
+      join(dir, "glue.fsh"),
+      [],
+      join(dir, "shim.c"),
     ).warnings;
     for (const w of warnings) console.error(painted(w, file, src, "warning"));
     writeFileSync(join(dirname(output), `${module}.pyi`), made.pyi);
@@ -11171,8 +11496,10 @@ function buildComponent(
       basename(file, ".fsh"),
     );
     writeFileSync(entry, made.fish);
-    const glue = join(dir, "glue.c");
+    const glue = join(dir, "glue.fsh");
     writeFileSync(glue, made.glue);
+    const shim = join(dir, "shim.c");
+    writeFileSync(shim, made.shim);
     const wit = join(dir, "world.wit");
     writeFileSync(wit, made.wit);
     const core = join(dir, "core.wasm");
@@ -11182,6 +11509,7 @@ function buildComponent(
       entry,
       core,
       glue,
+      shim,
       release,
       target,
       debug,
@@ -11226,6 +11554,7 @@ function linkedReactor(
   file: string,
   out: string,
   glue: string,
+  shim: string,
   release: boolean,
   target: Target,
   debug: boolean,
@@ -11245,6 +11574,23 @@ function linkedReactor(
     debug,
     looked,
   );
+  const glueSrc = readFileSync(glue, "utf8");
+  let glueCore = newSession();
+  glueCore.build = buildFor(glueCore.build, target.triple, release);
+  let glueLooked: string[] = [];
+  const glueMade = compiledIn(
+    newCompilation(glueCore),
+    glueSrc,
+    glue,
+    release,
+    "abort",
+    true,
+    false,
+    debug,
+    glueLooked,
+  );
+  const glueIr = `${glue}.ll`;
+  writeFileSync(glueIr, glueMade.ir.join("\n"));
   const pieces: Ref<string[]> = made.ir;
   if (rustShim(made.loaded.rust, made.checked) !== undefined)
     refuseForeignRust(target);
@@ -11266,9 +11612,10 @@ function linkedReactor(
       "-x",
       "ir",
       "-",
+      glueIr,
       "-x",
       "c",
-      glue,
+      shim,
       "-x",
       "none",
       ...objects,
@@ -11411,7 +11758,7 @@ function buildIos(
 ): CompileError[] {
   const type = typeName(made.name);
   const lib = `lib${made.name}.a`;
-  const glue = join(dir, "glue.c");
+  const glue = join(dir, "glue.fsh");
   writeFileSync(glue, made.glue);
   const slices: [string, string, string][] = [
     ["arm64-apple-ios13.0", "iphoneos", "device"],
@@ -11538,8 +11885,10 @@ function buildAndroid(
   sysroot: string | undefined,
 ): CompileError[] {
   const clang = ndkClang(sysroot);
-  const glue = join(dir, "jni.c");
+  const glue = join(dir, "jni.fsh");
+  const shim = join(dir, "jni_shim.c");
   writeFileSync(glue, made.jni);
+  writeFileSync(shim, JNI_SHIM_C);
   const abis: [string, string, string[]][] = [
     ["aarch64-linux-android28", "arm64-v8a", ["-fno-global-isel"]],
     ["x86_64-linux-android28", "x86_64", []],
@@ -11568,6 +11917,8 @@ function buildAndroid(
       target,
       debug,
       glue,
+      [],
+      shim,
     ).warnings;
   }
   writeFileSync(join(output, `${typeName(made.name)}.kt`), made.kotlin);
@@ -12264,6 +12615,7 @@ async function main(): Promise<void> {
           range: { type: "string" },
           fix: { type: "boolean" },
           leaks: { type: "boolean" },
+          "hot-patch": { type: "boolean" },
           copies: { type: "boolean" },
           profile: { type: "boolean" },
           "heap-profile": { type: "boolean" },
@@ -12284,6 +12636,7 @@ async function main(): Promise<void> {
           "comptime-steps": { type: "string" },
           "comptime-depth": { type: "string" },
           "layout-seed": { type: "string" },
+          "move-workers": { type: "string" },
           "runtime-unit": { type: "string", multiple: true },
           "trace-comptime": { type: "boolean" },
           "trace-format": { type: "string" },
@@ -12437,6 +12790,14 @@ async function main(): Promise<void> {
         fail(
           `fishc: --layout-seed takes an unsigned 64-bit integer, not '${rawLayoutSeed}'`,
         ));
+  const rawMoveWorkers = values["move-workers"];
+  const moveWorkers =
+    rawMoveWorkers === undefined
+      ? undefined
+      : (wholeNumber(rawMoveWorkers) ??
+        fail(
+          `fishc: --move-workers takes a whole number of workers above 0, not '${rawMoveWorkers}'`,
+        ));
   const rawRuntimeUnits: string[] =
     values["runtime-unit"] === undefined ? [] : [...values["runtime-unit"]!];
   const parsedRuntimeUnits = parseRuntimeUnitFlags(rawRuntimeUnits, {
@@ -12524,6 +12885,7 @@ async function main(): Promise<void> {
     made.comptimeSteps = comptimeSteps;
     made.comptimeDepth = comptimeDepth;
     made.layoutSeed = layoutSeed;
+    made.moveWorkers = moveWorkers;
     if (runtimeUnitOverrides.length > 0)
       made.runtimeUnits = copyRuntimeUnitOverrides(runtimeUnitOverrides);
     // A check made under other limits, layout seeds, or runtime units may differ, so none is read or kept.
@@ -12636,8 +12998,13 @@ async function main(): Promise<void> {
   }
   if (command === "native-object") {
     if (values.out === undefined || positionals.length !== 1)
-      fail("usage: fishc native-object -o <out.o> < <unit.ll>");
-    writeFileSync(values.out!, objectOf(readFileSync(0)));
+      fail(
+        "usage: fishc native-object [--target <triple>] -o <out.o> < <unit.ll>",
+      );
+    writeFileSync(
+      values.out!,
+      nativeObjectForTarget(readFileSync(0), values.target),
+    );
     return;
   }
   throughWorkspace(
@@ -16454,6 +16821,7 @@ async function main(): Promise<void> {
       "comptime-steps",
       "comptime-depth",
       "layout-seed",
+      "move-workers",
       "runtime-unit",
       "overflow-checks",
       "trace-comptime",
@@ -16462,6 +16830,7 @@ async function main(): Promise<void> {
       "error-format",
       "all-errors",
       "explain-errors",
+      "hot-patch",
     ]);
     if (flags.some((k) => !buildAllowed.has(k))) fail(usageOf("build"));
   }
@@ -16616,6 +16985,7 @@ async function main(): Promise<void> {
       "comptime-steps",
       "comptime-depth",
       "layout-seed",
+      "move-workers",
       "runtime-unit",
       "overflow-checks",
       "trace-comptime",
@@ -16624,6 +16994,7 @@ async function main(): Promise<void> {
       "error-format",
       "all-errors",
       "explain-errors",
+      "hot-patch",
     ]);
     if (
       target === undefined ||
@@ -16645,7 +17016,7 @@ async function main(): Promise<void> {
     try {
       const start = performance.now();
       // Nothing but the warnings is read once the check ends, so it keeps what a plain build keeps.
-      const made = checkedFile(plain(sessionFor()), target);
+      const made = await checkedFileAsync(plain(sessionFor()), target);
       reportTimings(made.session, FRONT_END, start);
       reportWarnings(made.warnings, target, asJson, false);
       if (values.portable === true && !portableReported(target))
@@ -16685,6 +17056,7 @@ async function main(): Promise<void> {
       "comptime-steps",
       "comptime-depth",
       "layout-seed",
+      "move-workers",
       "runtime-unit",
       "overflow-checks",
       "trace-comptime",
@@ -16693,6 +17065,7 @@ async function main(): Promise<void> {
       "error-format",
       "all-errors",
       "explain-errors",
+      "hot-patch",
     ]);
     if (
       target === undefined ||
@@ -16858,6 +17231,7 @@ async function main(): Promise<void> {
       "comptime-steps",
       "comptime-depth",
       "layout-seed",
+      "move-workers",
       "runtime-unit",
       "overflow-checks",
       "error-format",
@@ -16894,6 +17268,7 @@ async function main(): Promise<void> {
       "comptime-steps",
       "comptime-depth",
       "layout-seed",
+      "move-workers",
       "runtime-unit",
       "overflow-checks",
       "clear",
@@ -16920,8 +17295,13 @@ async function main(): Promise<void> {
     lib === undefined
   ) {
     const entry = target;
-    const scratch = out === undefined ? scratchDir("fishc-watch-") : undefined;
-    const binary = out ?? join(scratch!, stem(entry));
+    const scratch = scratchDir("fishc-watch-");
+    const binary = out ?? join(scratch, stem(entry));
+    const hotPatch =
+      !release &&
+      !(values.verify === true || process.env.FISH_WATCH_VERIFY !== undefined) &&
+      process.platform !== "win32";
+    const hotPatchFile = hotPatch ? join(scratch, "hotpatch.ctl") : undefined;
     // What each build takes, the callback's own, since it may run on another thread.
     const manifest = findManifest(dirname(resolve(entry)));
     const rebuild: Rebuild = {
@@ -16939,6 +17319,26 @@ async function main(): Promise<void> {
         values.verify === true || process.env.FISH_WATCH_VERIFY !== undefined,
       manifest,
       flags: flagsCopy(buildFlags),
+      hotPatch,
+      patchDir: hotPatch ? `${scratch}` : undefined,
+    };
+    const patchRebuild: Rebuild = {
+      entry: `${entry}`,
+      binary: `${binary}`,
+      links: [...links],
+      release,
+      panic,
+      leaks,
+      profile,
+      debug: debugInfo,
+      locked,
+      timed,
+      verify:
+        values.verify === true || process.env.FISH_WATCH_VERIFY !== undefined,
+      manifest,
+      flags: flagsCopy(buildFlags),
+      hotPatch,
+      patchDir: hotPatch ? `${scratch}` : undefined,
     };
     await watchProgram({
       entry,
@@ -16949,11 +17349,14 @@ async function main(): Promise<void> {
       settle:
         debounce === undefined ? SETTLE_MS : ((Number(debounce) ?? 0) as i64),
       clear: values.clear === true,
+      hotPatchFile,
       build: (kept) => rebuilt(rebuild, kept),
+      patch: hotPatch
+        ? (kept: Kept | undefined) => patched(patchRebuild, kept)
+        : undefined,
       done: () => {
         try {
-          if (scratch !== undefined)
-            rmSync(scratch, { recursive: true, force: true });
+          rmSync(scratch, { recursive: true, force: true });
         } catch (_e) {
           // The scratch directory is the system's temporary one, which it clears in time.
         }
@@ -17424,7 +17827,11 @@ async function main(): Promise<void> {
       );
       // The IR is written only when the build passes, and a plain one has never printed its warnings.
       if (deny) reportWarnings(made.checked.warnings, target!, false, true);
-      writePieces(made.ir);
+      writePieces(
+        release && !debugInfo
+          ? [foldIdenticalFunctions(made.ir.join("\n")).ir]
+          : made.ir,
+      );
       if (tracing) printTrace(traceFormat);
     } else {
       // FISH_SYSROOT is for building for another target, never the host's own plain builds.
@@ -17566,6 +17973,7 @@ async function main(): Promise<void> {
             debug,
             looked,
             profile,
+            values["hot-patch"] === true,
           );
           reportTimings(
             made.session,

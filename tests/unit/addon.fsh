@@ -75,9 +75,9 @@ export declare function later(n: number): Promise<{ x: number; y: number }>;
   );
   assert(
     made.glue.includes(
-      `napi_create_function(env, "later", 5, fishaddon_later, NULL, &fn);`,
-    ),
-    "the glue registers each export under its own name",
+      `napi_create_function(env, cString("later"), 5, fishaddon_cb_later, nullPtr<u8>() as Ptr<u8>, mutPtrOf(fnVal));`,
+    ) && made.glue.includes("export function napi_register_module_v1("),
+    "the Fish glue registers each export under its own name",
   );
 });
 

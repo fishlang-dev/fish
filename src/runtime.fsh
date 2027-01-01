@@ -117,6 +117,9 @@ export const RUNTIME = [
   "declare void @fsh_rt_alloc_budget_resume(ptr, ptr, i64, i32)",
   "declare void @fsh_rt_alloc_budget_leave(ptr, i8)",
   "declare void @fsh_rt_alloc_budget_drop(ptr)",
+  "declare void @fsh_rt_hotpatch_register(ptr, ptr)",
+  "declare i32 @fsh_rt_hotpatch_apply(ptr)",
+  "declare void @fsh_rt_hotpatch_init()",
   // fishc dev's handlers library: the state the host kept under a key, and keeping a block there.
   "declare ptr @fishdev_state(ptr)",
   "declare void @fishdev_keep(ptr, ptr)",

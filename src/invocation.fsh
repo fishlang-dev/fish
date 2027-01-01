@@ -189,7 +189,7 @@ export class Invocation<H extends CodegenHost> {
         this.host.tables.typing,
         this.host.referent(this.host.valueType(target.object)),
       );
-    if (this.host.cur().setters.has(target) || isDynMember) {
+    if (this.host.setterOf(target) !== undefined || isDynMember) {
       const cur = this.host.value(target, false);
       if (!this.host.tables.typing.isOption(lowered) && lowered !== "null") {
         if (skipValue) return "zeroinitializer";
@@ -520,7 +520,7 @@ export class Invocation<H extends CodegenHost> {
         { start: e.start, end: e.end },
       );
     }
-    if (this.host.cur().copiesOut.has(e)) return this.copyOut(e);
+    if (this.host.tree().copiesOut(e.id)) return this.copyOut(e);
     if (this.host.tables.computed.has(e)) {
       const get12 = this.host.typeAt(e.object)!;
       const referent2 = this.host.referent(get12);
@@ -659,7 +659,7 @@ export class Invocation<H extends CodegenHost> {
     if (this.host.tables.typing.field(object, e.name) === undefined) {
       this.host.effect(e.object);
       const seen = this.host.typeAt(e)!;
-      const written = this.host.cur().narrowedFields?.get(e) ?? seen;
+      const written = this.host.tree().narrowedFieldOf(e.id) ?? seen;
       const empty = new Conversions(this.host).noField(written);
       return this.host.convert(empty, written, seen);
     }
@@ -727,7 +727,7 @@ export class Invocation<H extends CodegenHost> {
     const field = this.host.tables.typing.lower(
       this.host.tables.typing.field(object, e.name)!.type,
     );
-    const declared = this.host.cur().narrowedFields?.get(e);
+    const declared = this.host.tree().narrowedFieldOf(e.id);
     const get10 = this.host.typeAt(e)!;
     const copy =
       this.transfers().readRebuilt(e, result, field, declared ?? get10) ??
@@ -749,7 +749,7 @@ export class Invocation<H extends CodegenHost> {
     const type = this.host.typeAt(e)!;
     const read = this.host.inPayload(e)
       ? type
-      : (this.host.cur().narrowedFields?.get(e) ?? type);
+      : (this.host.tree().narrowedFieldOf(e.id) ?? type);
     const part =
       this.transfers().readRebuilt(e, result, held, read) ??
       this.host.lookedAt(e, result, held, read) ??
@@ -779,7 +779,7 @@ export class Invocation<H extends CodegenHost> {
     if (this.host.known.has(e)) return false;
     if (e.kind === "member") {
       if (
-        this.host.cur().narrowedFields?.has(e) === true ||
+        this.host.tree().narrowedFieldOf(e.id) !== undefined ||
         !this.host.typed(e.object)
       )
         return false;
@@ -961,7 +961,7 @@ export class Invocation<H extends CodegenHost> {
       const get2 = this.host.typeAt(e.object)!;
       const holder = this.host.referent(get2);
       const kind = this.host.kindOf(holder);
-      if (kind === "shared") return !this.host.cur().copiesOut.has(e);
+      if (kind === "shared") return !this.host.tree().copiesOut(e.id);
       if (kind !== "object" && kind !== "class") return false;
     }
     return false;
@@ -1108,8 +1108,16 @@ export class Invocation<H extends CodegenHost> {
         ? this.host.alloca(pointers.result)
         : undefined;
     if (sret !== undefined) sent.unshift(`ptr ${sret}`);
+    const hpSlot = this.host.hotPatchSlot(target);
+    let callee = pointerSymbol(this.host.symbol(target));
+    if (hpSlot !== undefined) {
+      callee = this.host.temp();
+      this.host.emit(
+        `${callee} = load atomic ptr, ptr ${hpSlot} acquire, align 8`,
+      );
+    }
     return {
-      call: `call ${sret !== undefined ? "void" : this.host.resultType(target)} ${pointerSymbol(this.host.symbol(target))}(${sent.join(", ")})`,
+      call: `call ${sret !== undefined ? "void" : this.host.resultType(target)} ${callee}(${sent.join(", ")})`,
       sret,
     };
   }
