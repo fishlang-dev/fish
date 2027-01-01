@@ -3081,7 +3081,7 @@ test("the survey-fish action compares the head with the base commit in the job s
   const repo = join(dir, "repo");
   const git = "git -c user.name=t -c user.email=t@t";
   const step = (path: string, gate: string): string =>
-    `FISHC='${fishcPath()}' INPUT_PATH=${path} INPUT_BASE=$(git rev-parse HEAD~1) INPUT_FAIL_ON_WORSE=${gate} RUNNER_TEMP='${dir}' GITHUB_STEP_SUMMARY='${dir}/summary' GITHUB_OUTPUT='${dir}/output' sh '${join(root(), "survey-fish", "survey.sh")}'`;
+    `FISHC='${fishcPath()}' INPUT_PATH=${path} INPUT_BASE=$(git rev-parse HEAD~1) INPUT_FAIL_ON_WORSE=${gate} RUNNER_TEMP='${dir}' GITHUB_STEP_SUMMARY='${dir}/summary' GITHUB_OUTPUT='${dir}/output' node '${join(root(), "survey-fish", "dist", "index.js")}'`;
   const setup = `git init -q && ${git} add -A && ${git} commit -qm base && printf 'export const a = 1;\\nexport const b = eval("2");\\n' > app/a.ts && ${git} commit -qam head`;
   const shown = spawnSync("sh", ["-c", `${setup} && ${step("app", "false")}`], {
     cwd: repo,
