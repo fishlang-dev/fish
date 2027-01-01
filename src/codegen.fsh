@@ -1452,7 +1452,12 @@ class Codegen implements PrintHost, CodegenHost {
           const pollType = this.futures().resultType(instance);
           const linkage =
             this.bodyAt(instance).weak === true ? "weak" : "internal";
-          const line6 = `define ${linkage} ${pollType} ${this.symbol(instance)}(${takes}) ${this.hinted(instance)}${this.featureAttrs()}${this.unwinds} {`;
+          const addr =
+            linkage === "internal" &&
+            (this.release || this.inst(instance).bindings.size > 0)
+              ? "unnamed_addr "
+              : "";
+          const line6 = `define ${linkage} ${pollType} ${this.symbol(instance)}(${takes}) ${addr}${this.hinted(instance)}${this.featureAttrs()}${this.unwinds} {`;
           this.out.push(line6);
           this.out.push("entry:");
           for (const pushed of this.allocas) this.out.push(pushed);
@@ -1474,7 +1479,12 @@ class Codegen implements PrintHost, CodegenHost {
             : this.futures().resultType(instance);
         const linkage =
           this.bodyAt(instance).weak === true ? "weak" : "internal";
-        const line7 = `define ${linkage} ${gives} ${named}(${params.join(", ")}) ${this.hinted(instance)}${this.featureAttrs()}${this.unwinds} {`;
+        const addr =
+          linkage === "internal" &&
+          (this.release || this.inst(instance).bindings.size > 0)
+            ? "unnamed_addr "
+            : "";
+        const line7 = `define ${linkage} ${gives} ${named}(${params.join(", ")}) ${addr}${this.hinted(instance)}${this.featureAttrs()}${this.unwinds} {`;
         const frame = this.pushFrame(instance);
         const budget = this.pushBudget(instance);
         this.out.push(line7);
@@ -1772,8 +1782,12 @@ class Codegen implements PrintHost, CodegenHost {
     const symbol = this.symbol(i);
     const hinted = this.hinted(i);
     const linkage = this.bodyAt(i).weak === true ? "weak" : "internal";
+    const addr =
+      linkage === "internal" && (this.release || this.inst(i).bindings.size > 0)
+        ? "unnamed_addr "
+        : "";
     this.out.push(
-      `define ${linkage} ${result} ${symbol}(${taken.join(", ")}) ${hinted}${this.unwinds} {`,
+      `define ${linkage} ${result} ${symbol}(${taken.join(", ")}) ${addr}${hinted}${this.unwinds} {`,
     );
     this.out.push("entry:");
     for (const line of lines) this.out.push(line);
