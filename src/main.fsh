@@ -246,7 +246,9 @@ import {
   runtimeUnitCacheKey,
   type RuntimeUnitOverride,
 } from "./runtime_units.fsh";
-import { objectOf } from "./macho.fsh";
+import { elfArm64ObjectOf, elfX86_64ObjectOf } from "./elf.fsh";
+import { refuse } from "./irread.fsh";
+import { machoX86_64ObjectOf, objectOf } from "./macho.fsh";
 import { evaluate } from "./eval.fsh";
 import {
   cachedObjects,
@@ -3522,9 +3524,9 @@ function splitDebug(out: string) {
 // opt-in until the ones it builds with values in registers are measured against clang's.
 const DEFAULT_BACKEND = "llvm";
 
-// Whether a build's IR goes to the native backend: a plain dev build for this machine, an arm64
-// Mac, when the native backend is chosen. Release builds, `-g`, sanitizers, `--leaks` and other
-// targets always go to clang.
+// Whether a build's IR goes to the native backend: a plain dev build for this machine on macOS
+// or Linux (arm64 or x86-64) when the native backend is chosen. Release builds, `-g`, sanitizers,
+// `--leaks` and cross targets always go to clang.
 function nativeBuild(
   session: Ref<BuildSession>,
   release: boolean,
@@ -3540,7 +3542,31 @@ function nativeBuild(
     target.ownership === true
   )
     return false;
-  return process.platform === "darwin" && process.arch === "arm64";
+  return (
+    (process.platform === "darwin" || process.platform === "linux") &&
+    (process.arch === "arm64" || process.arch === "x64")
+  );
+}
+
+// Emits a native object file for the given target triple (defaulting to the host triple).
+function nativeObjectForTarget(
+  src: u8[],
+  triple: string | undefined,
+): u8[] {
+  const t = triple ?? hostTriple();
+  if (t === "aarch64-apple-darwin") return objectOf(src);
+  if (t === "x86_64-apple-darwin") return machoX86_64ObjectOf(src);
+  if (
+    t === "aarch64-unknown-linux-gnu" ||
+    t === "aarch64-unknown-linux-musl"
+  )
+    return elfArm64ObjectOf(src);
+  if (
+    t === "x86_64-unknown-linux-gnu" ||
+    t === "x86_64-unknown-linux-musl"
+  )
+    return elfX86_64ObjectOf(src);
+  return refuse(`unsupported native-object target '${t ?? "unknown"}'`);
 }
 
 // The units' objects with every IR unit compiled by the native backend. Its objects and clang's
@@ -12488,8 +12514,13 @@ async function main(): Promise<void> {
   }
   if (command === "native-object") {
     if (values.out === undefined || positionals.length !== 1)
-      fail("usage: fishc native-object -o <out.o> < <unit.ll>");
-    writeFileSync(values.out!, objectOf(readFileSync(0)));
+      fail(
+        "usage: fishc native-object [--target <triple>] -o <out.o> < <unit.ll>",
+      );
+    writeFileSync(
+      values.out!,
+      nativeObjectForTarget(readFileSync(0), values.target),
+    );
     return;
   }
   throughWorkspace(
