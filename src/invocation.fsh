@@ -59,9 +59,15 @@ export class Invocation<H extends CodegenHost> {
   }
 
   // Whether `e`'s target is a dictionary entry (`r[k]` or `r.k`).
-  isDictAssign(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): boolean {
+  isDictAssign(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "assign" }>>,
+  ): boolean {
     const target = bare(e.target);
-    if ((target.kind !== "index" && target.kind !== "member") || target.optional)
+    if (
+      (target.kind !== "index" && target.kind !== "member") ||
+      target.optional
+    )
       return false;
     const objType = this.host.typeAt(target.object);
     if (objType === undefined) return false;
@@ -91,7 +97,12 @@ export class Invocation<H extends CodegenHost> {
           this.host.kindOf(held) === "map" &&
           this.host.tables.typing.rec(held as MapType).dict !== undefined
         )
-          return this.cells().dictNullishAssign(e, target, held as MapType, wantPtr);
+          return this.cells().dictNullishAssign(
+            e,
+            target,
+            held as MapType,
+            wantPtr,
+          );
       }
     }
     const exprType = this.host.typeAt(e)!;
@@ -543,8 +554,7 @@ export class Invocation<H extends CodegenHost> {
       return this.host.convert(read, stored3, get4);
     }
     // Through a reference, the value it points to.
-    let shared =
-      this.host.coercionAt(e.object) ?? this.host.typeAt(e.object)!;
+    let shared = this.host.coercionAt(e.object) ?? this.host.typeAt(e.object)!;
     while (typeof shared !== "string") {
       const r = this.host.tables.typing.rec(shared);
       if (r.kind !== "brand") break;
@@ -799,7 +809,7 @@ export class Invocation<H extends CodegenHost> {
       }
       const next = this.host.temp();
       const part2 = this.host.inst(inner).closure!;
-      const line3 = `${next} = insertvalue ${this.host.llvm(part2)} ${result}, ${this.host.llvm(type)} ${part}, ${i}`;
+      const line3 = `${next} = insertvalue ${this.host.llvm(part2)} ${result}, ${this.host.llvm(type)} ${part}, ${this.host.tables.typing.fieldSlot(part2, i as usize)}`;
       this.host.emit(line3);
       result = next;
     }

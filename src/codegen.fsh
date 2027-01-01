@@ -1287,7 +1287,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           const at = this.temp();
           // In a future the entry block is the only one every poll passes through.
           const part8 = this.inst(instance).closure!;
-          const line = `${at} = getelementptr ${this.llvm(part8)}, ptr %env, i32 0, i32 ${i}`;
+          const line = `${at} = getelementptr ${this.llvm(part8)}, ptr %env, i32 0, i32 ${this.tables.typing.fieldSlot(part8, i)}`;
           if (this.resuming !== undefined) this.allocas.push(`  ${line}`);
           else this.emit(line);
           const part9 = this.tables.typing.rec(this.inst(instance).closure!)
@@ -3679,7 +3679,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       out.push({
         name: fields[i]!.name,
         type: as[i]!.type,
-        path: [i],
+        path: [this.tables.typing.fieldSlot(object, i)],
         omit: as[i]!.optional !== undefined,
       });
     return out;
@@ -3927,11 +3927,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   // Prints an uncaught error that ended main. An IoError prints its message as one line instead of
   // an inspected object dump.
-  private printMainError(
-    this: Mut<this>,
-    error: string,
-    thrownBy: Type,
-  ): void {
+  private printMainError(this: Mut<this>, error: string, thrownBy: Type): void {
     const t = this.tables.typing.lower(thrownBy);
     if (this.isIoError(t)) {
       const io = t as ClassType;

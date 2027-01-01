@@ -1185,14 +1185,14 @@ export function jsonFieldsOf(
   c: ClassType,
   read: boolean,
   codec: boolean,
-  defaults: Ref<TypeMap<ClassType, Map<string, InstanceId>>> | undefined = undefined,
+  defaults:
+    Ref<TypeMap<ClassType, Map<string, InstanceId>>> | undefined = undefined,
 ): JsonField[] {
   const base = typing.rec(c).base;
   let out: JsonField[] = [];
   if (base !== undefined)
     for (const f of jsonFieldsOf(typing, base, read, codec, defaults))
       out.push({ ...f, path: [0, ...f.path] });
-  const offset: usize = base !== undefined ? 1 : 0;
   const fields = typing.fieldsAsWritten(c);
   const classDefaults =
     read && codec && defaults !== undefined ? defaults.get(c) : undefined;
@@ -1203,7 +1203,7 @@ export function jsonFieldsOf(
       name: f.name,
       prop: f.name,
       type: f.type,
-      path: [offset + i],
+      path: [typing.fieldSlot(c, i)],
       omit: f.optional !== undefined,
     };
     const a = codec ? jsonAttributes(typing.rec(c), f.name) : undefined;

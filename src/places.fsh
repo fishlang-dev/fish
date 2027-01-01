@@ -224,11 +224,13 @@ export function partsOf(
     return [];
   let out: [Type, usize][] =
     r.kind === "class" && r.base !== undefined ? [[r.base, 0]] : [];
-  const offset = out.length;
-  const held: Ref<Field[]> =
-    r.kind === "generator" || r.kind === "future" ? r.frame : r.fields;
-  for (let i: usize = 0; i < held.length; i++)
-    out.push([held[i]!.type, i + offset]);
+  if (r.kind === "generator" || r.kind === "future") {
+    for (let i: usize = 0; i < r.frame.length; i++)
+      out.push([r.frame[i]!.type, i]);
+    return out;
+  }
+  for (let i: usize = 0; i < r.fields.length; i++)
+    out.push([r.fields[i]!.type, typing.fieldSlot(type, i)]);
   return out;
 }
 

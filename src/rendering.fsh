@@ -414,14 +414,16 @@ export class Rendering<H extends CodegenHost> {
         this.invocation().present(length, n, (cg) => {
           if (n > 0) comma(cg);
           const x = cg.temp();
-          cg.emit(`${x} = extractvalue ${cg.llvm(t)} ${v}, ${i}`);
+          cg.emit(
+            `${x} = extractvalue ${cg.llvm(t)} ${v}, ${cg.tables.typing.fieldSlot(t as ObjectType, i)}`,
+          );
           new Rendering(cg).jsTextInto(b, x, part);
         });
       }
       if (rest === undefined) return;
       const many = this.host.temp();
       this.host.emit(
-        `${many} = extractvalue ${this.host.llvm(t)} ${v}, ${rest.i}`,
+        `${many} = extractvalue ${this.host.llvm(t)} ${v}, ${this.host.tables.typing.fieldSlot(t as ObjectType, rest.i)}`,
       );
       this.jsElements(b, many, rest.f.type as ArrayType, order.length > 0);
       const tail = this.host.tupleTailOrder(t as ObjectType);
@@ -430,7 +432,7 @@ export class Rendering<H extends CodegenHost> {
         else comma(this.host);
         const x = this.host.temp();
         this.host.emit(
-          `${x} = extractvalue ${this.host.llvm(t)} ${v}, ${tail[k]!.i}`,
+          `${x} = extractvalue ${this.host.llvm(t)} ${v}, ${this.host.tables.typing.fieldSlot(t as ObjectType, tail[k]!.i)}`,
         );
         this.jsTextInto(b, x, tail[k]!.f.type);
       }
@@ -808,7 +810,9 @@ export class Rendering<H extends CodegenHost> {
         const i = iAt2;
         iAt2++;
         const x = this.host.temp();
-        this.host.emit(`${x} = extractvalue ${this.host.llvm(t)} ${v}, ${i}`);
+        this.host.emit(
+          `${x} = extractvalue ${this.host.llvm(t)} ${v}, ${this.host.tables.typing.fieldSlot(t, i)}`,
+        );
         const line7 = `call void @fsh_rt_insp_push(ptr ${node}, ptr ${this.inspectTree(x, f.type, "%d")})`;
         this.host.emit(line7);
       }
@@ -835,7 +839,9 @@ export class Rendering<H extends CodegenHost> {
         nAt++;
         this.invocation().present(length, n as usize, (cg) => {
           const x = cg.temp();
-          cg.emit(`${x} = extractvalue ${cg.llvm(t)} ${v}, ${i}`);
+          cg.emit(
+            `${x} = extractvalue ${cg.llvm(t)} ${v}, ${cg.tables.typing.fieldSlot(object, i)}`,
+          );
           const line8 = `call void @fsh_rt_insp_push(ptr ${node}, ptr ${cg.inspectTree(x, as[i]!.type, next)})`;
           cg.emit(line8);
         });
@@ -844,14 +850,16 @@ export class Rendering<H extends CodegenHost> {
       if (rest !== undefined) {
         const x = this.host.temp();
         this.host.emit(
-          `${x} = extractvalue ${this.host.llvm(t)} ${v}, ${rest.i}`,
+          `${x} = extractvalue ${this.host.llvm(t)} ${v}, ${this.host.tables.typing.fieldSlot(object, rest.i)}`,
         );
         const line9 = `call void @fsh_rt_insp_append(ptr ${node}, ptr ${this.inspectElements(x, rest.f.type as ArrayType, this.host.tables.typing.rec(as[rest.i]!.type as ArrayType).element, next)})`;
         this.host.emit(line9);
       }
       for (const { i } of this.host.tupleTailOrder(object)) {
         const x = this.host.temp();
-        this.host.emit(`${x} = extractvalue ${this.host.llvm(t)} ${v}, ${i}`);
+        this.host.emit(
+          `${x} = extractvalue ${this.host.llvm(t)} ${v}, ${this.host.tables.typing.fieldSlot(object, i)}`,
+        );
         const pushed = `call void @fsh_rt_insp_push(ptr ${node}, ptr ${this.inspectTree(x, as[i]!.type, next)})`;
         this.host.emit(pushed);
       }
@@ -1619,7 +1627,7 @@ export class Rendering<H extends CodegenHost> {
       this.jsonGuard(ok, "i32", (_cg: Mut<H>) => {});
       this.host.emit(`${ms} = load i64, ptr ${slot}`);
       this.host.emit(
-        `${boxed} = insertvalue ${this.host.llvm(t)} undef, i64 ${ms}, 0`,
+        `${boxed} = insertvalue ${this.host.llvm(t)} undef, i64 ${ms}, ${this.host.tables.typing.fieldSlot(t as ClassType, 0)}`,
       );
       return boxed;
     }
@@ -2062,7 +2070,7 @@ export class Rendering<H extends CodegenHost> {
     for (const x of parts) {
       const next = this.host.temp();
       const lower6 = this.host.tables.typing.lower(x.type);
-      const line5 = `${next} = insertvalue ${whole} ${agg}, ${this.host.llvm(lower6)} ${x.v}, ${x.i}`;
+      const line5 = `${next} = insertvalue ${whole} ${agg}, ${this.host.llvm(lower6)} ${x.v}, ${this.host.tables.typing.fieldSlot(low as ObjectType, x.i)}`;
       this.host.emit(line5);
       agg = next;
     }
@@ -2895,7 +2903,7 @@ export class Rendering<H extends CodegenHost> {
           ? (() => {
               const one = cg.temp();
               const lower2 = cg.tables.typing.lower(written[0]!.type);
-              const line5 = `${one} = insertvalue ${cg.llvm(member)} undef, ${cg.llvm(lower2)} ${payload}, 0`;
+              const line5 = `${one} = insertvalue ${cg.llvm(member)} undef, ${cg.llvm(lower2)} ${payload}, ${cg.tables.typing.fieldSlot(member as VariantType, 0)}`;
               cg.emit(line5);
               return one;
             })()
@@ -2906,10 +2914,10 @@ export class Rendering<H extends CodegenHost> {
               );
               const laid = cg.tables.typing.lower(tuple);
               cg.emit(
-                `${part} = extractvalue ${cg.llvm(laid)} ${payload}, ${cg.tables.typing.rec(tuple).fields.findIndex((g) => g.name === String(i))}`,
+                `${part} = extractvalue ${cg.llvm(laid)} ${payload}, ${cg.tables.typing.fieldPath(laid as ObjectType, String(i)).join(", ")}`,
               );
               const lower3 = cg.tables.typing.lower(f.type);
-              const line6 = `${next} = insertvalue ${cg.llvm(member)} ${agg}, ${cg.llvm(lower3)} ${part}, ${i}`;
+              const line6 = `${next} = insertvalue ${cg.llvm(member)} ${agg}, ${cg.llvm(lower3)} ${part}, ${cg.tables.typing.fieldSlot(member as VariantType, i as usize)}`;
               cg.emit(line6);
               return next;
             }, "undef");

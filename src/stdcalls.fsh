@@ -740,7 +740,7 @@ export class StdCalls<H extends CodegenHost> {
           iAt++;
           const next = this.host.temp();
           const get8 = this.host.typeAt(e.callee) as VariantType;
-          const line25 = `${next} = insertvalue ${this.host.llvm(get8)} ${result === "zeroinitializer" ? "undef" : result}, ${this.host.llvm(built.fields[i]!.type)} ${v}, ${i}`;
+          const line25 = `${next} = insertvalue ${this.host.llvm(get8)} ${result === "zeroinitializer" ? "undef" : result}, ${this.host.llvm(built.fields[i]!.type)} ${v}, ${this.host.tables.typing.fieldSlot(get8, i)}`;
           this.host.emit(line25);
           result = next;
         }

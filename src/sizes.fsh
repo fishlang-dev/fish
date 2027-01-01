@@ -42,15 +42,17 @@ export function startsWith(
   if (whole.kind !== "object" && whole.kind !== "class") return false;
   if (whole.kind === "class" && whole.base !== undefined)
     return startsWith(typing, whole.base, read);
-  if (start.fields.length > whole.fields.length) return false;
-  for (let i: usize = 0; i < start.fields.length; i++) {
-    const a: Ref<Field> = whole.fields[i]!;
-    const b: Ref<Field> = start.fields[i]!;
+  const wholeFields = typing.storedFields(stored);
+  const startFields = typing.storedFields(read);
+  if (startFields.length > wholeFields.length) return false;
+  for (let i: usize = 0; i < startFields.length; i++) {
+    const a: Ref<Field> = wholeFields[i]!;
+    const b: Ref<Field> = startFields[i]!;
     if (a.name !== b.name) return false;
     const [held, given] = [typing.lower(a.type), typing.lower(b.type)];
     if (held === given) continue;
     // More in a field moves those after it, and may align it further along itself.
-    if (i + 1 < start.fields.length || !startsWith(typing, held, given))
+    if (i + 1 < startFields.length || !startsWith(typing, held, given))
       return false;
     if (
       placedParts(typing, stored)[i]!.offset !==
@@ -237,11 +239,7 @@ function partsOf(typing: Ref<Typing>, t: Type): [string, Type][] {
   const fields: Field[] =
     r.kind === "generator" || r.kind === "future"
       ? r.frame
-      : r.kind === "param"
-        ? r.bound !== undefined
-          ? typing.rec(r.bound).fields
-          : []
-        : r.fields;
+      : typing.storedFields(t as Exclude<Type, string>);
   for (const f of fields) out.push([f.name, f.type]);
   return out;
 }
