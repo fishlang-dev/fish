@@ -341,3 +341,66 @@ test("yargs options and subcommands port to parseArgs<T>() with TODO comments fo
     removed(dir);
   }
 });
+
+const COMMANDER_ARGS_COLLISION = `import { Command } from "commander";
+
+const program = new Command();
+program
+  .description("List files")
+  .option("-v, --verbose", "verbose output")
+  .parse();
+
+const args = program.args;
+console.log(args.length);
+`;
+
+const YARGS_ARGS_COLLISION = `import yargs from "yargs";
+import { hideBin } from "yargs/helpers";
+
+const args = yargs(hideBin(process.argv))
+  .option("rate", {
+    type: "number",
+    describe: "Sample rate",
+    default: 0.5,
+  })
+  .parse();
+
+console.log(args.rate);
+`;
+
+test("const args binding collision and program.args without .argument() emit parsedArgs and positionals", () => {
+  const dir = scratch("port-cli-collision-");
+  try {
+    writeFileSync(join(dir, "cmd_args.ts"), COMMANDER_ARGS_COLLISION);
+    writeFileSync(join(dir, "yargs_args.ts"), YARGS_ARGS_COLLISION);
+    const p = skeleton(dir, undefined);
+    const report = formatPort(p);
+    assert(p.unparsed.length === 0 && p.skeletons.length === 2, report);
+    for (const s of p.skeletons)
+      assert(
+        s.unchecked === undefined && s.stubbed.length === 0,
+        `${s.file}: ${report}`,
+      );
+
+    const cmdOut = readFileSync(join(dir, "cmd_args.fsh"), "utf8");
+    assert(cmdOut.includes("positionals: string[];"), cmdOut);
+    assert(cmdOut.includes("const parsedArgs = parseArgs<Args>();"), cmdOut);
+    assert(cmdOut.includes("const args = parsedArgs.positionals;"), cmdOut);
+    const checkCmd = fishc(root(), ["check", join(dir, "cmd_args.fsh")]);
+    assert(checkCmd.code === 0, checkCmd.err);
+
+    const yargsOut = readFileSync(join(dir, "yargs_args.fsh"), "utf8");
+    assert(
+      yargsOut.includes("const parsedArgs = parseArgs<Args>();"),
+      yargsOut,
+    );
+    assert(yargsOut.includes("const args = {"), yargsOut);
+    assert(yargsOut.includes("parsedArgs.rate ?? 0.5"), yargsOut);
+    const checkYargs = fishc(root(), ["check", join(dir, "yargs_args.fsh")]);
+    assert(checkYargs.code === 0, checkYargs.err);
+  } catch (e) {
+    assert(false, `port throws ${e.message}`);
+  } finally {
+    removed(dir);
+  }
+});

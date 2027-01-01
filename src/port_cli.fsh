@@ -1054,6 +1054,44 @@ function findOrCreateYargsOpt(opts: Ref<CliOpt[]>, rawName: string): CliOpt {
 
 // --- Code emission ---
 
+function cmdUsesName(cmd: Ref<CliCommand>, name: string): boolean {
+  for (const p of cmd.positionals) {
+    if (p.name === name) return true;
+  }
+  if (cmd.action !== undefined) {
+    const act: Ref<CliAction> = cmd.action!;
+    for (const p of act.params) {
+      if (p === name) return true;
+    }
+    for (const keys of act.destructured) {
+      for (const k of keys) {
+        if (k === name) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function parsedBindingName(cli: Ref<CliProgram>): string {
+  if (cli.optsVar === "args" || cli.argsVar === "args") return "parsedArgs";
+  if (cmdUsesName(cli.root, "args")) return "parsedArgs";
+  for (const sub of cli.subcommands) {
+    if (cmdUsesName(sub, "args")) return "parsedArgs";
+  }
+  return "args";
+}
+
+function cmdDestructuresUnderscore(cmd: Ref<CliCommand>): boolean {
+  if (cmd.action === undefined) return false;
+  const act: Ref<CliAction> = cmd.action!;
+  for (const keys of act.destructured) {
+    for (const k of keys) {
+      if (k === "_") return true;
+    }
+  }
+  return false;
+}
+
 function emitCliProgram(
   src: string,
   program: Ref<Stmt[]>,
@@ -1072,6 +1110,7 @@ function emitCliProgram(
     todoCount++;
   }
 
+  const argsBind = parsedBindingName(cli);
   const useUnion = cli.subcommands.length >= 2;
   const singleSub = cli.subcommands.length === 1;
 
@@ -1085,6 +1124,7 @@ function emitCliProgram(
       const typeName = `${toPascalCase(sub.name)}Args`;
       typeNames.push(typeName);
       const mergedOpts = mergeOptions(cli.root.options, sub.options);
+      const forcePos = cli.kind === "yargs" && cmdDestructuresUnderscore(sub);
       out.push(
         emitCommandType(
           typeName,
@@ -1092,6 +1132,7 @@ function emitCliProgram(
           sub.desc,
           mergedOpts,
           sub.positionals,
+          forcePos,
         ),
       );
       out.push("");
@@ -1123,9 +1164,13 @@ function emitCliProgram(
         cli.root.desc !== "" ? cli.root.desc : sub.desc,
         mergedOpts,
         posWithSub,
+        true,
       ),
     );
   } else {
+    const forcePos =
+      cli.argsVar !== "" ||
+      (cli.kind === "yargs" && cmdDestructuresUnderscore(cli.root));
     out.push(
       emitCommandType(
         "Args",
@@ -1133,6 +1178,7 @@ function emitCliProgram(
         cli.root.desc,
         cli.root.options,
         cli.root.positionals,
+        forcePos,
       ),
     );
   }
@@ -1150,33 +1196,50 @@ function emitCliProgram(
       : "function main(): void {";
     out.push(sig);
     if (useUnion) {
-      out.push("  const args = parseArgs<Command>();");
+      out.push(`  const ${argsBind} = parseArgs<Command>();`);
       for (let i: usize = 0; i < cli.subcommands.length; i++) {
         const sub: Ref<CliCommand> = cli.subcommands[i]!;
         const prefix = i === 0 ? "  if" : "  } else if";
-        out.push(`${prefix} (args.command === ${JSON.stringify(sub.name)}) {`);
+        out.push(
+          `${prefix} (${argsBind}.command === ${JSON.stringify(sub.name)}) {`,
+        );
         const mergedOpts = mergeOptions(cli.root.options, sub.options);
-        const bodyLines = emitActionBody(cli.kind, mergedOpts, sub, 0, "    ");
+        const bodyLines = emitActionBody(
+          cli.kind,
+          mergedOpts,
+          sub,
+          argsBind,
+          0,
+          "    ",
+        );
         for (const l of bodyLines) out.push(l);
       }
       out.push("  }");
     } else if (singleSub) {
       const sub: Ref<CliCommand> = cli.subcommands[0]!;
       const mergedOpts = mergeOptions(cli.root.options, sub.options);
-      out.push("  const args = parseArgs<Args>();");
+      out.push(`  const ${argsBind} = parseArgs<Args>();`);
       out.push(
-        `  if ((args.positionals.at(0) ?? "") === ${JSON.stringify(sub.name)}) {`,
+        `  if ((${argsBind}.positionals.at(0) ?? "") === ${JSON.stringify(sub.name)}) {`,
       );
-      const bodyLines = emitActionBody(cli.kind, mergedOpts, sub, 1, "    ");
+      const bodyLines = emitActionBody(
+        cli.kind,
+        mergedOpts,
+        sub,
+        argsBind,
+        1,
+        "    ",
+      );
       for (const l of bodyLines) out.push(l);
       out.push("  }");
     } else {
-      out.push("  const args = parseArgs<Args>();");
+      out.push(`  const ${argsBind} = parseArgs<Args>();`);
       if (cli.root.action !== undefined) {
         const bodyLines = emitActionBody(
           cli.kind,
           cli.root.options,
           cli.root,
+          argsBind,
           0,
           "  ",
         );
@@ -1188,13 +1251,14 @@ function emitCliProgram(
             cli.root.options,
             cli.root.positionals,
             cli.kind === "yargs",
+            argsBind,
             0,
             "  ",
           );
           for (const l of objLines) out.push(l);
         }
         if (cli.argsVar !== "") {
-          out.push(`  const ${cli.argsVar} = args.positionals;`);
+          out.push(`  const ${cli.argsVar} = ${argsBind}.positionals;`);
         }
         for (const idx of cli.afterParseStmts) {
           const st: Ref<Stmt> = program[idx]!;
@@ -1217,6 +1281,7 @@ function emitCommandType(
   desc: string,
   options: Ref<CliOpt[]>,
   positionals: Ref<CliPositional[]>,
+  forcePositionals: boolean,
 ): string {
   let lines: string[] = [];
   if (desc !== "") lines.push(`/** ${cleanDoc(desc)} */`);
@@ -1229,7 +1294,7 @@ function emitCommandType(
     const arrMark = o.many ? "[]" : "";
     lines.push(`  ${o.name}${optMark}: ${o.baseType}${arrMark};`);
   }
-  if (positionals.length > 0) {
+  if (positionals.length > 0 || forcePositionals) {
     const posDoc = positionals
       .map((p) => (p.desc !== "" ? `${p.name}: ${cleanDoc(p.desc)}` : p.name))
       .join(", ");
@@ -1244,6 +1309,7 @@ function emitActionBody(
   kind: "commander" | "yargs",
   options: Ref<CliOpt[]>,
   cmd: Ref<CliCommand>,
+  argsBind: string,
   posOffset: usize,
   indent: string,
 ): string[] {
@@ -1264,6 +1330,7 @@ function emitActionBody(
           options,
           positionals,
           true,
+          argsBind,
           posOffset,
           indent,
         ))
@@ -1277,6 +1344,7 @@ function emitActionBody(
             key,
             options,
             positionals,
+            argsBind,
             posOffset,
           );
           lines.push(`${indent}const ${key} = ${expr};`);
@@ -1292,7 +1360,7 @@ function emitActionBody(
           ? act.params[i]!
           : p.name;
       lines.push(
-        `${indent}const ${paramName} = ${positionalReadExpr(p, i + posOffset)};`,
+        `${indent}const ${paramName} = ${positionalReadExpr(p, argsBind, i + posOffset)};`,
       );
     }
     const optsIdx = positionals.length;
@@ -1305,6 +1373,7 @@ function emitActionBody(
             options,
             [],
             false,
+            argsBind,
             posOffset,
             indent,
           ))
@@ -1315,7 +1384,13 @@ function emitActionBody(
         act.destructured[optsIdx]!.length > 0
       ) {
         for (const key of act.destructured[optsIdx]!) {
-          const expr = resolveOptionOrPosExpr(key, options, [], posOffset);
+          const expr = resolveOptionOrPosExpr(
+            key,
+            options,
+            [],
+            argsBind,
+            posOffset,
+          );
           lines.push(`${indent}const ${key} = ${expr};`);
         }
       }
@@ -1345,19 +1420,22 @@ function emitOptionsBinding(
   options: Ref<CliOpt[]>,
   positionals: Ref<CliPositional[]>,
   includeYargsExtras: boolean,
+  argsBind: string,
   posOffset: usize,
   indent: string,
 ): string[] {
   let entries: string[] = [];
   for (let i: usize = 0; i < positionals.length; i++) {
     const p: Ref<CliPositional> = positionals[i]!;
-    entries.push(`${p.name}: ${positionalReadExpr(p, i + posOffset)}`);
+    entries.push(
+      `${p.name}: ${positionalReadExpr(p, argsBind, i + posOffset)}`,
+    );
   }
   for (const o of options) {
-    entries.push(`${o.propName}: ${optionReadExpr(o)}`);
+    entries.push(`${o.propName}: ${optionReadExpr(o, argsBind)}`);
   }
   if (includeYargsExtras && positionals.length > 0) {
-    entries.push(`_: args.positionals`);
+    entries.push(`_: ${argsBind}.positionals`);
   }
   if (entries.length === 0) return [];
   let lines: string[] = [];
@@ -1367,25 +1445,31 @@ function emitOptionsBinding(
   return lines;
 }
 
-function optionReadExpr(o: Ref<CliOpt>): string {
-  if (o.negated) return `!args.${o.name}`;
+function optionReadExpr(o: Ref<CliOpt>, argsBind: string): string {
+  if (o.negated) return `!${argsBind}.${o.name}`;
   if (o.defaultText !== "" && o.optional)
-    return `args.${o.name} ?? ${o.defaultText}`;
-  return `args.${o.name}`;
+    return `${argsBind}.${o.name} ?? ${o.defaultText}`;
+  return `${argsBind}.${o.name}`;
 }
 
-function positionalReadExpr(p: Ref<CliPositional>, idx: usize): string {
+function positionalReadExpr(
+  p: Ref<CliPositional>,
+  argsBind: string,
+  idx: usize,
+): string {
   if (p.variadic) {
-    return idx === 0 ? "args.positionals" : `args.positionals.slice(${idx})`;
+    return idx === 0
+      ? `${argsBind}.positionals`
+      : `${argsBind}.positionals.slice(${idx})`;
   }
-  const raw = `args.positionals.at(${idx})`;
+  const raw = `${argsBind}.positionals.at(${idx})`;
   if (p.baseType === "i64") {
     const fallback = p.defaultText !== "" ? p.defaultText : "0";
-    return `args.positionals.length > ${idx} ? (parseInt(args.positionals[${idx}]!) ?? ${fallback}) : ${fallback}`;
+    return `${argsBind}.positionals.length > ${idx} ? (parseInt(${argsBind}.positionals[${idx}]!) ?? ${fallback}) : ${fallback}`;
   }
   if (p.baseType === "f64") {
-    const fallback = p.defaultText !== "" ? p.defaultText : "0";
-    return `args.positionals.length > ${idx} ? Number(args.positionals[${idx}]!) : ${fallback}`;
+    const fallback = p.defaultText !== "" ? p.defaultText : "0.0";
+    return `${argsBind}.positionals.length > ${idx} ? (Number(${argsBind}.positionals[${idx}]!) ?? ${fallback}) : ${fallback}`;
   }
   if (p.defaultText !== "") return `${raw} ?? ${p.defaultText}`;
   if (p.required) return `${raw} ?? ""`;
@@ -1396,17 +1480,19 @@ function resolveOptionOrPosExpr(
   key: string,
   options: Ref<CliOpt[]>,
   positionals: Ref<CliPositional[]>,
+  argsBind: string,
   posOffset: usize,
 ): string {
   for (let i: usize = 0; i < positionals.length; i++) {
     if (positionals[i]!.name === key)
-      return positionalReadExpr(positionals[i]!, i + posOffset);
+      return positionalReadExpr(positionals[i]!, argsBind, i + posOffset);
   }
   for (const o of options) {
-    if (o.propName === key || o.name === key) return optionReadExpr(o);
+    if (o.propName === key || o.name === key)
+      return optionReadExpr(o, argsBind);
   }
-  if (key === "_") return "args.positionals";
-  return `args.${toCamelCase(key)}`;
+  if (key === "_") return `${argsBind}.positionals`;
+  return `${argsBind}.${toCamelCase(key)}`;
 }
 
 // --- Parsing helpers ---
@@ -1848,7 +1934,8 @@ function toKebabCase(raw: string): string {
     .replace(/[^A-Za-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .toLowerCase();
-  if (out === "" || !/^[a-z]/.test(out)) out = `cmd-${out}`;
+  if (out === "") return "cmd";
+  if (!/^[a-z]/.test(out)) out = `cmd-${out}`;
   return out;
 }
 
