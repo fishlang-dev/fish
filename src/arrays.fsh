@@ -637,7 +637,7 @@ export class Arrays<H extends CodegenHost> {
     element: Type,
     kept: Type,
   ): void {
-    const told = this.host.cur().keptBy?.get(e);
+    const told = this.host.tree().keptByOf(e.id);
     if (told !== undefined) {
       const is = new Conversions(this.host).holdsWhere(v, element, {
         by: "traits",
@@ -1070,7 +1070,7 @@ export class Arrays<H extends CodegenHost> {
       this.host.emit(line8);
     } else {
       const everyNarrow =
-        method === "every" ? this.host.cur().everyNarrows?.get(e) : undefined;
+        method === "every" ? this.host.tree().everyNarrowOf(e.id) : undefined;
       const [hit, miss] = [
         this.host.label(),
         everyNarrow !== undefined ? this.host.label() : next,
@@ -2194,7 +2194,7 @@ export class Arrays<H extends CodegenHost> {
       if (i === 0 && searching) {
         const inner = unwrappedConsume(a);
         if (
-          this.host.cur().consumes.has(inner.id) &&
+          this.host.tree().consumes(inner.id) &&
           this.host.lendable(inner, false)
         ) {
           const atype = this.host.valueType(a);
@@ -2242,7 +2242,7 @@ export class Arrays<H extends CodegenHost> {
           // the kept projection into the Dyn box and leaves `inner` intact to drop its own fields.
           const handed = this.handedOn(a);
           const topDyn =
-            this.host.cur().boxedMembers?.has(handed) === true ||
+            this.host.tree().boxedMemberOf(handed.id) !== undefined ||
             isDyn(this.host.tables.typing, atype);
           if (topDyn && handed.id !== inner.id) {
             const v = this.transfers().owned(a);
@@ -3153,7 +3153,7 @@ export class Arrays<H extends CodegenHost> {
       case "member":
         return (
           this.host.called(e) ||
-          this.host.cur().copiesOut.has(e) ||
+          this.host.tree().copiesOut(e.id) ||
           this.host.tables.computed.has(e) ||
           this.host.tables.jsMembers.has(e) ||
           this.host.tables.jsStatics.has(e)
@@ -3161,7 +3161,7 @@ export class Arrays<H extends CodegenHost> {
       // A JsValue read out of JS as a string, or a package's const.
       case "ident":
         return (
-          this.host.cur().copiesOut.has(e) || this.host.tables.jsExports.has(e)
+          this.host.tree().copiesOut(e.id) || this.host.tables.jsExports.has(e)
         );
       // A string's index makes a string; an array's reads an element.
       case "index":
