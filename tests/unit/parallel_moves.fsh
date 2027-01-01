@@ -510,3 +510,124 @@ function main(): void {
     same(errs4[i]!, errs1[i]!, `keepsKnown error ${i} matches`);
   }
 });
+
+test("ref-holding base and subclass constructors with super(localRef) match between workers=1 and workers=4", async () => {
+  const validSrc = `
+class BaseRef<L extends Lifetime> {
+  held: Ref<string, L>;
+  constructor(held: Ref<string, L>) {
+    this.held = held;
+  }
+}
+
+class ChildRef<L extends Lifetime> extends BaseRef<L> {
+  tag: i64;
+  constructor(held: Ref<string, L>, tag: i64) {
+    super(held);
+    this.tag = tag;
+  }
+}
+
+function useChild(s: string): i64 {
+  const c = new ChildRef(s, 7);
+  return (c.held.length as i64) + c.tag;
+}
+
+function pad1(n: i64): i64 { return n + 1; }
+function pad2(n: i64): i64 { return n + 2; }
+function pad3(n: i64): i64 { return n + 3; }
+
+function main(): void {
+  console.log(useChild("hello") + pad1(1) + pad2(2) + pad3(3));
+}
+`;
+  const ir1 = await emitIrWithWorkers(validSrc, 1);
+  const ir4 = await emitIrWithWorkers(validSrc, 4);
+  same(
+    ir4,
+    ir1,
+    "ref-holding subclass constructor valid IR matches between workers=1 and workers=4",
+  );
+
+  const invalidSrc = `
+class BaseRef<L extends Lifetime> {
+  held: Ref<string, L>;
+  constructor(held: Ref<string, L>) {
+    this.held = held;
+  }
+}
+
+class BadChild<L extends Lifetime> extends BaseRef<L> {
+  constructor() {
+    const local = "ephemeral";
+    super(local);
+  }
+}
+
+function pad1(n: i64): i64 { return n + 1; }
+function pad2(n: i64): i64 { return n + 2; }
+function pad3(n: i64): i64 { return n + 3; }
+
+function main(): void {
+  const c = new BadChild();
+  console.log((c.held.length as i64) + pad1(1) + pad2(2) + pad3(3));
+}
+`;
+  const errs1 = await collectErrorsWithWorkers(invalidSrc, 1);
+  const errs4 = await collectErrorsWithWorkers(invalidSrc, 4);
+  assert(
+    errs1.length > 0,
+    "expected borrow error when super() keeps a local reference",
+  );
+  same(
+    String(errs4.length),
+    String(errs1.length),
+    "same error count for super(localRef) dangling borrow",
+  );
+  for (let i: usize = 0; i < errs1.length; i++) {
+    same(errs4[i]!, errs1[i]!, `super(localRef) error ${i} matches`);
+  }
+});
+
+test("comptime calling deferred normal and generic helper functions matches between workers=1 and workers=4", async () => {
+  const src = `
+function helperSum(xs: i64[]): i64 {
+  let acc: i64 = 0;
+  for (const x of xs) acc += x;
+  return acc;
+}
+
+function genericDouble<T>(x: T): T {
+  return x;
+}
+
+function helperMix(n: i64): i64 {
+  const arr = genericDouble<i64[]>([n, n + 1, n + 2]);
+  return helperSum(arr);
+}
+
+const COMPTIME_VAL = comptime helperMix(10);
+
+function pad1(a: i64[]): i64 { return helperSum(a); }
+function pad2(a: i64[]): i64 { return helperSum(a) + 1; }
+function pad3(a: i64[]): i64 { return helperSum(a) + 2; }
+function pad4(a: i64[]): i64 { return helperSum(a) + 3; }
+
+function main(): void {
+  console.log(
+    COMPTIME_VAL +
+      pad1([1, 2]) +
+      pad2([3, 4]) +
+      pad3([5, 6]) +
+      pad4([7, 8]),
+  );
+}
+`;
+  const ir1 = await emitIrWithWorkers(src, 1);
+  const ir4 = await emitIrWithWorkers(src, 4);
+  same(
+    ir4,
+    ir1,
+    "comptime calling deferred helpers IR matches between workers=1 and workers=4",
+  );
+});

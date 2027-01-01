@@ -5125,6 +5125,70 @@ class Checker
     return out;
   }
 
+  // Synchronously completes a deferred move check and `lowerTables` for an instance needed
+  // immediately (such as during comptime evaluation), removing it from the deferred queue.
+  /** @throws {CompileError} */
+  private flushDeferredMove(this: Mut<this>, id: InstanceId): void {
+    const lentFrom = this.tables.arenas.instanceOf(id).lentFrom;
+    if (lentFrom !== undefined && this.deferredMoveIds.has(lentFrom)) {
+      this.flushDeferredMove(lentFrom);
+      return;
+    }
+    if (!this.deferredMoveIds.has(id)) return;
+    this.deferredMoveIds.delete(id);
+    const idx = this.deferredMoves.findIndex((j) => j.instanceId === id);
+    if (idx < 0) return;
+    let removed = this.deferredMoves.splice(idx as i64, 1);
+    const job = removed.pop()!;
+    let typing = replace(this.tables.typing, new Typing());
+    let moved: MoveResult | undefined = undefined;
+    try {
+      const instance = this.tables.arenas.instanceOf(job.instanceId);
+      const body = bodyOf(this.tables.arenas, instance);
+      const statements = this.tables.arenas.treeOf(body.tree);
+      moved = checkMoves(
+        this.tables,
+        typing,
+        body,
+        statements,
+        instance,
+        job.origins.slice(),
+      );
+    } catch (e) {
+      if (e instanceof CompileError) {
+        if (this.tables.session.borrows !== undefined && e.borrows.length > 0) {
+          for (const b of e.borrows)
+            this.tables.session.borrows.push({ ...b });
+        }
+        if (e.code === "E0204") {
+          let named = e.clone();
+          named.notes = named.notes.concat(
+            this.instancing().askedFor(job.instanceId),
+          );
+          throw named;
+        }
+      }
+      throw e;
+    } finally {
+      this.tables.typing = typing;
+    }
+    const result: Ref<MoveResult> = moved!;
+    mergeMoveSessionLogs(this.tables, result);
+    applyMoveFields(this.tables, job.instanceId, result);
+    if (this.tables.arenas.instanceOf(job.instanceId).concrete)
+      this.lowerTables(job.instanceId);
+    const deps = this.lentMoveDependents.get(job.instanceId);
+    if (deps !== undefined) {
+      const copyDeps = [...deps];
+      this.lentMoveDependents.delete(job.instanceId);
+      for (const dep of copyDeps) {
+        this.deferredMoveIds.delete(dep);
+        applyMoveFields(this.tables, dep, result);
+        if (this.tables.arenas.instanceOf(dep).concrete) this.lowerTables(dep);
+      }
+    }
+  }
+
   // Runs a top-level const body in comptime, checking any function it calls before retrying.
   /** @throws {CompileError} */
   private evalComptimeBody(this: Mut<this>, instance: InstanceId): Value {
@@ -5135,6 +5199,7 @@ class Checker
         let host = new ComptimeHost(this.tables, {
           done: this.done,
           inProgress: this.inProgress,
+          deferred: this.deferredMoveIds,
         });
         try {
           return comptimeBody(host, instance);
@@ -5145,7 +5210,17 @@ class Checker
       }
       while (this.tables.comptimeNotes.length > notes)
         this.tables.comptimeNotes.pop();
-      this.checkBody(need!);
+      if (this.deferredMoveIds.has(need!)) {
+        this.flushDeferredMove(need!);
+      } else {
+        const wasParallel = this.parallelMoves;
+        this.parallelMoves = false;
+        try {
+          this.checkBody(need!);
+        } finally {
+          this.parallelMoves = wasParallel;
+        }
+      }
       if (!this.done.has(need!)) {
         const name = this.tables.arenas.bodyOf(
           this.tables.arenas.instanceOf(need!).body,
@@ -5169,6 +5244,7 @@ class Checker
         let host = new ComptimeHost(this.tables, {
           done: this.done,
           inProgress: this.inProgress,
+          deferred: this.deferredMoveIds,
         });
         try {
           return comptimeArgument(host, site, arg);
@@ -5179,7 +5255,17 @@ class Checker
       }
       while (this.tables.comptimeNotes.length > notes)
         this.tables.comptimeNotes.pop();
-      this.checkBody(need!);
+      if (this.deferredMoveIds.has(need!)) {
+        this.flushDeferredMove(need!);
+      } else {
+        const wasParallel = this.parallelMoves;
+        this.parallelMoves = false;
+        try {
+          this.checkBody(need!);
+        } finally {
+          this.parallelMoves = wasParallel;
+        }
+      }
       if (!this.done.has(need!)) {
         const name = this.tables.arenas.bodyOf(
           this.tables.arenas.instanceOf(need!).body,
@@ -5866,8 +5952,17 @@ class Checker
     if (deps !== undefined) {
       const copyDeps = [...deps];
       for (const dep of copyDeps) {
+        this.deferredMoveIds.delete(dep);
         applyMoveFields(this.tables, dep, moved);
-        if (this.tables.arenas.instanceOf(dep).concrete) this.lowerTables(dep);
+        if (this.tables.arenas.instanceOf(dep).concrete) {
+          try {
+            this.lowerTables(dep);
+          } catch (e) {
+            if (!(e instanceof CompileError)) throw e;
+            const err = meta.fromPending ? this.atCall(dep, e) : e;
+            this.recover(err);
+          }
+        }
       }
     }
   }
@@ -10139,6 +10234,7 @@ class Checker
     copy.keepsAssumedBy = undefined;
     copy.lentFrom = from;
     if (this.deferredMoveIds.has(from)) {
+      this.deferredMoveIds.add(id);
       let deps = this.lentMoveDependents.get(from);
       if (deps !== undefined) deps.push(id);
       else this.lentMoveDependents.set(from, [id]);
@@ -12507,8 +12603,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     for (const target of targets) this.cx.keepsKnown(target, caller);
     const selfRefMethod =
       this.f().self !== undefined &&
-      this.f().self!.mutable &&
-      this.f().self!.constructor !== true &&
+      (this.f().self!.mutable || this.f().self!.constructor === true) &&
       this.cx.tables.typing.holdsRef(this.f().self!.type);
     const canDefer =
       this.cx.parallelMoves &&
@@ -12534,7 +12629,6 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       this.f().js === undefined;
     if (canDefer) {
       this.replacesTrusted();
-      this.instance().keeps = false;
       // A class's own `clone()` replaces the compiler's copy, so it has to make one.
       const selfType = this.st.self?.type;
       if (
