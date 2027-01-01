@@ -41,7 +41,12 @@ import {
   ComptimeHost,
   comptimeParameter,
 } from "./comptime.fsh";
-import { Printer, RUNTIME, type PrintHost } from "./runtime.fsh";
+import {
+  Printer,
+  RUNTIME,
+  withAllocatorAttrs,
+  type PrintHost,
+} from "./runtime.fsh";
 import type { Expr, ObjectProp, Param, Span, Stmt } from "./parser.fsh";
 import {
   ARRAY,
@@ -198,7 +203,7 @@ import { Futures } from "./futures.fsh";
 import { Dynamic } from "./dynamic.fsh";
 import { Numbers } from "./numbers.fsh";
 import { type InPlace, Statements } from "./statements.fsh";
-import { Arrays } from "./arrays.fsh";
+import { Arrays, collectStackArrays } from "./arrays.fsh";
 import { JsValues } from "./jsvalues.fsh";
 import { Cells } from "./cells.fsh";
 import { Invocation } from "./invocation.fsh";
@@ -285,6 +290,7 @@ class Codegen implements PrintHost, CodegenHost {
   harness: boolean;
   fuzz: boolean;
   leaks: boolean;
+  ownership: boolean;
   profile: boolean;
   heapProfile: boolean;
   copies: boolean;
@@ -326,6 +332,7 @@ class Codegen implements PrintHost, CodegenHost {
   self: ClassType | undefined;
   captured: Map<LocalId, string>;
   known: NodeMap<Expr, string>;
+  stackArrays: Set<usize>;
   homes: Map<usize, [string, Type]>;
   placing: usize | undefined = undefined;
   recording: Map<usize, Recording>;
@@ -541,6 +548,7 @@ class Codegen implements PrintHost, CodegenHost {
     this.harness = options.harness ?? false;
     this.fuzz = options.fuzz ?? false;
     this.leaks = options.leaks ?? false;
+    this.ownership = options.ownership ?? false;
     this.profile = options.profile === true;
     this.heapProfile = options.profile === "heap";
     this.copies = options.profile === "copies";
@@ -611,6 +619,7 @@ class Codegen implements PrintHost, CodegenHost {
 
     // The value of an Option an optional chain's link has already evaluated, to read through.
     this.known = new NodeMap<Expr, string>();
+    this.stackArrays = new Set<usize>();
     this.homes = new Map<usize, [string, Type]>();
 
     // The parts of an assertion's condition being emitted whose values its failure shows.
@@ -1609,13 +1618,17 @@ class Codegen implements PrintHost, CodegenHost {
       const m = /^define [^@]*@"?([\w.]+)"?\(/.exec(line);
       if (m !== null) definedByStart.add(m[1]!);
     }
-    const runtimeDecls =
+    const baseRuntimeDecls =
       definedByStart.size === 0
         ? RUNTIME
         : RUNTIME.filter((line) => {
             const m = /^declare [^@]*@"?([\w.]+)"?\(/.exec(line);
             return m === null || !definedByStart.has(m[1]!);
           });
+    const runtimeDecls =
+      this.release && !this.leaks && !this.heapProfile && !this.ownership
+        ? withAllocatorAttrs(baseRuntimeDecls)
+        : baseRuntimeDecls;
     const module = [
       ...this.globals.toSorted(),
       ...abort,
@@ -2071,8 +2084,20 @@ class Codegen implements PrintHost, CodegenHost {
   // Makes `id` the instance being emitted, lowering its typed tree.
   enter(this: Mut<this>, id: InstanceId): void {
     this.current = id;
-    if (this.facts.instance !== id)
+    if (this.facts.instance !== id) {
       this.facts = lowerInstance(this.tables.arenas, id);
+      const b = this.bodyAt(id);
+      const skip =
+        b.async === true || b.generator === true || b.comptime !== undefined;
+      this.stackArrays = skip
+        ? new Set<usize>()
+        : collectStackArrays(
+            this.tables.arenas,
+            id,
+            this.facts,
+            this.tables.typing,
+          );
+    }
   }
 
   // The tree of the instance being emitted. A reused define sets `current` without entering, as
