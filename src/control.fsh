@@ -11,7 +11,7 @@ import type {
   Span,
   Stmt,
 } from "./parser.fsh";
-import { budgetMark, markNote } from "./parser.fsh";
+import { budgetMark, hasConstantTimeMark, markNote } from "./parser.fsh";
 import { bindings } from "./match.fsh";
 import { holdsNode, holdsPause, nextId, nodeIdOf } from "./nodes.fsh";
 import {
@@ -1477,6 +1477,9 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         this.host.cx.tables.nestedMarks.set(arrowId, {
           blocking: s.blocking,
           noPanic: s.noPanic,
+          constantTime: hasConstantTimeMark(s.marks)
+            ? (true as const)
+            : undefined,
           hints: s.hints === undefined ? undefined : s.hints!.slice(),
           mustUse: markNote(s.marks, "mustUse"),
           budget: budgetMark(s.marks),

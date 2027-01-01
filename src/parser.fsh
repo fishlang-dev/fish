@@ -1622,8 +1622,15 @@ export function isMark(d: Ref<Expr>, name: string): boolean {
 }
 
 // The decorators the checker reads: `@mustUse`, or `@mustUse("note")`, `@allow("name", ...)`,
-// `@warn("name", ...)`, `@budget({ bytes: N })` and `@align(N)`.
-const MARKS = new Set(["mustUse", "allow", "warn", "budget", "align"]);
+// `@warn("name", ...)`, `@budget({ bytes: N })`, `@align(N)` and `@constantTime`.
+const MARKS = new Set([
+  "mustUse",
+  "allow",
+  "warn",
+  "budget",
+  "align",
+  "constantTime",
+]);
 
 function markName(d: Ref<Expr>): string | undefined {
   const callee: Ref<Expr> = d.kind === "call" ? d.callee : d;
@@ -1716,6 +1723,22 @@ export function budgetExpr(
   return undefined;
 }
 
+// Whether `@constantTime` is among `marks`.
+export function hasConstantTimeMark(marks: Ref<Expr[] | undefined>): boolean {
+  if (marks === undefined) return false;
+  for (const d of marks) if (markName(d) === "constantTime") return true;
+  return false;
+}
+
+// The first `@constantTime` mark in `marks`, for error spans.
+export function constantTimeExpr(
+  marks: Ref<Expr[] | undefined>,
+): Ref<Expr> | undefined {
+  if (marks === undefined) return undefined;
+  for (const d of marks) if (markName(d) === "constantTime") return d;
+  return undefined;
+}
+
 // `decorators` split into the macros to run and the marks the checker reads, which are kept as
 // decorators when not compiling, so formatting prints them as written.
 /** @throws {CompileError} */
@@ -1751,6 +1774,12 @@ export function splitMarks(
         throw catalogued("E1104", "parser.alignDuplicate", [], d.start, d.end);
       parseAlignMark(d);
       sawAlign = true;
+      marks.push(d);
+      continue;
+    }
+    if (name === "constantTime") {
+      if (d.kind === "call")
+        throw catalogued("E1104", "parser.constantTimeArg", [], d.start, d.end);
       marks.push(d);
       continue;
     }
@@ -2062,6 +2091,15 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
         badBudget.start,
         badBudget.end,
       );
+    const badCt = constantTimeExpr(marks);
+    if (badCt !== undefined)
+      throw catalogued(
+        "E1104",
+        "parser.constantTime",
+        [],
+        badCt.start,
+        badCt.end,
+      );
     s.start = start;
     if (marks !== undefined) s.body.marks = marks;
     if (blocking) s.body.blocking = true;
@@ -2095,6 +2133,18 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
       [],
       badBudget2.start,
       badBudget2.end,
+    );
+  const badCt2 = constantTimeExpr(marks);
+  if (
+    badCt2 !== undefined &&
+    (s.kind !== "function" || s.body === undefined || s.generator || s.macro)
+  )
+    throw catalogued(
+      "E1104",
+      "parser.constantTime",
+      [],
+      badCt2.start,
+      badCt2.end,
     );
   if (marks !== undefined && s.kind !== "function")
     throw catalogued(

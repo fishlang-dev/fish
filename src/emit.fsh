@@ -70,6 +70,8 @@ import { type Value } from "./compilation.fsh";
 export interface CodegenHost extends PrintHost {
   src: string;
   file: string;
+  targetArch: string;
+  targetFeatures: Set<string>;
   panic: "unwind" | "abort";
   library: boolean;
   sources: Source[];
@@ -1620,6 +1622,7 @@ export type Options = {
   keep?: boolean;
   records?: boolean;
   holds?: usize;
+  target?: string;
 };
 
 // The owner a generated symbol is made for, when that is a type.
@@ -1647,6 +1650,7 @@ export type Emission = {
   keepingSlot: string;
   lending: boolean;
   framing: boolean;
+  targetFeatures: Set<string>;
 };
 
 // What a block owns and drops at its end. A scope a match or a pipe opens for itself, which

@@ -110,6 +110,8 @@ export const ENGLISH: Record<string, string> = {
   "parser.budgetArg":
     "'@budget' takes '{ bytes: <non-negative integer> }', as in '@budget({ bytes: 4096 })'",
   "parser.budgetFunction": "'@budget' marks a function or method with a body",
+  "parser.constantTime": "'@constantTime' marks a function or method with a body",
+  "parser.constantTimeArg": "'@constantTime' takes no arguments",
   "parser.markNames":
     "'@{0}' takes the names of warnings as strings, as in '@{0}(\"unused\")'",
   "parser.inlineArg":
@@ -5088,6 +5090,24 @@ export const ENGLISH: Record<string, string> = {
   "taint.source": "the request data comes from here",
   "taint.sql":
     "request data reaches the text of an SQL query, where it can change what the query does; pass it as a bound parameter instead, '?' or '$1' with the value in the parameters, or wrap a value the program has checked in 'trusted(value, reason)'",
+  "ct.branch":
+    "'@constantTime' function '{0}' cannot branch on a secret value; use 'ctSelect' or bitwise masking instead",
+  "ct.ternary":
+    "'@constantTime' function '{0}' cannot choose with '?:' on a secret condition; use 'ctSelect' instead",
+  "ct.loop":
+    "'@constantTime' function '{0}' cannot loop on a secret condition; bound the loop by a public length or 'declassify' a public bound",
+  "ct.switch":
+    "'@constantTime' function '{0}' cannot switch on a secret value; use 'ctSelect' or bitwise masking instead",
+  "ct.match":
+    "'@constantTime' function '{0}' cannot match on a secret value; use 'ctSelect' or bitwise masking instead",
+  "ct.shortCircuit":
+    "'@constantTime' function '{0}' cannot short-circuit with '{1}' on a secret value; use bitwise '&' or '|' instead",
+  "ct.index":
+    "'@constantTime' function '{0}' cannot index memory with a secret offset; scan with a public index and 'ctSelect' instead",
+  "ct.division":
+    "'@constantTime' function '{0}' cannot perform variable-time '{1}' on a secret value",
+  "ct.call":
+    "'@constantTime' function '{0}' cannot pass a secret value to '{1}', which is not marked '@constantTime'",
   "nopanic.assertion":
     "'@noPanic' function '{0}' may panic here: this assertion can't be proven to hold",
   "nopanic.await":

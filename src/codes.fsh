@@ -869,6 +869,9 @@ function main() {
       "a match that doesn't cover every case, or a pattern that can't match",
   },
   E0608: { title: "a switch with more than one default" },
+  E0610: {
+    title: "a '@constantTime' function depends on a secret in control flow, indexing, or variable-time work",
+  },
   E0609: {
     title: "a '@noPanic' function may panic",
     long: {
