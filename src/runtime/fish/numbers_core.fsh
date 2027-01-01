@@ -1257,7 +1257,9 @@ function exactSignificantDigits(x: f64, k: i64): DecimalRep {
 }
 
 export function formatFixedFish(x: f64, f: i64): string {
-  if (isNaNF64(x) || absF64(x) >= 1e21) return formatFloatFish(x);
+  if (f < 0 || f > 100 || isNaNF64(x) || absF64(x) >= 1e21) {
+    return formatFloatFish(x);
+  }
   const neg = x < 0.0;
   const ax = absF64(x);
   let digits: u8[] = [];
@@ -1304,7 +1306,7 @@ export function formatFixedFish(x: f64, f: i64): string {
 }
 
 export function formatExponentialFish(x: f64, f: i64): string {
-  if (!isFiniteF64(x)) return formatFloatFish(x);
+  if (f < -1 || f > 100 || !isFiniteF64(x)) return formatFloatFish(x);
   let out: u8[] = [];
   let ax = x;
   if (ax < 0.0) {
@@ -1336,7 +1338,7 @@ export function formatExponentialFish(x: f64, f: i64): string {
 }
 
 export function formatPrecisionFish(x: f64, p: i64): string {
-  if (p === 0 || !isFiniteF64(x)) return formatFloatFish(x);
+  if (p <= 0 || p > 100 || !isFiniteF64(x)) return formatFloatFish(x);
   let out: u8[] = [];
   let ax = x;
   if (ax < 0.0) {
@@ -1384,6 +1386,7 @@ function doubleExponent(x: f64): i64 {
 }
 
 export function formatRadixFish(x: f64, single: boolean, radix: i64): string {
+  if (radix < 2 || radix > 36) return "";
   if (radix === 10) {
     return single ? formatF32Fish(x as f32) : formatFloatFish(x);
   }
@@ -1489,9 +1492,10 @@ export function formatIntToFixedFish(
 ): string {
   const base = isSigned ? formatI128Fish(v) : formatU128Fish(v as u128);
   if (f <= 0) return base;
+  const clamped = f > 100 ? 100 : f;
   let zeros: u8[] = [];
   zeros.push(46);
-  for (let i: i64 = 0; i < f; i++) zeros.push(48);
+  for (let i: i64 = 0; i < clamped; i++) zeros.push(48);
   return `${base}${asciiBytesToString(zeros)}`;
 }
 
@@ -1500,6 +1504,7 @@ export function formatIntRadixFish(
   isSigned: boolean,
   radix: i64,
 ): string {
+  if (radix < 2 || radix > 36) return "";
   const negative = isSigned && v < (0 as i128);
   let rest: u128 = negative ? ~(v as u128) + (1 as u128) : (v as u128);
   const r = radix as u128;

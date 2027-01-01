@@ -27,7 +27,9 @@ import {
   strFitsTemplateFish,
 } from "../../src/runtime/fish/numbers_core.fsh";
 import {
+  fsh_rt_f16_to_f64 as rtF16ToF64,
   fsh_rt_f16round,
+  fsh_rt_f64_to_f16 as rtF64ToF16,
   fsh_rt_float_radix,
   fsh_rt_format_f32,
   fsh_rt_format_f64,
@@ -169,6 +171,10 @@ test("parseFloatFish matches IEEE 754 rounding and built-in parseFloat bit-for-b
     "1e20",
     "1e21",
     "1e308",
+    "1e9999999999",
+    "-1e9999999999",
+    "1e-9999999999",
+    "-1e-9999999999",
     "1.7976931348623157e+308",
     "1.7976931348623159e+308",
     "5e-324",
@@ -233,6 +239,10 @@ test("parseNumberFish matches built-in Number(s) bit-for-bit", () => {
     "-Infinity",
     "+Infinity",
     "1e21",
+    "1e9999999999",
+    "-1e9999999999",
+    "1e-9999999999",
+    "-1e-9999999999",
     "5e-324",
     "42px",
     "0x1g",
@@ -314,11 +324,7 @@ test("formatFloatFish produces exact shortest round-trip strings matching String
   assert(formatFloatSignedFish(-0.0) === "-0", "signed -0 -> -0");
   assert(formatFloatSignedFish(0.0) === "0", "signed +0 -> 0");
   assert(formatF32SignedFish(-0.0 as f32) === "-0", "f32 signed -0 -> -0");
-  assert(
-    formatF32Fish(0.1 as f32) === "0.10000000149011612" ||
-      formatF32Fish(0.1 as f32) === "0.1",
-    "f32 0.1 shortest",
-  );
+  assert(formatF32Fish(0.1 as f32) === "0.1", "f32 0.1 shortest");
   assert(formatF32Fish(1.5 as f32) === "1.5", "f32 1.5");
   assert(formatF32Fish(QUIET_NAN as f32) === "NaN", "f32 NaN");
   assert(formatF32Fish(POS_INF as f32) === "Infinity", "f32 Inf");
@@ -412,6 +418,17 @@ test("formatFixedFish, formatExponentialFish, formatPrecisionFish, and formatRad
     formatIntRadixFish(-255 as i128, true, 2) === "-11111111",
     "int radix 2",
   );
+
+  // Defensive bounds guards.
+  assert(formatRadixFish(42.0, false, 1) === "", "radix 1 guard");
+  assert(formatRadixFish(42.0, false, 37) === "", "radix 37 guard");
+  assert(formatIntRadixFish(42 as i128, true, 0) === "", "int radix 0 guard");
+  assert(formatFixedFish(1.5, -1) === "1.5", "toFixed negative guard");
+  assert(formatFixedFish(1.5, 101) === "1.5", "toFixed >100 guard");
+  assert(formatExponentialFish(1.5, -2) === "1.5", "toExponential <-1 guard");
+  assert(formatExponentialFish(1.5, 101) === "1.5", "toExponential >100 guard");
+  assert(formatPrecisionFish(1.5, -1) === "1.5", "toPrecision <0 guard");
+  assert(formatPrecisionFish(1.5, 101) === "1.5", "toPrecision >100 guard");
 
   // Float16 conversions.
   assert(f64ToF16(1.0) === 0x3c00, "f16 1.0");
@@ -634,7 +651,9 @@ test("C-ABI entry points in numbers.fsh work on real runtime strings and buffers
     fsh_rt_str_release(r10);
   }
 
-  // fsh_rt_f16round & fsh_rt_str_fits.
+  // fsh_rt_f64_to_f16, fsh_rt_f16_to_f64, fsh_rt_f16round & fsh_rt_str_fits.
+  assert(rtF64ToF16(1.0) === 0x3c00, "fsh_rt_f64_to_f16");
+  assert(rtF16ToF64(0x3c00 as u16) === 1.0, "fsh_rt_f16_to_f64");
   assert(fsh_rt_f16round(1.337) === 1.3369140625, "fsh_rt_f16round");
   assert(strFitsTemplateFish("v42", "n;|1:v0:"), "strFitsTemplateFish v42");
   assert(!strFitsTemplateFish("vabc", "n;|1:v0:"), "strFitsTemplateFish vabc");

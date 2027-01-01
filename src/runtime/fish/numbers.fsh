@@ -5,6 +5,8 @@
 
 import {
   f16Round,
+  f16ToF64,
+  f64ToF16,
   formatExponentialFish,
   formatF32Fish,
   formatF32SignedFish,
@@ -80,6 +82,8 @@ function writeCString(out: MutPtr<u8>, text: string): MutPtr<u8> {
   }
   return out;
 }
+
+export { f16ToF64 as fsh_rt_f16_to_f64, f64ToF16 as fsh_rt_f64_to_f16 };
 
 export function fsh_rt_f16round(x: f64): f64 {
   return f16Round(x);
