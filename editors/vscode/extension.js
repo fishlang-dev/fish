@@ -1,34 +1,40 @@
 const fs = require('node:fs');
-const path = require('node:path');
 const vscode = require('vscode');
 const { LanguageClient } = require('vscode-languageclient/node');
 const { debugging } = require('./debug.js');
 const { testing } = require('./tests.js');
+const core = require('./dist/extension.core.mjs');
 
 let client;
 
 function fishc() {
-  return vscode.workspace.getConfiguration('fsh').get('fishc.path') || 'fishc';
+  return core.resolveFishcPath(vscode.workspace.getConfiguration('fsh').get('fishc.path') || '');
 }
 
 // The directory holding the fish.toml nearest above `file`, where `fishc test` runs.
 function packageDir(file) {
-  for (let dir = path.dirname(file); ; dir = path.dirname(dir)) {
-    if (fs.existsSync(path.join(dir, 'fish.toml'))) return dir;
-    if (path.dirname(dir) === dir) return undefined;
-  }
+  const dir = core.findPackageDir(file, (p) => fs.existsSync(p));
+  return dir === '' ? undefined : dir;
 }
 
 // A fishc task on `file`; a `test` task runs the tests of `file`'s package whose names contain
 // `test`, from the package's directory.
 function task(command, file, folder, test) {
-  const definition = test === undefined ? { type: 'fishc', command, file } : { type: 'fishc', command, file, test };
-  const args = command === 'test' ? ['test', test ?? ''] : [command, file];
-  const cwd = command === 'test' ? packageDir(file) ?? folder.uri.fsPath : folder.uri.fsPath;
-  const execution = new vscode.ProcessExecution(fishc(), args, { cwd });
-  const label = command === 'test' ? `test ${test ?? ''}` : `${command} ${vscode.workspace.asRelativePath(file)}`;
-  const t = new vscode.Task(definition, folder, label, 'fishc', execution, '$fishc');
-  if (command === 'build') t.group = vscode.TaskGroup.Build;
+  const spec = core.buildTaskSpec(
+    command,
+    file,
+    vscode.workspace.asRelativePath(file),
+    folder.uri.fsPath,
+    packageDir(file) ?? '',
+    test !== undefined,
+    test ?? '',
+  );
+  const definition = spec.hasTest
+    ? { type: 'fishc', command: spec.command, file: spec.file, test: spec.test }
+    : { type: 'fishc', command: spec.command, file: spec.file };
+  const execution = new vscode.ProcessExecution(fishc(), spec.args, { cwd: spec.cwd });
+  const t = new vscode.Task(definition, folder, spec.label, 'fishc', execution, '$fishc');
+  if (spec.isBuildGroup) t.group = vscode.TaskGroup.Build;
   return t;
 }
 
@@ -39,7 +45,7 @@ const tasks = {
     if (!editor || editor.document.languageId !== 'fsh') return [];
     const folder = vscode.workspace.getWorkspaceFolder(editor.document.uri);
     if (!folder) return [];
-    return ['build', 'run', 'check'].map((command) => task(command, editor.document.uri.fsPath, folder));
+    return core.defaultTaskCommands().map((command) => task(command, editor.document.uri.fsPath, folder));
   },
   resolveTask(t) {
     const { command, file, test } = t.definition;
@@ -69,7 +75,6 @@ function lensCommands() {
 
 // The read-only documents `fsh.explainBorrows` opens beside the code, by URI: what the server's
 // `fish/explainBorrows` request gave for a file, or for one function in it.
-const SCHEME = 'fsh-borrows';
 const explanations = new Map();
 const explained = new vscode.EventEmitter();
 const explanationsProvider = {
@@ -97,8 +102,8 @@ async function explainBorrows(file, name) {
     vscode.window.showErrorMessage(`fishc couldn't explain the borrows: ${e.message}`);
     return;
   }
-  const title = `${path.basename(document.uri.fsPath)}${typeof name === 'string' ? ` ${name}` : ''} borrows`;
-  const shown = vscode.Uri.from({ scheme: SCHEME, path: `/${title}`, query: document.uri.toString() });
+  const uriPath = core.borrowsUriPath(document.uri.fsPath, typeof name === 'string', typeof name === 'string' ? name : '');
+  const shown = vscode.Uri.from({ scheme: core.BORROWS_SCHEME, path: uriPath, query: document.uri.toString() });
   explanations.set(shown.toString(), text);
   explained.fire(shown);
   const pane = await vscode.workspace.openTextDocument(shown);
@@ -107,8 +112,6 @@ async function explainBorrows(file, name) {
 
 // The read-only documents `fsh.explain` opens beside the code: what `fishc explain` prints for a
 // diagnostic's code, which the server's "Explain" code action passes.
-const EXPLAIN_SCHEME = 'fsh-explain';
-
 async function explainCode(code) {
   let text;
   try {
@@ -117,7 +120,7 @@ async function explainCode(code) {
     vscode.window.showErrorMessage(`fishc couldn't explain ${code}: ${e.message}`);
     return;
   }
-  const shown = vscode.Uri.from({ scheme: EXPLAIN_SCHEME, path: `/${code}` });
+  const shown = vscode.Uri.from({ scheme: core.EXPLAIN_SCHEME, path: core.explainUriPath(code) });
   explanations.set(shown.toString(), text);
   explained.fire(shown);
   const pane = await vscode.workspace.openTextDocument(shown);
@@ -128,23 +131,23 @@ async function explainCode(code) {
 // `fsh.explainBorrows.codeLens` is on.
 async function codeLenses(document, token, next) {
   const lenses = await next(document, token);
-  if (vscode.workspace.getConfiguration('fsh').get('explainBorrows.codeLens')) return lenses;
-  return lenses?.filter((l) => l.command?.command !== 'fsh.explainBorrows');
+  const show = Boolean(vscode.workspace.getConfiguration('fsh').get('explainBorrows.codeLens'));
+  return lenses?.filter((l) => core.shouldKeepCodeLens(l.command?.command ?? '', show));
 }
 
 // The server's toggles, as `initialize` takes them and `workspace/didChangeConfiguration` sends them.
 function serverOptions() {
   const config = vscode.workspace.getConfiguration('fsh');
-  return {
-    inlayHints: config.get('inlayHints.enabled', true),
-    codeLens: config.get('codeLens.enabled', true),
-    logPath: config.get('lsp.logPath', ''),
-  };
+  return core.makeServerOptions(
+    config.get('inlayHints.enabled', true),
+    config.get('codeLens.enabled', true),
+    config.get('lsp.logPath', ''),
+  );
 }
 
 // Sends the toggles to the running server when one of them changes.
 function configurationChanged(e) {
-  if (!client || !['fsh.inlayHints.enabled', 'fsh.codeLens.enabled', 'fsh.lsp.logPath'].some((s) => e.affectsConfiguration(s))) return;
+  if (!client || !core.configKeysToWatch().some((s) => e.affectsConfiguration(s))) return;
   const { inlayHints, codeLens, logPath } = serverOptions();
   client.sendNotification('workspace/didChangeConfiguration', { settings: { fsh: { inlayHints: { enabled: inlayHints }, codeLens: { enabled: codeLens }, lsp: { logPath } } } });
 }
@@ -152,9 +155,14 @@ function configurationChanged(e) {
 // The documents the server reads: Fish source, manifests, and the TypeScript files being ported
 // unless `fsh.migrationHints.enabled` is off.
 function documents() {
-  const selector = [{ language: 'fsh' }, { scheme: 'file', pattern: '**/fish.toml' }];
-  if (vscode.workspace.getConfiguration('fsh').get('migrationHints.enabled', true)) selector.push({ scheme: 'file', language: 'typescript', pattern: '**/*.ts' });
-  return selector;
+  const enabled = vscode.workspace.getConfiguration('fsh').get('migrationHints.enabled', true);
+  return core.documentSelectors(enabled).map((item) => {
+    const out = {};
+    if (item.scheme !== '') out.scheme = item.scheme;
+    if (item.language !== '') out.language = item.language;
+    if (item.pattern !== '') out.pattern = item.pattern;
+    return out;
+  });
 }
 
 function activate(context) {
@@ -162,9 +170,9 @@ function activate(context) {
     vscode.workspace.onDidChangeConfiguration(configurationChanged),
     vscode.tasks.registerTaskProvider('fishc', tasks),
     ...lensCommands(),
-    vscode.workspace.registerTextDocumentContentProvider(SCHEME, explanationsProvider),
+    vscode.workspace.registerTextDocumentContentProvider(core.BORROWS_SCHEME, explanationsProvider),
     vscode.commands.registerCommand('fsh.explainBorrows', explainBorrows),
-    vscode.workspace.registerTextDocumentContentProvider(EXPLAIN_SCHEME, explanationsProvider),
+    vscode.workspace.registerTextDocumentContentProvider(core.EXPLAIN_SCHEME, explanationsProvider),
     vscode.commands.registerCommand('fsh.explain', explainCode),
     ...debugging(fishc, packageDir),
     ...testing(fishc),

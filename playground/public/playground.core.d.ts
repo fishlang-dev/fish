@@ -1,0 +1,16 @@
+export type Diagnostic = { code: string; col: number; endCol: number; endLine: number; line: number; message: string; severity: string };
+export type CompilerAnswer = { diagnostics: Diagnostic[]; explain: string; note: string; output: string[]; ran: boolean };
+export type SelectionRange = { end: number; start: number };
+export type PlaygroundHost = { addProblem: ((arg0: string, arg1: string, arg2: string, arg3: number, arg4: number) => void); clearProblems: (() => void); getSource: (() => string); setExplain: ((arg0: string) => void); setOutput: ((arg0: string) => void); setStatus: ((arg0: string) => void) };
+export declare const WORKER_MISSING_STATUS: "the compiler isn't here: build it with 'fishc run scripts/playground.fsh'";
+export declare function sampleProgram(): string;
+export declare function textOffset(source: string, line: number, col: number): number;
+export declare function diagnosticSelection(source: string, line: number, col: number, endLine: number, endCol: number): SelectionRange;
+export declare function formatDiagnosticDetail(d: Diagnostic): string;
+export declare function countErrors(diagnostics: Diagnostic[]): number;
+export declare function formatStatus(answer: CompilerAnswer): string;
+export declare function formatOutput(answer: CompilerAnswer): string;
+export declare function renderAnswer(host: PlaygroundHost, answer: CompilerAnswer): void;
+export declare function isValidShareId(id: string): boolean;
+export declare function formatMissingShare(text: string): string;
+export declare function keyAction(key: string, ctrlKey: boolean, metaKey: boolean): string;
