@@ -517,8 +517,31 @@ function brotliParams(options: Ref<BrotliOptions>): i64[] throws ZlibError {
   return params;
 }
 
-function brotliRun(
-  decoding: boolean,
+function brotliDecodeRun(
+  input: Ref<u8[]>,
+  params: Ref<i64[]>,
+  limit: i64,
+): u8[] throws ZlibError {
+  const decoded = brotliDecode(input, params, limit);
+  if (decoded.status === 1)
+    throw new ZlibError(
+      "Decompression failed",
+      decoded.errno,
+      "ERR_" + decoded.code,
+    );
+  if (decoded.status === 2) throw tooLarge(limit);
+  if (decoded.status === 3)
+    throw new ZlibError("unexpected end of file", -5, "Z_BUF_ERROR");
+  if (decoded.status === 4)
+    throw new ZlibError(
+      "Initialization failed",
+      null,
+      "ERR_ZLIB_INITIALIZATION_FAILED",
+    );
+  return decoded.out;
+}
+
+function brotliEncodeRun(
   input: Ref<u8[]>,
   params: Ref<i64[]>,
   limit: i64,
@@ -527,7 +550,7 @@ function brotliRun(
   let result: i64[] = [0, 0, 0];
   const done = unsafe {
     fsh_rt_brotli_run(
-      decoding ? 1 : 0,
+      0,
       ptrOf(params[0]),
       params.length as i64,
       input.length === 0 ? ptrOf(none[0]) : ptrOf(input[0]),
@@ -559,40 +582,19 @@ function brotliRun(
   return out;
 }
 
-function brotli(
-  decoding: boolean,
-  data: string | u8[],
-  options: BrotliOptions,
-): u8[] throws ZlibError {
-  const input =
-    typeof data === "string" ? new TextEncoder().encode(data) : data;
-  const params = brotliParams(options);
-  return brotliRun(
-    decoding,
-    input,
-    params,
-    options.maxOutputLength ?? 9007199254740991,
-  );
-}
-
-async function brotliAsync(
-  decoding: boolean,
-  data: string | u8[],
-  options: BrotliOptions,
-): Promise<u8[]> throws ZlibError {
-  const input =
-    typeof data === "string" ? new TextEncoder().encode(data) : data;
-  const params = brotliParams(options);
-  const limit = options.maxOutputLength ?? 9007199254740991;
-  return await spawnBlocking(() => brotliRun(decoding, input, params, limit));
-}
-
 @blocking
 export function brotliCompressSync(
   data: string | u8[],
   options: BrotliOptions = {},
 ): u8[] throws ZlibError {
-  return brotli(false, data, options);
+  const input =
+    typeof data === "string" ? new TextEncoder().encode(data) : data;
+  const params = brotliParams(options);
+  return brotliEncodeRun(
+    input,
+    params,
+    options.maxOutputLength ?? 9007199254740991,
+  );
 }
 
 @blocking
@@ -600,21 +602,36 @@ export function brotliDecompressSync(
   data: string | u8[],
   options: BrotliOptions = {},
 ): u8[] throws ZlibError {
-  return brotli(true, data, options);
+  const input =
+    typeof data === "string" ? new TextEncoder().encode(data) : data;
+  const params = brotliParams(options);
+  return brotliDecodeRun(
+    input,
+    params,
+    options.maxOutputLength ?? 9007199254740991,
+  );
 }
 
 export async function brotliCompress(
   data: string | u8[],
   options: BrotliOptions = {},
 ): Promise<u8[]> throws ZlibError {
-  return await brotliAsync(false, data, options);
+  const input =
+    typeof data === "string" ? new TextEncoder().encode(data) : data;
+  const params = brotliParams(options);
+  const limit = options.maxOutputLength ?? 9007199254740991;
+  return await spawnBlocking(() => brotliEncodeRun(input, params, limit));
 }
 
 export async function brotliDecompress(
   data: string | u8[],
   options: BrotliOptions = {},
 ): Promise<u8[]> throws ZlibError {
-  return await brotliAsync(true, data, options);
+  const input =
+    typeof data === "string" ? new TextEncoder().encode(data) : data;
+  const params = brotliParams(options);
+  const limit = options.maxOutputLength ?? 9007199254740991;
+  return await spawnBlocking(() => brotliDecodeRun(input, params, limit));
 }
 
 // Encodes zstd parameters as flat [id, value, ...] pairs, validating keys and maxOutputLength.
@@ -849,8 +866,10 @@ function transformRun(
 ): u8[] throws ZlibError {
   if (spec.codec === 0)
     return checked(spec.decoding, spec.tuning, input, spec.dictionary);
-  if (spec.codec === 1)
-    return brotliRun(spec.decoding, input, spec.params, spec.limit);
+  if (spec.codec === 1) {
+    if (spec.decoding) return brotliDecodeRun(input, spec.params, spec.limit);
+    return brotliEncodeRun(input, spec.params, spec.limit);
+  }
   return zstdRun(spec.decoding, input, spec.params, spec.limit);
 }
 
@@ -863,57 +882,70 @@ function pushChunk(box: Ref<TransformBox>, data: Ref<u8[]>): boolean {
 }
 
 function closeBox(box: Ref<TransformBox>): void {
-  const drained = box.state.update((s): {
-    targets: TransformBox[];
-    waiters: Channel<boolean>[];
-  } => {
-    if (s.closed) return { targets: [], waiters: [] };
-    s.closed = true;
-    s.finishing = true;
-    s.ended = true;
-    s.input = [];
-    s.output = [];
-    const targets = s.downstream.clone();
-    s.downstream = [];
-    const waiters = drainWaiters(s.waiters);
-    return { targets, waiters };
-  });
+  const drained = box.state.update(
+    (
+      s,
+    ): {
+      targets: TransformBox[];
+      waiters: Channel<boolean>[];
+    } => {
+      if (s.closed) return { targets: [], waiters: [] };
+      s.closed = true;
+      s.finishing = true;
+      s.ended = true;
+      s.input = [];
+      s.output = [];
+      const targets = s.downstream.clone();
+      s.downstream = [];
+      const waiters = drainWaiters(s.waiters);
+      return { targets, waiters };
+    },
+  );
   wakeAll(drained.waiters);
   for (const target of drained.targets) closeBox(target);
 }
 
 function failBox(box: Ref<TransformBox>, err: Ref<TransformError>): void {
-  const drained = box.state.update((s): {
-    targets: TransformBox[];
-    waiters: Channel<boolean>[];
-  } => {
-    if (s.closed) return { targets: [], waiters: [] };
-    if (s.failed.length === 0) s.failed.push(cloneError(err));
-    s.finishing = true;
-    s.ended = true;
-    s.input = [];
-    const targets = s.downstream.clone();
-    s.downstream = [];
-    const waiters = drainWaiters(s.waiters);
-    return { targets, waiters };
-  });
+  const drained = box.state.update(
+    (
+      s,
+    ): {
+      targets: TransformBox[];
+      waiters: Channel<boolean>[];
+    } => {
+      if (s.closed) return { targets: [], waiters: [] };
+      if (s.failed.length === 0) s.failed.push(cloneError(err));
+      s.finishing = true;
+      s.ended = true;
+      s.input = [];
+      const targets = s.downstream.clone();
+      s.downstream = [];
+      const waiters = drainWaiters(s.waiters);
+      return { targets, waiters };
+    },
+  );
   wakeAll(drained.waiters);
   for (const target of drained.targets) failBox(target, err);
 }
 
 function finishBox(box: Ref<TransformBox>): void {
-  const work = box.state.update((s): {
-    run: boolean;
-    input: u8[];
-    spec: TransformSpec;
-  } => {
-    const spec = cloneSpec(s.spec);
-    if (s.finishing || s.ended || s.closed) return { run: false, input: [], spec };
-    s.finishing = true;
-    const input = s.input.clone();
-    s.input = [];
-    return { run: true, input, spec };
-  });
+  const work = box.state.update(
+    (
+      s,
+    ): {
+      run: boolean;
+      input: u8[];
+      spec: TransformSpec;
+    } => {
+      const spec = cloneSpec(s.spec);
+      if (s.finishing || s.ended || s.closed)
+        return { run: false, input: [], spec };
+      s.finishing = true;
+      const input = s.input.clone();
+      s.input = [];
+      return { run: true, input, spec };
+    },
+  );
   if (!work.run) return;
   let out: u8[] = [];
   let err: TransformError | null = null;
@@ -931,22 +963,26 @@ function finishBox(box: Ref<TransformBox>): void {
     failBox(box, err!);
     return;
   }
-  const delivery = box.state.update((s): {
-    targets: TransformBox[];
-    bytes: u8[];
-    waiters: Channel<boolean>[];
-  } => {
-    if (s.closed) return { targets: [], bytes: [], waiters: [] };
-    s.ended = true;
-    const waiters = drainWaiters(s.waiters);
-    if (s.downstream.length > 0) {
-      const targets = s.downstream.clone();
-      s.downstream = [];
-      return { targets, bytes: out.clone(), waiters };
-    }
-    if (out.length > 0) s.output.push(out.clone());
-    return { targets: [], bytes: [], waiters };
-  });
+  const delivery = box.state.update(
+    (
+      s,
+    ): {
+      targets: TransformBox[];
+      bytes: u8[];
+      waiters: Channel<boolean>[];
+    } => {
+      if (s.closed) return { targets: [], bytes: [], waiters: [] };
+      s.ended = true;
+      const waiters = drainWaiters(s.waiters);
+      if (s.downstream.length > 0) {
+        const targets = s.downstream.clone();
+        s.downstream = [];
+        return { targets, bytes: out.clone(), waiters };
+      }
+      if (out.length > 0) s.output.push(out.clone());
+      return { targets: [], bytes: [], waiters };
+    },
+  );
   wakeAll(delivery.waiters);
   for (const target of delivery.targets) {
     if (delivery.bytes.length > 0) pushChunk(target, delivery.bytes);
@@ -980,28 +1016,32 @@ export class ZlibTransform {
 
   pipe(this: Ref<this>, dest: ZlibTransform): ZlibTransform {
     const target = dest.#box.clone();
-    const ready = this.#box.state.update((s): {
-      closed: boolean;
-      ended: boolean;
-      failed: TransformError[];
-      chunks: u8[][];
-    } => {
-      if (s.closed) {
-        return { closed: true, ended: false, failed: [], chunks: [] };
-      }
-      if (s.ended) {
-        let failed: TransformError[] = [];
-        if (s.failed.length > 0) failed.push(cloneError(s.failed[0]));
-        let chunks: u8[][] = [];
-        if (failed.length === 0) {
-          for (const c of s.output) chunks.push(c.clone());
-          s.output = [];
+    const ready = this.#box.state.update(
+      (
+        s,
+      ): {
+        closed: boolean;
+        ended: boolean;
+        failed: TransformError[];
+        chunks: u8[][];
+      } => {
+        if (s.closed) {
+          return { closed: true, ended: false, failed: [], chunks: [] };
         }
-        return { closed: false, ended: true, failed, chunks };
-      }
-      s.downstream.push(target.clone());
-      return { closed: false, ended: false, failed: [], chunks: [] };
-    });
+        if (s.ended) {
+          let failed: TransformError[] = [];
+          if (s.failed.length > 0) failed.push(cloneError(s.failed[0]));
+          let chunks: u8[][] = [];
+          if (failed.length === 0) {
+            for (const c of s.output) chunks.push(c.clone());
+            s.output = [];
+          }
+          return { closed: false, ended: true, failed, chunks };
+        }
+        s.downstream.push(target.clone());
+        return { closed: false, ended: false, failed: [], chunks: [] };
+      },
+    );
     if (ready.closed) {
       closeBox(target);
     } else if (ready.ended) {
@@ -1018,26 +1058,35 @@ export class ZlibTransform {
   async *[Symbol.asyncIterator](): AsyncGenerator<u8[]> throws ZlibError {
     const box = this.#box.clone();
     while (true) {
-      const next = box.state.update((s): {
-        kind: i64;
-        chunk: u8[];
-        err: TransformError[];
-        waiter: Channel<boolean>[];
-      } => {
-        if (s.output.length > 0) {
-          const chunk = s.output.shift()!;
-          return { kind: 1, chunk, err: [], waiter: [] };
-        }
-        if (s.failed.length > 0) {
-          return { kind: 2, chunk: [], err: [cloneError(s.failed[0])], waiter: [] };
-        }
-        if (s.ended || s.closed) {
-          return { kind: 3, chunk: [], err: [], waiter: [] };
-        }
-        const bell = new Channel<boolean>(1);
-        s.waiters.push(bell.clone());
-        return { kind: 0, chunk: [], err: [], waiter: [bell] };
-      });
+      const next = box.state.update(
+        (
+          s,
+        ): {
+          kind: i64;
+          chunk: u8[];
+          err: TransformError[];
+          waiter: Channel<boolean>[];
+        } => {
+          if (s.output.length > 0) {
+            const chunk = s.output.shift()!;
+            return { kind: 1, chunk, err: [], waiter: [] };
+          }
+          if (s.failed.length > 0) {
+            return {
+              kind: 2,
+              chunk: [],
+              err: [cloneError(s.failed[0])],
+              waiter: [],
+            };
+          }
+          if (s.ended || s.closed) {
+            return { kind: 3, chunk: [], err: [], waiter: [] };
+          }
+          const bell = new Channel<boolean>(1);
+          s.waiters.push(bell.clone());
+          return { kind: 0, chunk: [], err: [], waiter: [bell] };
+        },
+      );
       if (next.kind === 1) {
         yield next.chunk;
       } else if (next.kind === 2) {
@@ -1054,26 +1103,35 @@ export class ZlibTransform {
     const box = this.#box.clone();
     let out: u8[] = [];
     while (true) {
-      const next = box.state.update((s): {
-        kind: i64;
-        chunk: u8[];
-        err: TransformError[];
-        waiter: Channel<boolean>[];
-      } => {
-        if (s.output.length > 0) {
-          const chunk = s.output.shift()!;
-          return { kind: 1, chunk, err: [], waiter: [] };
-        }
-        if (s.failed.length > 0) {
-          return { kind: 2, chunk: [], err: [cloneError(s.failed[0])], waiter: [] };
-        }
-        if (s.ended || s.closed) {
-          return { kind: 3, chunk: [], err: [], waiter: [] };
-        }
-        const bell = new Channel<boolean>(1);
-        s.waiters.push(bell.clone());
-        return { kind: 0, chunk: [], err: [], waiter: [bell] };
-      });
+      const next = box.state.update(
+        (
+          s,
+        ): {
+          kind: i64;
+          chunk: u8[];
+          err: TransformError[];
+          waiter: Channel<boolean>[];
+        } => {
+          if (s.output.length > 0) {
+            const chunk = s.output.shift()!;
+            return { kind: 1, chunk, err: [], waiter: [] };
+          }
+          if (s.failed.length > 0) {
+            return {
+              kind: 2,
+              chunk: [],
+              err: [cloneError(s.failed[0])],
+              waiter: [],
+            };
+          }
+          if (s.ended || s.closed) {
+            return { kind: 3, chunk: [], err: [], waiter: [] };
+          }
+          const bell = new Channel<boolean>(1);
+          s.waiters.push(bell.clone());
+          return { kind: 0, chunk: [], err: [], waiter: [bell] };
+        },
+      );
       if (next.kind === 1) {
         for (const b of next.chunk) out.push(b);
       } else if (next.kind === 2) {

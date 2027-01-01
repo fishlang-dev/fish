@@ -35,7 +35,7 @@ export const COMMANDS: Command[] = [
     name: "run",
     summary: "build a program and run it, or run a script fish.toml names",
     usage: [
-      "fishc run [<file.fsh>] [--release] [--overflow-checks] [-g] [--offline] [--leaks] [--profile] [--heap-profile] [--trace-runtime] [--linker system|lld|mold] [--backend native|llvm] [--runtime-unit <unit>=<c|fish>]... [--timings[=functions]] [--timings-json <path>] [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--flag <name>[=<value>]]... [-- <args>...]",
+      "fishc run [<file.fsh>] [--interpret] [--release] [--overflow-checks] [-g] [--offline] [--leaks] [--profile] [--heap-profile] [--trace-runtime] [--linker system|lld|mold] [--backend native|llvm] [--runtime-unit <unit>=<c|fish>]... [--timings[=functions]] [--timings-json <path>] [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--flag <name>[=<value>]]... [-- <args>...]",
       "fishc run -e '<code>' [-- <args>...]",
       "fishc run <script> [<args>...]",
     ],
