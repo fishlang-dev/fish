@@ -2019,6 +2019,7 @@ function renameOf(
       ? `std ${name}`
       : undefined;
   const helper =
+    kind === "class" ||
     kind === "function" ||
     kind === "ident" ||
     kind === "typeAlias" ||

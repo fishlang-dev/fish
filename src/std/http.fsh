@@ -2992,7 +2992,7 @@ class HttpServer {
     key?: string,
     options?: TlsReloadOptions,
   ): void throws IoError {
-    const active = this.#listeners.read((list): TlsListener[] => {
+    const active = this.#listeners.update((list): TlsListener[] => {
       let out: TlsListener[] = [];
       for (const l of list) out.push(l.clone());
       return out;
@@ -3041,6 +3041,113 @@ async function serve(
     over.close();
     return new HttpServer(options.port ?? 0, new AbortController(), over);
   }
+  const given = options.signal !== null ? options.signal.clone() : null;
+  const restarted = new AbortController();
+  const stopper = new AbortController();
+  const stop = AbortSignal.any([
+    given ?? shutdownSignal(),
+    restarted.signal,
+    stopper.signal,
+  ]);
+  let hasTls = false;
+  let cert = "";
+  let key = "";
+  let ca = "";
+  let clientAuthMode = "0";
+  let acmeHandle: __AcmeHandle | null = null;
+  let opts = options;
+  if (opts.tls !== null) {
+    hasTls = true;
+    const tls = opts.tls;
+    opts.tls = null;
+    ca = __tlsCaPem(tls.ca);
+    clientAuthMode = __tlsClientAuthMode(
+      tls.clientAuth,
+      tls.requestCert,
+      tls.rejectUnauthorized,
+      ca,
+    );
+    const acmeOpts = tls.acme;
+    if (acmeOpts !== null && acmeOpts !== undefined) {
+      if (
+        (tls.cert !== null && tls.cert !== undefined && tls.cert.length > 0) ||
+        (tls.key !== null && tls.key !== undefined && tls.key.length > 0)
+      ) {
+        throw new IoError(
+          "serve's tls.acme cannot be combined with static tls.cert or tls.key",
+        );
+      }
+      const prepared = await __acmePrepare(acmeOpts, stop.clone());
+      cert = __acmeCertPem(prepared);
+      key = __acmeKeyPem(prepared);
+      acmeHandle = prepared;
+    } else {
+      cert = tls.cert ?? "";
+      key = tls.key ?? "";
+      if (cert.length === 0 || key.length === 0) {
+        throw new IoError(
+          "serve's tls option requires both 'cert' and 'key', or 'acme'",
+        );
+      }
+    }
+  }
+  return await __serveWithPrepared(
+    opts,
+    handler,
+    restarted,
+    stopper,
+    stop,
+    hasTls,
+    cert,
+    key,
+    ca,
+    clientAuthMode,
+    acmeHandle,
+  );
+}
+
+// Plain non-ACME server entrypoint used by ACME's own HTTP-01 challenge responder so
+// serve -> __acmePrepare -> startHttpChallengeServer does not form an async recursion cycle.
+async function __servePlain(
+  options: ServeOptions,
+  handler: (req: Request) => Promise<Response>,
+): Promise<HttpServer> throws IoError {
+  const given = options.signal !== null ? options.signal.clone() : null;
+  const restarted = new AbortController();
+  const stopper = new AbortController();
+  const stop = AbortSignal.any([
+    given ?? shutdownSignal(),
+    restarted.signal,
+    stopper.signal,
+  ]);
+  return await __serveWithPrepared(
+    options,
+    handler,
+    restarted,
+    stopper,
+    stop,
+    false,
+    "",
+    "",
+    "",
+    "0",
+    null,
+  );
+}
+
+async function __serveWithPrepared(
+  options: ServeOptions,
+  handler: (req: Request) => Promise<Response>,
+  restarted: AbortController,
+  stopper: AbortController,
+  stop: AbortSignal,
+  hasTls: boolean,
+  cert: string,
+  key: string,
+  ca: string,
+  clientAuthMode: string,
+  acmeHandle: __AcmeHandle | null,
+): Promise<HttpServer> throws IoError {
   const unix = options.unix;
   if (unix !== null && (options.port !== null || options.hostname !== null))
     throw new IoError(
@@ -3052,7 +3159,7 @@ async function serve(
     (unix !== null ||
       options.port !== null ||
       options.hostname !== null ||
-      options.tls !== null)
+      hasTls)
   )
     throw new IoError(
       "serve takes a 'listener' in place of 'port', 'hostname', 'unix' and 'tls', not beside them",
@@ -3144,7 +3251,7 @@ async function serve(
       "writeTimeout",
       "milliseconds, or 0 for no timeout",
     ),
-    secure: options.tls !== null || ready !== null,
+    secure: hasTls || ready !== null,
     clientCert: null,
     trace: options.trace !== false,
     trustProxy: __ipRanges(options.trustProxy),
@@ -3170,61 +3277,11 @@ async function serve(
     throw new IoError(
       "serve's restart option hands over one TCP listener; serving on several addresses can't be restarted yet",
     );
-  // With no signal of its own, the server stops at the first SIGINT or SIGTERM, or once a restart
-  // has a new process listening.
-  const given = options.signal;
-  const restarted = new AbortController();
-  const stopper = new AbortController();
-  const stop = AbortSignal.any([
-    given ?? shutdownSignal(),
-    restarted.signal,
-    stopper.signal,
-  ]);
   // Each connection's handshake runs in its first read, in its own task and within the limits.
   let listeners: TlsListener[] = [];
   let names: string[] = [];
-  let cert = "";
-  let key = "";
-  let ca = "";
-  let clientAuthMode = "0";
-  let acmeHandle: __AcmeHandle | null = null;
-  const tls = options.tls;
-  if (tls !== null) {
-    const acmeOpts = tls.acme;
-    if (acmeOpts !== null && acmeOpts !== undefined) {
-      if (
-        (tls.cert !== null && tls.cert !== undefined && tls.cert.length > 0) ||
-        (tls.key !== null && tls.key !== undefined && tls.key.length > 0)
-      ) {
-        throw new IoError(
-          "serve's tls.acme cannot be combined with static tls.cert or tls.key",
-        );
-      }
-      const prepared = await __acmePrepare(acmeOpts, stop.clone());
-      cert = __acmeCertPem(prepared);
-      key = __acmeKeyPem(prepared);
-      acmeHandle = prepared;
-    } else {
-      cert = tls.cert ?? "";
-      key = tls.key ?? "";
-      if (cert.length === 0 || key.length === 0) {
-        throw new IoError(
-          "serve's tls option requires both 'cert' and 'key', or 'acme'",
-        );
-      }
-    }
-  }
   let unixIno: i64[] | null = null;
   try {
-    if (tls !== null) {
-      ca = __tlsCaPem(tls.ca);
-      clientAuthMode = __tlsClientAuthMode(
-        tls.clientAuth,
-        tls.requestCert,
-        tls.rejectUnauthorized,
-        ca,
-      );
-    }
     if (ready !== null) {
       listeners.push(ready);
       names.push(hostname);
@@ -3301,7 +3358,7 @@ async function serve(
     fsh_rt_restart_ready();
   }
   if (restart) spawn(__serveRestarts(bound, restarted, stop.clone()));
-  let servedHandler: ServeHandler = handler;
+  let servedHandler: ServeHandler;
   if (acmeHandle !== null) {
     const chHandle = __acmeCloneHandle(acmeHandle);
     const innerHandler = handler;
@@ -3317,6 +3374,8 @@ async function serve(
       clientAuthMode.clone(),
       stop.clone(),
     );
+  } else {
+    servedHandler = handler;
   }
   const boxed: ServeHandler = __proxyServed(servedHandler);
   if (limits.trace) spawn(__traceMetricsEvery(stop.clone()));
@@ -5879,7 +5938,7 @@ async function __routerForm<T>(
         truncated = true;
         break;
       }
-      merged.push(issue);
+      merged.push(issue.clone());
     }
     for (const issue of jsonIssues) {
       if (badFields.has(issue.path)) continue;
@@ -5887,7 +5946,7 @@ async function __routerForm<T>(
         truncated = true;
         break;
       }
-      merged.push(issue);
+      merged.push(issue.clone());
     }
   } else {
     merged = jsonIssues;

@@ -54,7 +54,6 @@ declare function fsh_rt_fd_write(
   length: i64,
   position: i64,
 ): i64;
-declare function fsh_rt_fd_call(which: i64, fd: i64, value: i64): i64;
 declare function fsh_rt_path_stat(
   path: Ptr<u8>,
   follow: i64,
@@ -83,11 +82,11 @@ class AcmeError extends Error {
   problemType: string;
   status: i64;
 
-  constructor(message: string, problemType: string = "", status: i64 = 0) {
+  constructor(message: string, problemType?: string, status?: i64) {
     super(message);
     this.name = "AcmeError";
-    this.problemType = problemType;
-    this.status = status;
+    this.problemType = problemType ?? "";
+    this.status = status ?? 0;
   }
 }
 
@@ -505,9 +504,10 @@ function __acmeBuildCsrDer(
 function __acmeBuildSelfSignedCertPem(
   domains: Ref<string[]>,
   privateKeyPem: string,
-  validSeconds: i64 = 86400,
-  acmeIdentifierDigest: u8[] | null = null,
+  validSeconds?: i64,
+  acmeIdentifierDigest?: u8[] | null,
 ): string throws AcmeError {
+  const validSecs: i64 = validSeconds ?? 86400;
   if (domains.length === 0)
     throw new AcmeError("certificate requires at least one domain");
   const spkiPem = __acmePublicKeyPemFromPrivate(privateKeyPem);
@@ -521,10 +521,10 @@ function __acmeBuildSelfSignedCertPem(
   const now = Date.now();
   const validity = __acmeDerSeq([
     __acmeDerTime(now - 60000),
-    __acmeDerTime(now + validSeconds * 1000),
+    __acmeDerTime(now + validSecs * 1000),
   ]);
   let exts: u8[][] = [__acmeSanExtension(domains)];
-  if (acmeIdentifierDigest !== null) {
+  if (acmeIdentifierDigest !== null && acmeIdentifierDigest !== undefined) {
     if (acmeIdentifierDigest.length !== 32)
       throw new AcmeError("TLS-ALPN-01 acmeIdentifier digest must be 32 bytes");
     const acmeOid = __acmeDerOid([1, 3, 6, 1, 5, 5, 7, 1, 31]);
@@ -1165,16 +1165,17 @@ class __AcmeClient {
     if (cached !== null) return cached;
     this.#validateEndpointUrl(this.#directoryUrl, "directory");
     let res: Response;
+    const reqInit: RequestInit = {
+      method: "GET",
+      headers: [["accept", "application/json"]],
+      tls: this.#tlsInit(),
+      redirect: "error",
+      maxResponseBytes: __ACME_MAX_RESPONSE_BYTES,
+      signal:
+        signal !== null && signal !== undefined ? signal.clone() : undefined,
+    };
     try {
-      res = await fetch(this.#directoryUrl.clone(), {
-        method: "GET",
-        headers: { accept: "application/json" },
-        tls: this.#tlsInit(),
-        redirect: "error",
-        maxResponseBytes: __ACME_MAX_RESPONSE_BYTES,
-        signal:
-          signal !== null && signal !== undefined ? signal.clone() : undefined,
-      });
+      res = await fetch(this.#directoryUrl.clone(), reqInit);
     } catch (e) {
       throw new AcmeError("ACME directory request failed: " + e.message);
     }
@@ -1254,15 +1255,16 @@ class __AcmeClient {
     );
     this.#validateEndpointUrl(dir.newNonce, "newNonce");
     let res: Response;
+    const nonceInit: RequestInit = {
+      method: "HEAD",
+      tls: this.#tlsInit(),
+      redirect: "error",
+      maxResponseBytes: __ACME_MAX_RESPONSE_BYTES,
+      signal:
+        signal !== null && signal !== undefined ? signal.clone() : undefined,
+    };
     try {
-      res = await fetch(dir.newNonce.clone(), {
-        method: "HEAD",
-        tls: this.#tlsInit(),
-        redirect: "error",
-        maxResponseBytes: __ACME_MAX_RESPONSE_BYTES,
-        signal:
-          signal !== null && signal !== undefined ? signal.clone() : undefined,
-      });
+      res = await fetch(dir.newNonce.clone(), nonceInit);
     } catch (e) {
       throw new AcmeError("ACME newNonce request failed: " + e.message);
     }
@@ -1434,22 +1436,21 @@ class __AcmeClient {
         "}";
 
       let res: Response;
+      const postInit: RequestInit = {
+        method: "POST",
+        headers: [
+          ["content-type", "application/jose+json"],
+          ["accept", accept.clone()],
+        ],
+        body: jwsBody,
+        tls: this.#tlsInit(),
+        redirect: "error",
+        maxResponseBytes: __ACME_MAX_RESPONSE_BYTES,
+        signal:
+          signal !== null && signal !== undefined ? signal.clone() : undefined,
+      };
       try {
-        res = await fetch(url.clone(), {
-          method: "POST",
-          headers: {
-            "content-type": "application/jose+json",
-            accept: accept.clone(),
-          },
-          body: jwsBody,
-          tls: this.#tlsInit(),
-          redirect: "error",
-          maxResponseBytes: __ACME_MAX_RESPONSE_BYTES,
-          signal:
-            signal !== null && signal !== undefined
-              ? signal.clone()
-              : undefined,
-        });
+        res = await fetch(url.clone(), postInit);
       } catch (e) {
         throw new AcmeError("ACME POST " + url + " failed: " + e.message);
       }
@@ -1899,7 +1900,7 @@ type __AcmeSharedStatus = shared<{
 }>;
 
 function __acmeHealthCheckFor(
-  name: string = "acme",
+  name?: string,
   manager?: __AcmeManager,
 ): {
   name: string;
@@ -1907,17 +1908,18 @@ function __acmeHealthCheckFor(
   timeout?: i64;
   live?: boolean;
 } {
+  const checkName = name ?? "acme";
   if (manager !== null && manager !== undefined) {
     const st = manager.__sharedStatus();
     return {
-      name: name,
+      name: checkName,
       run: async (): Promise<boolean> => st.lock.update((s) => s.ok),
       timeout: 1000,
       live: false,
     };
   }
   return {
-    name: name,
+    name: checkName,
     run: async (): Promise<boolean> => __acmeAllHealthy(),
     timeout: 1000,
     live: false,
@@ -2008,15 +2010,16 @@ class __AcmeManager {
     return this.#inner.status.lock.update((s) => __acmeCloneStatus(s));
   }
 
-  healthCheck(name: string = "acme"): {
+  healthCheck(name?: string): {
     name: string;
     run: () => Promise<boolean>;
     timeout?: i64;
     live?: boolean;
   } {
+    const checkName = name ?? "acme";
     const st = this.#inner.status.clone();
     return {
-      name: name,
+      name: checkName,
       run: async (): Promise<boolean> => st.lock.update((s) => s.ok),
       timeout: 1000,
       live: false,
@@ -2057,7 +2060,7 @@ class __AcmeManager {
     stop: AbortSignal,
   ): Promise<i64> throws IoError {
     const inner = this.#inner.clone();
-    const srv = await serve(
+    const srv = await __servePlain(
       {
         hostname: host,
         port: port,
@@ -2201,6 +2204,7 @@ class __AcmeManager {
     }
     const alpnSwapped = shared({ flag: new Atomic<i64>(0) });
     const alpnSwappedClear = alpnSwapped.clone();
+    const innerClear = inner.clone();
 
     try {
       const record = await client.obtainCertificate(
@@ -2212,7 +2216,7 @@ class __AcmeManager {
           });
         },
         (token: string) => {
-          inner.tokens.update((m) => {
+          innerClear.tokens.update((m) => {
             m.delete(token);
           });
         },

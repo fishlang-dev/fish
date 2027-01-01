@@ -143,7 +143,7 @@ class TlsListener {
     key?: string,
     options?: TlsReloadOptions,
   ): void throws IoError {
-    const prev = this.#held.state.read((s) => s.clone());
+    const prev = this.#held.state.update((s) => s.clone());
     let nextCert = prev.cert;
     let nextKey = prev.key;
     let nextCa = prev.ca;

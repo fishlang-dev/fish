@@ -614,6 +614,7 @@ export class Operations<C extends Context> {
     let entry = this.ctx.tables().threadLocals.get(e.name)!;
     entry.instance = instance;
     entry.type = type;
+    this.ctx.tables().threadLocals.set(e.name, entry);
     this.ctx.tables().threadLocalUses.addId(e.id);
     this.ctx.types().set(e, type);
     return type;

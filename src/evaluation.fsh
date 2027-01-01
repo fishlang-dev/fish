@@ -2344,6 +2344,8 @@ export class Evaluation<H extends CodegenHost> {
     unwrapping: boolean = false,
   ): boolean {
     const root = this.host.places().root(eGiven, unwrapping);
+    if (root.kind === "ident" && this.host.tables.threadLocalUses.has(root))
+      return true;
     const unwraps = unwrapping && this.unwrapsInPlace(root);
     return this.host.places().lendable(eGiven, unwrapping, unwraps);
   }

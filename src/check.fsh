@@ -6250,6 +6250,7 @@ class Checker
       let entry = this.tables.threadLocals.get(tlsName)!;
       entry.instance = inst;
       entry.type = type;
+      this.tables.threadLocals.set(tlsName, entry);
       let val: Value;
       try {
         val = this.evalComptimeBody(inst);
@@ -6271,7 +6272,11 @@ class Checker
           end,
         );
     }
-    if (this.library && this.tables.moduleExports === undefined) {
+    if (
+      this.library &&
+      this.tables.moduleExports === undefined &&
+      this.tables.session.build?.triple !== "js"
+    ) {
       let exported: BodyId[] = [];
       for (const id of this.funcs)
         if (this.tables.arenas.bodyOf(id).exported === true) exported.push(id);
@@ -7172,16 +7177,30 @@ class Checker
       const file = files.get(place - (place % (FILE_SPAN as usize)));
       const written = file !== undefined ? file.get(name) : undefined;
       if (written !== undefined) return written;
-      for (const f of files.values()) if (f.has(name)) return undefined;
+      for (const k of files.keys())
+        if (files.get(k)!.has(name)) return undefined;
     }
     return STD_INTERNAL.has(name) || name.startsWith("__") ? undefined : name;
   }
   reached(names: Ref<string[]>, at: usize): string[] {
     let out: string[] = [];
-    for (const n of names) {
-      const written = this.reachedAs(n, at);
-      if (written !== undefined) out.push(written);
+    if (!this.macros && this.tables.fileNames !== undefined) {
+      const files: Ref<Map<usize, Map<string, string>>> =
+        this.tables.fileNames!;
+      const place = writtenAt(this.tables.files, at);
+      const file = files.get(place - (place % (FILE_SPAN as usize)));
+      let all = new Set<string>();
+      for (const f of files.values()) for (const k of f.keys()) all.add(k);
+      for (const n of names) {
+        const written = file !== undefined ? file.get(n) : undefined;
+        if (written !== undefined) out.push(written);
+        else if (!all.has(n) && !STD_INTERNAL.has(n) && !n.startsWith("__"))
+          out.push(n);
+      }
+      return out;
     }
+    for (const n of names)
+      if (!STD_INTERNAL.has(n) && !n.startsWith("__")) out.push(n);
     return out;
   }
   // What `typeof name` names in a type: a top-level const's type, or a non-generic function's,

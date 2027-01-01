@@ -78,15 +78,15 @@ export function buildCsrDer(
 export function buildSelfSignedCertPem(
   domains: Ref<string[]>,
   privateKeyPem: string,
-  validSeconds: i64 = 86400,
-  acmeIdentifierDigest: u8[] | null = null,
+  validSeconds?: i64,
+  acmeIdentifierDigest?: u8[] | null,
 ): string throws AcmeError {
   try {
     return __acmeBuildSelfSignedCertPem(
       domains,
       privateKeyPem,
-      validSeconds,
-      acmeIdentifierDigest,
+      validSeconds ?? 86400,
+      acmeIdentifierDigest ?? null,
     );
   } catch (e) {
     throw new AcmeError(e.message, e.problemType, e.status);
@@ -119,7 +119,7 @@ export function acmeStatus(): AcmeStatus | null {
 }
 
 export function acmeHealthCheck(
-  name: string = "acme",
+  name?: string,
   manager?: AcmeManager,
 ): {
   name: string;
@@ -127,9 +127,10 @@ export function acmeHealthCheck(
   timeout?: i64;
   live?: boolean;
 } {
+  const checkName = name ?? "acme";
   __acmeUsed();
   if (manager !== null && manager !== undefined) {
-    return manager.healthCheck(name);
+    return manager.healthCheck(checkName);
   }
-  return __acmeHealthCheckFor(name);
+  return __acmeHealthCheckFor(checkName);
 }

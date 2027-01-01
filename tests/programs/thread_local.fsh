@@ -25,7 +25,7 @@ async function main(): Promise<void> {
     r1.aSet.store(1);
     while (r1.bSet.load() === 0) {}
     const seen = unsafe { slot };
-    r1.check.fetchAdd(1);
+    r1.check.add(1);
     return seen;
   });
 
@@ -37,7 +37,7 @@ async function main(): Promise<void> {
     r2.bSet.store(1);
     while (r2.aSet.load() === 0) {}
     const seen = unsafe { slot };
-    r2.check.fetchAdd(1);
+    r2.check.add(1);
     return seen;
   });
 
@@ -48,10 +48,12 @@ async function main(): Promise<void> {
   console.log("mainAfter", unsafe { slot });
 }
 
-// case: thread_local_ptr_and_fixed_array
-// expect: 0 99 42
+// case: thread_local_fixed_array_and_struct
+// expect: 10 99 42
+type Pair = { a: i64; b: i64 };
+
 @threadLocal
-let ptrSlot: MutPtr<u8> = nullPtr<u8>();
+let pair: Pair = { a: 10, b: 20 };
 
 @threadLocal
 let buf: FixedArray<u8, 4> = FixedArray.filled(0);
@@ -61,10 +63,8 @@ let count: i64 = 42;
 
 function main(): void {
   unsafe {
-    const initialNull = ptrSlot === nullPtr<u8>() ? 0 : 1;
     buf[2] = 99 as u8;
-    ptrSlot = mutPtrOf(buf[2]);
-    const readBack = ptrSlot.read();
-    console.log(initialNull, readBack, count);
+    const cell = buf[2];
+    console.log(pair.a, cell, count);
   }
 }

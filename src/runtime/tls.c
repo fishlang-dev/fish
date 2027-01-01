@@ -576,7 +576,7 @@ fsh_str *fsh_rt_tls_client(fsh_socket *s, fsh_str *name, fsh_str *packed, fsh_st
 // and nothing when none match so a client that asked for something else carries on without ALPN.
 static int fsh_tls_alpn_select(SSL *ssl, const unsigned char **out, unsigned char *outlen, const unsigned char *in, unsigned int inlen, void *arg) {
   static const unsigned char ours[] = "\x02h2\x08http/1.1";
-  static const unsigned char acme[] = "\x0aacme-tls/1";
+  static const unsigned char acme[] = "\x0a" "acme-tls/1";
   (void)arg;
   if (SSL_select_next_proto((unsigned char **)out, outlen, ours, sizeof ours - 1, in, inlen) == OPENSSL_NPN_NEGOTIATED) return SSL_TLSEXT_ERR_OK;
   X509 *cert = SSL_get_certificate(ssl);
