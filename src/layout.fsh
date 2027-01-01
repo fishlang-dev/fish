@@ -3,7 +3,15 @@ import assert from "std:assert";
 import { category, ofKind, typeofTest } from "./narrow.fsh";
 import type { Expr } from "./parser.fsh";
 import { rustClassOf } from "./rust.fsh";
-import { byteSize, placedParts, pointsAt, sizeOf, words } from "./sizes.fsh";
+import {
+  byteSize,
+  computeClassSlots,
+  llvmAlignOf,
+  placedParts,
+  pointsAt,
+  sizeOf,
+  words,
+} from "./sizes.fsh";
 import { handsBlock } from "./places.fsh";
 import { isWasm } from "./target.fsh";
 import {
@@ -958,11 +966,25 @@ export function layoutOf(typing: Ref<Typing>, t: Type): string {
       : r.which === "Atomic" && settled(typing, r.of) === "boolean"
         ? "i8"
         : llvmOf(typing, r.of);
+  if (r.kind === "class" && r.cUnion === true) {
+    const [bytes] = sizeOf(typing, t);
+    return bytes === 0 ? "{}" : `{ [${bytes} x i8] }`;
+  }
   let parts: string[] = [];
   if (r.kind === "class" && r.base !== undefined)
     parts.push(llvmOf(typing, r.base));
   if (r.kind === "generator" || r.kind === "future") {
     for (const f of r.frame) parts.push(llvmOf(typing, f.type));
+  } else if (r.kind === "class") {
+    const padded = computeClassSlots(typing, t as ClassType);
+    const stored = typing.storedFields(t);
+    for (let i: usize = 0; i < stored.length; i++) {
+      const pad = padded !== undefined ? padded.pads.get(i) : undefined;
+      if (pad !== undefined && pad > 0) parts.push(`[${pad} x i8]`);
+      parts.push(llvmOf(typing, stored[i]!.type));
+    }
+    if (padded !== undefined && padded.tailPad > 0)
+      parts.push(`[${padded.tailPad} x i8]`);
   } else {
     for (const f of typing.storedFields(t)) parts.push(llvmOf(typing, f.type));
   }
@@ -2034,12 +2056,24 @@ export class Conversions<H extends Slots> {
     }
     // The checker found the field on every member, so each is an object or an instance.
     const holder = member as ObjectType | ClassType;
+    const type = this.host.tables.typing.field(holder, name)!.type;
+    const hr = this.host.tables.typing.recRef(holder);
+    if (hr.kind === "class" && hr.cUnion === true) {
+      const [, align] = sizeOf(this.host.tables.typing, holder);
+      const slot = this.host.alloca(
+        this.ll(member),
+        align > llvmAlignOf(this.host.tables.typing, holder) ? align : undefined,
+      );
+      this.host.emit(`store ${this.ll(member)} ${part}, ptr ${slot}`);
+      const value = this.host.temp();
+      this.host.emit(`${value} = load ${this.ll(type)}, ptr ${slot}`);
+      return this.convert(value, type, to);
+    }
     const value = this.host.temp();
     const path = this.host.tables.typing.fieldPath(holder, name).join(", ");
     this.host.emit(
       `${value} = extractvalue ${this.ll(member)} ${part}, ${path}`,
     );
-    const type = this.host.tables.typing.field(holder, name)!.type;
     return this.convert(value, type, to);
   }
 

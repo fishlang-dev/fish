@@ -29,6 +29,7 @@ export type Field = {
   readonly?: boolean;
   optional?: "added" | "held" | "undefined";
   definite?: true;
+  align?: usize;
 };
 
 // How a brand is made: loose, from an idiom's field, a unit with its powers, or a refinement.
@@ -194,6 +195,9 @@ export type ClassRecord = {
   disposes?: true;
   changesLate?: true;
   c?: true;
+  cUnion?: true;
+  align?: usize;
+  fieldSlots?: usize[];
   copy?: true;
   hash?: true;
   raw?: true;
@@ -2747,15 +2751,18 @@ export class Typing {
       : undefined;
   }
 
-  // Whether `r`'s own fields are eligible for layout shuffling. `@c` structs and Rust FFI classes
-  // keep their declared order for ABI compatibility.
+  // Whether `r`'s own fields are eligible for layout shuffling. `@c` structs, `@c union`s,
+  // over-aligned classes and Rust FFI classes keep their declared order for ABI compatibility.
   private shouldShuffle(r: Ref<TypeRecord>): boolean {
     return (
       (r.kind === "object" && r.fields.length > 1) ||
       (r.kind === "class" &&
         r.c !== true &&
+        r.cUnion !== true &&
+        r.align === undefined &&
         r.rust === undefined &&
-        r.fields.length > 1)
+        r.fields.length > 1 &&
+        !r.fields.some((f) => f.align !== undefined))
     );
   }
 
@@ -2775,6 +2782,8 @@ export class Typing {
   // The slot index of own field `index` (in `fieldsOf(t)`) inside `t`'s LLVM struct.
   fieldSlot(t: Exclude<Type, string>, index: usize): usize {
     const r = this.recRef(t);
+    if (r.kind === "class" && r.fieldSlots !== undefined)
+      return r.fieldSlots[index]!;
     const baseOffset: usize =
       r.kind === "class" && r.base !== undefined ? 1 : 0;
     const seed = this.layoutSeed;

@@ -703,6 +703,14 @@ export class Invocation<H extends CodegenHost> {
       }
     } else if (this.host.partOfRemade(e)) {
       return this.partInPlace(e);
+    } else if (
+      this.host.tables.typing.kindOf(object) === "class" &&
+      this.host.tables.typing.rec(object as ClassType).cUnion === true
+    ) {
+      const heldVal = this.holderOf(e);
+      const slot = this.host.allocaOf(object);
+      this.host.emit(`store ${this.host.llvm(object)} ${heldVal}, ptr ${slot}`);
+      this.host.emit(`${result} = load ${this.host.llvm(own)}, ptr ${slot}`);
     } else {
       const line3 = `${result} = extractvalue ${this.host.llvm(object)} ${this.holderOf(e)}, ${this.host.tables.typing.fieldPath(object, e.name).join(", ")}`;
       this.host.emit(line3);

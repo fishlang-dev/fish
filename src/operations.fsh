@@ -1214,6 +1214,20 @@ export class Operations<C extends Context> {
     if (orKind === "class") {
       const declaring = this.receivers().declaring(object as ClassType, e.name);
       this.expecting().visible(found.access, declaring, e.name, e);
+      const clsRec = this.typing().rec(object as ClassType);
+      if (
+        clsRec.cUnion === true &&
+        !(
+          this.ctx.exprsState.writing === e.id &&
+          this.ctx.exprsState.updating !== e.id
+        )
+      ) {
+        this.expecting().needsUnsafe(
+          `reading field '${e.name}' of @c union '${clsRec.name}'`,
+          e,
+          "the compiler can't know which field of a C union was last written",
+        );
+      }
     }
     if (found.definite === true && !this.ctx.tables().definiteSlots.has(e)) {
       const read = this.definiteRead(e);

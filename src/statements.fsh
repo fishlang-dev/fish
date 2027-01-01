@@ -88,7 +88,7 @@ type Holding = {
 };
 
 // A stack slot, but for one a landing pad keeps what it caught in, which other pads share.
-const STACK_SLOT = /^  (%t\d+) = alloca (?!\{ ptr, i32 \}$)(.+)$/;
+const STACK_SLOT = /^  (%t\d+) = alloca (?!\{ ptr, i32 \}$)(.+?)(?:, align \d+)?$/;
 const ZEROED_SLOT = /^  store .+ zeroinitializer, ptr (%t\d+)$/;
 
 // What a pattern is tested against: its value, where that lives if it has a place, and what the
@@ -1563,7 +1563,11 @@ export class Statements<H extends CodegenHost> {
     if (!this.host.framed.has(slot2)) {
       const slot3 = this.slot(local);
       const part = this.host.loc(local).type;
-      const line = `  ${slot3} = alloca ${this.host.llvm(part)}`;
+      const align = this.host.alignOf(part);
+      const line =
+        align !== undefined
+          ? `  ${slot3} = alloca ${this.host.llvm(part)}, align ${align}`
+          : `  ${slot3} = alloca ${this.host.llvm(part)}`;
       this.host.allocas.push(line);
       this.declareVariable(local, arg);
     }
