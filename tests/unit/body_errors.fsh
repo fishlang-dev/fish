@@ -181,6 +181,63 @@ function main(): void {
   same(errs[0]!.code, "E0101", "only the type error is reported");
 });
 
+test("skips outer moves and preserves errors when an inner closure fails typechecking", () => {
+  const src = `
+function f(): void {
+  const fn = () => {
+    const a: string = 1;
+    const b: i64 = "two";
+    console.log(a, b);
+  };
+  fn();
+  const v = [1, 2, 3];
+  const w = v;
+  console.log(v.length, w.length);
+}
+function main(): void {
+  f();
+}
+`;
+  const errs = collectErrors(src);
+  same(
+    errs.length,
+    2,
+    "both inner closure type errors reported and outer move check skipped",
+  );
+  same(errs[0]!.code, "E0101", "first inner closure error");
+  same(errs[1]!.code, "E0101", "second inner closure error");
+});
+
+test("flattens compound errors when a caller invokes a callee with multiple body errors", () => {
+  const src = `
+function broken() {
+  const a: string = 1;
+  const b: i64 = "two";
+  console.log(a, b);
+  return 1;
+}
+function caller(): void {
+  const x = broken();
+  console.log(x);
+  const c: boolean = 3;
+  console.log(c);
+}
+function main(): void {
+  caller();
+}
+`;
+  const errs = collectErrors(src);
+  same(
+    errs.length,
+    3,
+    "all callee body errors flattened alongside caller error",
+  );
+  for (const e of errs) {
+    same(e.errors.length, 0, "flattened error has no nested errors");
+    same(e.code, "E0101", "error code");
+  }
+});
+
 test("clean functions still pass with zero errors", () => {
   const src = `
 function f(flag: boolean): i64 {

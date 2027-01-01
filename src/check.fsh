@@ -8957,10 +8957,14 @@ class Checker
                 lender!.from,
                 `its own check fails: ${e.message}`,
               );
-            const thrown =
-              this.tables.arenas.bodyOf(body).signature === true
-                ? this.incompatible(body, e)
-                : e;
+            let thrown: CompileError;
+            if (this.tables.arenas.bodyOf(body).signature === true)
+              thrown = this.incompatible(body, e);
+            else if (this.bodyErrors.length > 0) {
+              this.addBodyError(e.clone());
+              let errs = this.bodyErrors.splice(0);
+              thrown = errs.length === 1 ? errs.pop()! : compileErrors(errs);
+            } else thrown = e;
             this.failed.set(body, thrown.clone());
             throw thrown;
           }
@@ -9009,6 +9013,10 @@ class Checker
   }
 
   addBodyError(this: Mut<this>, e: CompileError): void {
+    if (e.errors.length > 0) {
+      for (const x of e.errors) this.addBodyError(x.clone());
+      return;
+    }
     const files: Ref<SourceFile[]> = this.tables.files;
     const at = writtenSpan(files, { start: e.start, end: e.end });
     for (const x of this.bodyErrors) {
@@ -11564,7 +11572,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       return;
     }
     if (this.state.declared === undefined) this.givesNarrowed(gives);
-    const future = this.state.future;
+    const future = this.state.stopped ? undefined : this.state.future;
     if (future !== undefined) {
       if (this.cx.tables.typing.holdsRef(gives))
         throw unsupported(
@@ -11608,7 +11616,10 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
           ? future
           : gives;
     // What its statements that failed hold is unknown, so nothing more is read from them.
-    if (this.state.stopped) {
+    if (
+      this.state.stopped ||
+      (this.state.outer === undefined && this.cx.bodyErrors.length > 0)
+    ) {
       if (
         this.state.gaveNone !== undefined &&
         this.state.declared === undefined &&

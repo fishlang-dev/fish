@@ -2323,7 +2323,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
               );
           }
           let tested: Facts = new Map<string, Type>();
-          if (c.test !== undefined) {
+          if (c.test !== undefined && !poisonDisc && !testFailed) {
             const compared: Expr = {
               id: nextId(this.host.cx.tables.ids),
               kind: "binary",
