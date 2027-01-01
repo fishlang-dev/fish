@@ -522,11 +522,15 @@ function nextUtf16(p: Ptr<u8>, cur: Mut<Utf16Cursor>): u32 {
   return 0xdc00 + ((code - 0x10000) & 0x3ff);
 }
 
+// Synchronizes lazy metadata publication (cached UTF-16 unit counts and breadcrumbs) on shared
+// heap `fsh_str` blocks across threads.
+const STR_META_LOCK: Lock<i32> = new Lock<i32>(0);
+
 // Known UTF-16 unit count without scanning, or -1 if uncached on a heap block.
 function knownUnits(s: Ptr<u8>): i64 {
   if (strIsSmall(s)) return strUnits(unsafe { s as MutPtr<u8> });
   if (unsafe { s.isNull() }) return 0;
-  return strReadUnits(s);
+  return STR_META_LOCK.update((_) => strReadUnits(s));
 }
 
 // UTF-16 unit length, cached on heap blocks.
@@ -548,7 +552,7 @@ export function strUnits(s: MutPtr<u8>): i64 {
     }
     return n;
   }
-  const known = strReadUnits(sp);
+  const known = STR_META_LOCK.update((_) => strReadUnits(sp));
   if (known >= 0) return known;
   const len = strReadLength(sp);
   const p = strReadBytes(sp);
@@ -558,15 +562,18 @@ export function strUnits(s: MutPtr<u8>): i64 {
     nextUtf16(p, cur);
     n += 1;
   }
-  strWriteUnits(s, n);
+  STR_META_LOCK.update((_) => {
+    strWriteUnits(s, n);
+  });
   return n;
 }
 
 // Builds breadcrumbs for every FSH_STRIDE-th UTF-16 unit on a heap block.
 function ensureCrumbs(s: MutPtr<u8>, units: i64): MutPtr<i64> {
-  const existing = strReadCrumbs(unsafe { s as Ptr<u8> });
+  const sp = unsafe { s as Ptr<u8> };
+  const existing = STR_META_LOCK.update((_) => strReadCrumbs(sp));
   if (!unsafe { existing.isNull() }) return existing;
-  if (strReadCount(unsafe { s as Ptr<u8> }) < 0 || units <= FSH_STRIDE) {
+  if (strReadCount(sp) < 0 || units <= FSH_STRIDE) {
     return unsafe { nullPtr<i64>() };
   }
   const slots = units / FSH_STRIDE + 1;
@@ -576,7 +583,7 @@ function ensureCrumbs(s: MutPtr<u8>, units: i64): MutPtr<i64> {
     return unsafe { nullPtr<i64>() };
   }
   const crumbs = unsafe { fsh_rt_alloc(bytes!) as MutPtr<i64> };
-  const p = strReadBytes(unsafe { s as Ptr<u8> });
+  const p = strReadBytes(sp);
   let cur: Utf16Cursor = { at: 0, half: 0 };
   for (let unit: i64 = 0; unit < units; unit++) {
     if (unit % FSH_STRIDE === 0) {
@@ -586,8 +593,21 @@ function ensureCrumbs(s: MutPtr<u8>, units: i64): MutPtr<i64> {
     }
     nextUtf16(p, cur);
   }
-  strWriteCrumbs(s, crumbs);
-  return crumbs;
+  const winner = STR_META_LOCK.update((_) => {
+    const curCrumbs = strReadCrumbs(sp);
+    if (!unsafe { curCrumbs.isNull() }) return curCrumbs;
+    strWriteCrumbs(s, crumbs);
+    return crumbs;
+  });
+  if (
+    strPtrWord(unsafe { winner as Ptr<u8> }) !==
+    strPtrWord(unsafe { crumbs as Ptr<u8> })
+  ) {
+    unsafe {
+      fsh_rt_free(crumbs as MutPtr<u8>);
+    }
+  }
+  return winner;
 }
 
 // Seeks to UTF-16 unit `i` inside `s`, returning the byte offset and whether it is the second
@@ -2092,21 +2112,29 @@ export function dynAlloc(size: i64): MutPtr<u8> {
   }
 }
 
+// Synchronizes `Dyn` reference-count updates across threads with acquire-release visibility.
+const DYN_RC_LOCK: Lock<i32> = new Lock<i32>(0);
+
 export function dynRetain(p: MutPtr<u8>): MutPtr<u8> {
-  unsafe {
-    const slot = p.offset(-16) as MutPtr<i64>;
-    slot.write(slot.read() + 1);
-  }
+  DYN_RC_LOCK.update((_) => {
+    unsafe {
+      const slot = p.offset(-16) as MutPtr<i64>;
+      slot.write(slot.read() + 1);
+    }
+  });
   return p;
 }
 
 export function dynRelease(p: MutPtr<u8>): boolean {
-  let next: i64 = 0;
-  unsafe {
-    const slot = p.offset(-16) as MutPtr<i64>;
-    next = slot.read() - 1;
-    slot.write(next);
-  }
+  const next = DYN_RC_LOCK.update((_) => {
+    let v: i64 = 0;
+    unsafe {
+      const slot = p.offset(-16) as MutPtr<i64>;
+      v = slot.read() - 1;
+      slot.write(v);
+    }
+    return v;
+  });
   return next === 0;
 }
 
@@ -2154,6 +2182,18 @@ function symEntrySize(): i64 {
   return sizeOf<FshSymbolEntry>() as i64;
 }
 
+function symOffLen(): i64 {
+  return symEntrySize() - 16;
+}
+
+function symOffHasDesc(): i64 {
+  return symEntrySize() - 8;
+}
+
+function symOffIsGlobal(): i64 {
+  return symEntrySize() - 4;
+}
+
 function symEntryPtr(entries: MutPtr<u8>, idx: i64): MutPtr<u8> {
   return unsafe { entries.offset(idx * symEntrySize()) };
 }
@@ -2163,15 +2203,15 @@ function symReadDesc(e: Ptr<u8>): MutPtr<u8> {
 }
 
 function symReadLen(e: Ptr<u8>): i64 {
-  return unsafe { (e.offset(ptrWidth()) as Ptr<i64>).read() };
+  return unsafe { (e.offset(symOffLen()) as Ptr<i64>).read() };
 }
 
 function symReadHasDesc(e: Ptr<u8>): i32 {
-  return unsafe { (e.offset(ptrWidth() + 8) as Ptr<i32>).read() };
+  return unsafe { (e.offset(symOffHasDesc()) as Ptr<i32>).read() };
 }
 
 function symReadIsGlobal(e: Ptr<u8>): i32 {
-  return unsafe { (e.offset(ptrWidth() + 12) as Ptr<i32>).read() };
+  return unsafe { (e.offset(symOffIsGlobal()) as Ptr<i32>).read() };
 }
 
 function symAppendLocked(
@@ -2201,9 +2241,9 @@ function symAppendLocked(
   const e = symEntryPtr(st.entries, idx);
   unsafe {
     (e as MutPtr<MutPtr<u8>>).write(desc);
-    (e.offset(ptrWidth()) as MutPtr<i64>).write(len);
-    (e.offset(ptrWidth() + 8) as MutPtr<i32>).write(hasDesc);
-    (e.offset(ptrWidth() + 12) as MutPtr<i32>).write(isGlobal);
+    (e.offset(symOffLen()) as MutPtr<i64>).write(len);
+    (e.offset(symOffHasDesc()) as MutPtr<i32>).write(hasDesc);
+    (e.offset(symOffIsGlobal()) as MutPtr<i32>).write(isGlobal);
   }
   return idx + 1;
 }
