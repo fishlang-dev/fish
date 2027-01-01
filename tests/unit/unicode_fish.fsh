@@ -1,5 +1,9 @@
 // Standalone unit tests for the Fish Unicode normalization and UAX #29 grapheme cluster
-// runtime unit (src/runtime/fish/unicode.fsh).
+// runtime unit (src/runtime/fish/unicode_core.fsh and src/runtime/fish/unicode.fsh).
+import {
+  fsh_uni_graphemes,
+  fsh_uni_normalize,
+} from "../../src/runtime/fish/unicode.fsh";
 import {
   codePointsToString,
   combiningClassFish,
@@ -20,7 +24,53 @@ import {
   UNICODE_FORM_NFKC,
   UNICODE_FORM_NFKD,
   UNICODE_VERSION,
-} from "../../src/runtime/fish/unicode.fsh";
+} from "../../src/runtime/fish/unicode_core.fsh";
+
+declare function fsh_rt_alloc(size: i64): MutPtr<u8>;
+declare function fsh_rt_free(ptr: MutPtr<u8>): void;
+declare function fsh_rt_str_points(s: MutPtr<u8>, n: MutPtr<i64>): MutPtr<u32>;
+declare function fsh_rt_str_from_points(
+  points: Ptr<u32>,
+  n: i64,
+  where: Ptr<u8>,
+): MutPtr<u8>;
+declare function fsh_rt_str_release(s: MutPtr<u8>): void;
+
+function makeRuntimeStr(points: Ref<u32[]>): MutPtr<u8> {
+  const n = points.length as i64;
+  let nul: u8 = 0;
+  if (n === 0) {
+    return unsafe {
+      fsh_rt_str_from_points(nullPtr<u32>() as Ptr<u32>, 0, ptrOf(nul))
+    };
+  }
+  const buf = unsafe { fsh_rt_alloc(n * 4) as MutPtr<u32> };
+  for (let i: i64 = 0; i < n; i++) {
+    unsafe {
+      buf.offset(i).write(points[i as usize]!);
+    }
+  }
+  const made = unsafe {
+    fsh_rt_str_from_points(buf as Ptr<u32>, n, ptrOf(nul))
+  };
+  unsafe {
+    fsh_rt_free(buf as MutPtr<u8>);
+  }
+  return made;
+}
+
+function readRuntimeStrPoints(s: MutPtr<u8>): u32[] {
+  let n: i64 = 0;
+  const raw = unsafe { fsh_rt_str_points(s, mutPtrOf(n)) };
+  let out: u32[] = [];
+  for (let i: i64 = 0; i < n; i++) {
+    out.push(unsafe { raw.offset(i).read() });
+  }
+  unsafe {
+    fsh_rt_free(raw as MutPtr<u8>);
+  }
+  return out;
+}
 
 function arraysEqualU32(a: Ref<u32[]>, b: Ref<u32[]>): boolean {
   if (a.length !== b.length) return false;
@@ -500,4 +550,83 @@ test("exact parity with built-in string.normalize() and string.graphemes()", () 
     graphemeBoundariesPointsFish(stringToCodePoints(round)).length === 3,
     "graphemeBoundariesPointsFish count",
   );
+});
+
+test("C ABI fsh_uni_normalize matches expected normalization forms", () => {
+  const cases: [string, i32, string][] = [
+    ["", UNICODE_FORM_NFC, ""],
+    ["plain ASCII 123", UNICODE_FORM_NFC, "plain ASCII 123"],
+    ["e\u{0301}", UNICODE_FORM_NFC, "\u{00e9}"],
+    ["\u{00e9}", UNICODE_FORM_NFD, "e\u{0301}"],
+    ["e\u{0302}\u{0323}", UNICODE_FORM_NFC, "\u{1ec7}"],
+    ["\u{ac01}", UNICODE_FORM_NFD, "\u{1100}\u{1161}\u{11a8}"],
+    ["\u{1100}\u{1161}\u{11a8}", UNICODE_FORM_NFC, "\u{ac01}"],
+    ["\u{fb01}\u{00b2}\u{2460}", UNICODE_FORM_NFKC, "fi21"],
+    ["\u{ff76}\u{ff9e}", UNICODE_FORM_NFKD, "\u{30ab}\u{3099}"],
+    ["\u{ff76}\u{ff9e}", UNICODE_FORM_NFKC, "\u{30ac}"],
+  ];
+
+  for (const [input, form, expected] of cases) {
+    const inStr = makeRuntimeStr(stringToCodePoints(input));
+    const outStr = fsh_uni_normalize(inStr, form);
+    const got = codePointsToString(readRuntimeStrPoints(outStr));
+    unsafe {
+      fsh_rt_str_release(outStr);
+      fsh_rt_str_release(inStr);
+    }
+    assert(
+      got === expected,
+      `fsh_uni_normalize(${JSON.stringify(input)}, ${form}) = ${JSON.stringify(got)}, expected ${JSON.stringify(expected)}`,
+    );
+  }
+});
+
+test("C ABI fsh_uni_graphemes segments runtime strings into fsh_array", () => {
+  const cases: [string, string[]][] = [
+    ["", []],
+    ["abc", ["a", "b", "c"]],
+    ["a\r\nb", ["a", "\r\n", "b"]],
+    ["e\u{0301}x", ["e\u{0301}", "x"]],
+    [
+      "\u{1f1fa}\u{1f1f8}\u{1f1eb}\u{1f1f7}",
+      ["\u{1f1fa}\u{1f1f8}", "\u{1f1eb}\u{1f1f7}"],
+    ],
+    [
+      "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}!",
+      ["\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}", "!"],
+    ],
+    ["\u{0915}\u{094d}\u{0937}x", ["\u{0915}\u{094d}\u{0937}", "x"]],
+  ];
+
+  const arrBuf = unsafe { fsh_rt_alloc(24) };
+  const fields = unsafe { arrBuf as MutPtr<i64> };
+
+  for (const [input, expected] of cases) {
+    const inStr = makeRuntimeStr(stringToCodePoints(input));
+    fsh_uni_graphemes(arrBuf, inStr);
+    const dataPtr = unsafe {
+      (arrBuf as MutPtr<MutPtr<u8>>).offset(0).read() as MutPtr<MutPtr<u8>>
+    };
+    const len = unsafe { fields.offset(1).read() };
+    let got: string[] = [];
+    for (let i: i64 = 0; i < len; i++) {
+      const elem = unsafe { dataPtr.offset(i).read() };
+      got.push(codePointsToString(readRuntimeStrPoints(elem)));
+      unsafe {
+        fsh_rt_str_release(elem);
+      }
+    }
+    unsafe {
+      if (!dataPtr.isNull()) fsh_rt_free(dataPtr as MutPtr<u8>);
+      fsh_rt_str_release(inStr);
+    }
+    assert(
+      arraysEqualStr(got, expected),
+      `fsh_uni_graphemes(${JSON.stringify(input)}) length ${got.length}, expected ${expected.length}`,
+    );
+  }
+
+  unsafe {
+    fsh_rt_free(arrBuf);
+  }
 });

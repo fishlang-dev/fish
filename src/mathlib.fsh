@@ -439,6 +439,8 @@ const command = (cc: string, u: Ref<Unit>, temp: string): string[] =>
           process.execPath,
           "build",
           ...u.args.slice(1),
+          "--lib",
+          "--runtime-unit-obj",
           "--emit-obj",
           "-o",
           temp,
