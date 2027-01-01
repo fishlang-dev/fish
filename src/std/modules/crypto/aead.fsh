@@ -322,6 +322,9 @@ function buildPoly1305Input(aad: Ref<u8[]>, ciphertext: Ref<u8[]>): u8[] {
   return buf;
 }
 
+const CHACHA20_MAX_LEN: u64 = 274877906880;
+const AES_GCM_MAX_LEN: u64 = 68719476704;
+
 export function chacha20Poly1305Seal(
   key: Ref<u8[]>,
   nonce: Ref<u8[]>,
@@ -330,6 +333,10 @@ export function chacha20Poly1305Seal(
 ): AeadSealed {
   assert(key.length === 32, "ChaCha20-Poly1305 key must be 32 bytes");
   assert(nonce.length === 12, "ChaCha20-Poly1305 nonce must be 12 bytes");
+  assert(
+    (plaintext.length as u64) <= CHACHA20_MAX_LEN,
+    "ChaCha20-Poly1305 plaintext exceeds RFC 8439 limit",
+  );
   let otkBlock = chacha20Block(key, 0 as u32, nonce);
   let polyKey: u8[] = new Array(32).fill(0 as u8);
   for (let i: usize = 0; i < 32; i++) polyKey[i] = otkBlock[i]!;
@@ -348,7 +355,12 @@ export function chacha20Poly1305Open(
   tag: Ref<u8[]>,
   aad: Ref<u8[]>,
 ): u8[] | null {
-  if (key.length !== 32 || nonce.length !== 12 || tag.length !== 16) {
+  if (
+    key.length !== 32 ||
+    nonce.length !== 12 ||
+    tag.length !== 16 ||
+    (ciphertext.length as u64) > CHACHA20_MAX_LEN
+  ) {
     return null;
   }
   let otkBlock = chacha20Block(key, 0 as u32, nonce);
@@ -682,6 +694,10 @@ export function aesGcmSeal(
     "AES-GCM key must be 16 (AES-128) or 32 (AES-256) bytes",
   );
   assert(nonce.length > 0, "AES-GCM nonce must not be empty");
+  assert(
+    (plaintext.length as u64) <= AES_GCM_MAX_LEN,
+    "AES-GCM plaintext exceeds NIST SP 800-38D limit",
+  );
   const rk = aesExpandKey(key);
   const nr: usize = key.length === 16 ? 10 : 14;
   const zeroBlock: u8[] = new Array(16).fill(0 as u8);
@@ -706,7 +722,8 @@ export function aesGcmOpen(
   if (
     (key.length !== 16 && key.length !== 32) ||
     nonce.length === 0 ||
-    tag.length !== 16
+    tag.length !== 16 ||
+    (ciphertext.length as u64) > AES_GCM_MAX_LEN
   ) {
     return null;
   }

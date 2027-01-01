@@ -621,12 +621,10 @@ function scMulAdd(a: Ref<u8[]>, b: Ref<u8[]>, c: Ref<u8[]>): u8[] {
       prod[i + j] = v & (0xff as u64);
       carry = v >> (8 as u64);
     }
-    let k: usize = i + 32;
-    while (carry > (0 as u64) && k < 64) {
+    for (let k: usize = i + 32; k < 64; k++) {
       const v = prod[k]! + carry;
       prod[k] = v & (0xff as u64);
       carry = v >> (8 as u64);
-      k += 1;
     }
   }
   let bytes: u8[] = new Array(64).fill(0 as u8);

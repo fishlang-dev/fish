@@ -756,6 +756,19 @@ test("P-256 keygen, ECDH, RFC 6979 ECDSA, and Wycheproof edge cases", () => {
   let derTrail = derSample.clone();
   derTrail.push(0x00 as u8);
   assert(!p256Verify(rfcPub!, utf8("sample"), derTrail), "DER trailing byte rejected");
+
+  // Valid 64-byte DER signature (lenR + lenS == 58) must not be misclassified as raw-only
+  const pub64 = fromHex(
+    "048b82c44acc0cdefc3703a5bfc52a8b8644c3c2b5f33d9f05f8c499906e0bd7b8689a36387563865be213006b9455fb0413420002b081ab35bd946fa939142be0",
+  );
+  const der64 = fromHex(
+    "303e02206b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296021a0102030405060708090a0b0c0d0e0f101112131415161718191a",
+  );
+  assert(der64.length === 64, "64-byte DER signature length");
+  assert(
+    p256Verify(pub64, utf8("der64"), der64),
+    "valid 64-byte DER signature must verify",
+  );
 });
 
 // ============================================================================
@@ -834,6 +847,34 @@ test("RSA PKCS#1 v1.5 and RSA-PSS verification and Wycheproof edge cases", () =>
   assert(
     !rsaVerifyPkcs1v15(n, e, "sha256", msg, n),
     "signature >= n must be rejected",
+  );
+
+  // 6. Key parameter validation: e >= n, even n, e = 2, oversized modulus (> 16384 bits)
+  assert(
+    !rsaVerifyPkcs1v15(n, n, "sha256", msg, sigPkcs1Valid),
+    "exponent e == n must be rejected",
+  );
+  let eTooBig = n.clone();
+  eTooBig.unshift(0x01 as u8);
+  assert(
+    !rsaVerifyPkcs1v15(n, eTooBig, "sha256", msg, sigPkcs1Valid),
+    "exponent e > n must be rejected",
+  );
+  let evenN = n.clone();
+  evenN[evenN.length - 1] = (evenN[evenN.length - 1]! & (0xfe as u8)) as u8;
+  assert(
+    !rsaVerifyPkcs1v15(evenN, e, "sha256", msg, sigPkcs1Valid),
+    "even modulus n must be rejected",
+  );
+  assert(
+    !rsaVerifyPkcs1v15(n, fromHex("02"), "sha256", msg, sigPkcs1Valid),
+    "exponent e == 2 must be rejected",
+  );
+  let hugeN: u8[] = new Array(2049).fill(0xff as u8);
+  let hugeSig: u8[] = new Array(2049).fill(0x01 as u8);
+  assert(
+    !rsaVerifyPkcs1v15(hugeN, e, "sha256", msg, hugeSig),
+    "oversized modulus > 2048 bytes must be rejected",
   );
 
   // Valid RSA-PSS SHA-256 (saltLen = 32)

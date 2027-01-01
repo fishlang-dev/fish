@@ -255,17 +255,22 @@ function validateRsaKeyAndSig(
 ): { n: u8[]; e: u8[]; kBytes: usize } | null {
   const n = stripLeadingZeros(nBytes);
   const e = stripLeadingZeros(eBytes);
-  if (n.length === 0 || e.length === 0) return null;
+  if (n.length === 0 || n.length > 2048 || e.length === 0) return null;
   // Modulus must be odd.
   if ((n[n.length - 1]! & (1 as u8)) === (0 as u8)) return null;
-  // Public exponent must be odd and >= 3.
+  // Public exponent must be odd, >= 3, and strictly less than n.
   if ((e[e.length - 1]! & (1 as u8)) === (0 as u8)) return null;
   if (e.length === 1 && e[0]! < (3 as u8)) return null;
+  if (e.length > n.length) return null;
+  const k = (n.length + 3) / 4;
+  const nLimbs = bigFromBeBytes(n, k);
+  if (e.length === n.length && bigCmp(bigFromBeBytes(e, k), nLimbs) >= 0) {
+    return null;
+  }
   // Signature length must equal modulus length kBytes.
   if (signature.length !== n.length) return null;
   // Reject signature integer s >= n.
-  const k = (n.length + 3) / 4;
-  if (bigCmp(bigFromBeBytes(signature, k), bigFromBeBytes(n, k)) >= 0) {
+  if (bigCmp(bigFromBeBytes(signature, k), nLimbs) >= 0) {
     return null;
   }
   const kBytes = n.length;

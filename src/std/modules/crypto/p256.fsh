@@ -171,13 +171,9 @@ function u256SubRaw(
   for (let i: usize = 0; i < 4; i++) {
     const ai = a[i]! as u128;
     const bi = (b[i]! as u128) + borrow;
-    if (ai >= bi) {
-      diff[i] = (ai - bi) as u64;
-      borrow = 0;
-    } else {
-      diff[i] = (((1 as u128) << (64 as u128)) + ai - bi) as u64;
-      borrow = 1;
-    }
+    const t = ai.wrappingSub(bi);
+    diff[i] = t as u64;
+    borrow = (t >> (127 as u128)) & (1 as u128);
   }
   return { diff, borrow: borrow as u64 };
 }
@@ -714,7 +710,7 @@ export function p256Verify(
       r[i] = signature[i]!;
       s[i] = signature[32 + i]!;
     }
-    return p256VerifyDigest(publicKey, digest, r, s);
+    if (p256VerifyDigest(publicKey, digest, r, s)) return true;
   }
   const der = parseDerEcdsaSig(signature);
   if (der === null) return false;
