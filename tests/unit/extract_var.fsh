@@ -418,3 +418,75 @@ function main(): i64 {
   },
   { timeout: 120_000, leaks: false },
 );
+
+test(
+  "inline variable refuses shadowing by non-let bindings, mutations through Mut<T> params, and optional-chain or logical-assign branches",
+  () => {
+    const paramShadowSrc = `function main(): i64 {
+  const x = 1;
+  const y = x + 1;
+  const f = (x: i64) => y + x;
+  return f(10);
+}
+`;
+    has(
+      inlinedVar(paramShadowSrc, "y", 0),
+      "refused: inlining would be shadowed by a later declaration",
+    );
+
+    const mutParamSrc = `function bump(arr: Mut<i64[]>): usize {
+  const len = arr.length;
+  arr.push(9);
+  return len;
+}
+`;
+    has(
+      inlinedVar(mutParamSrc, "len", 0),
+      "refused: inlining would change evaluation order because a variable it reads is modified",
+    );
+
+    const optChainInlineSrc = `function step(n: i64): i64 {
+  console.log(n);
+  return n;
+}
+
+function main(xs: i64[] | undefined, cur: i64 | undefined): i64 {
+  const a = step(1);
+  let fallback = cur;
+  fallback ??= a;
+  const b = step(2);
+  const picked = xs?.[b as usize];
+  return (fallback ?? 0) + (picked ?? 0);
+}
+`;
+    has(
+      inlinedVar(optChainInlineSrc, "a", 0),
+      "refused: inlining into a branch would change evaluation order",
+    );
+    has(
+      inlinedVar(optChainInlineSrc, "b", 0),
+      "refused: inlining into a branch would change evaluation order",
+    );
+
+    const optChainExtractSrc = `function step(n: i64): i64 {
+  console.log(n);
+  return n;
+}
+
+function main(xs: i64[] | undefined, fn: ((n: i64) => i64) | undefined): i64 {
+  const a = xs?.[step(1) as usize] ?? 0;
+  const b = fn?.(step(2)) ?? 0;
+  return a + b;
+}
+`;
+    has(
+      extractedVar(optChainExtractSrc, "step(1)"),
+      "refused: can't extract a side-effecting expression across a branch",
+    );
+    has(
+      extractedVar(optChainExtractSrc, "step(2)"),
+      "refused: can't extract a side-effecting expression across a branch",
+    );
+  },
+  { timeout: 120_000, leaks: false },
+);

@@ -791,6 +791,30 @@ function unwrapParens(text: string, at: Span): Span {
   return { start: s, end: e };
 }
 
+// Whether an expression is part of an optional chain (`?.`), so subsequent indexing or call
+// arguments are skipped when the receiver is nullish.
+function hasOptionalChain(e: Ref<Expr>): boolean {
+  if (e.kind === "member" || e.kind === "index")
+    return e.optional || hasOptionalChain(e.object);
+  if (e.kind === "call") return e.optional || hasOptionalChain(e.callee);
+  if (e.kind === "nonNull") return hasOptionalChain(e.expr);
+  return false;
+}
+
+function isMutableLocal(
+  arenas: Ref<Arenas>,
+  typing: Ref<Typing>,
+  lid: LocalId,
+): boolean {
+  const l = arenas.localOf(lid);
+  if (l.mutable) return true;
+  if (typeof l.type !== "string") {
+    const r = typing.recRef(l.type);
+    if (r.kind === "ref" && r.mutable) return true;
+  }
+  return false;
+}
+
 function searchExprTarget(
   stmtStart: usize,
   sel: Ref<Span>,
@@ -933,14 +957,46 @@ function searchExprTarget(
     }
     return undefined;
   }
-  if (e.kind === "call" && e.callee.kind === "super") {
+  if (e.kind === "index") {
+    const obj = searchExprTarget(
+      stmtStart,
+      sel,
+      text,
+      e.object,
+      crossedBranch,
+      invalidReason,
+    );
+    if (obj !== undefined) return obj;
+    const branch = crossedBranch || e.optional || hasOptionalChain(e.object);
+    return searchExprTarget(
+      stmtStart,
+      sel,
+      text,
+      e.index,
+      branch,
+      invalidReason,
+    );
+  }
+  if (e.kind === "call") {
+    if (e.callee.kind !== "super") {
+      const callee = searchExprTarget(
+        stmtStart,
+        sel,
+        text,
+        e.callee,
+        crossedBranch,
+        invalidReason,
+      );
+      if (callee !== undefined) return callee;
+    }
+    const branch = crossedBranch || e.optional || hasOptionalChain(e.callee);
     for (const a of e.args) {
       const hit = searchExprTarget(
         stmtStart,
         sel,
         text,
         a,
-        crossedBranch,
+        branch,
         invalidReason,
       );
       if (hit !== undefined) return hit;
@@ -1435,7 +1491,7 @@ export function extractVariable(
     for (const b of logged) {
       if (b.start === target.exprStart && b.end === target.exprEnd) {
         if (b.kind === "move") consumed = true;
-        else if (b.kind === "lend" && b.text.includes("mut"))
+        else if (b.kind === "lend" && b.text.includes("lent mutably"))
           mutBorrowed = true;
       }
     }
@@ -2102,6 +2158,7 @@ export function inlineVariable(
   }
   const checked: Ref<Kept> = kept!;
   const arenas: Ref<Arenas> = checked.checked.tables.arenas;
+  const typing: Ref<Typing> = checked.checked.tables.typing;
   const decls = collectDecls(program);
 
   // Build maps of all local occurrences, declaration sites, consumed sites, and call sites.
@@ -2241,7 +2298,7 @@ export function inlineVariable(
   if (logged !== undefined) {
     for (const b of logged) {
       if (b.kind === "move") moveSpans.add(`${b.start}:${b.end}`);
-      else if (b.kind === "lend" && b.text.includes("mut"))
+      else if (b.kind === "lend" && b.text.includes("lent mutably"))
         mutSpans.push({ start: b.start, end: b.end });
     }
   }
@@ -2301,9 +2358,14 @@ export function inlineVariable(
   let sideEffects: Span[] = [];
   let laterDecls: { name: string; start: usize; end: usize }[] = [];
 
-  for (const d of decls) {
-    if (d.targetStart >= info.stmtEnd)
-      laterDecls.push({ name: d.name, start: d.targetStart, end: d.targetEnd });
+  for (const [lid, span] of declSiteByLocal.entries()) {
+    if (lid !== localId && span.start >= info.stmtEnd) {
+      laterDecls.push({
+        name: arenas.localOf(lid).name,
+        start: span.start,
+        end: span.end,
+      });
+    }
   }
 
   walk({ of: "stmts", node: program }, (n) => {
@@ -2369,9 +2431,28 @@ export function inlineVariable(
           if (arm.start >= info.stmtEnd)
             branches.push({ start: arm.start, end: arm.end });
         }
+      } else if (
+        e.kind === "index" &&
+        (e.optional || hasOptionalChain(e.object))
+      ) {
+        if (e.index.start >= info.stmtEnd)
+          branches.push({ start: e.index.start, end: e.index.end });
+      } else if (
+        e.kind === "call" &&
+        (e.optional || hasOptionalChain(e.callee))
+      ) {
+        for (const arg of e.args) {
+          if (arg.start >= info.stmtEnd)
+            branches.push({ start: arg.start, end: arg.end });
+        }
       }
 
       if (e.kind === "assign") {
+        if (
+          (e.op === "&&=" || e.op === "||=" || e.op === "??=") &&
+          e.value.start >= info.stmtEnd
+        )
+          branches.push({ start: e.value.start, end: e.value.end });
         if (e.start >= info.stmtEnd)
           sideEffects.push({ start: e.start, end: e.end });
         const rootSpan = rootSpanOf(e.target);
@@ -2419,7 +2500,7 @@ export function inlineVariable(
               rs === undefined
                 ? undefined
                 : localBySpan.get(`${rs!.start}:${rs!.end}`);
-            if (loc !== undefined && arenas.localOf(loc!).mutable) {
+            if (loc !== undefined && isMutableLocal(arenas, typing, loc!)) {
               writes.push({
                 start: e.start,
                 end: e.end,
@@ -2442,7 +2523,7 @@ export function inlineVariable(
               rs === undefined
                 ? undefined
                 : localBySpan.get(`${rs!.start}:${rs!.end}`);
-            if (loc !== undefined && arenas.localOf(loc!).mutable) {
+            if (loc !== undefined && isMutableLocal(arenas, typing, loc!)) {
               writes.push({
                 start: e.start,
                 end: e.end,
@@ -2497,7 +2578,7 @@ export function inlineVariable(
         if (!initPure || initControl || initUsesThis)
           return "inlining into a closure would change evaluation order";
         for (const r of initReadLocals) {
-          if (arenas.localOf(r).mutable)
+          if (isMutableLocal(arenas, typing, r))
             return "inlining into a closure would change evaluation order";
         }
       }
