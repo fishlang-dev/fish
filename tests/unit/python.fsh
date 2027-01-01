@@ -77,16 +77,18 @@ def fail(message: str) -> None: ...
     "the generated entry imports every export",
   );
   assert(
-    made.glue.includes(`{"mid", fishpy_call_mid, METH_VARARGS, NULL},`),
-    "the C half registers each export under its own name",
+    made.glue.includes(
+      `fishpy_set_method(methods.offset(2), cString("mid"), fishpy_call_mid, METH_VARARGS)`,
+    ),
+    "the Fish glue registers each export under its own name",
   );
   assert(
-    made.glue.includes(`PyMODINIT_FUNC PyInit_sample(void)`),
+    made.glue.includes(`export function PyInit_sample(): Ptr<u8>`),
     "the module's init function is named for it",
   );
   assert(
     made.glue.includes(
-      `"add() takes 2 positional arguments but %zd were given"`,
+      "add() takes 2 positional arguments but ${given} were given",
     ),
     "a call with the wrong number of arguments is a TypeError",
   );

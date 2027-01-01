@@ -158,17 +158,17 @@ test("Kotlin calls JNI, with strings as UTF-8 and unsigned types by width", () =
   );
   has(
     made.jni,
-    "JNIEXPORT jbyteArray JNICALL Java_fish_sample_Sample_nativeGreet(JNIEnv *env, jclass cls, jbyteArray p0, jboolean p1) {",
+    "export function Java_fish_sample_Sample_nativeGreet(env: Ptr<u8>, _cls: Ptr<u8>, p0: Ptr<u8>, p1: u8): Ptr<u8> {",
     "the JNI glue",
   );
   has(
     made.jni,
-    "JNIEXPORT jbyte JNICALL Java_fish_sample_Sample_nativeSmall(JNIEnv *env, jclass cls, jbyte p0) {\n  uint8_t r = fishmobile_small((uint8_t)p0);\n  return (jbyte)r;\n}",
+    "export function Java_fish_sample_Sample_nativeSmall(_env: Ptr<u8>, _cls: Ptr<u8>, p0: i8): i8 {\n  const r = unsafe { fishmobile_small(p0 as u8) };\n  return r as i8;\n}",
     "small's glue",
   );
   has(
     made.jni,
-    "void fishmobile_give(const uint8_t *text, int64_t size) {",
+    "export function fishmobile_give(text: Ptr<u8>, size: i64): void {",
     "the glue's buffer",
   );
 });
