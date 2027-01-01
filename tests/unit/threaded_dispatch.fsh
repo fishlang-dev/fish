@@ -481,3 +481,73 @@ test("@jumpTable switch interpreter runs 200,000 dispatches on LLVM and arm64", 
     same(arm64Out.trim(), "200100", "arm64 native @jumpTable VM");
   }
 });
+
+test("checker rejects @musttail in throwing callers, method-vs-plain calls, and @tailcall ABI mismatches", () => {
+  const eThrowingCaller = checkError(
+    [
+      "function g(n: i64): i64 { return n; }",
+      "/** @throws {Error} */",
+      "function f(n: i64): i64 {",
+      "  if (n < 0) throw new Error(\"neg\");",
+      "  return @musttail g(n);",
+      "}",
+      "function main(): void { try { f(1); } catch (_e) {} }",
+    ].join("\n"),
+  );
+  assert(
+    eThrowingCaller !== undefined && eThrowingCaller.message.includes("throws"),
+    `expected throwing caller error, got: ${eThrowingCaller?.message ?? "none"}`,
+  );
+
+  const eMethodVsPlain = checkError(
+    [
+      "function plain(n: i64): i64 { return n; }",
+      "class C {",
+      "  v: i64;",
+      "  constructor(v: i64) { this.v = v; }",
+      "  step(n: i64): i64 { return @musttail plain(n); }",
+      "}",
+      "function main(): void { const c = new C(1); c.step(2); }",
+    ].join("\n"),
+  );
+  assert(
+    eMethodVsPlain !== undefined &&
+      eMethodVsPlain.message.includes("method vs non-method"),
+    `expected method vs non-method error, got: ${eMethodVsPlain?.message ?? "none"}`,
+  );
+
+  const eAbiMismatch = checkError(
+    [
+      "function plain(n: i64): i64 { return n; }",
+      "@tailcall",
+      "function caller(n: i64): i64 { return @musttail plain(n); }",
+      "function main(): void { caller(1); }",
+    ].join("\n"),
+  );
+  assert(
+    eAbiMismatch !== undefined &&
+      eAbiMismatch.message.includes("incompatible calling conventions"),
+    `expected calling convention mismatch error, got: ${eAbiMismatch?.message ?? "none"}`,
+  );
+});
+
+test("normal closure passing a local Ref<i64> is not rewritten to musttail", () => {
+  const src = [
+    "function readRef(r: Ref<i64>): i64 { return r; }",
+    "function apply(f: (r: Ref<i64>) => i64, x: i64): i64 { return f(x); }",
+    "function main(): void {",
+    "  const out = apply((_r: Ref<i64>): i64 => {",
+    "    const localVal: i64 = 12345;",
+    "    return readRef(localVal);",
+    "  }, 99);",
+    "  console.log(out);",
+    "}",
+  ].join("\n");
+  const ir = emitIr(src, true);
+  assert(
+    !ir.includes('musttail call i64 @"fsh.readRef"'),
+    "normal closure passing local stack Ref<i64> must not emit musttail call",
+  );
+  const llvmOut = compileAndRunLlvm(src, true);
+  same(llvmOut.trim(), "12345", "normal closure local Ref<i64> value");
+});

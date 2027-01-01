@@ -8,7 +8,10 @@ const CALL_ANY =
 const SCALAR = /^(i\d+|float|double)$/;
 const TAIL_SCALAR = /^(i\d+|float|double|ptr)$/;
 const ALLOCA_DEF = /^  (%[\w."]+) = alloca /;
-const DERIVED_PTR = /^  (%[\w."]+) = (?:getelementptr |bitcast )/;
+const DERIVED_PTR =
+  /^  (%[\w."]+) = (?:getelementptr |bitcast |phi |select |inttoptr )/;
+const LOAD_PTR = /^  (%[\w."]+) = load (?:volatile |atomic )?ptr, ptr (%[\w."]+)/;
+const STORE_PTR = /^  store (?:volatile |atomic )?ptr (%[\w."]+), ptr (%[\w."]+)/;
 // The lines that unlink the function's frame from the runtime's list before it returns: three in
 // an ordinary build, and four in a profiled build.
 const UNLINK = [
@@ -48,31 +51,112 @@ function tailTypes(list: string, allowPtr: boolean): string[] | undefined {
   return types;
 }
 
+function isRegChar(c: i64): boolean {
+  return (
+    (c >= 97 && c <= 122) ||
+    (c >= 65 && c <= 90) ||
+    (c >= 48 && c <= 57) ||
+    c === 95 ||
+    c === 46 ||
+    c === 34
+  );
+}
+
+function extractRegisters(text: string): string[] {
+  let out: string[] = [];
+  let i: usize = 0;
+  while (i < text.length) {
+    if (text.charCodeAt(i) === 37) {
+      let j: usize = i + 1;
+      while (j < text.length && isRegChar(text.charCodeAt(j) as i64)) j++;
+      if (j > i + 1) out.push(text.slice(i as i64, j as i64));
+      i = j;
+    } else {
+      i++;
+    }
+  }
+  return out;
+}
+
 function stackDerivedPtrs(
   allocas: Ref<string[]>,
   lines: Ref<string[]>,
 ): Set<string> {
   let stack = new Set<string>();
+  let allocaSlots = new Set<string>();
+  let taintedSlots = new Set<string>();
   for (const l of allocas) {
     const m = ALLOCA_DEF.exec(l);
-    if (m !== null) stack.add(m[1]!);
+    if (m !== null) {
+      stack.add(m[1]!);
+      allocaSlots.add(m[1]!);
+    }
   }
   for (const l of lines) {
     const m = ALLOCA_DEF.exec(l);
     if (m !== null) {
       stack.add(m[1]!);
-      continue;
+      allocaSlots.add(m[1]!);
     }
-    const d = DERIVED_PTR.exec(l);
-    if (d !== null) {
-      let derived = false;
-      for (const s of stack) {
-        if (l.includes(`ptr ${s}`)) {
-          derived = true;
-          break;
+  }
+  // Iterate to a fixed point so phi/select/load/store chains across blocks are all tracked.
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const l of lines) {
+      const st = STORE_PTR.exec(l);
+      if (st !== null) {
+        const val = st[1]!;
+        const dst = st[2]!;
+        if (stack.has(val) && !taintedSlots.has(dst)) {
+          taintedSlots.add(dst);
+          changed = true;
+        }
+        continue;
+      }
+      const ld = LOAD_PTR.exec(l);
+      if (ld !== null) {
+        const res = ld[1]!;
+        const src = ld[2]!;
+        if (taintedSlots.has(src) && !stack.has(res)) {
+          stack.add(res);
+          changed = true;
+        }
+        continue;
+      }
+      const d = DERIVED_PTR.exec(l);
+      if (d !== null) {
+        const res = d[1]!;
+        const eq = l.indexOf(" = ");
+        const rhs = eq >= 0 ? l.slice(eq + 3) : l;
+        const regs = extractRegisters(rhs);
+        let derived = false;
+        for (const r of regs) {
+          if (stack.has(r)) {
+            derived = true;
+            if (allocaSlots.has(r) && !taintedSlots.has(r)) {
+              taintedSlots.add(r);
+              changed = true;
+            }
+          }
+        }
+        if (derived && !stack.has(res)) {
+          stack.add(res);
+          changed = true;
+        }
+        continue;
+      }
+      // If a non-load/store instruction (such as a call) takes an alloca slot as an operand,
+      // conservatively taint that slot in case the callee writes a stack address into it.
+      if (l.includes("call ")) {
+        const regs = extractRegisters(l);
+        for (const r of regs) {
+          if (allocaSlots.has(r) && !taintedSlots.has(r)) {
+            taintedSlots.add(r);
+            changed = true;
+          }
         }
       }
-      if (derived) stack.add(d[1]!);
     }
   }
   return stack;
@@ -86,6 +170,77 @@ function passesStackPtr(list: string, stack: Ref<Set<string>>): boolean {
       return true;
   }
   return false;
+}
+
+// Rewrites a direct-forwarding thunk body (no allocas, all `ptr` args are direct thunk params)
+// to `musttail call` when prototypes match.
+export function thunkTailCalls(
+  lines: string[],
+  params: Ref<string[]>,
+  result: string,
+): string[] {
+  let paramNames = new Set<string>();
+  for (const p of params) {
+    const parts = p.trim().split(" ");
+    if (parts.length >= 2) paramNames.add(parts[parts.length - 1]!);
+  }
+  const own = tailTypes(params.join(", "), true);
+  const resultOk = result === "void" || TAIL_SCALAR.test(result);
+  if (own === undefined || !resultOk) return lines;
+  let out: string[] = [];
+  let i: usize = 0;
+  while (i < lines.length) {
+    const line = lines[i]!;
+    const m = CALL_ANY.exec(line);
+    if (m === null) {
+      out.push(line);
+      i++;
+      continue;
+    }
+    const at = i + 1;
+    const returned =
+      at < lines.length ? lines[at]!.replace(/, !dbg !\d+$/, "") : "";
+    const value = line.startsWith("  call ")
+      ? ""
+      : line.slice(2, line.indexOf(" = "));
+    const gives = m[1]!;
+    const argList = m[2]!;
+    const returns =
+      value === ""
+        ? gives === "void" && returned === "  ret void"
+        : returned === `  ret ${gives} ${value}`;
+    const taken = tailTypes(argList, true);
+    let directParamsOnly = true;
+    if (argList.trim() !== "") {
+      for (const part of argList.split(", ")) {
+        const tokens = part.trim().split(" ");
+        if (
+          tokens.length >= 2 &&
+          tokens[0]! === "ptr" &&
+          tokens[1]! !== "null" &&
+          !paramNames.has(tokens[1]!)
+        ) {
+          directParamsOnly = false;
+          break;
+        }
+      }
+    }
+    if (
+      !returns ||
+      gives !== result ||
+      taken === undefined ||
+      taken.join(",") !== own.join(",") ||
+      !directParamsOnly
+    ) {
+      out.push(line);
+      i++;
+      continue;
+    }
+    out.push(line.replace(" call ", " musttail call "));
+    out.push(lines[at]!);
+    i = at + 1;
+  }
+  return out;
 }
 
 function unlinks(lines: Ref<string[]>, at: usize): usize {

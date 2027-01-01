@@ -1,5 +1,5 @@
 import { cloneExpr } from "./rebuild.fsh";
-import { threadedTailCalls } from "./tails.fsh";
+import { thunkTailCalls } from "./tails.fsh";
 import { assignedNames } from "./flow.fsh";
 import { walk } from "./nodes.fsh";
 import { type InstanceId, type DynTable } from "./arenas.fsh";
@@ -725,15 +725,12 @@ export class Dynamic<H extends CodegenHost> {
       `define internal ${returns} ${name}(${takes.join(", ")}) ${this.host.unwinds} {`,
     );
     this.host.out.push("entry:");
-    const allocasCopy = this.host.allocas.slice();
     for (const pushed of this.host.allocas) this.host.out.push(pushed);
-    for (const pushed of threadedTailCalls(
-      this.host.body.slice(),
-      takes,
-      returns,
-      allocasCopy,
-    ))
-      this.host.out.push(pushed);
+    const bodyLines =
+      this.host.allocas.length === 0
+        ? thunkTailCalls(this.host.body.slice(), takes, returns)
+        : this.host.body.slice();
+    for (const pushed of bodyLines) this.host.out.push(pushed);
     this.host.out.push("}");
     this.host.out.push("");
     this.host.takeUp(saved);

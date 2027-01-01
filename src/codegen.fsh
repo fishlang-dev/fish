@@ -1474,7 +1474,7 @@ class Codegen implements PrintHost, CodegenHost {
         const budgeted = this.popBudget(budget.length > 0, this.body);
         const allowPtr =
           this.inst(instance).hasMusttail === true ||
-          this.bodyAt(instance).closure !== undefined;
+          this.bodyAt(instance).closure?.made === true;
         const unlinked = this.popFrame(budgeted);
         const more2 = allowPtr
           ? threadedTailCalls(unlinked, params, gives, this.allocas)

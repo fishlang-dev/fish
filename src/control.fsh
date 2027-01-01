@@ -4031,8 +4031,38 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     call: Ref<Extract<Expr, { kind: "call" }>>,
     callReturnType: Type,
   ): void {
-    const isPlainFn =
-      this.host.f().closure === undefined && this.host.f().self === undefined;
+    const callerThrows =
+      this.host.f().throws !== undefined ||
+      this.host.instance().throws !== undefined;
+    if (callerThrows)
+      throw catalogued(
+        "E0605",
+        "control.musttailThrows",
+        [],
+        s.start,
+        s.end,
+      );
+    const callerIsMethod = this.host.f().self !== undefined;
+    const callerIsClosure = this.host.f().closure !== undefined;
+    const callerOwnedSelf = this.host.f().self?.owned === true;
+    const callerSelfType = this.host.f().self?.type;
+    if (
+      callerOwnedSelf &&
+      callerSelfType !== undefined &&
+      needsDrop(this.host.cx.tables.typing, callerSelfType)
+    )
+      throw catalogued(
+        "E0605",
+        "control.musttailDrop",
+        ["this"],
+        s.start,
+        s.end,
+      );
+    const isPlainFn = !callerIsClosure && !callerIsMethod;
+    const callerHasEnv =
+      callerIsClosure ||
+      this.host.f().tailcall === true ||
+      this.host.instance().tailEnv === true;
     this.host.instance().hasMusttail = true;
 
     let callerParams: Type[] = [];
@@ -4077,7 +4107,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         this.host.cx.tables.arenas.instanceOf(target).body,
       );
       const targetInst = this.host.cx.tables.arenas.instanceOf(target);
-      if (targetInst.throws !== undefined)
+      if (targetInst.throws !== undefined || targetBody.throws !== undefined)
         throw catalogued(
           "E0605",
           "control.musttailThrows",
@@ -4098,6 +4128,28 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           call.start,
           call.end,
         );
+      const calleeIsMethod = targetBody.self !== undefined;
+      const calleeIsClosure = targetBody.closure !== undefined;
+      if (callerIsMethod !== calleeIsMethod)
+        throw catalogued(
+          "E0605",
+          "control.musttailAbi",
+          ["method vs non-method"],
+          call.start,
+          call.end,
+        );
+      const calleeHasEnv =
+        calleeIsClosure ||
+        targetBody.tailcall === true ||
+        targetInst.tailEnv === true;
+      if (callerHasEnv !== calleeHasEnv)
+        throw catalogued(
+          "E0605",
+          "control.musttailAbi",
+          ["mark both caller and callee with '@tailcall' or use matching handler functions"],
+          call.start,
+          call.end,
+        );
       if (targetInst.signature !== undefined) {
         calleeParams = [...targetInst.signature!];
       } else {
@@ -4113,6 +4165,14 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           ? callReturnType
           : targetInst.returns;
     } else {
+      if (callerIsMethod)
+        throw catalogued(
+          "E0605",
+          "control.musttailAbi",
+          ["indirect handler-table '@musttail' cannot be used inside a method"],
+          call.start,
+          call.end,
+        );
       if (isPlainFn) this.host.instance().tailEnv = true;
       const calleeType = this.host.instance().types.get(call.callee);
       const r0 =
