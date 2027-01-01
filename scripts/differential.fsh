@@ -6,11 +6,12 @@
 // needs `bun` on PATH, and its answers are those of the Bun it finds, whose version it prints.
 //
 // A program is compared when it states only what it prints: `expect:` lines and none of `error:`,
-// `panic:`, `fails:`, `stderr:`, `stdin:`, `link:` or `mode: parse`, and it is a file or a case of
-// one, not a directory. It is written out as a `.ts` file whose `console.log` prints as Node's
-// does, which is what fishc follows, with a call of its `main`, and run where the golden runner
-// runs it, with the environment it gives. A program Bun refuses, or that ends in an error or runs
-// past its limit there, is not TypeScript as far as this goes, and is only counted.
+// `panic:`, `fails:`, `stderr:`, `stdin:`, `link:`, `exit:` or `mode: parse`, and it runs on this
+// OS and is a file or a case of one, not a directory. It is written out as a `.ts` file whose
+// `console.log` prints as Node's does, which is what fishc follows, with a call of its `main`
+// when it does not call `main` itself, and run where the golden runner runs it, with the
+// arguments and environment its directives give. A program Bun refuses, or that ends in an error
+// or runs past its limit there, is not TypeScript as far as this goes, and is only counted.
 //
 // `tests/differential.txt` lists the programs known to print something else, each under a
 // `## <why>` line. A program that differs and isn't listed fails the run, and so does one listed
@@ -40,13 +41,23 @@ import {
 const PREAMBLE =
   'import { formatWithOptions as __format } from "node:util";\nconsole.log = (...values: unknown[]) => { process.stdout.write(__format({}, ...values) + "\\n"); };\n';
 // The directives that state more than what a program prints.
-const UNCOMPARED = ["error", "panic", "fails", "stderr", "stdin", "link"];
+const UNCOMPARED = [
+  "error",
+  "panic",
+  "fails",
+  "stderr",
+  "stdin",
+  "link",
+  "exit",
+];
 const LIMIT = 10000;
 
 function compared(src: string): boolean {
   if (src.includes("// mode: parse") || directive(src, "expect").length === 0)
     return false;
-  return !UNCOMPARED.some((key) => directive(src, key).length > 0);
+  if (UNCOMPARED.some((key) => directive(src, key).length > 0)) return false;
+  const named = directive(src, "os");
+  return named.length === 0 || named.some((n) => n.trim() === process.platform);
 }
 
 // A main declared after other statements on its line counts, as a one-line case writes it.
@@ -54,6 +65,17 @@ function declaresMain(src: string): boolean {
   return src
     .split("\n")
     .some((line) => /(^|[;}]\s*)(export )?(async )?function main\(/.test(line));
+}
+
+// A top-level `main()` call already invokes `main`, so the harness should not call it a second time.
+function callsMain(src: string): boolean {
+  return src
+    .split("\n")
+    .some((line) =>
+      /^(if\s*\(\s*import\.meta\.main\s*\)\s*)?(await\s+)?main\(\s*\)\s*;?\s*$/.test(
+        line,
+      ),
+    );
 }
 
 // The programs the list names, each with the reason it is under.
@@ -89,9 +111,16 @@ function firstDifference(
 }
 
 // A program written out for Bun, and what it expects to print.
-type Job = { name: string; file: string; expected: string };
+type Job = {
+  name: string;
+  file: string;
+  expected: string;
+  args: string[];
+  env: string[];
+};
 
 type Queue = {
+  bun: string;
   jobs: Job[];
   next: Atomic<i64>;
   root: string;
@@ -107,15 +136,16 @@ async function worker(q: shared<Queue>): Promise<Ran[]> {
   while (true) {
     const i = q.next.add(1);
     if (i >= (q.jobs.length as i64)) return out;
-    const file = q.jobs[i as usize]!.file;
+    const job = q.jobs[i as usize]!.clone();
     try {
-      const run = await ran(
-        ["bun", "run", file],
-        q.root,
-        q.env.clone(),
-        null,
-        LIMIT,
-      );
+      let cmd = [q.bun, "run", job.file];
+      for (const a of job.args) cmd.push(JSON.parse<string>(a));
+      let env = q.env.clone();
+      for (const e of job.env) {
+        const at = e.indexOf("=");
+        if (at > 0) env[e.slice(0, at)] = e.slice(at + 1);
+      }
+      const run = await ran(cmd, q.root, env, null, LIMIT);
       out.push({
         at: i,
         ok: !run.timedOut && run.exitCode === 0 && run.signal === "",
@@ -144,15 +174,15 @@ async function main(): Promise<void> throws IoError {
   const dir = join(root, "tests", "programs");
   // The golden runner's environment, which a program may read.
   const env = environment("FISH_LEAKS");
+  let bun = "bun";
+  try {
+    const found = await ran(["which", "bun"], root, env.clone(), null, LIMIT);
+    if (found.exitCode === 0 && found.stdout.trim() !== "")
+      bun = found.stdout.trim();
+  } catch (_e) {}
   let version = "";
   try {
-    const asked = await ran(
-      ["bun", "--version"],
-      root,
-      env.clone(),
-      null,
-      LIMIT,
-    );
+    const asked = await ran([bun, "--version"], root, env.clone(), null, LIMIT);
     if (asked.exitCode === 0) version = asked.stdout.trim();
   } catch (_e) {}
   if (version === "") {
@@ -184,14 +214,25 @@ async function main(): Promise<void> throws IoError {
       const file = join(folder, "main.ts");
       writeFileSync(
         file,
-        PREAMBLE + p.src + (declaresMain(p.src) ? "\nawait main();\n" : "\n"),
+        PREAMBLE +
+          p.src +
+          (declaresMain(p.src) && !callsMain(p.src)
+            ? "\nawait main();\n"
+            : "\n"),
       );
       let expected = "";
       for (const line of directive(p.src, "expect")) expected += line + "\n";
-      jobList.push({ name: p.name, file, expected });
+      jobList.push({
+        name: p.name,
+        file,
+        expected,
+        args: directive(p.src, "args"),
+        env: directive(p.src, "env"),
+      });
     }
   }
   const q = shared<Queue>({
+    bun,
     jobs: jobList.clone(),
     next: new Atomic(0),
     root,
