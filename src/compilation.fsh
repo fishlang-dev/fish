@@ -296,7 +296,13 @@ export type Counts = {
 export type Session = {
   locking: Locking;
   engineHook: boolean;
-  std: { kept: Stmt[][]; times: usize[]; parses: usize; last: usize };
+  std: {
+    kept: Stmt[][];
+    times: usize[];
+    parses: usize;
+    last: usize;
+    eager?: boolean;
+  };
   regex?: RegexTables;
   timings?: Timings;
   failed?: string[];
