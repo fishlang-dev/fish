@@ -9,7 +9,7 @@ import {
   statSync,
   writeFileSync,
 } from "std:fs";
-import { basename, dirname, join } from "std:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "std:path";
 import type { RouteRow } from "./compilation.fsh";
 import { envReport, formatTypeNode } from "./envref.fsh";
 import { findManifest, readManifest } from "./manifest.fsh";
@@ -145,6 +145,11 @@ export function validImageRef(s: string): boolean {
     if (code < 0x20 || code === 0x7f) return false;
   }
   return !/\s/.test(s);
+}
+
+// Whether `s` is a valid POSIX/Kubernetes environment variable name.
+export function validEnvVarName(s: string): boolean {
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(s);
 }
 
 // Whether an environment variable should be treated as a secret based on its type or name.
@@ -693,6 +698,13 @@ export function extractDeployPlan(
   let envVars: DeployEnvVar[] = [];
   for (const v of envMap.values()) envVars.push(v.clone());
   envVars.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  for (const v of envVars) {
+    if (!validEnvVarName(v.name)) {
+      return {
+        error: `invalid environment variable name '${v.name}': must match ^[A-Za-z_][A-Za-z0-9_]*$`,
+      };
+    }
+  }
 
   // 7. Also check PORT / HTTP_PORT default values in env vars.
   for (const v of envVars) {
@@ -1122,9 +1134,9 @@ function tfVariables(
   secrets: Ref<TfVarBinding[]>,
 ): string {
   let blocks: string[] = [
-    `variable "namespace" {\n  type        = string\n  description = "Kubernetes namespace for ${plan.appName}"\n  default     = ${hclString(plan.namespace)}\n}`,
-    `variable "image" {\n  type        = string\n  description = "Container image reference for ${plan.appName}"\n  default     = ${hclString(plan.image)}\n}`,
-    `variable "replicas" {\n  type        = number\n  description = "Replica count for ${plan.appName}"\n  default     = ${plan.replicas}\n}`,
+    `variable "namespace" {\n  type        = string\n  description = ${hclString(`Kubernetes namespace for ${plan.appName}`)}\n  default     = ${hclString(plan.namespace)}\n}`,
+    `variable "image" {\n  type        = string\n  description = ${hclString(`Container image reference for ${plan.appName}`)}\n  default     = ${hclString(plan.image)}\n}`,
+    `variable "replicas" {\n  type        = number\n  description = ${hclString(`Replica count for ${plan.appName}`)}\n  default     = ${plan.replicas}\n}`,
   ];
   for (const b of plain) {
     let lines: string[] = [
@@ -1523,17 +1535,37 @@ export function formatDeployStdout(
 }
 
 // Writes emitted deploy files into `outDir`, returning the written paths.
-/** @throws {IoError} */
+/** @throws {Error | IoError} */
 export function writeDeployFiles(
   outDir: string,
   files: Ref<DeployFile[]>,
 ): string[] {
-  mkdirSync(outDir, { recursive: true });
-  let written: string[] = [];
+  if (outDir.trim() === "")
+    throw new Error("deploy output directory must not be empty");
+  const root = resolve(outDir);
+  const prefix = root.endsWith(sep) ? root : `${root}${sep}`;
+  let targets: { dest: string; content: string }[] = [];
   for (const f of files) {
-    const dest = join(outDir, f.path);
-    writeFileSync(dest, f.content);
-    written.push(dest);
+    if (
+      f.path === "" ||
+      isAbsolute(f.path) ||
+      f.path.includes("\\") ||
+      f.path.includes("\0") ||
+      f.path.split("/").some((seg) => seg === "..")
+    ) {
+      throw new Error(`unsafe deploy output path '${f.path}'`);
+    }
+    const dest = resolve(root, f.path);
+    if (!dest.startsWith(prefix)) {
+      throw new Error(`deploy output path '${f.path}' escapes '${outDir}'`);
+    }
+    targets.push({ dest, content: f.content });
+  }
+  mkdirSync(root, { recursive: true });
+  let written: string[] = [];
+  for (const t of targets) {
+    writeFileSync(t.dest, t.content);
+    written.push(t.dest);
   }
   return written;
 }

@@ -20,6 +20,7 @@ import {
   sanitizeDnsLabel,
   tfIdent,
   validDnsLabel,
+  validEnvVarName,
   validImageRef,
   writeDeployFiles,
   yamlString,
@@ -497,4 +498,70 @@ test("extractDeployPlan rejects invalid --name, --namespace, --replicas and --im
   });
   assert(badImage.error !== undefined, "image with newline rejected");
   removed(badImage.dir);
+});
+
+test("validEnvVarName and extractDeployPlan reject invalid environment variable names", () => {
+  assert(validEnvVarName("DATABASE_URL"), "valid env var name");
+  assert(validEnvVarName("_PRIVATE_1"), "leading underscore valid");
+  assert(!validEnvVarName(""), "empty env var name rejected");
+  assert(!validEnvVarName("1BAD"), "leading digit rejected");
+  assert(!validEnvVarName("BAD NAME"), "space rejected");
+  assert(!validEnvVarName("bad/key"), "slash rejected");
+  assert(!validEnvVarName("bad-key"), "dash rejected");
+
+  const badEnv = setupProject([
+    [
+      "src/main.fsh",
+      `function main(): void {
+  const x = process.env["BAD NAME"];
+  console.log(x ?? "");
+}
+`,
+    ],
+  ]);
+  assert(
+    badEnv.error !== undefined,
+    "invalid process.env key should fail extractDeployPlan",
+  );
+  removed(badEnv.dir);
+});
+
+test("writeDeployFiles rejects empty outDir and path traversal attempts", () => {
+  const dir = scratch("fish-deploy-guard-");
+  const outDir = join(dir, "out");
+
+  let threwEmpty = false;
+  try {
+    writeDeployFiles("", [{ path: "deployment.yaml", content: "ok\n" }]);
+  } catch (_e) {
+    threwEmpty = true;
+  }
+  assert(threwEmpty, "empty outDir should throw");
+
+  let threwParent = false;
+  try {
+    writeDeployFiles(outDir, [{ path: "../escape.yaml", content: "bad\n" }]);
+  } catch (_e) {
+    threwParent = true;
+  }
+  assert(threwParent, "../escape.yaml should throw");
+  assert(!existsSync(join(dir, "escape.yaml")), "escaped file not written");
+
+  let threwAbs = false;
+  try {
+    writeDeployFiles(outDir, [{ path: "/tmp/escape.yaml", content: "bad\n" }]);
+  } catch (_e) {
+    threwAbs = true;
+  }
+  assert(threwAbs, "/tmp/escape.yaml should throw");
+
+  let threwBackslash = false;
+  try {
+    writeDeployFiles(outDir, [{ path: "..\\escape.yaml", content: "bad\n" }]);
+  } catch (_e) {
+    threwBackslash = true;
+  }
+  assert(threwBackslash, "backslash path should throw");
+
+  removed(dir);
 });
