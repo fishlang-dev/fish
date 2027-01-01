@@ -6,7 +6,7 @@ import { readFileSync } from "std:fs";
 import { expanded, sourced } from "./analysis.fsh";
 import { bodyOf, type InstanceId } from "./arenas.fsh";
 import { check, type Checked } from "./check.fsh";
-import { comptimeCall, type ComptimeHost } from "./comptime.fsh";
+import { comptimeCall, ComptimeHost } from "./comptime.fsh";
 import {
   newCompilation,
   type BuildScriptRun,
@@ -118,7 +118,8 @@ export function buildScriptSource(
   )
     return { error: shapeError(script, at), looked };
   try {
-    const value = comptimeCall(host, id!, [], { start, end: start + 1 });
+    let comptime = new ComptimeHost(host.tables);
+    const value = comptimeCall(comptime, id!, [], { start, end: start + 1 });
     if (typeof value === "string") return { text: value, looked };
     return { error: shapeError(script, at), looked };
   } catch (e) {
@@ -199,17 +200,13 @@ function failed(
 }
 
 // The checked script, as the host comptime runs its `build` in: every function in it is checked.
-class ScriptHost implements ComptimeHost {
+class ScriptHost {
   tables: Tables;
   instances: InstanceId[];
 
   constructor(checked: Checked) {
     this.tables = checked.tables;
     this.instances = checked.instances;
-  }
-
-  ensureChecked(this: Mut<this>, _id: InstanceId): boolean {
-    return true;
   }
 
   // The instance of the function written at `start`.

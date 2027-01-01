@@ -7,6 +7,7 @@ import type { InstanceId } from "../../src/arenas.fsh";
 import { flagsOf, usageOf } from "../../src/commands.fsh";
 import { newSession, type Tables } from "../../src/compilation.fsh";
 import {
+  ComptimeHost,
   display,
   runProgram,
   type InterpretOptions,
@@ -16,16 +17,6 @@ import {
 import { MEMORY } from "../../src/modules.fsh";
 import { shown } from "../../src/repl.fsh";
 import { same, scratch } from "./support.fsh";
-
-class TestHost {
-  tables: Tables;
-  constructor(tables: Tables) {
-    this.tables = tables;
-  }
-  ensureChecked(this: Mut<this>, _id: InstanceId): boolean {
-    return true;
-  }
-}
 
 function formatLines(
   typing: Ref<Tables["typing"]>,
@@ -58,7 +49,7 @@ function interpret(
     if (made.checked.tables.arenas.instanceOf(id).symbol === "main")
       mainId = id;
   if (mainId === undefined) throw new Error("test program has no main()");
-  let host = new TestHost(made.checked.tables);
+  let host = new ComptimeHost(made.checked.tables);
   const run = runProgram(host, mainId!, options);
   if (run.kind === "exited") {
     return {

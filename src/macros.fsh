@@ -6,8 +6,8 @@ import {
   AstValues,
   comptimeBody,
   comptimeCall,
+  ComptimeHost,
   copyValue,
-  type ComptimeHost,
 } from "./comptime.fsh";
 import {
   macroCompilation,
@@ -590,7 +590,8 @@ function lintAll(
         input,
         lint.params[0]!,
       );
-      const result = comptimeCall(host, id, [value], {
+      let comptime = new ComptimeHost(host.tables);
+      const result = comptimeCall(comptime, id, [value], {
         start: d.start,
         end: d.end,
       });
@@ -847,7 +848,7 @@ function applyBuiltinsAndTc39(
 
 // The checked macro code, as the host comptime runs the macros in: every function in it is
 // checked already.
-export class MacroHost implements ComptimeHost {
+export class MacroHost {
   tables: Tables;
   instances: InstanceId[];
   byName = new Map<string, InstanceId>();
@@ -869,10 +870,6 @@ export class MacroHost implements ComptimeHost {
       )
         this.usesDeclarationOf = true;
     }
-  }
-
-  ensureChecked(this: Mut<this>, _id: InstanceId): boolean {
-    return true;
   }
 }
 
@@ -3459,7 +3456,8 @@ function run(
       args.push(
         argumentValue(host, ready.args[i]!, pending.decorator, i, types[i]!),
       );
-    result = comptimeCall(host, id, args, {
+    let comptime = new ComptimeHost(host.tables);
+    result = comptimeCall(comptime, id, args, {
       start: nearest.start,
       end: nearest.end,
     });
@@ -3675,7 +3673,8 @@ function argumentValue(
       host,
       `const ${name !== undefined ? name : ""}`,
     );
-    return comptimeBody(host, constant);
+    let comptime = new ComptimeHost(host.tables);
+    return comptimeBody(comptime, constant);
   }
   const fallback: Ref<Expr | undefined> = a.expr;
   let node: Expr;

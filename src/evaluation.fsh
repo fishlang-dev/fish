@@ -6,6 +6,7 @@ import { catalogued, CompileError } from "./diag.fsh";
 import {
   comptimeBody,
   comptimeFold,
+  ComptimeHost,
   comptimeValue,
   toFloat,
 } from "./comptime.fsh";
@@ -263,7 +264,8 @@ export class Evaluation<H extends CodegenHost> {
         const part2 = this.host.current;
         try {
           this.host.ranComptime.add(this.host.current);
-          const comptimeValue2 = comptimeValue(this.host, part2, e);
+          let host = new ComptimeHost(this.host.tables);
+          const comptimeValue2 = comptimeValue(host, part2, e);
           const get4 = this.host.typeAt(e)!;
           return this.constants().bake(comptimeValue2, get4);
         } catch (err) {
@@ -526,7 +528,8 @@ export class Evaluation<H extends CodegenHost> {
             return held;
           }
           try {
-            const baked = comptimeBody(this.host, read);
+            let host = new ComptimeHost(this.host.tables);
+            const baked = comptimeBody(host, read);
             const get7 = this.host.typeAt(e)!;
             return this.constants().bake(baked, get7);
           } catch (err) {
@@ -1731,7 +1734,8 @@ export class Evaluation<H extends CodegenHost> {
     // What the call gives now depends on the callee's body, as a comptime expression's does.
     const here = this.host.current;
     this.host.ranComptime.add(here);
-    const v = comptimeFold(this.host, here, e, FOLD_STEPS);
+    let host = new ComptimeHost(this.host.tables);
+    const v = comptimeFold(host, here, e, FOLD_STEPS);
     return v === undefined ? undefined : this.constants().bake(v, type);
   }
 

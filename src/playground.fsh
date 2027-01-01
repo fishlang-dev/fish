@@ -5,7 +5,7 @@
 import { analyze } from "./analysis.fsh";
 import type { InstanceId } from "./arenas.fsh";
 import { newSession, type Tables, type Value } from "./compilation.fsh";
-import { display, runMain } from "./comptime.fsh";
+import { ComptimeHost, display, runMain } from "./comptime.fsh";
 import { CompileError, locate, type BorrowEvent } from "./diag.fsh";
 import { explainBorrows } from "./explain.fsh";
 import { MEMORY } from "./modules.fsh";
@@ -35,18 +35,6 @@ export type Answer = {
 const FILE = `${MEMORY}main.fsh`;
 // The checker's ownership errors, which the explainer can show the moves and loans behind.
 const OWNERSHIP = new Set(["E0201", "E0202", "E0203", "E0204", "E0205"]);
-
-class PlayHost {
-  tables: Tables;
-
-  constructor(tables: Tables) {
-    this.tables = tables;
-  }
-
-  ensureChecked(this: Mut<this>, _id: InstanceId): boolean {
-    return true;
-  }
-}
 
 function diagnostic(
   src: string,
@@ -108,7 +96,7 @@ export function answer(src: string): Answer {
       out.note = "the program has no main() to run";
       return out;
     }
-    let host = new PlayHost(made.checked.tables);
+    let host = new ComptimeHost(made.checked.tables);
     const run = runMain(host, main);
     for (const line of run.printed)
       out.output.push(printedLine(host.tables.typing, line));
