@@ -939,103 +939,16 @@ async function worker(q: shared<Queue>): Promise<Seen> {
     ["worker"],
     q.workerPool,
   );
-  while (true) {
-    if (q.stop.load() === 1) break;
-    const wi = q.next.add(1);
-    if (wi >= (q.work.length as i64)) break;
-    const item = q.work[wi as usize]!.clone();
-    if (item.batchFile === "") {
-      const res = await runSingle(
-        q.clone(),
-        item.programIndices[0]!,
-        fcWorker,
-        failed,
-        times,
-        updates,
-      );
-      if (res.cacheKind === 1) primaryHits++;
-      else if (res.cacheKind === 2) irHits++;
-      else if (res.cacheKind === 0) builtCount++;
-      if (res.interpretKind === 1) {
-        interpretStats.totalRunnable++;
-        interpretStats.interpretedCount++;
-      } else if (res.interpretKind === 2) {
-        interpretStats.totalRunnable++;
-        interpretStats.ineligibleCount++;
-      }
-      continue;
-    }
-    let batchPrograms: Program[] = [];
-    for (const idx of item.programIndices)
-      batchPrograms.push(q.programs[idx]!.clone());
-    let extraFlags: string[] = [];
-    if (q.wine !== "") {
-      for (const a of [
-        "--target",
-        "x86_64-w64-windows-gnu",
-        "--sysroot",
-        q.wine,
-      ])
-        extraFlags.push(a);
-    }
-    if (q.release) extraFlags.push("--release");
-    const batchDir = join(q.tmp, "batches", binaryName(item.batchFile));
-    let batchBin = "";
-    let buildMs: f64 = 0;
-    let batchOk = false;
-    try {
-      const materialized = writeBatchFiles(batchDir, batchPrograms);
-      if (materialized !== undefined) {
-        const entry =
-          q.cache === ""
-            ? ""
-            : join(
-                q.cache,
-                batchBuildKey(item.batchFile, extraFlags, batchPrograms),
-              );
-        const hit =
-          entry === "" ? undefined : keptBatchBinary(entry, item.batchFile);
-        if (hit !== undefined) {
-          batchBin = hit!;
-          primaryHits++;
-          batchOk = true;
-        } else {
-          const buildStart = performance.now();
-          const out = join(
-            q.tmp,
-            `batch_${binaryName(item.batchFile)}${q.wine === "" ? "" : ".exe"}`,
-          );
-          const args = [
-            q.fishc,
-            "build",
-            "batch_main.fsh",
-            "-o",
-            out,
-            ...extraFlags,
-          ];
-          const built = await fcWorker.runArgs(args, batchDir, 300000);
-          buildMs = performance.now() - buildStart;
-          if (built.exitCode === 0 && !built.timedOut) {
-            batchBin =
-              entry === ""
-                ? out
-                : keepBatchBuild(entry, built, out, item.batchFile);
-            builtCount++;
-            batchOk = true;
-          }
-        }
-      }
-    } catch (_e) {
-      batchOk = false;
-    }
-    if (!batchOk) {
-      // Fall back to building and running each case individually so one case's compile error
-      // fails only that case while the other cases in the file still pass.
-      for (const idx of item.programIndices) {
-        if (q.stop.load() === 1) break;
+  try {
+    while (true) {
+      if (q.stop.load() === 1) break;
+      const wi = q.next.add(1);
+      if (wi >= (q.work.length as i64)) break;
+      const item = q.work[wi as usize]!.clone();
+      if (item.batchFile === "") {
         const res = await runSingle(
           q.clone(),
-          idx,
+          item.programIndices[0]!,
           fcWorker,
           failed,
           times,
@@ -1044,51 +957,142 @@ async function worker(q: shared<Queue>): Promise<Seen> {
         if (res.cacheKind === 1) primaryHits++;
         else if (res.cacheKind === 2) irHits++;
         else if (res.cacheKind === 0) builtCount++;
+        if (res.interpretKind === 1) {
+          interpretStats.totalRunnable++;
+          interpretStats.interpretedCount++;
+        } else if (res.interpretKind === 2) {
+          interpretStats.totalRunnable++;
+          interpretStats.ineligibleCount++;
+        }
+        continue;
       }
-      continue;
-    }
-    const buildShare = buildMs / (item.programIndices.length as f64);
-    for (let c: usize = 0; c < item.programIndices.length; c++) {
-      if (q.stop.load() === 1) break;
-      q.started.add(1);
-      const progIdx = item.programIndices[c]!;
-      const p = q.programs[progIdx]!.clone();
-      const caseStart = performance.now();
-      let cmd = runner(q.wine, q.tmp, batchBin, []);
-      cmd.push(String(c));
-      let env = environment("FISH_LEAKS");
-      env["FISH_CRASH_DIR"] = q.tmp;
-      let run: Outcome;
+      let batchPrograms: Program[] = [];
+      for (const idx of item.programIndices)
+        batchPrograms.push(q.programs[idx]!.clone());
+      let extraFlags: string[] = [];
+      if (q.wine !== "") {
+        for (const a of [
+          "--target",
+          "x86_64-w64-windows-gnu",
+          "--sysroot",
+          q.wine,
+        ])
+          extraFlags.push(a);
+      }
+      if (q.release) extraFlags.push("--release");
+      const batchDir = join(q.tmp, "batches", binaryName(item.batchFile));
+      let batchBin = "";
+      let buildMs: f64 = 0;
+      let batchOk = false;
       try {
-        run = await ran(
-          cmd,
-          process.cwd(),
-          env,
-          null,
-          limit(p) * (q.wine === "" ? 1 : 3),
-        );
-      } catch (e) {
-        run = {
-          ...nothing(),
-          failed: true,
-          printed: `the runner failed: ${e.message}`,
-        };
+        const materialized = writeBatchFiles(batchDir, batchPrograms);
+        if (materialized !== undefined) {
+          const entry =
+            q.cache === ""
+              ? ""
+              : join(
+                  q.cache,
+                  batchBuildKey(item.batchFile, extraFlags, batchPrograms),
+                );
+          const hit =
+            entry === "" ? undefined : keptBatchBinary(entry, item.batchFile);
+          if (hit !== undefined) {
+            batchBin = hit!;
+            primaryHits++;
+            batchOk = true;
+          } else {
+            const buildStart = performance.now();
+            const out = join(
+              q.tmp,
+              `batch_${binaryName(item.batchFile)}${q.wine === "" ? "" : ".exe"}`,
+            );
+            const args = [
+              q.fishc,
+              "build",
+              "batch_main.fsh",
+              "-o",
+              out,
+              ...extraFlags,
+            ];
+            const built = await fcWorker.runArgs(args, batchDir, 300000);
+            buildMs = performance.now() - buildStart;
+            if (built.exitCode === 0 && !built.timedOut) {
+              batchBin =
+                entry === ""
+                  ? out
+                  : keepBatchBuild(entry, built, out, item.batchFile);
+              builtCount++;
+              batchOk = true;
+            }
+          }
+        }
+      } catch (_e) {
+        batchOk = false;
       }
-      const why = verdict(p.clone(), run.clone(), q.spec);
-      finishOutcome(
-        q.clone(),
-        progIdx as i64,
-        p,
-        run,
-        why,
-        buildShare + (performance.now() - caseStart),
-        failed,
-        times,
-        updates,
-      );
+      if (!batchOk) {
+        // Fall back to building and running each case individually so one case's compile error
+        // fails only that case while the other cases in the file still pass.
+        for (const idx of item.programIndices) {
+          if (q.stop.load() === 1) break;
+          const res = await runSingle(
+            q.clone(),
+            idx,
+            fcWorker,
+            failed,
+            times,
+            updates,
+          );
+          if (res.cacheKind === 1) primaryHits++;
+          else if (res.cacheKind === 2) irHits++;
+          else if (res.cacheKind === 0) builtCount++;
+        }
+        continue;
+      }
+      const buildShare = buildMs / (item.programIndices.length as f64);
+      for (let c: usize = 0; c < item.programIndices.length; c++) {
+        if (q.stop.load() === 1) break;
+        q.started.add(1);
+        const progIdx = item.programIndices[c]!;
+        const p = q.programs[progIdx]!.clone();
+        const caseStart = performance.now();
+        let cmd = runner(q.wine, q.tmp, batchBin, []);
+        cmd.push(String(c));
+        let env = environment("FISH_LEAKS");
+        env["FISH_CRASH_DIR"] = q.tmp;
+        let run: Outcome;
+        try {
+          run = await ran(
+            cmd,
+            process.cwd(),
+            env,
+            null,
+            limit(p) * (q.wine === "" ? 1 : 3),
+          );
+        } catch (e) {
+          run = {
+            ...nothing(),
+            failed: true,
+            printed: `the runner failed: ${e.message}`,
+          };
+        }
+        const why = verdict(p.clone(), run.clone(), q.spec);
+        finishOutcome(
+          q.clone(),
+          progIdx as i64,
+          p,
+          run,
+          why,
+          buildShare + (performance.now() - caseStart),
+          failed,
+          times,
+          updates,
+        );
+      }
     }
+    await fcWorker.close();
+  } finally {
+    fcWorker.dispose();
   }
-  await fcWorker.close();
   return {
     failed,
     times,
@@ -1262,7 +1266,6 @@ async function failure(
   irTarget: string,
   spec: boolean,
   release: boolean,
-  workerPool = false,
   diffRuntime = "",
   interpret = false,
 ): Promise<string> {
@@ -1270,7 +1273,7 @@ async function failure(
     fishc.clone(),
     environment("NO_COLOR"),
     ["worker"],
-    workerPool,
+    false,
   );
   const seen = await checked(
     fishc,
@@ -1287,7 +1290,6 @@ async function failure(
     diffRuntime,
     interpret,
   );
-  await fcWorker.close();
   return seen.why;
 }
 
@@ -1695,7 +1697,6 @@ async function main(): Promise<void> throws IoError {
               "",
               spec,
               release,
-              useWorkerPool,
               diffRuntime,
               interpret,
             );

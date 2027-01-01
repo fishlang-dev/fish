@@ -1061,7 +1061,9 @@ export function handleWorkerRequest(
 
     let runtimeUnitOverrides: RuntimeUnitOverride[] = [];
     if (req.runtimeUnits !== undefined && req.runtimeUnits!.length > 0) {
-      const parsedUnits = parseRuntimeUnitFlags(req.runtimeUnits!);
+      const parsedUnits = parseRuntimeUnitFlags(req.runtimeUnits!, {
+        sourceRoot: sourceRoot(),
+      });
       if (!parsedUnits.ok)
         return {
           id: req.id.clone(),
@@ -1279,19 +1281,30 @@ async function runWorkerSocket(socketPath: string): Promise<void> {
     const conn = await UnixStream.connect(socketPath);
     const encoder = new TextEncoder();
     const decoder = new TextDecoder();
-    let pending = "";
+    let pending: u8[] = [];
     let done = false;
     while (!done) {
       const got = await conn.read(65536);
       if (got.length === 0) break;
-      pending += decoder.decode(got);
+      for (const b of got) pending.push(b);
       while (true) {
-        const nl = pending.indexOf("\n");
+        let nl: i64 = -1;
+        for (let i: usize = 0; i < pending.length; i++) {
+          if (pending[i]! === 10) {
+            nl = i as i64;
+            break;
+          }
+        }
         if (nl < 0) break;
-        let line = pending.slice(0, nl);
-        if (line.endsWith("\r"))
-          line = line.slice(0, (line.length as i64) - 1);
-        pending = pending.slice(nl + 1);
+        let end = nl as usize;
+        if (end > 0 && pending[end - 1]! === 13) end = end - 1;
+        let lineBytes: u8[] = [];
+        for (let i: usize = 0; i < end; i++) lineBytes.push(pending[i]!);
+        let rest: u8[] = [];
+        for (let i: usize = (nl as usize) + 1; i < pending.length; i++)
+          rest.push(pending[i]!);
+        pending = rest;
+        const line = decoder.decode(lineBytes);
         if (line.trim() === "") continue;
         const parsed = parseWorkerRequest(line);
         if (!parsed.ok) {

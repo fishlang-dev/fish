@@ -3,7 +3,7 @@
 // restarting it automatically if it ever crashes unexpectedly and falling back cleanly when
 // the configured `fishc` binary does not support worker mode.
 import { spawn as spawnChild, spawnSync } from "std:child_process";
-import { rmSync } from "std:fs";
+import { chmodSync, rmSync } from "std:fs";
 import { tmpdir } from "std:os";
 import { join } from "std:path";
 import { environment, ran, type Outcome } from "./harness.fsh";
@@ -193,6 +193,17 @@ export async function probeWorkerSupport(fishc: string): Promise<boolean> {
 type RequestWatch = { timedOut: Atomic<boolean> };
 
 const WORKER_SOCKET_SEQ = new Atomic<i64>(0);
+const STARTUP_TIMEOUT_MS: i64 = 10000;
+const CLOSE_GRACE_MS: i64 = 2000;
+const MAX_SUN_PATH_LEN: i64 = 95;
+
+function workerSocketPath(seq: i64): string {
+  const name = `fishw-${process.pid}-${seq}.sock`;
+  const candidate = join(tmpdir(), name);
+  return (candidate.length as i64) <= MAX_SUN_PATH_LEN
+    ? candidate
+    : join("/tmp", name);
+}
 
 function removeSocketFile(path: string): void {
   try {
@@ -204,41 +215,68 @@ async function drainStream(stream: Dyn<AsyncGenerator<string>>): Promise<void> {
   for await (const _chunk of stream) {}
 }
 
+type StartupResult = { conn: UnixStream | null };
+
 async function watchChildExit(
   exited: Promise<i64>,
   done: Channel<i64>,
+  startup: Channel<StartupResult>,
 ): Promise<void> {
   const code = await exited;
+  const _woke = startup.trySend({ conn: null });
   await done.send(code);
   done.close();
 }
 
+async function acceptOnce(
+  listener: UnixListener,
+  startup: Channel<StartupResult>,
+): Promise<void> {
+  try {
+    const conn = await listener.accept();
+    const _sent = startup.trySend({ conn });
+  } catch (_e) {
+    const _sent = startup.trySend({ conn: null });
+  }
+}
+
 async function readSocketLine(
   conn: Ref<UnixStream>,
-  initialPending: string,
-): Promise<{ line: string | null; pending: string }> {
+  initialPending: u8[],
+): Promise<{ line: string | null; pending: u8[] }> {
   const decoder = new TextDecoder();
   let buf = initialPending;
   while (true) {
-    const nl = buf.indexOf("\n");
+    let nl: i64 = -1;
+    for (let i: usize = 0; i < buf.length; i++) {
+      if (buf[i]! === 10) {
+        nl = i as i64;
+        break;
+      }
+    }
     if (nl >= 0) {
-      let line = buf.slice(0, nl);
-      if (line.endsWith("\r"))
-        line = line.slice(0, (line.length as i64) - 1);
-      return { line, pending: buf.slice(nl + 1) };
+      let end = nl as usize;
+      if (end > 0 && buf[end - 1]! === 13) end = end - 1;
+      let lineBytes: u8[] = [];
+      for (let i: usize = 0; i < end; i++) lineBytes.push(buf[i]!);
+      let rest: u8[] = [];
+      for (let i: usize = (nl as usize) + 1; i < buf.length; i++)
+        rest.push(buf[i]!);
+      return { line: decoder.decode(lineBytes), pending: rest };
     }
     try {
       const got = await conn.read(65536);
       if (got.length === 0) {
-        if (buf === "") return { line: null, pending: "" };
-        let line = buf;
-        if (line.endsWith("\r"))
-          line = line.slice(0, (line.length as i64) - 1);
-        return { line, pending: "" };
+        if (buf.length === 0) return { line: null, pending: [] };
+        let end = buf.length;
+        if (end > 0 && buf[end - 1]! === 13) end = end - 1;
+        let lineBytes: u8[] = [];
+        for (let i: usize = 0; i < end; i++) lineBytes.push(buf[i]!);
+        return { line: decoder.decode(lineBytes), pending: [] };
       }
-      buf = buf + decoder.decode(got);
+      for (const b of got) buf.push(b);
     } catch (_e) {
-      return { line: null, pending: "" };
+      return { line: null, pending: [] };
     }
   }
 }
@@ -261,7 +299,7 @@ export class FishcWorker {
   enabled: boolean;
   nextId: i64;
   restarts: i64;
-  pending: string;
+  pending: u8[];
   active: ActiveWorker | undefined;
 
   constructor(
@@ -276,33 +314,60 @@ export class FishcWorker {
     this.enabled = enabled;
     this.nextId = 0;
     this.restarts = 0;
-    this.pending = "";
+    this.pending = [];
     this.active = undefined;
   }
 
   private async start(this: Mut<this>): Promise<void> throws IoError {
     const seq = WORKER_SOCKET_SEQ.add(1);
-    const socketPath = join(tmpdir(), `fishw-${process.pid}-${seq}.sock`);
+    const socketPath = workerSocketPath(seq);
     removeSocketFile(socketPath);
     const listener = await UnixListener.bind(socketPath);
+    try {
+      chmodSync(socketPath, 0o600);
+    } catch (_e) {}
     let args = this.workerArgs.clone();
     args.push("--socket");
     args.push(socketPath.clone());
-    const child = spawnChild(this.fishc.clone(), args, {
-      cwd: process.cwd(),
-      env: this.env.clone(),
-    });
+    let pid: i64 = -1;
     const done = new Channel<i64>(1);
-    const pid = child.pid;
-    spawn(drainStream(child.stdout));
-    spawn(drainStream(child.stderr));
-    spawn(watchChildExit(child.exited, done.clone()));
-    const conn = await listener.accept();
-    this.pending = "";
+    const startup = new Channel<StartupResult>(2);
+    try {
+      const child = spawnChild(this.fishc.clone(), args, {
+        cwd: process.cwd(),
+        env: this.env.clone(),
+      });
+      pid = child.pid;
+      spawn(drainStream(child.stdout));
+      spawn(drainStream(child.stderr));
+      spawn(watchChildExit(child.exited, done.clone(), startup.clone()));
+    } catch (e) {
+      removeSocketFile(socketPath);
+      throw e;
+    }
+    spawn(acceptOnce(listener, startup.clone()));
+    const startupWake = startup.clone();
+    const startupTimer = setTimeout(() => {
+      const _sent = startupWake.trySend({ conn: null });
+    }, STARTUP_TIMEOUT_MS);
+    const started = await startup.receive();
+    clearTimeout(startupTimer);
+    if (started === null || started!.conn === null) {
+      if (pid > 0) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch (_e) {}
+      }
+      removeSocketFile(socketPath);
+      throw new IoError(
+        "fishc worker exited or timed out before connecting to its socket",
+      );
+    }
+    this.pending = [];
     this.active = {
       pid,
       socketPath,
-      conn,
+      conn: started!.conn!,
       done,
     };
   }
@@ -312,11 +377,16 @@ export class FishcWorker {
     const pid = this.active!.pid;
     const socketPath = this.active!.socketPath.clone();
     this.active = undefined;
-    this.pending = "";
+    this.pending = [];
     try {
       process.kill(pid, "SIGKILL");
     } catch (_e) {}
     removeSocketFile(socketPath);
+  }
+
+  // Synchronous fallback cleanup safe to call inside `finally` blocks.
+  dispose(this: Mut<this>): void {
+    this.killActive();
   }
 
   async runRequest(
@@ -326,7 +396,21 @@ export class FishcWorker {
   ): Promise<Outcome> throws IoError {
     const encoder = new TextEncoder();
     for (let attempt = 0; attempt < 2; attempt++) {
-      if (this.active === undefined) await this.start();
+      if (this.active === undefined) {
+        try {
+          await this.start();
+        } catch (e) {
+          if (attempt === 0) {
+            this.restarts++;
+            continue;
+          }
+          return {
+            ...emptyOutcome(),
+            exitCode: 1,
+            stderr: `${(e as { message: string }).message}\n`,
+          };
+        }
+      }
       const pid = this.active!.pid;
       const w = shared<RequestWatch>({
         timedOut: new Atomic(false),
@@ -388,6 +472,18 @@ export class FishcWorker {
       }
       try {
         const resp = JSON.parse<WorkerResponse>(line!);
+        if (resp.id !== req.id) {
+          this.killActive();
+          if (attempt === 0) {
+            this.restarts++;
+            continue;
+          }
+          return {
+            ...emptyOutcome(),
+            exitCode: 1,
+            stderr: `fishc worker response id mismatch: expected '${req.id}', got '${resp.id}'\n`,
+          };
+        }
         return {
           ...emptyOutcome(),
           stdout: resp.stdout,
@@ -444,6 +540,11 @@ export class FishcWorker {
     const pid = this.active!.pid;
     const socketPath = this.active!.socketPath.clone();
     const done = this.active!.done.clone();
+    const killTimer = setTimeout(() => {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch (_k) {}
+    }, CLOSE_GRACE_MS);
     try {
       await this.active!.conn.write(
         new TextEncoder().encode(
@@ -456,7 +557,9 @@ export class FishcWorker {
         process.kill(pid, "SIGKILL");
       } catch (_k) {}
     }
+    clearTimeout(killTimer);
     this.active = undefined;
+    this.pending = [];
     removeSocketFile(socketPath);
   }
 }

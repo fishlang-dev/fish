@@ -367,13 +367,13 @@ test("worker builds isolate per-request build flags across sequential builds", (
   }
 });
 
-test("FishcWorker reuses one long-lived child process and restarts after an unexpected crash", async () => {
+test("FishcWorker reuses one long-lived child process, restarts on crash, and recovers from timeout", async () => {
   const dir = scratch("golden-worker-proc-");
   const marker = join(dir, "crashed_once");
   const script = join(dir, "mock_worker.py");
   write(
     script,
-    `import json, os, socket, sys
+    `import json, os, socket, sys, time
 
 sock_path = sys.argv[sys.argv.index("--socket") + 1]
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -392,6 +392,8 @@ for raw in f:
     if req.get("file") == "crash_once.fsh" and not os.path.exists(marker):
         open(marker, "w").close()
         os._exit(139)
+    if req.get("file") == "slow_hang.fsh":
+        time.sleep(5)
     resp = {"id": req.get("id", ""), "exitCode": 0, "stdout": f"pid={os.getpid()}", "stderr": ""}
     f.write((json.dumps(resp) + "\\n").encode("utf-8"))
 s.close()
@@ -399,40 +401,59 @@ s.close()
   );
   let w = new FishcWorker("python3", environment("NO_COLOR"), [script], true);
   try {
-    const args1 = ["fishc", "parse", "a.fsh"];
-    const args2 = ["fishc", "parse", "b.fsh"];
-    const first = await w.runArgs(args1, dir, 15000);
-    const second = await w.runArgs(args2, dir, 15000);
-    assert(first.exitCode === 0, `first failed: ${first.stderr}`);
-    assert(second.exitCode === 0, `second failed: ${second.stderr}`);
-    assert(
-      first.stdout.startsWith("pid="),
-      `expected pid output, got ${first.stdout}`,
-    );
-    same(
-      first.stdout,
-      second.stdout,
-      "sequential requests should be served by the same worker process",
-    );
-    assert(w.restarts === 0, "no restarts before crash");
+    try {
+      const args1 = ["fishc", "parse", "a.fsh"];
+      const args2 = ["fishc", "parse", "b.fsh"];
+      const first = await w.runArgs(args1, dir, 15000);
+      const second = await w.runArgs(args2, dir, 15000);
+      assert(first.exitCode === 0, `first failed: ${first.stderr}`);
+      assert(second.exitCode === 0, `second failed: ${second.stderr}`);
+      assert(
+        first.stdout.startsWith("pid="),
+        `expected pid output, got ${first.stdout}`,
+      );
+      same(
+        first.stdout,
+        second.stdout,
+        "sequential requests should be served by the same worker process",
+      );
+      assert(w.restarts === 0, "no restarts before crash");
 
-    // Trigger an unexpected crash on first attempt; FishcWorker should restart and succeed.
-    const args3 = ["fishc", "parse", "crash_once.fsh"];
-    const third = await w.runArgs(args3, dir, 15000);
-    assert(third.exitCode === 0, `third failed: ${third.stderr}`);
-    assert(w.restarts === 1, `expected 1 restart, got ${w.restarts}`);
-    assert(
-      third.stdout !== first.stdout,
-      "restarted worker should have a new PID",
-    );
-  } catch (e) {
-    assert(false, `FishcWorker test threw: ${e.message}`);
+      // Trigger an unexpected crash on first attempt; FishcWorker should restart and succeed.
+      const args3 = ["fishc", "parse", "crash_once.fsh"];
+      const third = await w.runArgs(args3, dir, 15000);
+      assert(third.exitCode === 0, `third failed: ${third.stderr}`);
+      assert(w.restarts === 1, `expected 1 restart, got ${w.restarts}`);
+      assert(
+        third.stdout !== first.stdout,
+        "restarted worker should have a new PID",
+      );
+
+      // Trigger a request timeout; worker must be killed and subsequent request must succeed.
+      const slowArgs = ["fishc", "parse", "slow_hang.fsh"];
+      const slow = await w.runArgs(slowArgs, dir, 300);
+      assert(slow.timedOut, "slow request should time out");
+      assert(w.active === undefined, "timed-out worker should be killed");
+      const afterTimeout = await w.runArgs(args1, dir, 15000);
+      assert(
+        afterTimeout.exitCode === 0,
+        `request after timeout failed: ${afterTimeout.stderr}`,
+      );
+      assert(
+        afterTimeout.stdout !== third.stdout,
+        "worker started after timeout should have a new PID",
+      );
+    } catch (e) {
+      assert(false, `FishcWorker test threw: ${e.message}`);
+    }
+    await w.close();
+    assert(w.active === undefined, "worker should be closed cleanly");
+  } finally {
+    w.dispose();
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch (_e) {}
   }
-  await w.close();
-  assert(w.active === undefined, "worker should be closed cleanly");
-  try {
-    rmSync(dir, { recursive: true, force: true });
-  } catch (_e) {}
 });
 
 test("tests/run.fsh runs golden cases cleanly with --worker-pool and automatic fallback", async () => {
