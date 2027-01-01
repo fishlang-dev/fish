@@ -29,9 +29,7 @@ const PERCENT: u16 = 37;
 const QUOTE: u16 = 34;
 const LPAREN: u16 = 40;
 const RPAREN: u16 = 41;
-const LBRACE: u16 = 123;
-const COLON: u16 = 58;
-const LOWER_C: u16 = 99;
+const SEMICOLON: u16 = 59;
 const LT: u16 = 60;
 
 // Whether `ir` carries DWARF debug metadata, in which case IR-level folding is skipped
@@ -78,9 +76,9 @@ function readPercentIdent(line: string, at: usize): usize {
   return i;
 }
 
-// End index (exclusive) of an LLVM `c"..."` string constant starting at `c`.
-function readCString(line: string, at: usize): usize {
-  let i = at + 2;
+// End index (exclusive) of a quoted `"..."` literal starting at opening `"`.
+function readQuotedString(line: string, at: usize): usize {
+  let i = at + 1;
   while (i < line.length && line.charCodeAt(i) !== QUOTE) i++;
   if (i < line.length) i++;
   return i;
@@ -93,7 +91,7 @@ function unquoteSym(sym: string): string {
     : bare;
 }
 
-// Symbols referenced by LLVM special globals that must not be removed or renamed.
+// Unquoted symbol names referenced by LLVM special globals that must not be removed or renamed.
 function pinnedSymbols(lines: Ref<string[]>): Set<string> {
   let pinned = new Set<string>();
   for (const line of lines) {
@@ -106,9 +104,15 @@ function pinnedSymbols(lines: Ref<string[]>): Set<string> {
       continue;
     let i: usize = 0;
     while (i < line.length) {
-      if (line.charCodeAt(i) === AT) {
+      const c = line.charCodeAt(i);
+      if (c === SEMICOLON) break;
+      if (c === QUOTE) {
+        i = readQuotedString(line, i);
+      } else if (c === PERCENT) {
+        i = readPercentIdent(line, i);
+      } else if (c === AT) {
         const end = readAtSymbol(line, i);
-        pinned.add(line.slice(i as i64, end as i64));
+        pinned.add(unquoteSym(line.slice(i as i64, end as i64)));
         i = end;
       } else {
         i++;
@@ -138,7 +142,7 @@ function parseHeader(
     key === "fsh.init" ||
     key === "fsh.constants" ||
     key === "fsh.main" ||
-    pinned.has(sym)
+    pinned.has(key)
   )
     return undefined;
 
@@ -235,10 +239,11 @@ function ensureUnnamedAddr(header: string): string {
 }
 
 // Normalizes `%...` local identifiers (leaving `%"<...>"` struct types intact)
-// and self-references `@self` inside an LLVM IR fragment.
+// and self-references matching `selfKey` inside an LLVM IR fragment.
+// Skips quoted strings (`"..."`, including `c"..."` and inline-asm templates) and `;` comments.
 function normalizeText(
   text: string,
-  selfSym: string,
+  selfKey: string,
   locals: Mut<Map<string, string>>,
 ): string {
   let out: string[] = [];
@@ -246,18 +251,15 @@ function normalizeText(
   let i: usize = 0;
   while (i < text.length) {
     const c = text.charCodeAt(i);
-    if (
-      c === LOWER_C &&
-      i + 1 < text.length &&
-      text.charCodeAt(i + 1) === QUOTE
-    ) {
-      i = readCString(text, i);
+    if (c === SEMICOLON) break;
+    if (c === QUOTE) {
+      i = readQuotedString(text, i);
       continue;
     }
     if (c === AT) {
       const end = readAtSymbol(text, i);
       const sym = text.slice(i as i64, end as i64);
-      if (sym === selfSym) {
+      if (unquoteSym(sym) === selfKey) {
         if (i > segStart) out.push(text.slice(segStart as i64, i as i64));
         out.push("@__SELF__");
         segStart = end;
@@ -301,7 +303,7 @@ function canonicalKey(
   lines: Ref<string[]>,
 ): string | undefined {
   let locals = new Map<string, string>();
-  const normParams = normalizeText(parsed.params, parsed.sym, locals);
+  const normParams = normalizeText(parsed.params, parsed.key, locals);
   const normAttrs = normalizeAttrs(parsed.attrs);
   let bodyParts: string[] = [];
   for (let i: usize = 1; i + 1 < lines.length; i++) {
@@ -319,12 +321,13 @@ function canonicalKey(
       bodyParts.push(`${mapped.slice(1)}:`);
       continue;
     }
-    bodyParts.push(normalizeText(line, parsed.sym, locals));
+    bodyParts.push(normalizeText(line, parsed.key, locals));
   }
   return `${parsed.retPrefix}\0${normParams}\0${normAttrs}\0${bodyParts.join("\n")}`;
 }
 
-// Rewrites `@dup` references in `line` according to `redirects`, skipping `c"..."` literals.
+// Rewrites `@dup` references in `line` according to `redirects` (keyed by unquoted symbol name),
+// skipping `;` comments, quoted `"..."` strings, and `%...` local identifiers.
 function rewriteLine(
   line: string,
   redirects: Ref<Map<string, string>>,
@@ -335,18 +338,19 @@ function rewriteLine(
   let i: usize = 0;
   while (i < line.length) {
     const c = line.charCodeAt(i);
-    if (
-      c === LOWER_C &&
-      i + 1 < line.length &&
-      line.charCodeAt(i + 1) === QUOTE
-    ) {
-      i = readCString(line, i);
+    if (c === SEMICOLON) break;
+    if (c === QUOTE) {
+      i = readQuotedString(line, i);
+      continue;
+    }
+    if (c === PERCENT) {
+      i = readPercentIdent(line, i);
       continue;
     }
     if (c === AT) {
       const end = readAtSymbol(line, i);
       const sym = line.slice(i as i64, end as i64);
-      const target = redirects.get(sym);
+      const target = redirects.get(unquoteSym(sym));
       if (target !== undefined) {
         if (i > segStart) out.push(line.slice(segStart as i64, i as i64));
         out.push(target);
@@ -413,8 +417,8 @@ export function foldIdenticalFunctions(ir: string): FoldResult {
       if (canon === undefined) {
         canonicalByKey.set(key, parsed.sym);
       } else {
-        redirects.set(parsed.sym, canon);
-        absorbed.add(canon);
+        redirects.set(parsed.key, canon);
+        absorbed.add(unquoteSym(canon));
         dropped.add(bi);
       }
     }
@@ -430,7 +434,7 @@ export function foldIdenticalFunctions(ir: string): FoldResult {
       if (b.isDefine) {
         let header = b.lines[0]!;
         const parsed = parseHeader(header, pinned);
-        if (parsed !== undefined && absorbed.has(parsed.sym)) {
+        if (parsed !== undefined && absorbed.has(parsed.key)) {
           header = ensureUnnamedAddr(header);
         }
         nextLines.push(header);

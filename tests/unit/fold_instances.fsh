@@ -245,6 +245,79 @@ test("foldIdenticalFunctions skips IR with DWARF debug metadata", () => {
   same(res.ir, ir, "debug IR unchanged");
 });
 
+test("foldIdenticalFunctions preserves inline-asm templates, comments, strings, percent-quoted names, and mixed @foo/@\"foo\" quoting", () => {
+  // Distinct inline-asm templates (%0 vs %1 inside quotes) must not fold.
+  const asmIr = [
+    "define internal i64 @fsh.asm0(i64 %a, i64 %b) uwtable {",
+    "entry:",
+    '  %r = call i64 asm "mov %0, $0", "=r,r,r"(i64 %a, i64 %b)',
+    "  ret i64 %r",
+    "}",
+    "define internal i64 @fsh.asm1(i64 %a, i64 %b) uwtable {",
+    "entry:",
+    '  %r = call i64 asm "mov %1, $0", "=r,r,r"(i64 %a, i64 %b)',
+    "  ret i64 %r",
+    "}",
+  ].join("\n");
+  const asmRes = foldIdenticalFunctions(asmIr);
+  same(String(asmRes.folded), "0", "distinct inline-asm templates must not fold");
+
+  // Mixed @foo / @"foo" rewriting & pinning, plus untouched comments/strings/%"..." names.
+  const mixedIr = [
+    'source_filename = "@fsh.dup.fn"',
+    '!0 = !{!"@fsh.dup.fn"}',
+    '@llvm.global_ctors = appending global [1 x { i32, ptr, ptr }] [{ i32, ptr, ptr } { i32 65535, ptr @"fsh.pinned_ctor", ptr null }]',
+    "define internal void @fsh.pinned_ctor() uwtable {",
+    "entry:",
+    "  ret void",
+    "}",
+    "define internal void @fsh.empty_other() uwtable {",
+    "entry:",
+    "  ret void",
+    "}",
+    'define internal i64 @"fsh.canon.fn"(i64 %x) uwtable {',
+    "entry:",
+    "  ret i64 %x",
+    "}",
+    "define internal i64 @fsh.dup.fn(i64 %y) uwtable {",
+    "entry:",
+    "  ret i64 %y",
+    "}",
+    'define internal i64 @"fsh.main"() uwtable {',
+    "entry:",
+    '  %"@fsh.dup.fn" = call i64 @"fsh.dup.fn"(i64 1) ; keep @fsh.dup.fn in comment',
+    '  %b = call i64 @fsh.dup.fn(i64 %"@fsh.dup.fn")',
+    "  ret i64 %b",
+    "}",
+  ].join("\n");
+  const mixedRes = foldIdenticalFunctions(mixedIr);
+  same(String(mixedRes.folded), "1", "only fsh.dup.fn folds; quoted-pinned ctor stays unmerged");
+  assert(
+    mixedRes.ir.includes('source_filename = "@fsh.dup.fn"'),
+    "plain quoted source_filename untouched",
+  );
+  assert(
+    mixedRes.ir.includes('!0 = !{!"@fsh.dup.fn"}'),
+    "metadata string untouched",
+  );
+  assert(
+    mixedRes.ir.includes("; keep @fsh.dup.fn in comment"),
+    "inline comment untouched",
+  );
+  assert(
+    mixedRes.ir.includes('%"@fsh.dup.fn" = call i64 @"fsh.canon.fn"(i64 1)'),
+    'quoted @"fsh.dup.fn" call rewritten while %"@fsh.dup.fn" local stays intact',
+  );
+  assert(
+    mixedRes.ir.includes('%b = call i64 @"fsh.canon.fn"(i64 %"@fsh.dup.fn")'),
+    "unquoted @fsh.dup.fn call rewritten to canonical symbol",
+  );
+  assert(
+    mixedRes.ir.includes("define internal void @fsh.pinned_ctor()"),
+    'pinned ctor matched across @"fsh.pinned_ctor" and @fsh.pinned_ctor',
+  );
+});
+
 test("icfFlags selects safe ICF only on supported linkers and release builds", () => {
   const linux = makeTarget("x86_64-unknown-linux-gnu");
   const mac = makeTarget("aarch64-apple-darwin");
