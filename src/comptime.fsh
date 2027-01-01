@@ -15,7 +15,7 @@ import { message as messageOf } from "./messages.fsh";
 import { nextId } from "./ids.fsh";
 import { clonePattern, cloneStmts } from "./rebuild.fsh";
 import { target } from "std:build";
-import { readFileSync } from "std:fs";
+import { existsSync, readFileSync, writeFileSync } from "std:fs";
 import { replace } from "std:mem";
 import { fileAt, stdModuleAt } from "./program.fsh";
 import { traceAt, traceEnter, traceExit, traceOn } from "./comptrace.fsh";
@@ -160,6 +160,9 @@ class Stop {
   at: Span;
   panic: boolean;
   assertion: boolean;
+  // Set by `process.exit(code)` in program-interpret mode: unwinds straight out of `runProgram`.
+  exited: boolean = false;
+  exitCode: i64 = 0;
   // The catalog's key and arguments of a refusal's message, or "" for a panic's or an assertion's.
   key: string = "";
   args: string[] = [];
@@ -169,6 +172,13 @@ class Stop {
     this.panic = panic;
     this.assertion = assertion;
   }
+}
+
+function exitedStop(code: i64, at: Span): Stop {
+  let s = new Stop(`process exited with code ${code}`, at, false, false);
+  s.exited = true;
+  s.exitCode = code;
+  return s;
 }
 
 // A `return`, unwinding to its function's call or to its match arm.
@@ -701,6 +711,138 @@ export function comptimeBody<H extends ComptimeHost>(
   }
 }
 
+// One line printed by an interpreted program, with which stream it belongs on.
+export type OutputLine = {
+  stream: "stdout" | "stderr";
+  args: [Value, Type][];
+};
+
+// Options for running a checked program in the interpreter (`fishc run --interpret`).
+export type InterpretOptions = {
+  argv: string[];
+  env?: Map<string, string>;
+  cwd?: string;
+};
+
+// The outcome of running a checked program in the interpreter:
+// - `exited`: `main()` returned (or called `process.exit(code)`), with exit code and captured output.
+// - `failed`: `main()` panicked, failed an assertion, or threw an uncaught error.
+// - `fallback`: the program hit a construct the interpreter does not run (unsafe, FFI, sockets,
+//   threads, etc.) and should be compiled and run natively instead.
+export type ProgramRun =
+  | { kind: "exited"; exitCode: i64; output: OutputLine[] }
+  | { kind: "failed"; label: string; error: CompileError; output: OutputLine[] }
+  | { kind: "fallback"; reason: string };
+
+// Runs the program's `main()` in the interpreter without LLVM codegen or clang. Pure Fish,
+// `console.*`, `Math.*`, `JSON.*`, `process.argv`/`exitCode`/`exit`/`env`, basic sync `std:fs`
+// and `std:path`, and simple `async`/`await` execute directly; unsupported constructs such as
+// `unsafe`, C/Rust FFI, or native sockets/threads return `{ kind: "fallback", reason }` so the
+// caller can seamlessly compile and run natively.
+export function runProgram<H extends ComptimeHost>(
+  host: Mut<H>,
+  instance: InstanceId,
+  options: InterpretOptions,
+): ProgramRun {
+  const body = bodyOf(
+    host.tables.arenas,
+    host.tables.arenas.instanceOf(instance),
+  );
+  const site: Span = { start: body.start, end: body.end };
+  let run = new Interpreter(host);
+  run.printing = true;
+  run.programMode = true;
+  run.programArgv = [...options.argv];
+  run.programCwd = options.cwd;
+  if (options.env !== undefined) {
+    for (const [k, v] of options.env!) run.programEnv.set(k, v);
+    run.programEnvExplicit = true;
+  }
+  let exitCode: i64 = 0;
+  let failedLabel = "";
+  let failedError: CompileError | undefined = undefined;
+  let fallbackReason: string | undefined = undefined;
+  try {
+    const inits = [...run.host.tables.inits];
+    for (const initId of inits) run.call(initId, [], undefined, site);
+    const result = run.call(instance, [], undefined, site);
+    const settled = run.unwrapPromise(result, site);
+    exitCode =
+      run.programExitCode ??
+      (typeof settled === "bigint" ? (Number(settled.toString())! as i64) : 0);
+  } catch (e) {
+    if (e instanceof Stop && e.exited) exitCode = e.exitCode;
+    else if (e instanceof Thrown) {
+      failedLabel = "threw";
+      failedError = traced(
+        new CompileError(
+          "E1101",
+          described(run.host.tables.typing, e.value),
+          e.at.start,
+          e.at.end,
+        ),
+        run.unwound,
+        site,
+      );
+    } else if (e instanceof Stop && (e.panic || e.assertion)) {
+      failedLabel = "panicked";
+      failedError = traced(
+        new CompileError("E1101", e.message, e.at.start, e.at.end),
+        run.unwound,
+        site,
+      );
+    } else if (e instanceof Stop) {
+      if (run.hadSideEffects) {
+        failedLabel = "stopped";
+        failedError = traced(
+          new CompileError(
+            "E1101",
+            `cannot fall back to native after external side effects: ${e.message}`,
+            e.at.start,
+            e.at.end,
+          ),
+          run.unwound,
+          site,
+        );
+      } else fallbackReason = e.message;
+    } else if (e instanceof CompileError) {
+      if (run.hadSideEffects) {
+        failedLabel = "stopped";
+        failedError = traced(
+          new CompileError(
+            "E1101",
+            `cannot fall back to native after external side effects: ${e.message}`,
+            e.start,
+            e.end,
+          ),
+          run.unwound,
+          site,
+        );
+      } else fallbackReason = e.message;
+    } else if (run.hadSideEffects) {
+      failedLabel = "stopped";
+      failedError = new CompileError(
+        "E1101",
+        "cannot fall back to native after external side effects: a return or a jump left main",
+        site.start,
+        site.end,
+      );
+    } else fallbackReason = "a return or a jump left main";
+  } finally {
+    run.finish();
+  }
+  if (fallbackReason !== undefined)
+    return { kind: "fallback", reason: fallbackReason! };
+  if (failedError !== undefined)
+    return {
+      kind: "failed",
+      label: failedLabel,
+      error: failedError!,
+      output: run.output,
+    };
+  return { kind: "exited", exitCode, output: run.output };
+}
+
 // Runs the function `instance`, which takes no arguments, as a program's `main()` would run: what
 // it printed, in order, and the failure that stopped it, if one did.
 export function runMain<H extends ComptimeHost>(
@@ -737,6 +879,18 @@ class Interpreter<H extends ComptimeHost> {
   // refused: how the playground runs `main()`.
   printing = false;
   printed: [Value, Type][][] = [];
+  output: OutputLine[] = [];
+  // When set, runs a whole program in edit-loop interpret mode (`fishc run --interpret`), allowing
+  // pure std, `process.*`, basic sync `std:fs`/`std:path`, and synchronous `async`/`await`.
+  programMode = false;
+  hadSideEffects = false;
+  programArgv: string[] = [];
+  programEnv = new Map<string, string | null>();
+  programEnvExplicit = false;
+  programCwd: string | undefined = undefined;
+  programExitCode: i64 | undefined = undefined;
+  private promiseId: usize = 0;
+  private promises = new Map<usize, { ok: boolean; value: Value; at: Span }>();
   // How many top-level consts this run is inside, outside a `comptime` within them: such a const
   // that prints runs as the program starts instead, so printing there stops the run.
   private inConst: usize = 0;
@@ -1661,6 +1815,10 @@ class Interpreter<H extends ComptimeHost> {
         return named === "readText" || named === "readBytes"
           ? this.readFile(named, args, at)
           : this.reflect(callee, named, at);
+      if (this.programMode) {
+        const hooked = this.programStdCall(callee, named, args, at);
+        if (hooked.handled) return hooked.value;
+      }
       const body = this.body(callee);
       const name = body.name;
       // An Error made while compiling has no frames of the program to record.
@@ -1679,7 +1837,8 @@ class Interpreter<H extends ComptimeHost> {
       const rust = body.rust !== undefined;
       const js = body.js !== undefined ? body.js.module : undefined;
       if (crypto) this.random("comptime.randomCrypto", at, [named]);
-      if (isAsync) this.refuse("comptime.refusedAsync", at);
+      if (isAsync && !this.programMode)
+        this.refuse("comptime.refusedAsync", at);
       if (foreign)
         this.refuse(rust ? "comptime.refusedRust" : "comptime.refusedC", at, [
           name,
@@ -1749,10 +1908,20 @@ class Interpreter<H extends ComptimeHost> {
         this.frames.pop();
       }
       if (broken !== undefined) this.panic(broken, at);
-      return generator ? { kind: "array", items } : undefined;
+      const returned: Value = generator ? { kind: "array", items } : undefined;
+      return isAsync && this.programMode
+        ? this.makePromise(true, returned, span(at))
+        : returned;
     } catch (e) {
-      if (e instanceof Return) return e.value;
-      if (e instanceof Thrown) e.raised = false;
+      if (e instanceof Return)
+        return this.body(callee).async === true && this.programMode
+          ? this.makePromise(true, e.value, span(at))
+          : e.value;
+      if (e instanceof Thrown) {
+        if (this.body(callee).async === true && this.programMode)
+          return this.makePromise(false, e.value, span(e.at));
+        e.raised = false;
+      }
       if (e instanceof Stop || e instanceof Thrown) {
         const name = this.body(callee).name;
         this.unwound.push({ name, start: at.start, end: at.end });
@@ -2995,6 +3164,14 @@ class Interpreter<H extends ComptimeHost> {
   ): Value | Short {
     const newTarget = this.inst(f).newTargets?.get(e);
     if (typeof newTarget === "string") return newTarget;
+    if (
+      this.host.tables.maths.has(e) &&
+      e.object.kind === "ident" &&
+      e.object.name === "Math"
+    ) {
+      const c = mathConstant(e.name);
+      if (c !== undefined) return c;
+    }
     // An enum's member, as `Color.Red`, is known from its type alone.
     const literal = literalValue(this.host.tables.typing, type);
     if (literal !== undefined) return literal;
@@ -3104,11 +3281,39 @@ class Interpreter<H extends ComptimeHost> {
           for (const x of v.items) line.push([copyValue(x), element]);
         } else line.push([copyValue(v), t]);
       }
+      if (this.programMode) {
+        let copy: [Value, Type][] = [];
+        for (const [v, t] of line) copy.push([copyValue(v), t]);
+        this.output.push({
+          stream:
+            callee.name === "error" || callee.name === "warn"
+              ? "stderr"
+              : "stdout",
+          args: copy,
+        });
+      }
       this.printed.push(line);
       return undefined;
     }
-    if (this.host.tables.clocks.get(e) === "Math.random")
-      this.random("comptime.randomMath", e);
+    if (this.host.tables.clocks.has(e)) {
+      const clock = this.host.tables.clocks.get(e)!;
+      if (this.programMode) {
+        if (clock === "Math.random") return Math.random();
+        if (clock === "Date.now") return BigInt(Date.now());
+        if (clock === "performance.now") return performance.now();
+      }
+      if (clock === "Math.random") this.random("comptime.randomMath", e);
+    }
+    if (this.host.tables.maths.has(e) && callee.kind === "member")
+      return this.mathCall(f, callee.name, e, type);
+    if (this.host.tables.parses.has(e))
+      return this.parseCall(f, this.host.tables.parses.get(e)!, e);
+    if (this.host.tables.jsonCalls.has(e)) {
+      const which = this.host.tables.jsonCalls.get(e)!;
+      return which === "stringify"
+        ? this.jsonStringifyCall(f, e)
+        : this.jsonParseCall(f, e, type);
+    }
     // A data-carrying enum's member, as `Shape.Circle(2)`.
     const r =
       typeof type === "string" ? undefined : this.host.tables.typing.rec(type);
@@ -3261,6 +3466,15 @@ class Interpreter<H extends ComptimeHost> {
     type: Type,
   ): Value | Short {
     const callee: Ref<Expr> = e.callee;
+    if (
+      this.programMode &&
+      callee.kind === "ident" &&
+      (callee.name === "fileReadSync" ||
+        callee.name === "fileWriteSync" ||
+        callee.name === "pathExists")
+    ) {
+      return this.programFsCall(f, callee.name, e);
+    }
     if (
       callee.kind === "ident" &&
       (callee.name === "sizeOf" || callee.name === "alignOf") &&
@@ -3919,7 +4133,12 @@ class Interpreter<H extends ComptimeHost> {
     f: usize,
     e: Ref<Extract<Expr, { kind: "unary" }>>,
   ): Value {
-    if (e.op === "await") this.refuse("comptime.refusedAwait", e);
+    if (e.op === "await") {
+      if (!this.programMode) this.refuse("comptime.refusedAwait", e);
+      let awaited = this.expr(f, e.operand);
+      while (isPlace(awaited)) awaited = this.read(awaited);
+      return this.unwrapPromise(awaited, e);
+    }
     if (e.op === "delete") {
       const whole =
         this.host.tables.typing.optionRef(this.inst(f).types.get(e.operand)) !==
@@ -5185,6 +5404,622 @@ class Interpreter<H extends ComptimeHost> {
     const t = bigOf(Math.trunc(v));
     return t < min ? min : t > max ? max : t;
   }
+
+  // Wraps a synchronously settled async result in an interpreter-owned promise record.
+  private makePromise(
+    this: Mut<this>,
+    ok: boolean,
+    value: Value,
+    at: Span,
+  ): Value {
+    this.promiseId++;
+    const id = this.promiseId;
+    this.promises.set(id, { ok, value, at });
+    let fields = new Map<string, Value>();
+    fields.set("__promiseId", BigInt(id));
+    const promiseType = this.host.tables.typing.objectType([
+      { name: "__promiseId", type: "i64" },
+    ]);
+    return { kind: "record", type: promiseType, fields };
+  }
+
+  // Unwraps an interpreter-owned promise record, returning its resolved value or rethrowing its
+  // rejection; non-promise values pass through unchanged.
+  /** @throws {Thrown} */
+  unwrapPromise<S extends Span>(this: Mut<this>, v: Value, at: Ref<S>): Value {
+    if (!isRecord(v) || !v.fields.has("__promiseId")) return v;
+    const idVal = v.fields.get("__promiseId");
+    const id = Number(bigOfValue(idVal).toString())! as usize;
+    const settled = this.promises.get(id);
+    if (settled === undefined) return v;
+    if (settled.ok) return copyValue(settled.value);
+    throw new Thrown(copyValue(settled.value), span(at));
+  }
+
+  // A lightweight record holding `{ message }` for runtime errors raised by interpreted std calls.
+  private errorRecord(this: Mut<this>, message: string): Value {
+    let fields = new Map<string, Value>();
+    fields.set("message", message);
+    const errType = this.host.tables.typing.objectType([
+      { name: "message", type: "string" },
+    ]);
+    return { kind: "record", type: errType, fields };
+  }
+
+  // Reads an environment variable for an interpreted program, honoring any overlay writes/deletes.
+  private envLookup(this: Ref<this>, name: string): string | null {
+    if (this.programEnv.has(name)) return this.programEnv.get(name)!;
+    if (this.programEnvExplicit) return null;
+    return process.env[name] ?? null;
+  }
+
+  // All environment entries visible to an interpreted program, with overlay writes/deletes applied.
+  private envEntries(this: Ref<this>): [string, string][] {
+    let merged = new Map<string, string>();
+    if (!this.programEnvExplicit) {
+      for (const [k, v] of Object.entries(process.env)) merged.set(k, v);
+    }
+    for (const [k, v] of this.programEnv) {
+      if (v === null) merged.delete(k);
+      else merged.set(k, v);
+    }
+    let out: [string, string][] = [];
+    for (const [k, v] of merged) out.push([k, v]);
+    return out;
+  }
+
+  // Program-mode hooks for std:process and std:path functions that wrap runtime C calls.
+  /** @throws {Stop} */
+  private programStdCall<S extends Span>(
+    this: Mut<this>,
+    callee: InstanceId,
+    named: string,
+    args: Ref<Value[]>,
+    at: Ref<S>,
+  ): { handled: boolean; value: Value } {
+    const mod = stdModuleAt(this.host.tables.files, this.body(callee).start);
+    if (mod === "std:path" && named === "cwd") {
+      return { handled: true, value: this.programCwd ?? process.cwd() };
+    }
+    if (mod !== "std:process") return { handled: false, value: undefined };
+    switch (named) {
+      case "argv": {
+        let items: Value[] = [];
+        for (const a of this.programArgv) items.push(a);
+        return { handled: true, value: { kind: "array", items } };
+      }
+      case "execPath":
+        return {
+          handled: true,
+          value: this.programArgv.length > 0 ? this.programArgv[0]! : "",
+        };
+      case "exitCode":
+        return {
+          handled: true,
+          value:
+            this.programExitCode !== undefined
+              ? BigInt(this.programExitCode!)
+              : null,
+        };
+      case "__exitCodeSet": {
+        let raw: Value = args.length > 0 ? copyValue(args[0]!) : null;
+        while (isMember(raw)) raw = raw.value;
+        if (raw === null || raw === undefined) this.programExitCode = undefined;
+        else this.programExitCode = Number(bigOfValue(raw).toString())! as i64;
+        return { handled: true, value: undefined };
+      }
+      case "exit": {
+        let raw: Value = args.length > 0 ? copyValue(args[0]!) : null;
+        while (isMember(raw)) raw = raw.value;
+        const code: i64 =
+          raw !== null && raw !== undefined
+            ? (Number(bigOfValue(raw).toString())! as i64)
+            : (this.programExitCode ?? 0);
+        throw exitedStop(code, span(at));
+      }
+      case "env": {
+        const key = args.length > 0 ? textArg(args, 0) : "";
+        return { handled: true, value: this.envLookup(key) };
+      }
+      case "__envEntries": {
+        const tupleType = this.host.tables.typing.tupleType([
+          "string",
+          "string",
+        ]);
+        let items: Value[] = [];
+        for (const [k, v] of this.envEntries()) {
+          let fields = new Map<string, Value>();
+          fields.set("0", k);
+          fields.set("1", v);
+          items.push({ kind: "record", type: tupleType, fields });
+        }
+        return { handled: true, value: { kind: "array", items } };
+      }
+      case "__envSet": {
+        const key = textArg(args, 0);
+        const val = textArg(args, 1);
+        if (key !== "" && !key.includes("=")) this.programEnv.set(key, val);
+        return { handled: true, value: undefined };
+      }
+      case "__envDelete": {
+        const key = textArg(args, 0);
+        this.programEnv.set(key, null);
+        return { handled: true, value: true };
+      }
+      case "cwd":
+        return { handled: true, value: this.programCwd ?? process.cwd() };
+      case "platform":
+        return { handled: true, value: process.platform };
+      case "arch":
+        return { handled: true, value: process.arch };
+      default:
+        return { handled: false, value: undefined };
+    }
+  }
+
+  // Basic synchronous std:fs primitives in program-interpret mode.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private programFsCall(
+    this: Mut<this>,
+    f: usize,
+    name: string,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+  ): Value {
+    const pathVal = this.valueOf(f, e.args[0]!);
+    const path = typeof pathVal === "string" ? pathVal : "";
+    if (name === "pathExists") return existsSync(path);
+    if (name === "fileReadSync") {
+      try {
+        const bytes = readFileSync(path);
+        let items: Value[] = [];
+        for (const b of bytes) items.push(BigInt(b));
+        return { kind: "array", items };
+      } catch (err) {
+        throw new Thrown(this.errorRecord(err.message), span(e));
+      }
+    }
+    if (name === "fileWriteSync") {
+      const dataVal = this.valueOf(f, e.args[1]!);
+      let bytes: u8[] = [];
+      if (isItems(dataVal)) {
+        for (const x of dataVal.items)
+          bytes.push(((Number(bigOfValue(x).toString())! as i64) & 0xff) as u8);
+      }
+      try {
+        writeFileSync(path, bytes);
+        this.hadSideEffects = true;
+        return undefined;
+      } catch (err) {
+        throw new Thrown(this.errorRecord(err.message), span(e));
+      }
+    }
+    return this.refuse("comptime.refusedNamed", e, [name]);
+  }
+
+  // Evaluates `Math.<name>(...)` calls directly in the interpreter.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private mathCall(
+    this: Mut<this>,
+    f: usize,
+    name: string,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    type: Type,
+  ): Value {
+    const lowered = this.host.tables.typing.lower(type);
+    const isIntResult = isInteger(lowered);
+    let rawArgs: Value[] = [];
+    for (const a of e.args) {
+      const v = this.valueOf(f, a);
+      if (this.host.tables.spreadArgs.has(a) && isItems(v)) {
+        for (const x of v.items) rawArgs.push(copyValue(x));
+      } else rawArgs.push(v);
+    }
+    const asFloat = (i: usize): f64 =>
+      i < rawArgs.length ? floatOfValue(rawArgs[i]!) : 0.0 / 0.0;
+    const asBig = (i: usize): bigint =>
+      i < rawArgs.length ? bigOfValue(rawArgs[i]!) : 0n;
+    if (
+      isIntResult &&
+      (name === "floor" ||
+        name === "ceil" ||
+        name === "round" ||
+        name === "trunc")
+    )
+      return asBig(0);
+    if (isIntResult && name === "abs") {
+      const x = asBig(0);
+      return x < 0n ? -x : x;
+    }
+    if (isIntResult && name === "sign") {
+      const x = asBig(0);
+      return x < 0n ? -1n : x > 0n ? 1n : 0n;
+    }
+    if (isIntResult && (name === "min" || name === "max")) {
+      if (rawArgs.length === 0) return 0n;
+      let best = asBig(0);
+      for (let i: usize = 1; i < rawArgs.length; i++) {
+        const cur = asBig(i);
+        if (name === "min" ? cur < best : cur > best) best = cur;
+      }
+      return best;
+    }
+    switch (name) {
+      case "abs":
+        return Math.abs(asFloat(0));
+      case "sign":
+        return Math.sign(asFloat(0));
+      case "floor":
+        return Math.floor(asFloat(0));
+      case "ceil":
+        return Math.ceil(asFloat(0));
+      case "round":
+        return Math.round(asFloat(0));
+      case "trunc":
+        return Math.trunc(asFloat(0));
+      case "sqrt":
+        return Math.sqrt(asFloat(0));
+      case "cbrt":
+        return Math.cbrt(asFloat(0));
+      case "pow":
+        return Math.pow(asFloat(0), asFloat(1));
+      case "exp":
+        return Math.exp(asFloat(0));
+      case "expm1":
+        return Math.expm1(asFloat(0));
+      case "log":
+        return Math.log(asFloat(0));
+      case "log2":
+        return Math.log2(asFloat(0));
+      case "log10":
+        return Math.log10(asFloat(0));
+      case "log1p":
+        return Math.log1p(asFloat(0));
+      case "sin":
+        return Math.sin(asFloat(0));
+      case "cos":
+        return Math.cos(asFloat(0));
+      case "tan":
+        return Math.tan(asFloat(0));
+      case "asin":
+        return Math.asin(asFloat(0));
+      case "acos":
+        return Math.acos(asFloat(0));
+      case "atan":
+        return Math.atan(asFloat(0));
+      case "atan2":
+        return Math.atan2(asFloat(0), asFloat(1));
+      case "sinh":
+        return Math.sinh(asFloat(0));
+      case "cosh":
+        return Math.cosh(asFloat(0));
+      case "tanh":
+        return Math.tanh(asFloat(0));
+      case "asinh":
+        return Math.asinh(asFloat(0));
+      case "acosh":
+        return Math.acosh(asFloat(0));
+      case "atanh":
+        return Math.atanh(asFloat(0));
+      case "fround":
+        return Math.fround(asFloat(0));
+      case "hypot": {
+        let sum: f64 = 0.0;
+        for (let i: usize = 0; i < rawArgs.length; i++) {
+          const x = asFloat(i);
+          sum += x * x;
+        }
+        return Math.sqrt(sum);
+      }
+      case "min": {
+        if (rawArgs.length === 0) return INFINITY;
+        let best = asFloat(0);
+        for (let i: usize = 1; i < rawArgs.length; i++)
+          best = Math.min(best, asFloat(i));
+        return best;
+      }
+      case "max": {
+        if (rawArgs.length === 0) return -INFINITY;
+        let best = asFloat(0);
+        for (let i: usize = 1; i < rawArgs.length; i++)
+          best = Math.max(best, asFloat(i));
+        return best;
+      }
+      case "clz32": {
+        const n = Number((asBig(0) & 0xffffffffn).toString())! as u32;
+        return BigInt(Math.clz32(n));
+      }
+      case "imul": {
+        const a = Number((asBig(0) & 0xffffffffn).toString())! as i32;
+        const b = Number((asBig(1) & 0xffffffffn).toString())! as i32;
+        return BigInt(Math.imul(a, b));
+      }
+      default:
+        return this.refuse("comptime.refusedNamed", e, [`Math.${name}`]);
+    }
+  }
+
+  // Evaluates `parseInt`, `parseFloat`, and `Number(s)` calls.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private parseCall(
+    this: Mut<this>,
+    f: usize,
+    name: "parseInt" | "parseFloat" | "Number",
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+  ): Value {
+    const raw = this.valueOf(f, e.args[0]!);
+    const text = typeof raw === "string" ? raw : "";
+    if (name === "parseInt") {
+      const parsed =
+        e.args.length > 1
+          ? parseInt(
+              text,
+              Number(
+                bigOfValue(this.valueOf(f, e.args[1]!)).toString(),
+              )! as i64,
+            )
+          : parseInt(text);
+      return parsed === null ? null : BigInt(parsed);
+    }
+    if (name === "parseFloat") {
+      const parsed = parseFloat(text);
+      return parsed === null ? null : parsed;
+    }
+    const parsed = Number(text);
+    return parsed === null ? null : parsed;
+  }
+
+  // Evaluates `JSON.stringify(value[, replacer[, space]])`.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private jsonStringifyCall(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+  ): Value {
+    const v = this.valueOf(f, e.args[0]!);
+    let indent = "";
+    if (e.args.length >= 3) {
+      const spRaw = this.valueOf(f, e.args[2]!);
+      const sp = this.unwrap(spRaw);
+      if (typeof sp === "string") indent = sp.slice(0, 10);
+      else if (typeof sp === "bigint" || typeof sp === "number") {
+        const n = Math.max(
+          0,
+          Math.min(10, Math.trunc(floatOfValue(sp)) as i64),
+        );
+        indent = " ".repeat(n as usize);
+      }
+    }
+    return valueToJsonString(v, indent, 0);
+  }
+
+  // Evaluates `JSON.parse(text)` and typed `JSON.parse<T>(text)`.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private jsonParseCall(
+    this: Mut<this>,
+    f: usize,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    type: Type,
+  ): Value {
+    const raw = this.valueOf(f, e.args[0]!);
+    const text = typeof raw === "string" ? raw : "";
+    let parsed: Json = null;
+    try {
+      parsed = JSON.parse(text);
+    } catch (err) {
+      throw new Thrown(this.errorRecord(err.message), span(e));
+    }
+    return this.jsonToValue(parsed, type, e);
+  }
+
+  // Converts a parsed `Json` tree into an interpreter `Value` matching the checked target `type`.
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private jsonToValue<S extends Span>(
+    this: Mut<this>,
+    j: Ref<Json>,
+    type: Type,
+    at: Ref<S>,
+  ): Value {
+    const lowered = this.host.tables.typing.lower(type);
+    if (j === null) return null;
+    if (lowered === "string") {
+      if (typeof j !== "string")
+        throw new Thrown(this.errorRecord("expected string in JSON"), span(at));
+      return String(j);
+    }
+    if (lowered === "boolean") {
+      if (typeof j !== "boolean")
+        throw new Thrown(
+          this.errorRecord("expected boolean in JSON"),
+          span(at),
+        );
+      return j === true;
+    }
+    if (isFloat(lowered)) {
+      if (typeof j !== "number")
+        throw new Thrown(this.errorRecord("expected number in JSON"), span(at));
+      return fit(j + 0.0, lowered);
+    }
+    if (isInteger(lowered)) {
+      if (typeof j !== "number")
+        throw new Thrown(
+          this.errorRecord("expected integer in JSON"),
+          span(at),
+        );
+      return wrap(bigOf(Math.trunc(j + 0.0)), lowered);
+    }
+    if (typeof lowered === "string") {
+      if (typeof j === "string") return String(j);
+      if (typeof j === "boolean") return j === true;
+      if (typeof j === "number") return j + 0.0;
+      return null;
+    }
+    const r = this.host.tables.typing.rec(lowered);
+    if (r.kind === "union") {
+      for (const m of r.members) {
+        const ml = this.host.tables.typing.lower(m);
+        if (typeof j === "string" && ml === "string")
+          return { kind: "member", type: m, value: String(j) };
+        if (typeof j === "boolean" && ml === "boolean")
+          return { kind: "member", type: m, value: j === true };
+        if (typeof j === "number" && (isFloat(ml) || isInteger(ml)))
+          return {
+            kind: "member",
+            type: m,
+            value: this.jsonToValue(j, m, at),
+          };
+        if (
+          Array.isArray(j) &&
+          typeof ml !== "string" &&
+          this.host.tables.typing.rec(ml).kind === "array"
+        )
+          return {
+            kind: "member",
+            type: m,
+            value: this.jsonToValue(j, m, at),
+          };
+        if (
+          j instanceof Map &&
+          typeof ml !== "string" &&
+          (this.host.tables.typing.rec(ml).kind === "map" ||
+            this.host.tables.typing.rec(ml).kind === "object" ||
+            this.host.tables.typing.rec(ml).kind === "class")
+        )
+          return {
+            kind: "member",
+            type: m,
+            value: this.jsonToValue(j, m, at),
+          };
+      }
+      throw new Thrown(
+        this.errorRecord("JSON value did not match target union type"),
+        span(at),
+      );
+    }
+    if (r.kind === "array") {
+      if (!Array.isArray(j))
+        throw new Thrown(this.errorRecord("expected array in JSON"), span(at));
+      let items: Value[] = [];
+      for (const elem of j) items.push(this.jsonToValue(elem, r.element, at));
+      return { kind: "array", items };
+    }
+    if (r.kind === "map") {
+      if (!(j instanceof Map))
+        throw new Thrown(this.errorRecord("expected object in JSON"), span(at));
+      let table: Table = {
+        kind: "map",
+        type: lowered as MapType,
+        entries: new Map<string, [Value, Value]>(),
+      };
+      for (const [k, v] of j) {
+        const val = this.jsonToValue(v, r.value, at);
+        this.put(table, String(k), val);
+      }
+      return table;
+    }
+    if (r.kind === "object" || r.kind === "class") {
+      if (!(j instanceof Map))
+        throw new Thrown(this.errorRecord("expected object in JSON"), span(at));
+      let fields = new Map<string, Value>();
+      for (const field of this.host.tables.typing.fieldsOf(lowered)) {
+        let found: Ref<Json> | undefined = undefined;
+        for (const [k, v] of j) if (k === field.name) found = v;
+        if (found === undefined) {
+          if (field.optional !== undefined) fields.set(field.name, null);
+          else
+            throw new Thrown(
+              this.errorRecord(
+                `missing required field '${field.name}' in JSON`,
+              ),
+              span(at),
+            );
+        } else {
+          fields.set(field.name, this.jsonToValue(found!, field.type, at));
+        }
+      }
+      return {
+        kind: "record",
+        type: lowered as ObjectType | ClassType,
+        fields,
+      };
+    }
+    throw new Thrown(
+      this.errorRecord("unsupported target type for JSON.parse"),
+      span(at),
+    );
+  }
+}
+
+function mathConstant(name: string): f64 | undefined {
+  switch (name) {
+    case "E":
+      return Math.E;
+    case "LN10":
+      return Math.LN10;
+    case "LN2":
+      return Math.LN2;
+    case "LOG2E":
+      return Math.LOG2E;
+    case "LOG10E":
+      return Math.LOG10E;
+    case "PI":
+      return Math.PI;
+    case "SQRT1_2":
+      return Math.SQRT1_2;
+    case "SQRT2":
+      return Math.SQRT2;
+    default:
+      return undefined;
+  }
+}
+
+function valueToJsonString(
+  v: Ref<Value>,
+  indent: string,
+  depth: usize,
+): string {
+  if (isMember(v)) return valueToJsonString(v.value, indent, depth);
+  if (v === null || v === undefined) return "null";
+  if (typeof v === "boolean") return v ? "true" : "false";
+  if (typeof v === "bigint") return v.toString();
+  if (typeof v === "number") return Number.isFinite(v) ? String(v) : "null";
+  if (typeof v === "string") return JSON.stringify(v);
+  const nextIndent = indent === "" ? "" : "\n" + indent.repeat(depth + 1);
+  const closeIndent = indent === "" ? "" : "\n" + indent.repeat(depth);
+  const sep = indent === "" ? "," : "," + nextIndent;
+  const colon = indent === "" ? ":" : ": ";
+  if (isItems(v)) {
+    if (v.items.length === 0) return "[]";
+    let parts: string[] = [];
+    for (const x of v.items)
+      parts.push(valueToJsonString(x, indent, depth + 1));
+    return "[" + nextIndent + parts.join(sep) + closeIndent + "]";
+  }
+  if (isRecord(v)) {
+    let parts: string[] = [];
+    for (const [k, x] of v.fields) {
+      if (x === undefined) continue;
+      parts.push(
+        JSON.stringify(k) + colon + valueToJsonString(x, indent, depth + 1),
+      );
+    }
+    if (parts.length === 0) return "{}";
+    return "{" + nextIndent + parts.join(sep) + closeIndent + "}";
+  }
+  if (isTable(v)) {
+    let parts: string[] = [];
+    for (const [_key, entry] of v.entries) {
+      const k: Ref<Value> = entry[0];
+      const val: Ref<Value> = entry[1];
+      if (val === undefined) continue;
+      const ks = typeof k === "string" ? String(k) : display(k, undefined);
+      parts.push(
+        JSON.stringify(ks) + colon + valueToJsonString(val, indent, depth + 1),
+      );
+    }
+    if (parts.length === 0) return "{}";
+    return "{" + nextIndent + parts.join(sep) + closeIndent + "}";
+  }
+  return "null";
 }
 
 // Whether `a ** b` or `a << b` would take more bits than a bigint JavaScript holds, 2^30.

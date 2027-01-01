@@ -609,7 +609,13 @@ import {
   type Message,
 } from "./jupyter.fsh";
 import { LineReader } from "./lineedit.fsh";
-import { comptimeBody, comptimeTest } from "./comptime.fsh";
+import {
+  comptimeBody,
+  comptimeTest,
+  display,
+  runProgram,
+  type OutputLine,
+} from "./comptime.fsh";
 import type { InstanceId } from "./arenas.fsh";
 import type { Checked } from "./check.fsh";
 import {
@@ -7322,6 +7328,75 @@ class ReplHost {
   ensureChecked(this: Mut<this>, _id: InstanceId): boolean {
     return true;
   }
+}
+
+// Formats one captured `console.*` line from an interpreted run, sharing `repl.fsh`'s value printer.
+function formatInterpretedLine(
+  typing: Ref<Tables["typing"]>,
+  line: Ref<OutputLine>,
+): string {
+  let parts: string[] = [];
+  for (const [v, t] of line.args)
+    parts.push(shown(typing, v, t, false) ?? display(v, t));
+  return parts.join(" ");
+}
+
+// Flushes captured interpreter output lines to stdout and stderr in order.
+function flushInterpretedOutput(
+  typing: Ref<Tables["typing"]>,
+  lines: Ref<OutputLine[]>,
+): void {
+  for (const line of lines) {
+    const text = formatInterpretedLine(typing, line);
+    if (line.stream === "stderr") console.error(text);
+    else console.log(text);
+  }
+}
+
+// Checks `target` and runs its `main()` directly in the interpreter with no codegen or clang.
+// Returns `{ ran: true, code }` when the program finished or failed in the interpreter, or
+// `{ ran: false }` when it hit an unsupported construct (unsafe, FFI, sockets, threads, etc.)
+// so `fishc run --interpret` can seamlessly fall back to native compilation.
+/** @throws {CompileError | Error | IoError} */
+function runInterpreted(
+  session: Session,
+  target: string,
+  programArgs: Ref<string[]>,
+): { ran: boolean; code: i64 } {
+  const start = performance.now();
+  let looked: string[] = [];
+  let queries = new Queries(target, undefined, new Map<string, string>());
+  const kept = queries.checked(session, looked, undefined);
+  let { checked, loaded } = kept;
+  const src = readFileSync(target, "utf8");
+  let mainId: InstanceId | undefined = undefined;
+  for (const id of checked.instances)
+    if (checked.tables.arenas.instanceOf(id).symbol === "main") mainId = id;
+  const warnings = checked.warnings;
+  if (mainId === undefined) {
+    for (const w of warnings) console.error(painted(w, target, src, "warning"));
+    console.error(`fishc run --interpret: '${target}' has no main() to run`);
+    return { ran: true, code: 1 };
+  }
+  const sources = [...loaded.sources];
+  let host = new ReplHost(checked.tables);
+  const outcome = runProgram(host, mainId!, {
+    argv: [resolve(target), ...programArgs],
+  });
+  if (outcome.kind === "fallback") return { ran: false, code: 0 };
+  for (const w of warnings) console.error(painted(w, target, src, "warning"));
+  flushInterpretedOutput(host.tables.typing, outcome.output);
+  reportTimings(host.tables.session, [...FRONT_END, "comptime"], start);
+  if (outcome.kind === "exited") return { ran: true, code: outcome.exitCode };
+  console.error(
+    painted(
+      sourced(outcome.error, undefined, sources),
+      target,
+      src,
+      outcome.label,
+    ),
+  );
+  return { ran: true, code: 1 };
 }
 
 // The repl's file checked, and each top-level const in `names` computed as a build computes it,
@@ -16133,6 +16208,7 @@ async function main(): Promise<void> {
   }
   if (command === "run") {
     const runAllowed = new Set([
+      "interpret",
       "panic",
       "release",
       "link",
@@ -16177,6 +16253,21 @@ async function main(): Promise<void> {
     !fuzzFlag &&
     lib === undefined
   ) {
+    if (values.interpret === true) {
+      let handled = false;
+      let interpretCode: i64 = 1;
+      try {
+        const res = runInterpreted(sessionFor(), target, programArgs);
+        handled = res.ran;
+        interpretCode = res.code;
+      } catch (e) {
+        if (e instanceof CompileError)
+          console.error(painted(e, target, readFileSync(target, "utf8")));
+        else console.error((e as { message: string }).message);
+        process.exit(1);
+      }
+      if (handled) process.exit(interpretCode);
+    }
     // A lone file's program is built where nothing else looks, and removed once it has run.
     const scratch = out === undefined ? scratchDir("fishc-run-") : undefined;
     const binary = out ?? join(scratch!, stem(target));
