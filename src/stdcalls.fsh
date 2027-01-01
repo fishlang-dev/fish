@@ -775,6 +775,12 @@ export class StdCalls<H extends CodegenHost> {
         !this.host.typed(e.callee)
       ) {
         const at = this.host.value(e.args[0]!, false);
+        if (e.callee.name === "mutDataPtr") {
+          const arrType = this.host.tables.typing.unfold(
+            this.host.referent(this.host.valueType(e.args[0]!)),
+          ) as ArrayType;
+          this.arrays().detach(at, arrType);
+        }
         const [dataAt, data] = [this.host.temp(), this.host.temp()];
         this.host.emit(
           `${dataAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 0`,

@@ -567,6 +567,8 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' isn't a class the stylesheet '{1}' that fish.toml names under [jsx] defines",
   "expr.cssUnknownClassNear":
     "'{0}' isn't a class the stylesheet '{1}' that fish.toml names under [jsx] defines; did you mean '{2}'?",
+  "expr.dataPtrFloat16":
+    "'{0}' does not support 'Float16Array' because its elements are stored as 16-bit half floats",
   "expr.dataPtrNeedsArray": "'{0}' needs an array, not '{1}'",
   "expr.dataPtrNeedsMut":
     "'mutDataPtr' needs a 'Mut' array reference or a mutable array",

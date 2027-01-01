@@ -157,6 +157,10 @@ test("uninitialized, uninitializedArray, and assumeInitialized emit expected LLV
     ir.includes("assumeInitialized length out of capacity bounds"),
     `expected assumeInitialized bounds panic in IR:\n${ir}`,
   );
+  assert(
+    ir.includes("@fsh_rt_array_detach"),
+    `expected mutDataPtr on u8[] to emit fsh_rt_array_detach:\n${ir}`,
+  );
 });
 
 test("uninitialized buffers enforce unsafe, POD element types, and mutability", () => {
@@ -262,6 +266,20 @@ test("uninitialized buffers enforce unsafe, POD element types, and mutability", 
     "function main() { const b = unsafe { uninitializedArray<u8>(4) }; const _p = mutDataPtr(b); }",
   );
   assert(mutPtrConst !== undefined, "mutDataPtr on const array must fail");
+
+  const dataPtrHalf = checkError(
+    "function main() { let f = new Float16Array(4); const _p = dataPtr(f); }",
+  );
+  assert(dataPtrHalf !== undefined, "dataPtr on Float16Array must fail");
+  assert(
+    dataPtrHalf!.message.includes("Float16Array"),
+    `expected Float16Array error, got: ${dataPtrHalf!.message}`,
+  );
+
+  const mutDataPtrHalf = checkError(
+    "function main() { let f = new Float16Array(4); const _p = mutDataPtr(f); }",
+  );
+  assert(mutDataPtrHalf !== undefined, "mutDataPtr on Float16Array must fail");
 });
 
 test("uninitialized buffers execute cleanly in debug and release builds", () => {
@@ -299,10 +317,14 @@ test("uninitialized buffers execute cleanly in debug and release builds", () => 
     "  let empty = unsafe { uninitializedArray<u8>(0) };",
     "  unsafe { assumeInitialized(empty, 0); }",
     "  console.log(empty.length);",
+    "  let lit: u8[] = [10, 20, 30];",
+    "  const lp = mutDataPtr(lit);",
+    "  unsafe { lp.offset(1).write(99); }",
+    "  console.log(lit[0], lit[1], lit[2]);",
     "}",
   ].join("\n");
 
-  const expected = "0\n4 65 66 67 68\n67\n7 99\n1 2 3\n0\n";
+  const expected = "0\n4 65 66 67 68\n67\n7 99\n1 2 3\n0\n10 99 30\n";
   assert(compileAndRun(src, false) === expected, "debug run output mismatch");
   assert(compileAndRun(src, true) === expected, "release run output mismatch");
 });

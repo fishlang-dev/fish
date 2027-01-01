@@ -291,6 +291,7 @@ export function isUninitPod(typing: Ref<Typing>, type: Type): boolean {
   if (r.kind === "class")
     return (
       r.c === true &&
+      r.abstract !== true &&
       r.disposes !== true &&
       r.rust === undefined &&
       (r.base === undefined || isUninitPod(typing, r.base)) &&

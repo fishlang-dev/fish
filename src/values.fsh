@@ -1721,6 +1721,14 @@ export class Expressions<C extends Context> implements Union<C> {
             a.start,
             a.end,
           );
+        if (this.ctx.tables().typing.typedName(inner) === "Float16Array")
+          throw catalogued(
+            "E1006",
+            "expr.dataPtrFloat16",
+            [callee.name],
+            a.start,
+            a.end,
+          );
         return {
           type: this.ctx.tables().typing.pointerType(rec.element, mutable),
           what: `'${callee.name}'`,
@@ -1733,6 +1741,14 @@ export class Expressions<C extends Context> implements Union<C> {
           "E1006",
           "expr.dataPtrNeedsArray",
           [callee.name, this.typing().show(held)],
+          a.start,
+          a.end,
+        );
+      if (this.ctx.tables().typing.typedName(inner) === "Float16Array")
+        throw catalogued(
+          "E1006",
+          "expr.dataPtrFloat16",
+          [callee.name],
           a.start,
           a.end,
         );
