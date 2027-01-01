@@ -567,6 +567,11 @@ export type Route = {
   child?: LocalId;
   body?: Type;
   response?: Type;
+  handlerBody?: BodyId;
+  handlerLocal?: LocalId;
+  handlerId?: usize;
+  handlerStart?: usize;
+  handlerEnd?: usize;
   channel?: boolean;
   version?: string;
   versioned?: true;
