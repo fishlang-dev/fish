@@ -147,7 +147,6 @@ export class Constants<H extends CodegenHost> {
     if (scalar !== undefined) return scalar;
     if (
       typeof v === "object" &&
-      v !== null &&
       v.kind === "pointer" &&
       r?.kind === "pointer" &&
       v.at.length === 1 &&
@@ -305,7 +304,6 @@ export class Constants<H extends CodegenHost> {
     if (scalar !== undefined) return scalar;
     if (
       typeof v === "object" &&
-      v !== null &&
       v.kind === "pointer" &&
       r?.kind === "pointer" &&
       v.at.length === 1 &&

@@ -172,7 +172,7 @@ function detectCommander(
     if (st.typeOnly) continue;
     if (st.default !== null) nsNames.add(st.default!);
     if (st.namespace !== null) nsNames.add(st.namespace!);
-    if (st.named !== undefined && st.named !== null) {
+    if (st.named !== undefined) {
       for (const spec of st.named!) {
         const local = spec.alias ?? spec.name;
         if (spec.name === "Command") commandCtors.add(local);

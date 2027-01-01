@@ -2780,7 +2780,7 @@ export class StdCalls<H extends CodegenHost> {
       this.host.cur().narrowedFields?.has(arg) === true &&
       this.host.lendable(arg.object, true)
     ) {
-      const at = this.host.address(arg);
+      const at = this.host.address(arg, true);
       [v, whole] = [this.host.temp(), this.host.stored(arg)];
       this.host.emit(`${v} = load ${this.host.llvm(whole)}, ptr ${at}`);
     } else if (arg.kind === "member")

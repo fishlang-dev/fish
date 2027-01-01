@@ -2262,15 +2262,11 @@ function evalExpr(
         expected !== undefined && expected!.elemSlot >= 0
           ? expected!.elemSlot
           : (newFlowSlot(st, fileIndex) as i64);
-      let elemExpected: TypeShape | undefined = undefined;
+      let elemExpected = emptyShape();
       if (expected !== undefined && expected!.elemTypeName !== "") {
-        let es = emptyShape();
-        es.typeName = expected!.elemTypeName;
-        elemExpected = es;
+        elemExpected.typeName = expected!.elemTypeName;
       } else {
-        let es = emptyShape();
-        es.numSlot = elemSlot;
-        elemExpected = es;
+        elemExpected.numSlot = elemSlot;
       }
       for (const el of e.elements) {
         if (el === undefined) continue;
@@ -2283,9 +2279,7 @@ function evalExpr(
           classId,
           elemExpected,
         );
-        if (elemExpected !== undefined) {
-          linkExprToShape(st, fileIndex, info, elemExpected!);
-        }
+        linkExprToShape(st, fileIndex, info, elemExpected);
       }
       let s = emptyShape();
       s.elemSlot = elemSlot;

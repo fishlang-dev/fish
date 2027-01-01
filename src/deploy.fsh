@@ -522,21 +522,22 @@ function detectMigrations(
     }
   }
   const enabled = hasMigrateImport || (dirExists && files.length > 0);
+  const command: string[] = enabled
+    ? [
+        "fishc",
+        "db",
+        "migrate",
+        "$(DATABASE_URL)",
+        "--dir",
+        "migrations",
+        "--yes",
+      ]
+    : [];
   return {
     enabled,
     dir: "migrations",
     files,
-    command: enabled
-      ? [
-          "fishc",
-          "db",
-          "migrate",
-          "$(DATABASE_URL)",
-          "--dir",
-          "migrations",
-          "--yes",
-        ]
-      : [],
+    command,
   };
 }
 

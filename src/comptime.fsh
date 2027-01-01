@@ -3296,11 +3296,12 @@ class Interpreter {
       if (this.programMode) {
         let copy: [Value, Type][] = [];
         for (const [v, t] of line) copy.push([copyValue(v), t]);
+        const stream: "stdout" | "stderr" =
+          callee.name === "error" || callee.name === "warn"
+            ? "stderr"
+            : "stdout";
         this.output.push({
-          stream:
-            callee.name === "error" || callee.name === "warn"
-              ? "stderr"
-              : "stdout",
+          stream,
           args: copy,
         });
       }
@@ -5969,7 +5970,7 @@ class Interpreter {
       let table: Table = {
         kind: "map",
         type: lowered as MapType,
-        entries: new Map<string, [Value, Value]>(),
+        entries: new Map(),
       };
       for (const [k, v] of j) {
         const val = this.jsonToValue(v, r.value, at);

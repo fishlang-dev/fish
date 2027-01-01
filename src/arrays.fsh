@@ -2211,7 +2211,7 @@ export class Arrays<H extends CodegenHost> {
             // Move `inner`'s whole place into `pending` after `value(a)` succeeds so discarded
             // fields and disposers still drop once and any panic in `as`/`!` leaves `inner` intact.
             const v = this.host.value(a, false);
-            const addr = this.host.address(inner);
+            const addr = this.host.address(inner, true);
             const place = this.transfers().placeType(inner);
             const llPlace = this.host.llvm(place);
             const held = this.host.temp();
@@ -2227,7 +2227,7 @@ export class Arrays<H extends CodegenHost> {
               this.transfers().placeType(inner) === innerType &&
               this.transfers().unboxes(innerType, atype)
             ) {
-              const addr = this.host.address(inner);
+              const addr = this.host.address(inner, true);
               const llInner = this.host.llvm(innerType);
               const held = this.host.temp();
               this.host.emit(`${held} = load ${llInner}, ptr ${addr}`);
@@ -2932,7 +2932,7 @@ export class Arrays<H extends CodegenHost> {
     let data: string;
     if (this.host.isRef(held)) data = this.host.evaluate(source);
     else if (this.host.lendable(source, false))
-      data = this.host.address(source);
+      data = this.host.address(source, true);
     else {
       const v = this.host.value(source, false);
       data = this.host.alloca(this.host.llvm(type));
@@ -3081,7 +3081,7 @@ export class Arrays<H extends CodegenHost> {
         this.host.places().pathStart(e.object) === undefined
       )
         index = this.host.value(e.index, false);
-      base = this.host.address(e.object);
+      base = this.host.address(e.object, true);
       if (index === undefined) index = this.host.value(e.index, false);
     } else {
       base = this.host.borrowedAs(e.object, type, true);

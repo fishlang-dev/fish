@@ -11981,7 +11981,8 @@ async function main(): Promise<void> {
   const parsedRuntimeUnits = parseRuntimeUnitFlags(rawRuntimeUnits, {
     sourceRoot: sourceRoot(),
   });
-  if (!parsedRuntimeUnits.ok) fail(`fishc: ${parsedRuntimeUnits.error}`);
+  if (parsedRuntimeUnits.ok === false)
+    fail(`fishc: ${parsedRuntimeUnits.error}`);
   const runtimeUnitOverrides = parsedRuntimeUnits.overrides;
   const command = positionals.length > 0 ? positionals[0] : undefined;
   const named = positionals.length > 1 ? positionals[1] : undefined;
@@ -15697,14 +15698,15 @@ async function main(): Promise<void> {
       }
       if (pre.warning !== undefined) console.error(pre.warning!);
     }
+    const fallbackSearchPaths: string[] =
+      mode.symbolsDir !== undefined ? [resolve(mode.symbolsDir!)] : [];
     const debugInfo: DebugInfoResult =
       binaryPath !== undefined
         ? findSplitDebugInfo(binaryPath!, mode.symbolsDir, [])
         : {
             buildId: undefined,
             symbolFile: undefined,
-            searchPaths:
-              mode.symbolsDir !== undefined ? [resolve(mode.symbolsDir!)] : [],
+            searchPaths: fallbackSearchPaths,
             embedded: false,
             warning:
               mode.kind === "attach"

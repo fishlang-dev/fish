@@ -233,7 +233,7 @@ export class Statements<H extends CodegenHost> {
     const held = this.loopSlot(s, 0, lent ? "ptr" : this.host.llvm(type));
     if (lent) {
       const get3 = this.host.typeAt(s.right)!;
-      const line = `store ptr ${this.host.isRef(get3) ? this.host.evaluate(s.right) : (this.loopChosen(s, s.right) ?? this.host.address(s.right))}, ptr ${held}`;
+      const line = `store ptr ${this.host.isRef(get3) ? this.host.evaluate(s.right) : (this.loopChosen(s, s.right) ?? this.host.address(s.right, true))}, ptr ${held}`;
       this.host.emit(line);
     } else {
       this.transfers().own(held, type);
@@ -2629,7 +2629,7 @@ export class Statements<H extends CodegenHost> {
         const kept = this.host.stored(e);
         if (!this.host.isRef(kept) || !this.host.lendable(e.object, true))
           return { v, at: undefined, whole: undefined };
-        const field = this.host.address(e);
+        const field = this.host.address(e, true);
         const at = this.host.temp();
         this.host.emit(`${at} = load ptr, ptr ${field}`);
         return this.placed(v, at, this.host.referent(kept), type);
@@ -2644,7 +2644,7 @@ export class Statements<H extends CodegenHost> {
     ) {
       const stored = this.host.stored(e);
       if (this.transfers().remakes(stored, type)) {
-        const place = this.host.address(e);
+        const place = this.host.address(e, true);
         const v = this.host.temp();
         this.host.emit(`${v} = load ${this.host.llvm(stored)}, ptr ${place}`);
         const lent = this.anyLent(names);
@@ -2654,7 +2654,7 @@ export class Statements<H extends CodegenHost> {
         this.host.looksAt(e, false);
     }
     if (this.host.lendable(e, true) && this.host.stored(e) === type) {
-      const at = this.host.address(e);
+      const at = this.host.address(e, true);
       const v = this.host.temp();
       this.host.emit(`${v} = load ${this.host.llvm(type)}, ptr ${at}`);
       return { v, at, whole: undefined };
@@ -2667,7 +2667,7 @@ export class Statements<H extends CodegenHost> {
         !this.host.isRef(stored) &&
         this.host.tables.typing.unfolded(stored) !== stored
       ) {
-        const place = this.host.address(e);
+        const place = this.host.address(e, true);
         const at = this.transfers().blockOf(place, stored);
         const held = this.host.tables.typing.unfold(stored);
         const loaded = this.host.temp();
@@ -2707,7 +2707,7 @@ export class Statements<H extends CodegenHost> {
       ) {
         const at = through
           ? this.host.evaluate(e.expr)
-          : this.host.address(e.expr);
+          : this.host.address(e.expr, true);
         let held = at;
         if (!through) {
           held = this.host.temp();
@@ -2735,7 +2735,7 @@ export class Statements<H extends CodegenHost> {
         !this.host.isRef(stored) &&
         this.holdsAll(stored, type)
       ) {
-        const at = this.host.address(e);
+        const at = this.host.address(e, true);
         const loaded = this.host.temp();
         this.host.emit(`${loaded} = load ${this.host.llvm(stored)}, ptr ${at}`);
         const v = this.host.convert(loaded, stored, type);

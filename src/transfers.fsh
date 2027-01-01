@@ -358,7 +358,7 @@ export class Transfers<H extends CodegenHost> {
       let v = this.host.known.get(e) ?? this.host.evaluate(e);
       if (this.movesOut(e, e)) {
         const chosen = e.kind === "member" ? this.host.stored(e) : type;
-        const line = `store ${this.host.llvm(chosen)} zeroinitializer, ptr ${this.host.address(e)}`;
+        const line = `store ${this.host.llvm(chosen)} zeroinitializer, ptr ${this.host.address(e, true)}`;
         this.host.emit(line);
       } else if (!this.host.fresh(e)) v = this.host.copied(v, type);
       if (to === dyn) {
@@ -385,7 +385,7 @@ export class Transfers<H extends CodegenHost> {
       if (this.movesOut(e, e)) {
         // Emptied first, as a disposer run on what is left may panic.
         const placeType2 = this.placeType(e);
-        const line2 = `store ${this.host.llvm(placeType2)} zeroinitializer, ptr ${this.host.address(e)}`;
+        const line2 = `store ${this.host.llvm(placeType2)} zeroinitializer, ptr ${this.host.address(e, true)}`;
         this.host.emit(line2);
         return this.outOfBlocks(v, type, to, site);
       }
@@ -1361,7 +1361,7 @@ export class Transfers<H extends CodegenHost> {
       this.host.lendable(e.object, false)
     ) {
       const field = this.host.stored(e);
-      const at = this.host.address(e);
+      const at = this.host.address(e, true);
       this.emptyBlocks(at, field, read);
       const line = `store ${this.host.llvm(field)} zeroinitializer, ptr ${at}`;
       this.host.emit(line);
@@ -1380,7 +1380,7 @@ export class Transfers<H extends CodegenHost> {
   // Leaves a place empty once its value is moved out, as a `given` when narrowing read it as that.
   // A value read out of a recursive type's block leaves the block behind, which is freed.
   take(this: Mut<this>, e: Ref<Expr>, given?: Type) {
-    const at = this.host.address(e);
+    const at = this.host.address(e, true);
     const place = this.placeType(e);
     const empty = `store ${this.host.llvm(place)} zeroinitializer, ptr ${at}`;
     if (place === this.host.typeAt(e)) {
@@ -2701,7 +2701,7 @@ export class Transfers<H extends CodegenHost> {
     let stored: Type = option;
     if (!pure && !this.host.known.has(object)) {
       if (this.host.lendable(object, true)) {
-        at = this.host.address(object);
+        at = this.host.address(object, true);
         stored = this.host.stored(object);
       } else at = this.host.placed(object);
     }

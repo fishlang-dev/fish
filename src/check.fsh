@@ -16815,7 +16815,7 @@ function isConstantTlsValue(
   type: Type,
 ): boolean {
   const v: Ref<Value> =
-    typeof tagged === "object" && tagged !== null && tagged.kind === "member"
+    typeof tagged === "object" && tagged.kind === "member"
       ? tagged.value
       : tagged;
   const r = typeof type === "string" ? undefined : typing.rec(type);
@@ -16823,7 +16823,7 @@ function isConstantTlsValue(
   if (isInteger(type)) return typeof v === "bigint";
   if (isFloat(type)) return typeof v === "number";
   if (type === "boolean") return typeof v === "boolean";
-  if (typeof v !== "object" || v === null || r === undefined) return false;
+  if (typeof v !== "object" || r === undefined) return false;
   if (r.kind === "pointer") {
     return (
       v.kind === "pointer" &&

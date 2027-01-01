@@ -495,7 +495,7 @@ export class Invocation<H extends CodegenHost> {
     }
     const operand = this.host.value(value, false);
     const text = this.host.written(operand, this.host.valueType(value));
-    const address = this.host.address(target);
+    const address = this.host.address(target, true);
     if (read !== "null") this.host.letGo(read, true);
     this.host.emit(
       `call void @fsh_rt_str_append(ptr ${address}, ptr ${read}, ptr ${text})`,
@@ -532,8 +532,9 @@ export class Invocation<H extends CodegenHost> {
     if (getter !== undefined) {
       const thisPointer2 = this.thisPointer(getter, e.object);
       // One giving nothing gives what a type parameter standing for `void` does.
+      const noArgs: string[] = [];
       const invoke2 =
-        this.transfers().invoke(getter, thisPointer2, [], exprKey(e)) ??
+        this.transfers().invoke(getter, thisPointer2, noArgs, exprKey(e)) ??
         "zeroinitializer";
       const part = this.host.inst(getter).returns;
       const get3 = this.host.typeAt(e)!;
@@ -690,7 +691,7 @@ export class Invocation<H extends CodegenHost> {
       this.host.tables.typing.lower(this.host.tables.typing.unfold(holder)) ===
         this.host.tables.typing.lower(object)
     ) {
-      const place = this.host.address(e);
+      const place = this.host.address(e, true);
       const held = this.host.stored(e);
       this.host.emit(`${result} = load ${this.host.llvm(held)}, ptr ${place}`);
       if (this.host.inPayload(e)) {
@@ -728,7 +729,7 @@ export class Invocation<H extends CodegenHost> {
   // move out of the field empties that place, and what it keeps outlives the copy.
   private partInPlace(this: Mut<this>, e: Ref<Expr>): string {
     const result = this.host.temp();
-    const place = this.host.address(e);
+    const place = this.host.address(e, true);
     const held = this.host.stored(e);
     this.host.emit(`${result} = load ${this.host.llvm(held)}, ptr ${place}`);
     const type = this.host.typeAt(e)!;
