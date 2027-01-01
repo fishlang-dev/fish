@@ -4,14 +4,14 @@
 // follow its package's `[comptime] reads`.
 import { expanded, sourced } from "./analysis.fsh";
 import { bodyOf, type InstanceId } from "./arenas.fsh";
-import { check, type Checked } from "./check.fsh";
+import { check } from "./check.fsh";
 import {
   comptimeBody,
+  ComptimeHost,
   display,
   isItems,
   isMember,
   isRecord,
-  type ComptimeHost,
 } from "./comptime.fsh";
 import {
   newCompilation,
@@ -37,18 +37,6 @@ export type Data =
   | { kind: "list"; items: Data[] }
   | { kind: "table"; entries: Entry[] };
 
-class EvalHost implements ComptimeHost {
-  tables: Tables;
-
-  constructor(checked: Checked) {
-    this.tables = checked.tables;
-  }
-
-  ensureChecked(this: Mut<this>, _id: InstanceId): boolean {
-    return true;
-  }
-}
-
 // The default export of the file at `file`, holding `src`, computed and written in `format`.
 /** @throws {CompileError | Error | IoError} */
 export function evaluate(
@@ -73,7 +61,7 @@ export function evaluate(
     throw catalogued("E1124", "eval.noDefault", [file], 0, 0);
   const name = exportedName(loaded.links!, 0, "default");
   try {
-    const checked = check(compilation, program, false, false, true);
+    let checked = check(compilation, program, false, false, true);
     let id: InstanceId | undefined = undefined;
     for (const i of checked.instances)
       if (
@@ -81,9 +69,9 @@ export function evaluate(
           .name === `const ${name ?? ""}`
       )
         id = i;
-    let host = new EvalHost(checked);
     if (id === undefined)
       throw catalogued("E1124", "eval.notValue", [], at!.start, at!.end);
+    let host = new ComptimeHost(checked.tables);
     const value = comptimeBody(host, id!);
     return written(dataOf(host.tables, value, at!), format, at!);
   } catch (e) {

@@ -37,8 +37,8 @@ import { stdModuleAt } from "./program.fsh";
 import {
   comptimeBlock,
   comptimeBody,
+  ComptimeHost,
   comptimeParameter,
-  type ComptimeHost,
 } from "./comptime.fsh";
 import { Printer, RUNTIME, type PrintHost } from "./runtime.fsh";
 import type { Expr, ObjectProp, Param, Span, Stmt } from "./parser.fsh";
@@ -266,7 +266,7 @@ const HOLDS_NOTHING =
 // Lowers a checked program to LLVM IR text. The module names no target triple, so clang uses the host's.
 // User functions live under `fsh.` so the C entry point `main` can wrap Fish's `main()`.
 // Release builds wrap on overflow; debug builds panic.
-class Codegen implements PrintHost, ComptimeHost, CodegenHost {
+class Codegen implements PrintHost, CodegenHost {
   src: string;
   file: string;
   release: boolean;
@@ -804,11 +804,6 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.jsDeclared = undefined;
   }
 
-  // Comptime runs on the checked program, every function of which is checked already.
-  ensureChecked(_id: InstanceId): boolean {
-    return true;
-  }
-
   // An instance by its id, and the one being emitted.
   inst(id: InstanceId): Ref<Instance> {
     return this.tables.arenas.instanceOf(id)!;
@@ -828,7 +823,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     instance: InstanceId,
     s: Ref<Extract<Stmt, { kind: "comptime" }>>,
   ): void throws CompileError {
-    comptimeBlock(this, instance, s);
+    let host = new ComptimeHost(this.tables);
+    comptimeBlock(host, instance, s);
   }
 
   // A state a generator or future resumes at, when the function is one.
@@ -903,7 +899,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       }
       this.ranComptime.add(instance);
       try {
-        comptimeBody(this, instance);
+        let host = new ComptimeHost(this.tables);
+        comptimeBody(host, instance);
         const gives = this.inst(instance).returns;
         if (this.dropRuns(gives)) this.computedDrops.set(name, instance);
       } catch (e) {
@@ -2730,7 +2727,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // run again.
   refused(this: Mut<this>, c: InstanceId): boolean {
     try {
-      comptimeBody(this, c);
+      let host = new ComptimeHost(this.tables);
+      comptimeBody(host, c);
       return false;
     } catch (err) {
       return (
@@ -2943,7 +2941,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // gives the value comptime kept, and a failure is reported where the filler computes it.
   private constantData(this: Mut<this>, c: InstanceId): string | undefined {
     try {
-      const value = comptimeBody(this, c);
+      let host = new ComptimeHost(this.tables);
+      const value = comptimeBody(host, c);
       const returns = this.inst(c).returns;
       return this.constants().data(value, returns);
     } catch (_e) {
@@ -3239,7 +3238,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         this.filledConsts.has(c),
     );
     let computed: Value[] = [];
-    for (const [c, _name] of globals) computed.push(comptimeBody(this, c));
+    for (const [c, _name] of globals) {
+      let host = new ComptimeHost(this.tables);
+      computed.push(comptimeBody(host, c));
+    }
     // The helpers are written out in turn, as each closes the function before it.
     // Those whose drop runs code go first, as that code may read any: the runtime drops them, the
     // last made first.

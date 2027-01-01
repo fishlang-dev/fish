@@ -611,6 +611,7 @@ import {
 import { LineReader } from "./lineedit.fsh";
 import {
   comptimeBody,
+  ComptimeHost,
   comptimeTest,
   display,
   runProgram,
@@ -3693,7 +3694,7 @@ export function buildTests(
     loaded.sources,
   ).checked;
   if (interpret) {
-    let host = new ReplHost(checked.tables);
+    let host = new ComptimeHost(checked.tables);
     ran = interpreted(
       host,
       checked.instances,
@@ -3708,9 +3709,6 @@ export function buildTests(
       },
       checkUnsafe,
     );
-    const instances = checked.instances;
-    const warnings = checked.warnings;
-    checked = { instances, tables: host.tables, warnings };
     if (
       tests.every(
         (t) =>
@@ -3959,7 +3957,7 @@ type Rendering = {
 // I/O, has no outcome, left for its native build. With `checkUnsafe` its `unsafe` code runs with
 // raw pointers checked, and a test left for its native build is named as not checked, with why.
 function interpreted(
-  host: Mut<ReplHost>,
+  host: Mut<ComptimeHost<Tables>>,
   instances: Ref<InstanceId[]>,
   tests: Ref<Test[]>,
   functions: Ref<string[]>,
@@ -7316,20 +7314,6 @@ function clangArgs(
   ];
 }
 
-// What runs comptime code over a checked program, every function of which is checked: the repl's
-// top-level consts, and the tests of `fishc test --interpret`.
-class ReplHost {
-  tables: Tables;
-
-  constructor(tables: Tables) {
-    this.tables = tables;
-  }
-
-  ensureChecked(this: Mut<this>, _id: InstanceId): boolean {
-    return true;
-  }
-}
-
 // Formats one captured `console.*` line from an interpreted run, sharing `repl.fsh`'s value printer.
 function formatInterpretedLine(
   typing: Ref<Tables["typing"]>,
@@ -7379,7 +7363,7 @@ function runInterpreted(
     return { ran: true, code: 1 };
   }
   const sources = [...loaded.sources];
-  let host = new ReplHost(checked.tables);
+  let host = new ComptimeHost(checked.tables);
   const outcome = runProgram(host, mainId!, {
     argv: [resolve(target), ...programArgs],
   });
@@ -7447,7 +7431,7 @@ function replComputed(
     ).returns;
     if (richCode(checked, last, RICH_MARK) !== "") return undefined;
   }
-  let host = new ReplHost(checked.tables);
+  let host = new ComptimeHost(checked.tables);
   const notes = host.tables.comptimeNotes.length;
   let text: string | undefined = undefined;
   for (const id of found) {

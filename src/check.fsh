@@ -82,6 +82,7 @@ import {
 import {
   comptimeArgument,
   comptimeBody,
+  ComptimeHost,
   stringsType,
   untagged,
 } from "./comptime.fsh";
@@ -4749,12 +4750,74 @@ class Checker
     return out;
   }
 
-  // Comptime runs a function only once the checker has been through it.
+  // Runs a top-level const body in comptime, checking any function it calls before retrying.
   /** @throws {CompileError} */
-  ensureChecked(this: Mut<this>, id: InstanceId): boolean {
-    if (this.inProgress.has(id)) return false;
-    this.checkBody(id);
-    return true;
+  private evalComptimeBody(this: Mut<this>, instance: InstanceId): Value {
+    while (true) {
+      let need: InstanceId | undefined = undefined;
+      const notes = this.tables.comptimeNotes.length;
+      {
+        let host = new ComptimeHost(this.tables, {
+          done: this.done,
+          inProgress: this.inProgress,
+        });
+        try {
+          return comptimeBody(host, instance);
+        } catch (e) {
+          if (host.needCheck !== undefined) need = host.needCheck;
+          else throw e;
+        }
+      }
+      while (this.tables.comptimeNotes.length > notes)
+        this.tables.comptimeNotes.pop();
+      this.checkBody(need!);
+      if (!this.done.has(need!)) {
+        const name = this.tables.arenas.bodyOf(
+          this.tables.arenas.instanceOf(need!).body,
+        ).name;
+        throw catalogued("E1101", "comptime.stillChecking", [name], 0, 0);
+      }
+    }
+  }
+
+  // Runs a comptime argument expression, checking any function it calls before retrying.
+  /** @throws {CompileError} */
+  private evalComptimeArgument(
+    this: Mut<this>,
+    site: InstanceId,
+    arg: Ref<Expr>,
+  ): Value {
+    while (true) {
+      let need: InstanceId | undefined = undefined;
+      const notes = this.tables.comptimeNotes.length;
+      {
+        let host = new ComptimeHost(this.tables, {
+          done: this.done,
+          inProgress: this.inProgress,
+        });
+        try {
+          return comptimeArgument(host, site, arg);
+        } catch (e) {
+          if (host.needCheck !== undefined) need = host.needCheck;
+          else throw e;
+        }
+      }
+      while (this.tables.comptimeNotes.length > notes)
+        this.tables.comptimeNotes.pop();
+      this.checkBody(need!);
+      if (!this.done.has(need!)) {
+        const name = this.tables.arenas.bodyOf(
+          this.tables.arenas.instanceOf(need!).body,
+        ).name;
+        throw catalogued(
+          "E1101",
+          "comptime.stillChecking",
+          [name],
+          arg.start,
+          arg.end,
+        );
+      }
+    }
   }
 
   /** @throws {CompileError} */
@@ -7035,7 +7098,7 @@ class Checker
     const f = this.addBody(made);
     const instance = this.definition(f);
     this.checkBody(instance);
-    return untagged(comptimeBody(this, instance));
+    return untagged(this.evalComptimeBody(instance));
   }
 
   // A result worked out from a body may need the class being laid out, whose fields aren't known.
@@ -7189,7 +7252,7 @@ class Checker
     if (member?.kind === "literal" && member.owner !== undefined) return given!;
     // The interpreter reads a plain tree, and this body's replacements aren't in place yet.
     const plain = rebuiltExpr(cloneExpr(arg), this.tables.rewrites);
-    const tagged = comptimeArgument(this, site, plain);
+    const tagged = this.evalComptimeArgument(site, plain);
     const tag =
       tagged !== null && typeof tagged === "object" && tagged.kind === "member"
         ? tagged.type
