@@ -195,6 +195,7 @@ function measured(
   src: string,
   kind: string,
   json: boolean,
+  quiet: boolean = false,
 ): Build throws IoError | JsonError {
   const cache = mkdtempSync(join(tmpdir(), "fish-budget-"));
   try {
@@ -206,7 +207,7 @@ function measured(
     const log = join(cache, "stderr.txt");
     const out = join(cache, "fishc");
     const release = kind === "release" ? "--release" : "";
-    console.log(`building src cold, ${kind}, with ${fishc}`);
+    if (!quiet) console.log(`building src cold, ${kind}, with ${fishc}`);
     const started = performance.now();
     const timings = join(cache, "timings.json");
     const asJson = json ? `--timings-json "${timings}"` : "";
@@ -227,9 +228,10 @@ function measured(
       fail(
         `the ${kind} build exited with ${r.status ?? -1}:\n${err.slice(-4000)}`,
       );
-    console.log(
-      `  done in ${Math.round((performance.now() - started) / 1000)}s`,
-    );
+    if (!quiet)
+      console.log(
+        `  done in ${Math.round((performance.now() - started) / 1000)}s`,
+      );
     if (json) costliest(timings, 10);
     const m = measuredBy(process.platform, err);
     return {
@@ -782,7 +784,13 @@ function runCompareAllocators(
   }
 
   if (allocOpts.workload === "build" || allocOpts.workload === "both") {
-    const sysBuild = measured(systemFishc, src, buildKind, false);
+    const sysBuild = measured(
+      systemFishc,
+      src,
+      buildKind,
+      false,
+      allocOpts.json,
+    );
     systemSamples.push({
       allocator: "system",
       workload: `build-${buildKind}`,
@@ -792,7 +800,13 @@ function runCompareAllocators(
       footprint: sysBuild.footprint,
       size: sysBuild.size,
     });
-    const miBuild = measured(mimallocFishc, src, buildKind, false);
+    const miBuild = measured(
+      mimallocFishc,
+      src,
+      buildKind,
+      false,
+      allocOpts.json,
+    );
     mimallocSamples.push({
       allocator: "mimalloc",
       workload: `build-${buildKind}`,

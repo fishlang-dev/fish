@@ -271,6 +271,14 @@ test("parseAllocatorBenchArgs parses comparison flags and validates values", () 
   expectThrows(() => {
     parseAllocatorBenchArgs(["--system-fishc"]);
   }, "--system-fishc requires a value");
+
+  expectThrows(() => {
+    parseAllocatorBenchArgs(["--system-fishc="]);
+  }, "--system-fishc requires a value");
+
+  expectThrows(() => {
+    parseAllocatorBenchArgs(["--mimalloc-fishc="]);
+  }, "--mimalloc-fishc requires a value");
 });
 
 test("decideAllocator chooses mimalloc when faster or lower peak RSS without regressions", () => {
@@ -369,6 +377,21 @@ test("decideAllocator keeps system on regressions, noise, or missing data", () =
   );
   same(neutral.chosen, "system");
   assert(!neutral.incomplete, "neutral is complete");
+
+  // Tiny negative delta rounds to 0.0 rather than -0.0 in JSON and table output.
+  const tinyNeg = decideAllocator(
+    [sample("system", "check", 100.0, 1000000000)],
+    [sample("mimalloc", "check", 99.99, 999900000)],
+    DEFAULT_ALLOCATOR_GUARD,
+  );
+  assert(
+    !formatAllocatorJson(tinyNeg).includes("-0"),
+    "json output does not emit -0",
+  );
+  assert(
+    !formatAllocatorTable(tinyNeg).includes("-0.0%"),
+    "table output does not emit -0.0%",
+  );
 
   // Missing sample for one allocator -> incomplete, keep system.
   const missingOne = decideAllocator(

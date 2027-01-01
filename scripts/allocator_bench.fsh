@@ -80,7 +80,9 @@ function parseStringFlag(
       found = args[i + 1]!.clone();
       i++;
     } else if (arg.startsWith(prefix)) {
-      found = arg.slice(prefix.length as i64);
+      const value = arg.slice(prefix.length as i64);
+      if (value === "") throw new Error(`${flag} requires a value`);
+      found = value;
     }
   }
   return found;
@@ -118,7 +120,8 @@ function pctChange(now: f64, base: f64): f64 {
 }
 
 function round1(v: f64): f64 {
-  return Math.round(v * 10.0) / 10.0;
+  const r = Math.round(v * 10.0) / 10.0;
+  return r === 0 ? 0.0 : r;
 }
 
 function findSample(
