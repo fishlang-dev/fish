@@ -1163,9 +1163,10 @@ class RouteWalker {
   activeCalls = new Set<string>();
 
   constructor(helpers: Map<string, Helper>, topArrays: Map<string, ConstVal>) {
+    const producers = computeRouterProducers(helpers);
     this.helpers = helpers;
     this.topArrays = topArrays;
-    this.routerProducers = computeRouterProducers(this.helpers);
+    this.routerProducers = producers;
   }
 
   run(this: Mut<this>, body: Ref<Stmt[]>, stopAt: usize | undefined): void {
