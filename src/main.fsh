@@ -275,6 +275,7 @@ import {
   fuzzerTarget,
   hostTarget,
   hostTriple,
+  icfFlags,
   forTarget,
   instrumented,
   isLambda,
@@ -297,6 +298,7 @@ import {
   type Target,
 } from "./target.fsh";
 import { browserFiles, loader } from "./wasi.fsh";
+import { foldIdenticalFunctions } from "./fold.fsh";
 import { zipped } from "./serverless.fsh";
 import {
   type Excluded,
@@ -3117,13 +3119,18 @@ function parts(
   defines: Functions = new Functions(0),
   keeping = false,
 ): { cached: Unit[]; program: string; times: [string, f64][] } {
-  if (release && lengthOf(pieces) < RELEASE_MODULE_LENGTH)
-    return { cached: [], program: pieces.join("\n"), times: [] };
+  if (release && lengthOf(pieces) < RELEASE_MODULE_LENGTH) {
+    const joined = pieces.join("\n");
+    const program = debug ? joined : foldIdenticalFunctions(joined).ir;
+    return { cached: [], program, times: [] };
+  }
   // The selectors that stand in for GlobalISel drop a branch on a constant and keep the block it
   // never takes, and clang 18 passes over that block's return as it writes the unwind table, so
   // the code after it unwinds as if its frame were gone. A synchronous table says nothing at a
   // return, and a panic unwinds only from calls.
   const limit = debug ? 0 : UNIT_LENGTH;
+  const foldUnit = (text: string): string =>
+    release && !debug ? foldIdenticalFunctions(text).ir : text;
   const halves = split(
     pieces,
     symbols.std,
@@ -3132,7 +3139,7 @@ function parts(
     limit,
     instruments(target) ? new Functions(0) : defines,
     withoutGlobalIsel(release, target),
-    (text) => (keeping ? keptUnit(text) : text),
+    (text) => (keeping ? keptUnit(foldUnit(text)) : foldUnit(text)),
   );
   const args = [
     ...target.compile,
@@ -3155,7 +3162,7 @@ function parts(
     cached.push(unit(`file-${file.replace(/[^\w.-]/g, "_")}`, text));
   return {
     cached,
-    program: halves.program,
+    program: foldUnit(halves.program),
     times: [["split names", symbols.ms], ...halves.times],
   };
 }
@@ -7353,6 +7360,7 @@ function clangArgs(
     ...target.link,
     ...chosen,
     ...reproducibleFlags(target, chosen),
+    ...icfFlags(target, chosen, release),
     ...buildIdFlags(target),
     ...program,
     "-x",
@@ -17009,7 +17017,11 @@ async function main(): Promise<void> {
       );
       // The IR is written only when the build passes, and a plain one has never printed its warnings.
       if (deny) reportWarnings(made.checked.warnings, target!, false, true);
-      writePieces(made.ir);
+      writePieces(
+        release && !debugInfo
+          ? [foldIdenticalFunctions(made.ir.join("\n")).ir]
+          : made.ir,
+      );
       if (tracing) printTrace(traceFormat);
     } else {
       // FISH_SYSROOT is for building for another target, never the host's own plain builds.

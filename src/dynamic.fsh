@@ -722,7 +722,7 @@ export class Dynamic<H extends CodegenHost> {
     fill(this.host);
     const takes = ["ptr %p", ...params];
     this.host.out.push(
-      `define internal ${returns} ${name}(${takes.join(", ")}) ${this.host.unwinds} {`,
+      `define internal ${returns} ${name}(${takes.join(", ")}) unnamed_addr ${this.host.unwinds} {`,
     );
     this.host.out.push("entry:");
     for (const pushed of this.host.allocas) this.host.out.push(pushed);
@@ -2193,7 +2193,7 @@ export class Dynamic<H extends CodegenHost> {
     this.host.droppedAt("%p", old, type);
     this.host.emit("ret void");
     this.host.out.push(
-      `define internal void ${name}(ptr %p) ${this.host.unwinds} {`,
+      `define internal void ${name}(ptr %p) unnamed_addr ${this.host.unwinds} {`,
     );
     this.host.out.push("entry:");
     for (const pushed of this.host.allocas) this.host.out.push(pushed);

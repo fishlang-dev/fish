@@ -184,6 +184,40 @@ export function reproducibleFlags(
   return apple ? ["-Wl,-reproducible"] : [];
 }
 
+// Linker identical-code folding flags for release builds when the selected linker supports safe
+// ICF (`lld` or `mold`). Apple's system linker deduplicates identical functions by default and
+// rejects `--icf=safe`, and GNU ld.bfd does not support `--icf=safe`, so both receive no flag.
+export function icfFlags(
+  target: Ref<Target>,
+  chosen: Ref<string[]>,
+  release = true,
+  given?: string,
+): string[] {
+  if (!release) return [];
+  if (
+    target.link.some(
+      (f) => f.includes("--icf") || f.includes("-no_deduplicate"),
+    )
+  )
+    return [];
+  const triple = target.triple !== "" ? target.triple : (given ?? hostTriple());
+  if (
+    triple !== undefined &&
+    (isWasm(triple) ||
+      isWindows(triple) ||
+      triple.includes("-windows-") ||
+      isBareMetal(triple) ||
+      isLambda(triple))
+  )
+    return [];
+  const fromChosen = chosen.find((f) => f.startsWith("-fuse-ld="));
+  const fromLink = target.link.find((f) => f.startsWith("-fuse-ld="));
+  const fuse = fromChosen ?? fromLink;
+  if (fuse === "-fuse-ld=lld" || fuse === "-fuse-ld=mold")
+    return ["-Wl,--icf=safe"];
+  return [];
+}
+
 const osOf = (triple: string) =>
   triple.includes("-apple-") ? "macOS" : "Linux";
 const musl = (triple: string) => triple.endsWith("-musl");
@@ -909,7 +943,10 @@ export function instrumented(ir: string, target: Ref<Target>): string {
   if (target.sanitize === undefined || target.sanitize === "undefined")
     return ir;
   const attribute = `sanitize_${target.sanitize!} noinline`;
-  return ir.replace(/^(define [^\n]*\))( uwtable| \{$)/gm, `$1 ${attribute}$2`);
+  return ir.replace(
+    /^(define [^\n]*\)(?: (?:local_)?unnamed_addr)?)( uwtable| \{$)/gm,
+    `$1 ${attribute}$2`,
+  );
 }
 
 // Where OpenSSL, or libbrotlienc, is for a target: the flags to compile and link its runtime
