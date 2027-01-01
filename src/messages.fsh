@@ -4866,7 +4866,7 @@ export const ENGLISH: Record<string, string> = {
     "a parameterized test's name can show only literal values, such as numbers, strings, and arrays and objects of them; '%#' shows the case's index",
   "tests.nameLine": "a test's name is one line, so it can't hold a line break",
   "tests.options":
-    "a test's options are '{ timeout: <ms>, leaks: false }', either or both: its limit in milliseconds as a whole number above 0, and whether its end is checked for leaks",
+    "a test's options are '{ timeout: <ms>, leaks: false, release: true }', any combination: its limit in milliseconds as a whole number above 0, whether its end is checked for leaks, and whether it must build in release mode",
   "tests.propertyNested":
     "a property's parameter can't be a type nested this deeply yet; properties take numbers, booleans, strings, arrays, tuples, object types, unions of those and of literals, and aliases naming them",
   "tests.propertyObject":

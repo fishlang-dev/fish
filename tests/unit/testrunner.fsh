@@ -889,7 +889,7 @@ test(
     const got = fishcTest(dir, []);
     assert(
       got.err.includes(
-        "a test's options are '{ timeout: <ms>, leaks: false }'",
+        "a test's options are '{ timeout: <ms>, leaks: false, release: true }'",
       ),
       `stderr:\n${got.err}`,
     );

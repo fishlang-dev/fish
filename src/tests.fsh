@@ -66,6 +66,8 @@ type Body = Extract<Expr, { kind: "arrow" | "function" }>;
 // A test's `timeout` is the limit its options gave it, in milliseconds, or undefined for the run's.
 // `leaks` is whether its end is checked for live allocations, running tasks and open files, which
 // its options turn off with `leaks: false`.
+// `release` is whether the test must be compiled in release mode even when `fishc test` runs in
+// dev mode, turned on with `release: true`.
 // A doc example's `expect` holds the stdout lines it must print, when it names any.
 // `mark` is `skip` for a `test.skip`, or a test its file's `test.only` leaves out, and `todo` for a
 // `test.todo`: such a test is reported, never run.
@@ -77,6 +79,7 @@ export type Test = {
   async: boolean;
   timeout: usize | undefined;
   leaks: boolean;
+  release?: boolean;
   expect?: string[];
   mark?: string;
 };
@@ -100,6 +103,7 @@ type Found = {
   async: boolean;
   timeout: usize | undefined;
   leaks: boolean;
+  release: boolean;
   property: boolean;
   each: boolean;
   mark?: string;
@@ -214,7 +218,7 @@ export function testOf(s: Ref<Stmt>): Found | undefined {
       s.expr.start,
       s.expr.end,
     );
-  let options: Options = { timeout: undefined, leaks: true };
+  let options: Options = { timeout: undefined, leaks: true, release: false };
   if (args.length === 3) options = optionsOf(args[2]!);
   const name: Ref<Expr> = args[0]!;
   const body: Ref<Expr> = args[1]!;
@@ -238,6 +242,7 @@ export function testOf(s: Ref<Stmt>): Found | undefined {
     async,
     timeout: options.timeout,
     leaks: options.leaks,
+    release: options.release,
     property,
     each: false,
     mark,
@@ -264,6 +269,7 @@ function todoOf(s: Ref<Stmt>): Found | undefined {
     async: false,
     timeout: undefined,
     leaks: false,
+    release: false,
     property: false,
     each: false,
     mark: "todo",
@@ -315,7 +321,7 @@ function eachOf(s: Ref<Stmt>): Found | undefined {
   for (const p of body.params)
     if (p.rest)
       throw catalogued("E1106", "tests.restParameter", [], p.start, p.end);
-  let options: Options = { timeout: undefined, leaks: true };
+  let options: Options = { timeout: undefined, leaks: true, release: false };
   if (args.length === 3) options = optionsOf(args[2]!);
   if (/[\n\r]/.test(name.value))
     throw catalogued("E1106", "tests.nameLine", [], name.start, name.end);
@@ -378,6 +384,7 @@ function eachOf(s: Ref<Stmt>): Found | undefined {
     async: body.async,
     timeout: options.timeout,
     leaks: options.leaks,
+    release: options.release,
     property: false,
     each: true,
   };
@@ -527,11 +534,16 @@ function typedParams(e: Ref<Expr>): boolean {
   return true;
 }
 
-type Options = { timeout: usize | undefined; leaks: boolean };
+type Options = {
+  timeout: usize | undefined;
+  leaks: boolean;
+  release: boolean;
+};
 
 // What a test's options give it, read while compiling so the harness knows every test's limit and
-// checks before running any: `timeout: <ms>`, an integer literal, and `leaks: false`, marking a test
-// whose end may leave allocations live, tasks running or files open.
+// checks before running any: `timeout: <ms>`, an integer literal, `leaks: false`, marking a test
+// whose end may leave allocations live, tasks running or files open, and `release: true`, marking
+// a test that must build in release mode even when `fishc test` runs in dev mode.
 /** @throws {CompileError} */
 function optionsOf(options: Ref<Expr>): Options {
   const refused = catalogued(
@@ -542,12 +554,18 @@ function optionsOf(options: Ref<Expr>): Options {
     options.end,
   );
   if (options.kind !== "object" || options.props.length === 0) throw refused;
-  let made: Options = { timeout: undefined, leaks: true };
+  let made: Options = { timeout: undefined, leaks: true, release: false };
   let seen: string[] = [];
   for (const p of options.props) {
     if (p.kind !== "property") throw refused;
     const key =
-      p.key === "timeout" ? "timeout" : p.key === "leaks" ? "leaks" : "";
+      p.key === "timeout"
+        ? "timeout"
+        : p.key === "leaks"
+          ? "leaks"
+          : p.key === "release"
+            ? "release"
+            : "";
     if (key === "" || seen.includes(key)) throw refused;
     seen.push(key);
     const value: Ref<Expr> = p.value;
@@ -559,9 +577,12 @@ function optionsOf(options: Ref<Expr>): Options {
       )
         throw refused;
       made.timeout = (Number(String(value.value)) ?? 0) as usize;
-    } else {
+    } else if (key === "leaks") {
       if (value.kind !== "bool") throw refused;
       made.leaks = value.value;
+    } else {
+      if (value.kind !== "bool") throw refused;
+      made.release = value.value;
     }
   }
   return made;
@@ -875,6 +896,67 @@ export function testNamesIn(path: string): string[] | undefined {
   return names;
 }
 
+// Whether the tests declared in `path` include dev-mode tests and/or `{ release: true }` tests,
+// from its parse alone; undefined when it can't be read, doesn't parse or holds a malformed test.
+export function testReleasesIn(
+  path: string,
+): { hasDev: boolean; hasRelease: boolean } | undefined {
+  let ids: Ids = { last: 0 };
+  let hasDev = false;
+  let hasRelease = false;
+  try {
+    let statements = parse(readFileSync(path, "utf8"), ids);
+    const nodeTest = hasNodeTest(statements);
+    ungroup(ids, statements, nodeTest);
+    for (const s of statements) {
+      const found = testOf(s);
+      if (found === undefined || found.mark === "skip" || found.mark === "todo")
+        continue;
+      if (found.release) hasRelease = true;
+      else hasDev = true;
+    }
+  } catch (_e) {
+    return undefined;
+  }
+  return { hasDev, hasRelease };
+}
+
+// Splits `tests` into dev-mode indices and release-mode indices with the distinct files that must
+// be built in release mode. When `forcedRelease` is true, everything is already built in release
+// mode so no secondary release build is needed.
+export function partitionReleaseTests(
+  tests: Ref<Test[]>,
+  forcedRelease: boolean,
+): { devTests: usize[]; releaseTests: usize[]; releaseFiles: string[] } {
+  let devTests: usize[] = [];
+  let releaseTests: usize[] = [];
+  let releaseFiles: string[] = [];
+  if (forcedRelease) {
+    for (const t of tests) {
+      if (t.mark !== undefined) continue;
+      releaseTests.push(t.index);
+    }
+    return { devTests, releaseTests, releaseFiles };
+  }
+  let seen = new Set<string>();
+  for (const t of tests) {
+    if (t.mark !== undefined) continue;
+    if (t.release === true) {
+      releaseTests.push(t.index);
+      if (!seen.has(t.module.path)) {
+        seen.add(t.module.path);
+        releaseFiles.push(t.module.path);
+      }
+    } else {
+      devTests.push(t.index);
+    }
+  }
+  return { devTests, releaseTests, releaseFiles };
+}
+
+// Secondary release harness binary and index map for `{ release: true }` tests during a dev run.
+export type ReleaseRuns = { binary: string; indices: Map<usize, usize> };
+
 // The names of the tests `src`, the file shown as `file`, declares, from its parse alone as
 // `liftTests` names them, doc examples included with `docs`, so nothing is built to list them.
 /** @throws {CompileError} */
@@ -1069,6 +1151,7 @@ export function liftTests(
             async: found.async,
             timeout: found.timeout,
             leaks: found.leaks,
+            release: found.release,
             mark: found.mark,
           });
           testGroups.push(group);
@@ -1860,6 +1943,7 @@ function started(
   counted: boolean,
   update: boolean,
   image: Ref<TestImage | undefined>,
+  releaseRuns: Ref<ReleaseRuns | undefined>,
 ): Running {
   let env: { [name: string]: string } = {};
   // What the runner tells the test, which a container is given on its own.
@@ -1883,10 +1967,16 @@ function started(
   own["FISH_BUDGET_REPORT"] = "1";
   for (const [k, v] of Object.entries(own)) env[k] = v;
   const limit = test.timeout ?? timeout;
+  const releaseIndex =
+    releaseRuns === undefined
+      ? undefined
+      : releaseRuns!.indices.get(test.index);
+  const runBinary = releaseIndex === undefined ? binary : releaseRuns!.binary;
+  const runIndex = releaseIndex === undefined ? test.index : releaseIndex!;
   const command =
     image === undefined
-      ? [binary, String(test.index)]
-      : inContainer(image!, binary, cwd, own, limit, String(test.index));
+      ? [runBinary, String(runIndex)]
+      : inContainer(image!, runBinary, cwd, own, limit, String(runIndex));
   const child = spawn(command[0]!, command.slice(1), {
     cwd,
     env,
@@ -2151,6 +2241,7 @@ export async function runTests(
   failing: Mut<Set<usize>>,
   savedSeeds: Ref<Map<usize, u64>>,
   failingSeeds: Mut<Map<usize, u64>>,
+  releaseRuns?: ReleaseRuns,
 ): Promise<i64> {
   let unused: string[] = [];
   return await runTestsCore(
@@ -2167,6 +2258,7 @@ export async function runTests(
     failingSeeds,
     unused,
     false,
+    releaseRuns,
   );
 }
 
@@ -2184,6 +2276,7 @@ export async function runTestsCapturing(
   savedSeeds: Ref<Map<usize, u64>>,
   failingSeeds: Mut<Map<usize, u64>>,
   captured: Mut<string[]>,
+  releaseRuns?: ReleaseRuns,
 ): Promise<i64> {
   return await runTestsCore(
     running,
@@ -2199,6 +2292,7 @@ export async function runTestsCapturing(
     failingSeeds,
     captured,
     true,
+    releaseRuns,
   );
 }
 
@@ -2216,6 +2310,7 @@ async function runTestsCore(
   failingSeeds: Mut<Map<usize, u64>>,
   captured: Mut<string[]>,
   capture: boolean,
+  releaseRuns: Ref<ReleaseRuns | undefined>,
 ): Promise<i64> {
   const begun = performance.now();
   let order: usize[] = [];
@@ -2316,6 +2411,7 @@ async function runTestsCore(
           options.coverage !== undefined,
           options.update,
           options.image,
+          releaseRuns,
         );
         flight.push(r);
       } catch (e) {
