@@ -152,12 +152,7 @@ import {
 } from "./rebuild.fsh";
 import { quoteTree, type QuoteValue } from "./walk.fsh";
 import { FILE_SPAN } from "./program.fsh";
-import {
-  callsMain,
-  makings,
-  runsAtStartUp,
-  startUp,
-} from "./startup.fsh";
+import { callsMain, makings, runsAtStartUp, startUp } from "./startup.fsh";
 import { clientSource, clientStatements } from "./apiclient.fsh";
 import { buildFacts, buildModule } from "./target.fsh";
 import { catalogModule, type LocaleText } from "./i18n.fsh";
@@ -391,6 +386,7 @@ export function load(
     compilation.files.push({
       base: m.base,
       file: m.base === 0 ? basename(entry) : m.file,
+      path: named ? undefined : m.path,
       src: m.src,
       std,
       pkg: m.pkg,
@@ -4869,9 +4865,7 @@ class Encodings implements Scoping {
     const given: Ref<Expr> = n.args[at]!;
     const options = typeof role === "number";
     const readWithOptions =
-      role === "read" &&
-      given.kind === "object" &&
-      target.name === "readFile";
+      role === "read" && given.kind === "object" && target.name === "readFile";
     if (
       (options || readWithOptions) &&
       (given.kind !== "object" || !given.props.some((p) => isEncoding(p)))

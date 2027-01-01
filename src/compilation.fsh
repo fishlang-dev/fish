@@ -509,6 +509,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
       base: f.base,
       made: f.made !== undefined ? copyMade(f.made!) : undefined,
       file: f.file,
+      path: f.path,
       src: f.src,
       std: f.std,
       pkg: f.pkg,

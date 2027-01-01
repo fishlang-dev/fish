@@ -5,6 +5,8 @@ import { inspect } from "std:util";
 // How many snapshots this process has matched. Each test runs in a process of its own, so a test's
 // snapshots are numbered from 1, as Jest numbers them.
 const matched = new Atomic(0);
+// Separate counter for inline snapshots so they never shift external snapshot numbering.
+const inlineMatched = new Atomic(0);
 
 // Limits on formatted failure diffs so very large values stay fast and bounded in memory and output.
 const DIFF_CONTEXT: i64 = 3;
@@ -51,6 +53,7 @@ export class Expectation<T> {
   toBeDefined(): void {}
   toThrow(_expected?: string): void {}
   toMatchSnapshot(): void {}
+  toMatchInlineSnapshot(_expected?: string): void {}
   toHaveBeenCalled(): void {}
   toHaveBeenCalledTimes(_expected: i64): void {}
   toHaveBeenCalledWith(..._expected: unknown[]): void {}
@@ -271,6 +274,130 @@ export class Expectation<T> {
       `snapshot ${n} doesn't match the one stored; run 'fishc test --update' to store the new one\n${diff}`,
     );
   }
+
+  // toMatchInlineSnapshot's check: when called with no argument on the first run, or when
+  // FISH_SNAPSHOT_UPDATE is set and the value differs, records an inline edit for 'fishc test' to
+  // write back into the test file; otherwise compares against the expected string after stripping
+  // added template indentation.
+  __inlineSnapshot(
+    expected: string | undefined,
+    file: string,
+    argsStart: usize,
+    argsEnd: usize,
+    fileHash: string,
+    show: (x: Ref<Expectation<T>>, value: Ref<T>) => string,
+  ): void {
+    const dir = env("FISH_SNAPSHOT_DIR") ?? "";
+    const updating = env("FISH_SNAPSHOT_UPDATE") === "1";
+    const received = show(this, this.value);
+    if (expected === undefined) {
+      if (dir === "")
+        panic(
+          "toMatchInlineSnapshot() with no expected value needs 'fishc test' to write the snapshot into the test file",
+        );
+      if (file === "")
+        panic(
+          "toMatchInlineSnapshot() couldn't determine the source file to write the snapshot into",
+        );
+      const n = inlineMatched.add(1) + 1;
+      const edit: __InlineSnapshotEdit = {
+        file,
+        start: argsStart,
+        end: argsEnd,
+        hash: fileHash,
+        received,
+        update: false,
+      };
+      try {
+        fileWriteSync(
+          `${dir}/${n}.inline`,
+          new TextEncoder().encode(JSON.stringify(edit)),
+        );
+      } catch (e) {
+        panic(`inline snapshot ${n} couldn't be written: ${e.message}`);
+      }
+      return;
+    }
+    const normalized = __dedentInlineSnapshot(expected!);
+    if (normalized === received) return;
+    if (updating) {
+      if (dir === "")
+        panic(
+          "toMatchInlineSnapshot() update needs 'fishc test --update' to rewrite the test file",
+        );
+      if (file === "")
+        panic(
+          "toMatchInlineSnapshot() couldn't determine the source file to update the snapshot in",
+        );
+      const n = inlineMatched.add(1) + 1;
+      const edit: __InlineSnapshotEdit = {
+        file,
+        start: argsStart,
+        end: argsEnd,
+        hash: fileHash,
+        received,
+        update: true,
+      };
+      try {
+        fileWriteSync(
+          `${dir}/${n}.inline`,
+          new TextEncoder().encode(JSON.stringify(edit)),
+        );
+      } catch (e) {
+        panic(`inline snapshot ${n} couldn't be written: ${e.message}`);
+      }
+      return;
+    }
+    const diff = formatDiff(normalized, received, false);
+    panic(
+      `inline snapshot doesn't match; run 'fishc test --update' to update it\n${diff}`,
+    );
+  }
+}
+
+type __InlineSnapshotEdit = {
+  file: string;
+  start: usize;
+  end: usize;
+  hash: string;
+  received: string;
+  update: boolean;
+};
+
+// Strips the leading and trailing newline and common leading indentation from a multi-line
+// template literal inline snapshot, matching Jest's and Vitest's formatting.
+function __dedentInlineSnapshot(expected: string): string {
+  if (!expected.startsWith("\n")) return expected;
+  const raw = expected.split("\n");
+  if (raw.length < 2) return expected;
+  let lines = raw.slice(1);
+  if (lines.length > 0 && /^[ \t]*$/.test(lines[lines.length - 1]!)) {
+    lines = lines.slice(0, -1);
+  }
+  let minIndent: usize = 0;
+  let hasContent = false;
+  for (const line of lines) {
+    if (/^[ \t]*$/.test(line)) continue;
+    let indent: usize = 0;
+    while (
+      indent < line.length &&
+      (line.charAt(indent as i64) === " " ||
+        line.charAt(indent as i64) === "\t")
+    ) {
+      indent++;
+    }
+    if (!hasContent || indent < minIndent) {
+      minIndent = indent;
+      hasContent = true;
+    }
+  }
+  if (!hasContent || minIndent === 0) return lines.join("\n");
+  let out: string[] = [];
+  for (const line of lines) {
+    if (/^[ \t]*$/.test(line)) out.push("");
+    else out.push(line.slice(minIndent as i64));
+  }
+  return out.join("\n");
 }
 
 export function expect<T>(value: T): Expectation<T> {

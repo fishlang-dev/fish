@@ -78,6 +78,7 @@ const MATCHERS = [
   "toBeDefined",
   "toThrow",
   "toMatchSnapshot",
+  "toMatchInlineSnapshot",
   "toHaveBeenCalled",
   "toHaveBeenCalledTimes",
   "toHaveBeenCalledWith",
@@ -129,10 +130,6 @@ const UNMATCHED = new Map<string, string>([
   [
     "toContainEqual",
     "toContainEqual: check `expect(xs.some((x) => ...)).toBe(true)`, or toEqual on the element",
-  ],
-  [
-    "toMatchInlineSnapshot",
-    "inline snapshots: use toMatchSnapshot(), whose snapshot 'fishc test' keeps",
   ],
 ]);
 

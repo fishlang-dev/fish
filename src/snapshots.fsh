@@ -11,13 +11,26 @@ import {
   rmSync,
   writeFileSync,
 } from "std:fs";
-import { basename, dirname, join } from "std:path";
+import { basename, dirname, join, relative } from "std:path";
+import { formatDocComments, rewrite } from "./fmt.fsh";
+import { inlineSourceHash } from "./matchers.fsh";
+import { format } from "./printer.fsh";
 import type { Test } from "./tests.fsh";
 
 const HEADER = "// Fish Snapshot v1\n";
 
 // What saving a run's snapshots did: entries added, entries changed and entries dropped.
 export type Saved = { written: usize; updated: usize; removed: usize };
+
+// One inline snapshot edit recorded by a test process for a `toMatchInlineSnapshot(...)` call.
+export type InlineEdit = {
+  file: string;
+  start: usize;
+  end: usize;
+  hash: string;
+  received: string;
+  update: boolean;
+};
 
 export function snapshotPath(testFile: string): string {
   return join(dirname(testFile), "__snapshots__", `${basename(testFile)}.snap`);
@@ -161,20 +174,188 @@ function received(dir: string): Map<i64, string> {
   return out;
 }
 
+// The inline snapshot edits a test left in its directory.
+/** @throws {IoError} */
+function receivedInline(dir: string): InlineEdit[] {
+  let out: InlineEdit[] = [];
+  for (const name of readdirSync(dir)) {
+    if (!/^[0-9]+\.inline$/.test(name)) continue;
+    try {
+      const raw = readFileSync(join(dir, name), "utf8");
+      out.push(JSON.parse<InlineEdit>(raw));
+    } catch (_e) {
+      continue;
+    }
+  }
+  return out;
+}
+
+function escapeInlineTemplate(text: string): string {
+  let out = "";
+  for (let i: i64 = 0; i < (text.length as i64); i++) {
+    const c = text.charAt(i);
+    if (c === "\r") {
+      out += "\\r";
+      continue;
+    }
+    if (c === "`" || c === "\\" || (c === "$" && text.charAt(i + 1) === "{"))
+      out += "\\";
+    out += c;
+  }
+  return out;
+}
+
+function inlineIndentAt(src: string, offset: usize): string {
+  const from =
+    offset === 0 ? 0 : src.lastIndexOf("\n", (offset - 1) as i64) + 1;
+  return /^[ \t]*/.exec(src.slice(from, offset as i64))![0]!;
+}
+
+// Formats an inline snapshot value as a Fish string or indented multi-line template literal.
+export function formatInlineLiteral(
+  received: string,
+  lineIndent: string,
+): string {
+  if (!received.includes("\n")) return JSON.stringify(received);
+  const bodyIndent = lineIndent + "  ";
+  const escaped = escapeInlineTemplate(received);
+  const lines = escaped.split("\n");
+  let body = "";
+  for (const line of lines) {
+    body += line === "" ? "\n" : `\n${bodyIndent}${line}`;
+  }
+  return `\`${body}\n${lineIndent}\``;
+}
+
+// Applies recorded inline snapshot edits to their test files, formatting each changed file as
+// `fishc fmt` would and writing atomically. Any file whose content no longer matches the digest
+// from when the run began is left untouched and appended to `skipped`.
+/** @throws {IoError} */
+export function applyInlineEdits(
+  edits: Ref<InlineEdit[]>,
+  skipped: Mut<string[]>,
+): Saved {
+  let saved: Saved = { written: 0, updated: 0, removed: 0 };
+  if (edits.length === 0) return saved;
+  let files: string[] = [];
+  for (const e of edits) if (!files.includes(e.file)) files.push(e.file);
+  for (const file of files) {
+    let raw: Buffer = Buffer.alloc(0);
+    let current = "";
+    try {
+      raw = readFileSync(file);
+      current = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+    } catch (_e) {
+      skipped.push(file);
+      continue;
+    }
+    const currentHash = inlineSourceHash(current);
+    let fileEdits: InlineEdit[] = [];
+    let stale = false;
+    for (const e of edits) {
+      if (e.file !== file) continue;
+      if (e.hash !== currentHash) {
+        stale = true;
+        break;
+      }
+      fileEdits.push(e.clone());
+    }
+    if (stale) {
+      skipped.push(file);
+      continue;
+    }
+    // Deduplicate identical spans; drop spans that received conflicting values in one run.
+    let unique: InlineEdit[] = [];
+    let conflicted = new Set<string>();
+    for (const e of fileEdits) {
+      const key = `${e.start}:${e.end}`;
+      if (conflicted.has(key)) continue;
+      const existing = unique.findIndex(
+        (u) => u.start === e.start && u.end === e.end,
+      );
+      if (existing < 0) {
+        unique.push(e.clone());
+      } else if (unique[existing as usize]!.received !== e.received) {
+        conflicted.add(key);
+        unique.splice(existing, 1);
+      } else if (e.update) {
+        unique[existing as usize]!.update = true;
+      }
+    }
+    // Validate bounds and non-overlap before editing.
+    unique.sort((a, b) =>
+      a.start !== b.start
+        ? a.start < b.start
+          ? -1
+          : 1
+        : a.end < b.end
+          ? -1
+          : a.end > b.end
+            ? 1
+            : 0,
+    );
+    let valid: InlineEdit[] = [];
+    let lastEnd: usize = 0;
+    for (const e of unique) {
+      if (e.start > e.end || e.end > current.length) continue;
+      if (valid.length > 0 && e.start < lastEnd) continue;
+      valid.push(e.clone());
+      lastEnd = e.end;
+    }
+    if (valid.length === 0) continue;
+    // Apply edits in reverse offset order so earlier offsets stay valid.
+    valid.reverse();
+    let updatedText = current;
+    let fileWritten: usize = 0;
+    let fileUpdated: usize = 0;
+    for (const e of valid) {
+      const indent = inlineIndentAt(current, e.start);
+      const literal = formatInlineLiteral(e.received, indent);
+      updatedText =
+        updatedText.slice(0, e.start as i64) +
+        `(${literal})` +
+        updatedText.slice(e.end as i64);
+      if (e.update) fileUpdated++;
+      else fileWritten++;
+    }
+    let formattedText = updatedText;
+    try {
+      formattedText = formatDocComments(format(updatedText, 80), 80, false);
+    } catch (_e) {
+      formattedText = updatedText;
+    }
+    const err = rewrite(file, formattedText, raw);
+    if (err === undefined) {
+      saved.written += fileWritten;
+      saved.updated += fileUpdated;
+    } else {
+      skipped.push(file);
+    }
+  }
+  return saved;
+}
+
 // Stores what `tests` received in their files' snapshots: an entry with none stored is added, and
 // with `update` every received value replaces the one stored, and a test that passed, outside
 // `failing`, loses the entries it no longer makes. A file left with no entries is removed.
+// Also applies any inline snapshot edits recorded by `toMatchInlineSnapshot(...)`.
 /** @throws {IoError} */
 export function saveSnapshots(
   root: string,
   tests: Ref<Test[]>,
   failing: Ref<Set<usize>>,
   update: boolean,
+  skipped: Mut<string[]>,
 ): Saved {
   let saved: Saved = { written: 0, updated: 0, removed: 0 };
   let files: string[] = [];
   for (const t of tests)
     if (!files.includes(t.module.path)) files.push(t.module.path);
+  let inlineEdits: InlineEdit[] = [];
+  for (const t of tests) {
+    for (const e of receivedInline(join(root, String(t.index))))
+      inlineEdits.push(e.clone());
+  }
   for (const file of files) {
     let entries = stored(file);
     let changed = false;
@@ -209,6 +390,9 @@ export function saveSnapshots(
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, printSnapshots(entries));
   }
+  const inlineSaved = applyInlineEdits(inlineEdits, skipped);
+  saved.written += inlineSaved.written;
+  saved.updated += inlineSaved.updated;
   return saved;
 }
 
@@ -219,4 +403,20 @@ export function savedLine(saved: Ref<Saved>): string | undefined {
   if (saved.updated > 0) parts.push(`${saved.updated} updated`);
   if (saved.removed > 0) parts.push(`${saved.removed} removed`);
   return parts.length === 0 ? undefined : `snapshots: ${parts.join(", ")}`;
+}
+
+// Lines reporting any test files left untouched because they were edited since the test run began.
+export function skippedInlineLines(
+  skipped: Ref<string[]>,
+  cwd: string = process.cwd(),
+): string[] {
+  let out: string[] = [];
+  for (const file of skipped) {
+    const near = relative(cwd, file);
+    const shown = near !== "" && !near.startsWith("..") ? near : file;
+    out.push(
+      `inline snapshots: left '${shown}' alone (edited since the run began)`,
+    );
+  }
+  return out;
 }

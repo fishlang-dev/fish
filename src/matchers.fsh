@@ -1,3 +1,4 @@
+import { createHash } from "std:crypto";
 import { catalogued, CompileError } from "./diag.fsh";
 import { nextId, respanExpr, type Ids } from "./nodes.fsh";
 import {
@@ -15,6 +16,19 @@ export type MatchField = {
   name: string;
   nested: MatchField[];
 };
+
+// Source location and file content digest of a `toMatchInlineSnapshot(...)` call site.
+export type InlineSite = {
+  file: string;
+  argsStart: usize;
+  argsEnd: usize;
+  hash: string;
+};
+
+// SHA-256 digest of a source file's UTF-8 text, used to detect edits made since a test run began.
+export function inlineSourceHash(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
 
 // std:test's matchers, each checked as a call of one of Expectation's `__` methods given functions
 // written here and checked at the call, where the value's type is known: a generic class's methods
@@ -47,6 +61,7 @@ const MATCHERS = new Set<string>([
   "toBeDefined",
   "toThrow",
   "toMatchSnapshot",
+  "toMatchInlineSnapshot",
   "toHaveBeenCalled",
   "toHaveBeenCalledTimes",
   "toHaveBeenCalledWith",
@@ -103,6 +118,7 @@ export function expectationCall(
   matcher: string,
   isStringValue: boolean = false,
   matchFields: MatchField[] | undefined = undefined,
+  inlineSite: InlineSite | undefined = undefined,
 ): Expr | undefined {
   if (!MATCHERS.has(matcher)) return undefined;
   let receiver = cloneExpr(object);
@@ -113,6 +129,14 @@ export function expectationCall(
       throw catalogued(
         "E0504",
         "matchers.snapshotNot",
+        [],
+        object.start,
+        object.end,
+      );
+    if (matcher === "toMatchInlineSnapshot")
+      throw catalogued(
+        "E0504",
+        "matchers.inlineSnapshotNot",
         [],
         object.start,
         object.end,
@@ -145,6 +169,7 @@ export function expectationCall(
     negated,
     isStringValue,
     matchFields,
+    inlineSite,
   );
 }
 
@@ -159,6 +184,7 @@ function helperCall(
   negated: boolean,
   isStringValue: boolean,
   matchFields: MatchField[] | undefined,
+  inlineSite: InlineSite | undefined,
 ): Expr {
   const args: Ref<Expr[]> = e.args;
   for (const a of args)
@@ -247,6 +273,19 @@ function helperCall(
     source = isStringValue
       ? `R.__snapshot((x, v) => x.__shownString(v))`
       : `R.__snapshot(${SHOW})`;
+  } else if (matcher === "toMatchInlineSnapshot") {
+    takes(e, matcher, 0, 1, "matchers.takesInlineSnapshot");
+    const show = isStringValue ? "(x, v) => x.__shownString(v)" : SHOW;
+    const file = inlineSite !== undefined ? inlineSite!.file : "";
+    const argsStart = inlineSite !== undefined ? inlineSite!.argsStart : 0;
+    const argsEnd = inlineSite !== undefined ? inlineSite!.argsEnd : 0;
+    const hash = inlineSite !== undefined ? inlineSite!.hash : "";
+    if (given === 1) {
+      source = `R.__inlineSnapshot(A, ${JSON.stringify(file)}, ${argsStart}, ${argsEnd}, ${JSON.stringify(hash)}, ${show})`;
+      passed = true;
+    } else {
+      source = `R.__inlineSnapshot(undefined, ${JSON.stringify(file)}, ${argsStart}, ${argsEnd}, ${JSON.stringify(hash)}, ${show})`;
+    }
   } else if (matcher === "toHaveBeenCalled") {
     takes(e, matcher, 0, 0, "matchers.takesNothing");
     source = `R.__called((m) => m.__callCount())`;
