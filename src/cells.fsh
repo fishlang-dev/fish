@@ -23,6 +23,11 @@ import {
 } from "./typing.fsh";
 import { simpleKey } from "./typefns.fsh";
 import {
+  atomicOrderAt,
+  defaultFailureOrder,
+  llvmOrdering,
+} from "./context.fsh";
+import {
   type CodegenHost,
   Hooks,
   NEWEST,
@@ -138,7 +143,7 @@ export class Cells<H extends CodegenHost> {
     return result;
   }
 
-  // An Atomic's method, as one sequentially consistent atomic instruction on where it lives.
+  // An Atomic's method, as one atomic instruction with the requested (or seq_cst) ordering.
   atomicCall(
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "call" }>>,
@@ -160,29 +165,43 @@ export class Cells<H extends CodegenHost> {
     const ty = this.host.llvm(t);
     const align = `align ${ty === "i8" ? 1 : ty === "i16" ? 2 : ty === "i32" ? 4 : 8}`;
     const byte = ty !== this.host.llvm(this.host.tables.typing.rec(t).of);
-    const args = e.args.map((a) => {
-      const v = this.host.value(a, false);
-      if (!byte) return v;
-      const wide = this.host.temp();
-      this.host.emit(`${wide} = zext i1 ${v} to i8`);
-      return wide;
-    });
+    const valueCount: usize =
+      callee.name === "load" ? 0 : callee.name === "compareExchange" ? 2 : 1;
+    let args: string[] = [];
+    for (let i: usize = 0; i < valueCount; i++) {
+      const v = this.host.value(e.args[i]!, false);
+      if (!byte) {
+        args.push(v);
+      } else {
+        const wide = this.host.temp();
+        this.host.emit(`${wide} = zext i1 ${v} to i8`);
+        args.push(wide);
+      }
+    }
     const result = this.host.temp();
     switch (callee.name) {
-      case "load":
+      case "load": {
+        const ord = llvmOrdering(atomicOrderAt(e.args, 0, "seq_cst"));
         this.host.emit(
-          `${result} = load atomic ${ty}, ptr ${at} seq_cst, ${align}`,
+          `${result} = load atomic ${ty}, ptr ${at} ${ord}, ${align}`,
         );
         break;
-      case "store":
+      }
+      case "store": {
+        const ord = llvmOrdering(atomicOrderAt(e.args, 1, "seq_cst"));
         this.host.emit(
-          `store atomic ${ty} ${args[0]!}, ptr ${at} seq_cst, ${align}`,
+          `store atomic ${ty} ${args[0]!}, ptr ${at} ${ord}, ${align}`,
         );
         return undefined;
+      }
       case "compareExchange": {
+        const succRaw = atomicOrderAt(e.args, 2, "seq_cst");
+        const failRaw = atomicOrderAt(e.args, 3, defaultFailureOrder(succRaw));
+        const succ = llvmOrdering(succRaw);
+        const fail = llvmOrdering(failRaw);
         const pair = this.host.temp();
         this.host.emit(
-          `${pair} = cmpxchg ptr ${at}, ${ty} ${args[0]!}, ${ty} ${args[1]!} seq_cst seq_cst`,
+          `${pair} = cmpxchg ptr ${at}, ${ty} ${args[0]!}, ${ty} ${args[1]!} ${succ} ${fail}, ${align}`,
         );
         this.host.emit(`${result} = extractvalue { ${ty}, i1 } ${pair}, 0`);
         break;
@@ -199,8 +218,9 @@ export class Cells<H extends CodegenHost> {
             : (callee.name === "max" || callee.name === "min") && unsigned
               ? `u${callee.name}`
               : callee.name;
+        const ord = llvmOrdering(atomicOrderAt(e.args, 1, "seq_cst"));
         this.host.emit(
-          `${result} = atomicrmw ${op} ptr ${at}, ${ty} ${args[0]!} seq_cst`,
+          `${result} = atomicrmw ${op} ptr ${at}, ${ty} ${args[0]!} ${ord}, ${align}`,
         );
       }
     }

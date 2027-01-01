@@ -78,6 +78,8 @@ import {
   withArgs,
   TCP_OPTIONS,
   ATOMIC_UPDATES,
+  validateAtomicOrder,
+  validateAtomicFailureOrder,
 } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
@@ -3035,11 +3037,14 @@ export class Builtins<C extends Context> {
         callee.start,
         callee.end,
       );
-    if (e.args.length !== takes)
+    const maxArgs: usize = callee.name === "compareExchange" ? 4 : takes + 1;
+    if (e.args.length < takes || e.args.length > maxArgs)
       throw catalogued(
         "E0504",
-        takes === 1 ? "expr.oneArg" : "expr.takesArgs",
-        [callee.name, `${takes}`],
+        callee.name === "compareExchange"
+          ? "expr.takesRange"
+          : "expr.takesArgsOr",
+        [callee.name, `${takes}`, `${maxArgs}`],
         e.start,
         e.end,
       );
@@ -3061,10 +3066,34 @@ export class Builtins<C extends Context> {
         callee.start,
         callee.end,
       );
-    for (const a of e.args) {
+    for (let i: usize = 0; i < takes; i++) {
+      const a: Ref<Expr> = e.args[i]!;
       this.ctx.expect(a, of);
       const given = this.ctx.value(a);
       this.ctx.coerceAs(a, given, of, "expr.argumentNotAssignable", []);
+    }
+    if (callee.name === "compareExchange") {
+      let succ = "seq_cst";
+      if (e.args.length >= 3) {
+        const succArg: Ref<Expr> = e.args[2]!;
+        this.ctx.value(succArg);
+        succ = validateAtomicOrder(succArg, callee.name, "rmw");
+      }
+      if (e.args.length === 4) {
+        const failArg: Ref<Expr> = e.args[3]!;
+        this.ctx.value(failArg);
+        validateAtomicFailureOrder(failArg, callee.name, succ);
+      }
+    } else if (e.args.length > takes) {
+      const orderArg: Ref<Expr> = e.args[takes]!;
+      this.ctx.value(orderArg);
+      const mode: "load" | "store" | "rmw" =
+        callee.name === "load"
+          ? "load"
+          : callee.name === "store"
+            ? "store"
+            : "rmw";
+      validateAtomicOrder(orderArg, callee.name, mode);
     }
     return {
       type: callee.name === "store" ? "void" : of,
