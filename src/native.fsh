@@ -1,5 +1,9 @@
 import { readText } from "std:comptime";
 import { CASEMAP } from "./casemap.fsh";
+import {
+  resolveRuntimeUnitBackend,
+  type RuntimeUnitOverride,
+} from "./runtime_units.fsh";
 import { UNICODE_TABLES } from "./unicode.fsh";
 
 // The C half of the runtime, compiled by the same clang call as a program's IR. Its entry
@@ -19,6 +23,32 @@ import { UNICODE_TABLES } from "./unicode.fsh";
 // A float is written as JavaScript's `String(x)` writes a number: the fewest digits that read
 // back as the same value, in plain notation for exponents from -7 to 20 and in exponent
 // notation otherwise. An f32 takes the fewest digits that read back as the same f32.
+const CORE_C_UNITS: [string, string][] = [
+  ["prelude", readText("src/runtime/prelude.c")],
+  ["strings", readText("src/runtime/strings.c")],
+  ["profile", readText("src/runtime/profile.c")],
+  ["collections", readText("src/runtime/collections.c")],
+  ["sim_fs", readText("src/runtime/sim_fs.c")],
+  ["values", readText("src/runtime/values.c")],
+  ["numbers", readText("src/runtime/numbers.c")],
+  ["json", readText("src/runtime/json.c")],
+  ["process", readText("src/runtime/process.c")],
+  ["format", readText("src/runtime/format.c")],
+  ["casing", CASEMAP + readText("src/runtime/casing.c")],
+  ["timeline", readText("src/runtime/timeline.c")],
+  ["tasks", readText("src/runtime/tasks.c")],
+  ["sync", readText("src/runtime/sync.c")],
+  ["signals", readText("src/runtime/signals.c")],
+  ["reactor", readText("src/runtime/reactor.c")],
+  ["fs", readText("src/runtime/fs.c")],
+  ["child", readText("src/runtime/child.c")],
+  ["pty", readText("src/runtime/pty.c")],
+  ["net", readText("src/runtime/net.c")],
+  ["inspector", readText("src/runtime/inspector.c")],
+  ["start", readText("src/runtime/start.c")],
+  ["regex", readText("src/runtime/regex.c")],
+];
+
 export const NATIVE =
   readText("src/runtime/prelude.c") +
   readText("src/runtime/strings.c") +
@@ -44,6 +74,30 @@ export const NATIVE =
   readText("src/runtime/inspector.c") +
   readText("src/runtime/start.c") +
   readText("src/runtime/regex.c");
+
+// Builds the core C runtime source with any units switched to Fish omitted so their Fish port
+// objects supply those symbols at link time.
+export function nativeCoreSource(
+  overrides: Ref<RuntimeUnitOverride[]>,
+): string {
+  if (overrides.length === 0) return NATIVE;
+  let parts: string[] = [];
+  for (const [name, source] of CORE_C_UNITS) {
+    if (resolveRuntimeUnitBackend(name, overrides) === "fish") {
+      parts.push(`/* runtime unit '${name}' provided by Fish port */\n`);
+    } else {
+      parts.push(source);
+    }
+  }
+  return parts.join("");
+}
+
+export function usesCRuntimeUnit(
+  name: string,
+  overrides: Ref<RuntimeUnitOverride[]>,
+): boolean {
+  return resolveRuntimeUnitBackend(name, overrides) === "c";
+}
 
 // The TLS half of the runtime, over OpenSSL, compiled into a program only when its IR calls
 // `fsh_rt_tls_`, after the rest of the runtime, whose socket calls reach it through a socket's
