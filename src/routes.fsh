@@ -48,6 +48,7 @@ type Apps = {
   expressErrorHandlers: Set<string>;
   appErrorHandler: Map<string, string>;
   appErrorDefs: Map<string, string>;
+  mountedExpressApps: Set<string>;
 };
 
 // A top-level server entrypoint to turn into `async function main()`.
@@ -206,14 +207,17 @@ export function migrateRoutes(
     const name = topApp(a, decl);
     if (name !== undefined && a.top.has(name!)) {
       let body = [`  let ${name!} = new Router();`];
-      const errDef = a.appErrorDefs.get(name!);
-      if (errDef !== undefined) body.push(indentBlock(errDef!, "  "));
+      const stripMw = expressStripHeaderMiddleware(a, name!);
+      if (stripMw !== undefined) body.push(indentBlock(`${stripMw!};`, "  "));
       for (const [app, r] of moved) if (app === name!) body.push(`  ${r};`);
       body.push(`  return ${name!};`);
+      const errDef = a.appErrorDefs.get(name!);
+      const errPrefix = errDef === undefined ? "" : `${errDef!}\n\n`;
+      const exp = st.kind === "export" ? "export " : "";
       edits.push({
-        start: decl.start,
-        end: stmtEnd(src, decl.end),
-        text: `function ${name!}(): Router {\n${body.join("\n")}\n}`,
+        start: st.start,
+        end: stmtEnd(src, st.end),
+        text: `${errPrefix}${exp}function ${name!}(): Router {\n${body.join("\n")}\n}`,
       });
     } else if (mainStmtIndex >= 0 && i === (mainStmtIndex as usize)) {
       const entry = serviceEntry(a, st, program, i);
@@ -254,6 +258,7 @@ function appsOf(src: string, program: Ref<Stmt[]>): Apps {
     expressErrorHandlers: new Set<string>(),
     appErrorHandler: new Map<string, string>(),
     appErrorDefs: new Map<string, string>(),
+    mountedExpressApps: new Set<string>(),
   };
   for (const st of program) {
     if (st.kind !== "import") continue;
@@ -487,16 +492,21 @@ function rewrite(
       if (target.kind === "ident") {
         const appName = target.name;
         const errDef = a.appErrorDefs.get(appName);
-        if (errDef !== undefined) {
+        const stripMw = expressStripHeaderMiddleware(a, appName);
+        if (errDef !== undefined || stripMw !== undefined) {
           const lineStart = a.src.lastIndexOf("\n", st.start as i64);
           const indent =
             lineStart >= 0
               ? a.src.slice(lineStart + 1, st.start as i64).replace(/\S.*$/, "")
               : "  ";
+          let parts = [`let ${appName} = new Router();`];
+          if (errDef !== undefined) parts.push(indentBlock(errDef!, indent));
+          if (stripMw !== undefined)
+            parts.push(indentBlock(`${stripMw!};`, indent));
           out.push({
             start: st.start,
             end: stmtEnd(a.src, st.end),
-            text: `let ${appName} = new Router();\n${indentBlock(errDef!, indent)}`,
+            text: parts.join("\n"),
           });
           return 0;
         }
@@ -2059,6 +2069,8 @@ function scanExpressCalls(
                 const reqName = firstParamName(arg);
                 if (reqName !== "")
                   inlineMw.push({ reqName, expr: arg.clone() });
+              } else if (arg.kind === "ident" && a.apps.has(arg.name)) {
+                a.mountedExpressApps.add(arg.name);
               } else if (arg.kind === "ident" && !a.apps.has(arg.name)) {
                 const fnAr = namedArity.get(arg.name);
                 if (fnAr === 4) {
@@ -2077,6 +2089,8 @@ function scanExpressCalls(
                   const reqName = firstParamName(arg);
                   if (reqName !== "")
                     inlineMw.push({ reqName, expr: arg.clone() });
+                } else if (arg.kind === "ident" && a.apps.has(arg.name)) {
+                  a.mountedExpressApps.add(arg.name);
                 } else if (arg.kind === "ident" && !a.apps.has(arg.name)) {
                   const fnAr = namedArity.get(arg.name);
                   if (fnAr !== undefined && fnAr! >= 1 && fnAr! <= 3)
@@ -2636,7 +2650,8 @@ function buildExpressBody(
     state.canThrow = true;
   }
   let edits: Edit[] = [];
-  walkExpressBlock(a, h, stmts, edits, close, state);
+  const noHeaders: HeaderSet[] = [];
+  walkExpressBlock(a, h, stmts, edits, close, state, noHeaders);
   let inner = applied(a.src, (open as usize) + 1, close, edits);
   const lineStart = a.src.lastIndexOf("\n", close as i64);
   const baseIndent =
@@ -2644,18 +2659,19 @@ function buildExpressBody(
       ? a.src.slice(lineStart + 1, close as i64).replace(/\S.*$/, "")
       : "";
   const bodyIndent = `${baseIndent}  `;
-  let preamble = "";
-  if (state.mutatesReq) preamble += `\n${bodyIndent}let ${h.req} = __${h.req};`;
-  if (bodyPlan.hoist)
-    preamble += `\n${bodyIndent}const __body = await ${h.req}.json<${bodyPlan.typeText}>();`;
-  if (preamble !== "") inner = `${preamble}${inner}`;
+  const reqDecl = state.mutatesReq
+    ? `\n${bodyIndent}let ${h.req} = __${h.req};`
+    : "";
+  const bodyPreamble = bodyPlan.hoist
+    ? `\n${bodyIndent}const __body = await ${h.req}.json<${bodyPlan.typeText}>();`
+    : "";
   if (!h.middleware && h.appError !== "" && state.canThrow) {
-    const trimmed = inner.trim();
-    const wrapped = `{\n${bodyIndent}try {\n${indentBlock(trimmed, `${bodyIndent}  `)}\n${bodyIndent}} catch (__err) {\n${bodyIndent}  return await ${h.appError}(__err, ${h.req});\n${bodyIndent}}\n${baseIndent}}`;
+    const trimmed = `${bodyPreamble}${inner}`.trim();
+    const wrapped = `{${reqDecl}\n${bodyIndent}try {\n${indentBlock(trimmed, `${bodyIndent}  `)}\n${bodyIndent}} catch (__err) {\n${bodyIndent}  return await ${h.appError}(__err, ${h.req});\n${bodyIndent}}\n${baseIndent}}`;
     return { body: wrapped, mutatesReq: state.mutatesReq, canThrow: true };
   }
   return {
-    body: `{${inner}}`,
+    body: `{${reqDecl}${bodyPreamble}${inner}}`,
     mutatesReq: state.mutatesReq,
     canThrow: state.canThrow,
   };
@@ -2802,11 +2818,15 @@ function walkExpressBlock(
   out: Mut<Edit[]>,
   closeBrace: usize | undefined,
   state: Mut<ExpressWalkState>,
+  inheritedHeaders: Ref<HeaderSet[]>,
 ): void {
   let justReturned = false;
   let savedNext = false;
   let returnedAtEnd = false;
-  let pendingHeaders: HeaderSet[] = [];
+  let pendingHeaders: HeaderSet[] = inheritedHeaders.map((ph) => ({
+    key: ph.key,
+    value: ph.value,
+  }));
   for (let i: usize = 0; i < stmts.length; i++) {
     const st: Ref<Stmt> = stmts[i]!;
     if (st.kind === "return" && st.value === undefined) {
@@ -2852,10 +2872,11 @@ function walkExpressBlock(
       const r = response(a, h, v);
       if (r !== undefined) {
         out.push({
-          start: v.start,
-          end: v.end,
-          text: r!,
+          start: st.start,
+          end: st.end,
+          text: formatExpressResponseReturn(r!, pendingHeaders),
         });
+        pendingHeaders = [];
         returnedAtEnd = true;
         continue;
       }
@@ -2888,7 +2909,12 @@ function walkExpressBlock(
       }
       const r = response(a, h, e);
       if (r !== undefined) {
-        out.push({ start: e.start, end: e.end, text: `return ${r!}` });
+        out.push({
+          start: e.start,
+          end: e.end,
+          text: formatExpressResponseReturn(r!, pendingHeaders),
+        });
+        pendingHeaders = [];
         justReturned = true;
         returnedAtEnd = true;
         continue;
@@ -2935,20 +2961,36 @@ function walkExpressBlock(
     }
     if (st.kind === "if") {
       walkExpressExpr(a, h, { of: "expr", node: st.cond }, out, state);
-      walkExpressBlock(a, h, st.then, out, undefined, state);
+      walkExpressBlock(a, h, st.then, out, undefined, state, pendingHeaders);
       if (st.else !== undefined)
-        walkExpressBlock(a, h, st.else!, out, undefined, state);
+        walkExpressBlock(a, h, st.else!, out, undefined, state, pendingHeaders);
     } else if (st.kind === "block") {
-      walkExpressBlock(a, h, st.body, out, undefined, state);
+      walkExpressBlock(a, h, st.body, out, undefined, state, pendingHeaders);
     } else if (st.kind === "try") {
-      walkExpressBlock(a, h, st.block, out, undefined, state);
+      walkExpressBlock(a, h, st.block, out, undefined, state, pendingHeaders);
       if (st.handler !== undefined)
-        walkExpressBlock(a, h, st.handler!, out, undefined, state);
+        walkExpressBlock(
+          a,
+          h,
+          st.handler!,
+          out,
+          undefined,
+          state,
+          pendingHeaders,
+        );
       if (st.finalizer !== undefined)
-        walkExpressBlock(a, h, st.finalizer!, out, undefined, state);
+        walkExpressBlock(
+          a,
+          h,
+          st.finalizer!,
+          out,
+          undefined,
+          state,
+          pendingHeaders,
+        );
     } else if (st.kind === "while" || st.kind === "doWhile") {
       walkExpressExpr(a, h, { of: "expr", node: st.cond }, out, state);
-      walkExpressBlock(a, h, st.body, out, undefined, state);
+      walkExpressBlock(a, h, st.body, out, undefined, state, pendingHeaders);
     } else if (st.kind === "for") {
       if (st.init !== undefined)
         walkExpressExpr(a, h, { of: "stmt", node: st.init! }, out, state);
@@ -2956,10 +2998,10 @@ function walkExpressBlock(
         walkExpressExpr(a, h, { of: "expr", node: st.test! }, out, state);
       if (st.update !== undefined)
         walkExpressExpr(a, h, { of: "expr", node: st.update! }, out, state);
-      walkExpressBlock(a, h, st.body, out, undefined, state);
+      walkExpressBlock(a, h, st.body, out, undefined, state, pendingHeaders);
     } else if (st.kind === "forIn" || st.kind === "forOf") {
       walkExpressExpr(a, h, { of: "expr", node: st.right }, out, state);
-      walkExpressBlock(a, h, st.body, out, undefined, state);
+      walkExpressBlock(a, h, st.body, out, undefined, state, pendingHeaders);
     } else {
       walkExpressExpr(a, h, { of: "stmt", node: st }, out, state);
     }
@@ -2976,6 +3018,41 @@ function walkExpressBlock(
       text: `  return __res;\n${indent}`,
     });
   }
+}
+
+function formatExpressResponseReturn(
+  r: string,
+  headers: Ref<HeaderSet[]>,
+): string {
+  if (headers.length === 0) return `return ${r}`;
+  let parts: string[] = [`let __res = ${r};`];
+  for (const ph of headers)
+    parts.push(`__res.headers.set(${ph.key}, ${ph.value});`);
+  parts.push("return __res");
+  return parts.join(" ");
+}
+
+// Leading middleware for a root Express app that strips any incoming `x-req-*` headers backing
+// custom middleware-attached request properties, preventing client spoofing.
+function expressStripHeaderMiddleware(
+  a: Ref<Apps>,
+  appName: string,
+): string | undefined {
+  if (a.apps.get(appName) !== "express" || a.mountedExpressApps.has(appName))
+    return undefined;
+  let headers: string[] = [];
+  for (const [prop] of a.reqProps) {
+    if (prop === "user") continue;
+    headers.push(reqPropHeader(prop));
+  }
+  if (headers.length === 0) return undefined;
+  headers.sort((x, y) => (x < y ? -1 : x > y ? 1 : 0));
+  let lines = [`${appName}.use(async (__req, next) => {`, "  let req = __req;"];
+  for (const h of headers)
+    lines.push(`  req.headers.delete(${JSON.stringify(h)});`);
+  lines.push("  return await next(req);");
+  lines.push("})");
+  return lines.join("\n");
 }
 
 function formatExpressNextReturn(

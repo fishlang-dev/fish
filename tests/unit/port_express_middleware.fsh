@@ -279,9 +279,102 @@ test("req.user and custom request properties port to typed setUser/user<T>() and
     assert(out.includes("req.setUser(user)"), out);
     assert(out.includes("req.user<User>()!.id"), out);
     assert(out.includes("req.user<User>()!.role"), out);
+    assert(out.includes(`req.headers.delete("x-req-request-id")`), out);
     assert(out.includes(`req.headers.set("x-req-request-id", "req-42")`), out);
     assert(out.includes(`req.headers.get("x-req-request-id")`), out);
     const checked = fishc(root(), ["check", join(dir, "auth.fsh")]);
+    assert(checked.code === 0, checked.err);
+  } catch (e) {
+    assert(false, `port throws ${e.message}`);
+  } finally {
+    removed(dir);
+  }
+});
+
+const EXPRESS_REGRESSIONS = `import express, { Request, Response, NextFunction } from "express";
+
+type User = { id: string };
+
+interface CustomReq extends Request {
+  user?: User;
+  tenant?: string;
+}
+
+function namedGuard(req: CustomReq, res: Response, next: NextFunction) {
+  if (req.get("x-token") === null) {
+    return next(new Error("missing token"));
+  }
+  req.tenant = "acme";
+  next();
+}
+
+const sub = express.Router();
+sub.get("/info", (req: CustomReq, res: Response) => {
+  res.setHeader("x-branch", "yes");
+  if (req.query.fast === "1") {
+    res.json({ fast: true, tenant: req.tenant });
+    return;
+  }
+  res.json({ fast: false, tenant: req.tenant });
+});
+
+const app = express();
+app.use(namedGuard);
+app.post("/mutate-throw", (req: CustomReq, res: Response, next: NextFunction) => {
+  req.user = { id: "u-9" };
+  if (req.body.bad === "1") {
+    return next(new Error("bad payload"));
+  }
+  res.json({ id: req.user.id });
+});
+app.use("/sub", sub);
+app.use((err: Error, req: Request, res: Response, next: NextFunction) => {
+  res.status(500).json({ error: err.message, path: req.path });
+});
+
+app.listen(3005);
+`;
+
+test("strips spoofable x-req-* headers on root app, scopes __onError and let req before try, and keeps res.setHeader across branches", () => {
+  const dir = scratch("port-express-regressions-");
+  try {
+    writeFileSync(join(dir, "reg.ts"), EXPRESS_REGRESSIONS);
+    const p = skeleton(dir, undefined);
+    const report = formatPort(p);
+    assert(p.unparsed.length === 0 && p.skeletons.length === 1, report);
+    assert(
+      p.skeletons[0]!.unchecked === undefined &&
+        p.skeletons[0]!.stubbed.length === 0,
+      report,
+    );
+    const out = readFileSync(join(dir, "reg.fsh"), "utf8");
+    assert(!out.includes("todo()"), out);
+    // 1. Root app strips x-req-tenant before running namedGuard, and sub-router does not strip.
+    const stripAt = out.indexOf(`req.headers.delete("x-req-tenant")`);
+    const guardAt = out.indexOf("app.use(namedGuard)");
+    assert(stripAt >= 0 && guardAt > stripAt, out);
+    assert(
+      out.indexOf(`req.headers.delete("x-req-tenant")`, stripAt + 1) < 0,
+      out,
+    );
+    // 2. let req = __req is declared before try so catch can pass req to __onError.
+    const mutStart = out.indexOf(`app.post("/mutate-throw"`);
+    const letReqAt = out.indexOf("let req = __req;", mutStart);
+    const tryAt = out.indexOf("try {", mutStart);
+    assert(mutStart >= 0 && letReqAt > mutStart && tryAt > letReqAt, out);
+    // 3. Inline __onError is emitted at top-level before function app(): Router.
+    const onErrAt = out.indexOf("async function __onError");
+    const appFnAt = out.indexOf("function app(): Router");
+    assert(onErrAt >= 0 && appFnAt > onErrAt, out);
+    assert(
+      out.includes('return await __onError(new Error("missing token"), req)'),
+      out,
+    );
+    // 4. res.setHeader("x-branch", "yes") is applied to both direct responses inside and after if.
+    const hdr1 = out.indexOf(`__res.headers.set("x-branch", "yes")`);
+    const hdr2 = out.indexOf(`__res.headers.set("x-branch", "yes")`, hdr1 + 1);
+    assert(hdr1 >= 0 && hdr2 > hdr1, out);
+    const checked = fishc(root(), ["check", join(dir, "reg.fsh")]);
     assert(checked.code === 0, checked.err);
   } catch (e) {
     assert(false, `port throws ${e.message}`);
