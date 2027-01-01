@@ -711,3 +711,143 @@ test("createWasmComponentDriver pumps JSON commands through the shared run() loa
     cleanup();
   }
 });
+
+test("ack with pending outgoing arriving as socket closes preserves pending deltas and does not resolve waitForSync", async () => {
+  const { mod, cleanup } = await loadSharedBrowserLoader();
+  try {
+    const storage = new mod.MemoryCrdtStorage();
+    const baseDriver = createCrdtWasmSimulator();
+    let releaseReceive = null;
+    let receiveStarted = null;
+    const receiveStartedPromise = new Promise((r) => {
+      receiveStarted = r;
+    });
+
+    const slowDriver = {
+      async invoke(cmd) {
+        if (cmd.op === "receive") {
+          receiveStarted();
+          await new Promise((r) => {
+            releaseReceive = r;
+          });
+        }
+        return await baseDriver.invoke(cmd);
+      },
+    };
+
+    let createdWs = null;
+    class ControlledWebSocket {
+      constructor(url) {
+        this.url = url;
+        this.readyState = 0;
+        this.sent = [];
+        this.onopen = null;
+        this.onmessage = null;
+        this.onclose = null;
+        this.onerror = null;
+        createdWs = this;
+        queueMicrotask(() => {
+          if (this.readyState !== 0) return;
+          this.readyState = 1;
+          if (this.onopen) this.onopen({});
+        });
+      }
+      send(data) {
+        this.sent.push(data);
+      }
+      close(code = 1000, reason = "") {
+        this.readyState = 3;
+        if (this.onclose) this.onclose({ code, reason });
+      }
+    }
+
+    const client = await mod.connectCrdt({
+      url: "ws://local/docs/race-room",
+      docId: "race-room",
+      driver: slowDriver,
+      storage,
+      WebSocket: ControlledWebSocket,
+      autoConnect: false,
+    });
+
+    // Make an offline edit so pending deltas exist in storage.
+    await client.edit({ inc: 7, note: "unsent-edit" });
+    assert.equal((await storage.listPendingDeltas("race-room")).length, 1);
+
+    // Connect and wait for the initial hello frame.
+    client.connect();
+    assert.equal(await client.waitForStatus("connected", 1000), true);
+    const syncPromise = client.waitForSync(150);
+
+    // Deliver a server ack for empty state (so reply.outgoing is non-empty), then drop the
+    // socket while the async wasm receive call is mid-flight.
+    createdWs.onmessage({
+      data: JSON.stringify({ type: "ack", seen: { counts: {}, notes: [] } }),
+    });
+    await receiveStartedPromise;
+    createdWs.readyState = 3;
+    releaseReceive();
+
+    // Pending delta must NOT be cleared and waitForSync must NOT resolve true.
+    assert.equal(await syncPromise, false);
+    assert.equal(client.synced, false);
+    assert.equal((await storage.listPendingDeltas("race-room")).length, 1);
+
+    client.close();
+  } finally {
+    cleanup();
+  }
+});
+
+test("4403 terminal close settles waiting waitForSync and waitForStatus promises immediately", async () => {
+  const { mod, cleanup } = await loadSharedBrowserLoader();
+  try {
+    const broker = createMockSyncBroker({ rejectCode: 4403 });
+    const client = await mod.connectCrdt({
+      url: "ws://local/docs/secret-waiters",
+      docId: "secret-waiters",
+      driver: createCrdtWasmSimulator(),
+      storage: new mod.MemoryCrdtStorage(),
+      WebSocket: broker.WebSocket,
+      reconnectDelayMs: 10,
+    });
+    const [syncOk, connectedOk] = await Promise.all([
+      client.waitForSync(5000),
+      client.waitForStatus("connected", 5000),
+    ]);
+    assert.equal(syncOk, false);
+    assert.equal(connectedOk, false);
+    assert.equal(client.status, "closed");
+  } finally {
+    cleanup();
+  }
+});
+
+test("createIndexedDbStorage retries open after a transient failure", async () => {
+  const { mod, cleanup } = await loadSharedBrowserLoader();
+  try {
+    const realMock = createMockIndexedDB();
+    let attempts = 0;
+    const flakyIdb = {
+      open(name, version) {
+        attempts++;
+        if (attempts === 1) {
+          const req = { result: undefined, error: new Error("transient"), onsuccess: null, onerror: null, onupgradeneeded: null };
+          queueMicrotask(() => {
+            if (req.onerror) req.onerror({ target: req });
+          });
+          return req;
+        }
+        return realMock.open(name, version);
+      },
+    };
+    const storage = mod.createIndexedDbStorage({ indexedDB: flakyIdb, dbName: "retry-db" });
+    await assert.rejects(() => storage.getReplica("doc-1"), /transient/);
+    await storage.setReplica("doc-1", "r_retry");
+    assert.equal(await storage.getReplica("doc-1"), "r_retry");
+    assert.equal(attempts, 2);
+    await storage.close();
+  } finally {
+    cleanup();
+  }
+});

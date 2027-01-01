@@ -358,6 +358,9 @@ export function createIndexedDbStorage(options = {}) {
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error ?? new Error("Failed to open IndexedDB"));
+    }).catch((err) => {
+      dbPromise = null;
+      throw err;
     });
     return dbPromise;
   }
@@ -435,7 +438,10 @@ export function createWasmComponentDriver(options = {}) {
       return typeof WebAssembly.compileStreaming === "function"
         ? await WebAssembly.compileStreaming(res)
         : await WebAssembly.compile(await res.arrayBuffer());
-    })();
+    })().catch((err) => {
+      compiledPromise = null;
+      throw err;
+    });
     return compiledPromise;
   }
 
@@ -661,11 +667,13 @@ export async function connectCrdt(options) {
           if (reply.changed) emitChange("remote");
         } else if (reply.eventKind === "ack") {
           inFlight = false;
-          if (reply.outgoing && ws === activeWs && ws.readyState === 1) {
-            inFlight = true;
-            synced = false;
-            ws.send(reply.outgoing);
-          } else {
+          if (reply.outgoing) {
+            if (ws === activeWs && ws.readyState === 1) {
+              inFlight = true;
+              synced = false;
+              ws.send(reply.outgoing);
+            }
+          } else if (ws === activeWs && ws.readyState === 1) {
             await storage.clearPendingDeltas(docId);
             notifySynced();
           }
@@ -694,6 +702,10 @@ export async function connectCrdt(options) {
         closed = true;
         emitError("forbidden", reason || "Forbidden");
         setStatus("closed");
+        for (const w of statusWaiters) w.resolve(false);
+        statusWaiters = [];
+        for (const w of syncWaiters) w.resolve(false);
+        syncWaiters = [];
         return;
       }
       if (paused) {
