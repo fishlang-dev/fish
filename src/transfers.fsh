@@ -1521,8 +1521,10 @@ export class Transfers<H extends CodegenHost> {
       : returns === "void"
         ? `${call};`
         : `return ${call};`;
+    const weakAttr =
+      this.host.bodyAt(instance).weak === true ? "__attribute__((weak)) " : "";
     this.host.cShims.set(name, [
-      `${ret} ${name}(${types.length === 0 ? "void" : types.join(", ")});`,
+      `${weakAttr}${ret} ${name}(${types.length === 0 ? "void" : types.join(", ")});`,
       `${cStructOf(this.host.tables.typing, returns) ? "void" : ret} fsh_cshim_${name}(${taken.length === 0 ? "void" : taken.join(", ")}) { ${body} }`,
     ]);
   }

@@ -1040,6 +1040,15 @@ export class Evaluation<H extends CodegenHost> {
         if (typeof newTarget === "boolean") return newTarget ? "1" : "0";
         if (this.host.tables.presenceTests.has(e))
           return this.dynamic().presence(e);
+        const weakTest = this.host.tables.weakTests.get(e);
+        if (weakTest !== undefined) {
+          const out = this.host.temp();
+          const sym = this.host.symbol(weakTest.instance);
+          this.host.emit(
+            `${out} = icmp ${weakTest.when ? "ne" : "eq"} ptr ${sym}, null`,
+          );
+          return out;
+        }
         if (e.op === "&&" || e.op === "||") {
           const operand6 = this.host.value(e.left, false);
           if (this.host.cur().unrun?.has(e.right) === true) return operand6;

@@ -342,15 +342,17 @@ function machO(ir: Ref<Ir>, w: Mut<Writer>): u8[] {
     u32(out, strx[k]!);
     if (sect >= 0) {
       const local = s >= base || ir.symLocal[s]!;
+      const weakDef = !local && ir.symWeak[s]!;
       out.push((local ? 0x0e : 0x0f) as u8);
       out.push((sect + 1) as u8);
-      out.push(0);
+      out.push((weakDef ? 0x80 : 0) as u8);
       out.push(0);
       u64(out, addr[sect as usize]! + w.symOff[s]!);
     } else {
+      const weakRef = s < base && ir.symWeak[s]!;
       out.push(0x01);
       out.push(0);
-      out.push(0);
+      out.push((weakRef ? 0x40 : 0) as u8);
       out.push(0);
       u64(out, 0);
     }

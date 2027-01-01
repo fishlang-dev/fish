@@ -2586,8 +2586,9 @@ export class Futures<H extends CodegenHost> {
       for (const l of ["bad:", "  call void @abort()", "  unreachable"])
         lines.push(l);
     if (viaC) this.exportShim(name, types, returns);
+    const linkage = this.host.bodyAt(i).weak === true ? "weak " : "";
     return [
-      `define ${gives} @"${viaC ? `fsh_cexport_${name}` : quoted(name)}"(${head.join(", ")}) ${UNWINDS} {`,
+      `define ${linkage}${gives} @"${viaC ? `fsh_cexport_${name}` : quoted(name)}"(${head.join(", ")}) ${UNWINDS} {`,
       ...lines,
       "}",
       "",

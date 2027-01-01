@@ -684,6 +684,8 @@ export type Body = Span &
     hints?: string[];
     // Whether `@probe` marks it: a C-less declaration whose calls fire a USDT tracepoint.
     probe?: true;
+    // Whether `@weak` marks it: weak external declaration (`extern_weak`) or weak definition (`weak`).
+    weak?: true;
     // The JSDoc `@deprecated` tag on its declaration, or its class's for a constructor, so a call of
     // it warns.
     deprecated?: Deprecation;

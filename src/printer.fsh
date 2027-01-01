@@ -131,6 +131,7 @@ function marksOf(f: Ref<Func>): string[] {
   ]);
   let marks: string[] = f.blocking === true ? ["@blocking"] : [];
   if (f.noPanic === true) marks.push("@noPanic");
+  if (f.weak === true) marks.push("@weak");
   if (f.hints !== undefined)
     for (const h of f.hints) marks.push(words.get(h) ?? h);
   return marks;
@@ -3032,6 +3033,7 @@ class Printer {
         // and its macros print there too.
         const blocking = s.body.kind === "function" && s.body.blocking === true;
         const probe = s.body.kind === "function" && s.body.probe === true;
+        const weak = s.body.kind === "function" && s.body.weak === true;
         const macros: Expr[] =
           s.body.kind === "function" && s.body.decorators !== undefined
             ? s.body.decorators.map((d) => cloneExpr(d))
@@ -3039,11 +3041,12 @@ class Printer {
         let bare: Stmt | undefined = undefined;
         if (
           s.body.kind === "function" &&
-          (blocking || probe || macros.length > 0)
+          (blocking || probe || weak || macros.length > 0)
         ) {
           let f = cloneFunc(s.body);
           f.blocking = undefined;
           f.probe = undefined;
+          f.weak = undefined;
           f.decorators = undefined;
           bare = f;
         }
@@ -3069,6 +3072,7 @@ class Printer {
         const printed: Doc = [
           blocking ? ["@blocking", newHardline()] : "",
           probe ? ["@probe", newHardline()] : "",
+          weak ? ["@weak", newHardline()] : "",
           "declare ",
           this.commented(s.body.id, doc, src, false),
         ];
@@ -7576,6 +7580,8 @@ class Printer {
         if (declared.kind === "function" && marksOf(declared).length > 0) {
           let bare = cloneFunc(declared);
           bare.blocking = undefined;
+          bare.noPanic = undefined;
+          bare.weak = undefined;
           bare.hints = undefined;
           const unmarked: Stmt = bare;
           const plain: At<"stmt"> = {
