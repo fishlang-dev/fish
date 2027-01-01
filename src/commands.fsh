@@ -406,6 +406,14 @@ export const COMMANDS: Command[] = [
     ],
   },
   {
+    name: "deploy",
+    summary:
+      "generate Kubernetes YAML or Terraform HCL derived from a program's ports, config types, migrations and routes",
+    usage: [
+      "fishc deploy --emit k8s|terraform [--out <dir> | -o <dir>] [--name <app>] [--image <ref>] [--namespace <ns>] [--replicas <n>] [<entry>]",
+    ],
+  },
+  {
     name: "load",
     summary:
       "load-test with virtual users, ramping stages, checks and thresholds, as k6 runs a scenario",
