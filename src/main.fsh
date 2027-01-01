@@ -4018,6 +4018,8 @@ function nativeObjects(
   units: Ref<Unit[]>,
   known: Mut<Map<string, string[]>> | undefined,
 ): string[] {
+  const useInMemoryMir =
+    process.platform === "darwin" && process.arch === "arm64";
   let mirNames: string[] = [];
   let mirUnits: MirUnit[] = [];
   let native: Unit[] = [];
@@ -4030,7 +4032,7 @@ function nativeObjects(
         kept: u.kept,
         inputs: [],
       };
-      if (!existsSync(objectPath(session, nu))) {
+      if (useInMemoryMir && !existsSync(objectPath(session, nu))) {
         mirNames.push(nu.name);
         mirUnits.push(buildMirUnit(unitText(nu)));
       }
