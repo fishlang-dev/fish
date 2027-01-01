@@ -1,5 +1,4 @@
 // Standalone unit tests for the pure Fish number parsing and printing runtime unit.
-import { readFileSync } from "std:fs";
 import {
   bitsToF64,
   f16Round,
@@ -52,6 +51,37 @@ import {
 
 declare function fsh_rt_str_from_cstring(c: Ptr<u8>): MutPtr<u8>;
 declare function fsh_rt_str_release(s: MutPtr<u8>): void;
+declare function fopen(path: Ptr<u8>, mode: Ptr<u8>): MutPtr<u8>;
+declare function fread(
+  ptr: MutPtr<u8>,
+  size: usize,
+  nmemb: usize,
+  stream: MutPtr<u8>,
+): usize;
+declare function fclose(stream: MutPtr<u8>): i32;
+
+function readTextFile(path: string): string {
+  let p = strToBytes(path);
+  p.push(0);
+  let m = strToBytes("rb");
+  m.push(0);
+  const f = unsafe { fopen(ptrOf(p[0]), ptrOf(m[0])) };
+  assert(!unsafe { f.isNull() }, `failed opening ${path}`);
+  let chunk: u8[] = [];
+  for (let i: i64 = 0; i < 4096; i++) chunk.push(0);
+  let out = "";
+  while (true) {
+    const got = unsafe { fread(mutPtrOf(chunk[0]), 1, 4096, f) };
+    if (got === 0) break;
+    for (let i: usize = 0; i < got; i++) {
+      out += String.fromCharCode(chunk[i]! as u16);
+    }
+  }
+  unsafe {
+    fclose(f);
+  }
+  return out;
+}
 
 const POS_INF: f64 = bitsToF64((0x7ff0 as u64) << 48);
 const NEG_INF: f64 = bitsToF64((0xfff0 as u64) << 48);
@@ -71,9 +101,7 @@ function sameF64Bits(actual: f64, expected: f64, label: string): void {
 }
 
 function makeRuntimeStr(text: string): MutPtr<u8> {
-  const enc = new TextEncoder().encode(text);
-  let buf: u8[] = [];
-  for (let i: usize = 0; i < enc.length; i++) buf.push(enc[i]!);
+  let buf = strToBytes(text);
   buf.push(0);
   return unsafe { fsh_rt_str_from_cstring(ptrOf(buf[0])) };
 }
@@ -82,33 +110,38 @@ function readRuntimeStr(s: Ptr<u8>): string {
   const word = unsafe { (ptrOf(s) as Ptr<u64>).read() };
   if ((word & 1) !== 0) {
     const len = ((word >> 1) & 7) as usize;
-    let buf = new Uint8Array(len as i64);
+    let out = "";
     for (let i: usize = 0; i < len; i++) {
-      buf[i] = ((word >> (8 * ((i as u64) + 1))) & 0xff) as u8;
+      out += String.fromCharCode(
+        ((word >> (8 * ((i as u64) + 1))) & 0xff) as u16,
+      );
     }
-    return new TextDecoder().decode(buf);
+    return out;
   }
   const len = unsafe { (s as Ptr<i64>).offset(1).read() };
   const bytesPtr = unsafe { (s as Ptr<Ptr<u8>>).offset(2).read() };
-  let buf = new Uint8Array(len);
+  let out = "";
   for (let i: i64 = 0; i < len; i++) {
-    buf[i as usize] = unsafe { bytesPtr.offset(i).read() };
+    out += String.fromCharCode(unsafe { bytesPtr.offset(i).read() } as u16);
   }
-  return new TextDecoder().decode(buf);
+  return out;
 }
 
 function readCStringBuf(buf: Ref<u8[]>): string {
-  let len: usize = 0;
-  while (len < buf.length && buf[len]! !== 0) len += 1;
-  let out = new Uint8Array(len as i64);
-  for (let i: usize = 0; i < len; i++) out[i] = buf[i]!;
-  return new TextDecoder().decode(out);
+  let out = "";
+  let i: usize = 0;
+  while (i < buf.length && buf[i]! !== 0) {
+    out += String.fromCharCode(buf[i]! as u16);
+    i += 1;
+  }
+  return out;
 }
 
 function strToBytes(s: string): u8[] {
-  const enc = new TextEncoder().encode(s);
   let out: u8[] = [];
-  for (let i: usize = 0; i < enc.length; i++) out.push(enc[i]!);
+  for (let i: usize = 0; i < s.length; i++) {
+    out.push(s.charCodeAt(i) as u8);
+  }
   return out;
 }
 
@@ -445,14 +478,8 @@ test("matches Node format.json and inspect.json number fixtures byte-for-byte", 
   type NodeFixture = {
     cases: { call: string; expected: string }[];
   };
-  let fmtRaw = "";
-  let inspRaw = "";
-  try {
-    fmtRaw = readFileSync("../../tests/fixtures/node/format.json", "utf8");
-    inspRaw = readFileSync("../../tests/fixtures/node/inspect.json", "utf8");
-  } catch (e) {
-    assert(false, `failed reading node fixtures: ${e.message}`);
-  }
+  const fmtRaw = readTextFile("../../tests/fixtures/node/format.json");
+  const inspRaw = readTextFile("../../tests/fixtures/node/inspect.json");
   let fmtDoc: NodeFixture = { cases: [] };
   let inspDoc: NodeFixture = { cases: [] };
   try {

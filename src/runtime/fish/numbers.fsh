@@ -63,27 +63,33 @@ function readCStringBytes(p: Ptr<u8>): u8[] {
 }
 
 function makeFshStrFromAscii(text: string): MutPtr<u8> {
-  const enc = new TextEncoder().encode(text);
   let buf: u8[] = [];
-  for (let i: usize = 0; i < enc.length; i++) buf.push(enc[i]!);
+  for (let i: usize = 0; i < text.length; i++) {
+    buf.push(text.charCodeAt(i) as u8);
+  }
   buf.push(0);
   return unsafe { fsh_rt_str_from_cstring(ptrOf(buf[0])) };
 }
 
 function writeCString(out: MutPtr<u8>, text: string): MutPtr<u8> {
-  const enc = new TextEncoder().encode(text);
-  for (let i: usize = 0; i < enc.length; i++) {
+  for (let i: usize = 0; i < text.length; i++) {
     unsafe {
-      out.offset(i as i64).write(enc[i]!);
+      out.offset(i as i64).write(text.charCodeAt(i) as u8);
     }
   }
   unsafe {
-    out.offset(enc.length as i64).write(0);
+    out.offset(text.length as i64).write(0);
   }
   return out;
 }
 
-export { f16ToF64 as fsh_rt_f16_to_f64, f64ToF16 as fsh_rt_f64_to_f16 };
+export function fsh_rt_f64_to_f16(x: f64): u16 {
+  return f64ToF16(x);
+}
+
+export function fsh_rt_f16_to_f64(bits: u16): f64 {
+  return f16ToF64(bits);
+}
 
 export function fsh_rt_f16round(x: f64): f64 {
   return f16Round(x);

@@ -469,18 +469,48 @@ function bigToDecimalAscii(a: Ref<u32[]>): u8[] {
 }
 
 function asciiBytesToString(bytes: Ref<u8[]>): string {
-  let buf = new Uint8Array(bytes.length as i64);
+  let out = "";
   for (let i: usize = 0; i < bytes.length; i++) {
-    buf[i] = bytes[i]!;
+    out += String.fromCharCode(bytes[i]! as u16);
   }
-  return new TextDecoder().decode(buf);
+  return out;
 }
 
 function stringToUtf8Bytes(s: string): u8[] {
-  const enc = new TextEncoder().encode(s);
   let out: u8[] = [];
-  for (let i: usize = 0; i < enc.length; i++) {
-    out.push(enc[i]!);
+  const n = s.length;
+  let i: usize = 0;
+  while (i < n) {
+    const unit = s.charCodeAt(i);
+    if (unit < 0x80) {
+      out.push(unit as u8);
+      i += 1;
+    } else if (unit < 0x800) {
+      out.push((0xc0 | (unit >> 6)) as u8);
+      out.push((0x80 | (unit & 0x3f)) as u8);
+      i += 1;
+    } else if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < n) {
+      const low = s.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        const cp: u32 =
+          0x10000 + (((unit as u32) - 0xd800) << 10) + ((low as u32) - 0xdc00);
+        out.push((0xf0 | (cp >> 18)) as u8);
+        out.push((0x80 | ((cp >> 12) & 0x3f)) as u8);
+        out.push((0x80 | ((cp >> 6) & 0x3f)) as u8);
+        out.push((0x80 | (cp & 0x3f)) as u8);
+        i += 2;
+        continue;
+      }
+      out.push((0xe0 | (unit >> 12)) as u8);
+      out.push((0x80 | ((unit >> 6) & 0x3f)) as u8);
+      out.push((0x80 | (unit & 0x3f)) as u8);
+      i += 1;
+    } else {
+      out.push((0xe0 | (unit >> 12)) as u8);
+      out.push((0x80 | ((unit >> 6) & 0x3f)) as u8);
+      out.push((0x80 | (unit & 0x3f)) as u8);
+      i += 1;
+    }
   }
   return out;
 }
