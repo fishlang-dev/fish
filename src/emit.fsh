@@ -271,12 +271,14 @@ export interface CodegenHost extends PrintHost {
   moveOnly(t: Type): boolean;
   // The typed tree of the function being emitted, and what the check recorded on its nodes.
   tree(): Ref<Hir>;
+  hirFor(id: InstanceId): Hir;
   typeAt(e: Ref<Expr>): Type | undefined;
   typeById(id: usize): Type | undefined;
   typed(e: Ref<Expr>): boolean;
   coercionAt(e: Ref<Expr>): Type | undefined;
   coerced(e: Ref<Expr>): boolean;
   localAt(n: Ref<Expr | Stmt | Param | ObjectProp>): LocalId | undefined;
+  localById(id: usize): LocalId | undefined;
   callOf(e: Ref<Expr>): InstanceId | undefined;
   callById(id: usize): InstanceId | undefined;
   called(e: Ref<Expr>): boolean;
