@@ -127,10 +127,18 @@ jobs:
       - name: Restore unit test timings
         uses: actions/cache/restore@v4
         with:
-          path: ~/.cache/fish/tests
-          key: unit-test-times-${{ matrix.os }}-${{ github.run_id }}
+          path: .ci-test-times
+          key: unit-test-times-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             unit-test-times-${{ matrix.os }}-
+      - name: Install restored unit test timings
+        shell: bash
+        run: |
+          if [ -d .ci-test-times ]; then
+            mkdir -p ~/.cache/fish/tests
+            cp .ci-test-times/*.json ~/.cache/fish/tests/ 2>/dev/null || true
+            rm -rf .ci-test-times
+          fi
       # A test with no limit of its own gets a minute, not ten seconds: the slowest runner takes
       # several times as long as the machine the tests are written on. The Intel runner runs two
       # at a time, as four starve each other there until tests with limits of their own run past
@@ -238,8 +246,8 @@ jobs:
       - name: Restore previous unit test timings
         uses: actions/cache/restore@v4
         with:
-          path: ~/.cache/fish/tests
-          key: unit-test-times-${{ matrix.os }}-${{ github.run_id }}
+          path: .ci-test-times
+          key: unit-test-times-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             unit-test-times-${{ matrix.os }}-
       - name: Download shard timings
@@ -254,7 +262,7 @@ jobs:
           python3 - << 'PY'
           import glob, json, os
 
-          cache_dir = os.path.expanduser("~/.cache/fish/tests")
+          cache_dir = ".ci-test-times"
           os.makedirs(cache_dir, exist_ok=True)
           shard_files = sorted(glob.glob("/tmp/shard-times/*-shard-*.json"))
           by_stem = {}
@@ -310,5 +318,5 @@ jobs:
         if: steps.merge.outputs.merged == 'true'
         uses: actions/cache/save@v4
         with:
-          path: ~/.cache/fish/tests
-          key: unit-test-times-${{ matrix.os }}-${{ github.run_id }}
+          path: .ci-test-times
+          key: unit-test-times-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
