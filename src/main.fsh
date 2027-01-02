@@ -1158,6 +1158,8 @@ export function handleWorkerRequest(
       return { id: req.id.clone(), exitCode: 0, stdout: "", stderr };
     }
 
+    session.reachableOnly = true;
+
     if (req.emitLlvm === true) {
       let looked: string[] = [];
       const src = readFileSync(req.file, "utf8");
@@ -1412,6 +1414,7 @@ function apart(session: BuildSession): { core: Session; caches: Caches } {
       timings: session.timings,
       failed: session.failed,
       checkCache: session.checkCache,
+      reachableOnly: session.reachableOnly,
       build: session.build,
       comptimeSteps: session.comptimeSteps,
       comptimeDepth: session.comptimeDepth,
@@ -1439,6 +1442,7 @@ function together(core: Session, caches: Caches): BuildSession {
     timings: core.timings,
     failed: core.failed,
     checkCache: core.checkCache,
+    reachableOnly: core.reachableOnly,
     build: core.build,
     comptimeSteps: core.comptimeSteps,
     comptimeDepth: core.comptimeDepth,
@@ -2834,7 +2838,10 @@ function readied(
     if (!links.includes(l)) links.push(l);
   // An unchanged program built the same way links from what its last build kept, unchecked.
   const key =
-    prepared.key === "" || hotPatch || samplePgo !== undefined
+    prepared.key === "" ||
+    hotPatch ||
+    samplePgo !== undefined ||
+    prepared.compilation.session.reachableOnly !== true
       ? ""
       : outputKey(
           prepared.key,
@@ -12790,6 +12797,7 @@ async function main(): Promise<void> {
           "explain-errors": { type: "boolean" },
           "deny-warnings": { type: "boolean" },
           "no-check-cache": { type: "boolean" },
+          "check-all": { type: "boolean" },
           "comptime-steps": { type: "string" },
           "comptime-depth": { type: "string" },
           "layout-seed": { type: "string" },
@@ -13056,6 +13064,12 @@ async function main(): Promise<void> {
       made.checkCache = false;
     // A check or a build read from the cache runs no comptime code to trace or bodies to time.
     if (tracing || timingsFunctions) made.checkCache = false;
+    if (
+      (command === "build" || command === "run" || command === "test") &&
+      values["check-all"] !== true &&
+      values["emit-types"] !== true
+    )
+      made.reachableOnly = true;
     // Debug builds check overflow unless a profile says not to; the flag keeps the checks in a release build.
     if (overflowChecks !== undefined)
       made.build = {
@@ -14806,6 +14820,7 @@ async function main(): Promise<void> {
           k !== "runtime-unit" &&
           k !== "target" &&
           k !== "sysroot" &&
+          k !== "check-all" &&
           k !== "list",
       ) ||
       values.panic !== "unwind" ||
@@ -16978,6 +16993,7 @@ async function main(): Promise<void> {
       "timings-functions",
       "timings-json",
       "no-check-cache",
+      "check-all",
       "backend",
       "flag",
       "comptime-steps",
@@ -17142,6 +17158,7 @@ async function main(): Promise<void> {
       "timings-functions",
       "timings-json",
       "no-check-cache",
+      "check-all",
       "backend",
       "flag",
       "comptime-steps",
@@ -17213,6 +17230,7 @@ async function main(): Promise<void> {
       "timings-functions",
       "timings-json",
       "no-check-cache",
+      "check-all",
       "backend",
       "flag",
       "comptime-steps",
@@ -17388,6 +17406,7 @@ async function main(): Promise<void> {
       "timings-functions",
       "timings-json",
       "no-check-cache",
+      "check-all",
       "backend",
       "flag",
       "comptime-steps",
@@ -17425,6 +17444,7 @@ async function main(): Promise<void> {
       "timings-functions",
       "timings-json",
       "no-check-cache",
+      "check-all",
       "backend",
       "flag",
       "comptime-steps",
