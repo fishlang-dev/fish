@@ -2485,6 +2485,10 @@ export function buildPrebuiltPackage(
     );
 
     if (kind === "shared") {
+      if (target.linker === "fish")
+        throw new Error(
+          "fishc build: '--lib=prebuilt-shared' cannot be combined with '--linker fish'; omit '--linker fish' to link a shared prebuilt library",
+        );
       const chosen = linkerFlags(target);
       const wanted = packageLinks(made.loaded.fish, links);
       run([
@@ -18688,6 +18692,7 @@ async function main(): Promise<void> {
       "panic",
       "link",
       "linker",
+      "prebuilt",
       "leaks",
       "copies",
       "sim",
@@ -19411,6 +19416,9 @@ async function main(): Promise<void> {
       values.python === true ||
       values["pg-extension"] === true ||
       values["wasm-ui"] === true ||
+      values.prebuilt !== undefined ||
+      allocator !== undefined ||
+      values.linker !== undefined ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
@@ -19448,6 +19456,9 @@ async function main(): Promise<void> {
       values.python === true ||
       values["pg-extension"] === true ||
       values["wasm-ui"] === true ||
+      values.prebuilt !== undefined ||
+      allocator !== undefined ||
+      values.linker !== undefined ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
@@ -19482,6 +19493,9 @@ async function main(): Promise<void> {
       values.npm === true ||
       values["pg-extension"] === true ||
       values["wasm-ui"] === true ||
+      values.prebuilt !== undefined ||
+      allocator !== undefined ||
+      values.linker !== undefined ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
@@ -19506,6 +19520,9 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["wasm-ui"] === true ||
+      values.prebuilt !== undefined ||
+      allocator !== undefined ||
+      values.linker !== undefined ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
@@ -19532,6 +19549,9 @@ async function main(): Promise<void> {
       values["pg-extension"] === true ||
       values.mobile !== undefined ||
       values.app !== undefined ||
+      values.prebuilt !== undefined ||
+      allocator !== undefined ||
+      values.linker !== undefined ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
@@ -19827,6 +19847,10 @@ async function main(): Promise<void> {
       fail(
         `${what}, and clang has no sanitizer runtimes for wasm32; leave out '--sanitize'`,
       );
+    if (allocator !== undefined)
+      fail(
+        `${what}, which uses wasi-libc's allocator; leave out '--allocator'`,
+      );
     if (instrumenting || profiles.length > 0 || pgoFrom !== undefined)
       fail(
         `${what}, and clang has no profile runtime for wasm32; leave out '${pgo}'`,
@@ -19910,6 +19934,10 @@ async function main(): Promise<void> {
       );
     if (links.length > 0)
       fail(`${what} and links no C libraries; leave out '--link'`);
+    if (allocator !== undefined)
+      fail(`${what} and uses its arena allocator; leave out '--allocator'`);
+    if (values.prebuilt !== undefined)
+      fail(`${what} and cannot link prebuilt packages; leave out '--prebuilt'`);
     if (Bun.argv.some((a) => a === "--panic" || a.startsWith("--panic=")))
       fail(`${what}, and a panic there halts; leave out '--panic'`);
   }
@@ -19953,6 +19981,10 @@ async function main(): Promise<void> {
   const panicking: Panic = wasm ? "abort" : panic;
   try {
     if (llvm) {
+      if (values.prebuilt !== undefined)
+        fail(
+          "fishc build: '--emit-llvm' cannot be combined with '--prebuilt'; leave out '--prebuilt'",
+        );
       const start = performance.now();
       let looked: string[] = [];
       const made = compiledIn(

@@ -144,13 +144,24 @@ export function linkerFlags(
   which?: (tool: string) => string | null,
 ): string[] {
   const none: string[] = [];
-  if (
-    target.linker === "system" ||
-    target.link.some((f) => f.startsWith("-fuse-ld="))
-  )
-    return none;
+  if (target.linker === "system") return none;
   const host = given ?? hostTriple();
   const triple = target.triple !== "" ? target.triple : host;
+  if (target.linker !== undefined) {
+    if (!LINKERS.includes(target.linker))
+      throw new Error(
+        `fishc: unknown linker '${target.linker}'; use one of ${LINKERS.join(", ")}`,
+      );
+    if (target.linker === "fish") {
+      const effective = triple ?? hostTriple();
+      if (effective !== "aarch64-apple-darwin")
+        throw new Error(
+          `fishc: '--linker fish' currently supports macOS arm64 (aarch64-apple-darwin), not '${effective ?? `${process.platform}/${process.arch}`}'`,
+        );
+      return none;
+    }
+  }
+  if (target.link.some((f) => f.startsWith("-fuse-ld="))) return none;
   // A target with a clang or a link of its own, such as WebAssembly's or a microcontroller's, keeps
   // the linker that link names.
   const own =
@@ -167,18 +178,6 @@ export function linkerFlags(
   const found = (l: string) =>
     (which === undefined ? findExecutable(binary(l)) : which(binary(l))) !== null;
   if (target.linker !== undefined) {
-    if (!LINKERS.includes(target.linker))
-      throw new Error(
-        `fishc: unknown linker '${target.linker}'; use one of ${LINKERS.join(", ")}`,
-      );
-    if (target.linker === "fish") {
-      const effective = triple ?? hostTriple();
-      if (effective !== "aarch64-apple-darwin")
-        throw new Error(
-          `fishc: '--linker fish' currently supports macOS arm64 (aarch64-apple-darwin), not '${effective ?? `${process.platform}/${process.arch}`}'`,
-        );
-      return none;
-    }
     if (!found(target.linker))
       throw new Error(
         `fishc: '--linker ${target.linker}' links with '${binary(target.linker)}', which isn't on PATH; install ${target.linker}, or leave out '--linker' to use the fastest linker found`,

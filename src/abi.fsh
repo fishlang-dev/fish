@@ -17,6 +17,7 @@ import {
 import {
   hostTriple,
   isBareMetal,
+  isUnikernel,
   isWasm,
   isWindows,
   type Target,
@@ -240,6 +241,8 @@ export function validatePrebuiltBuildFlags(
         return `fishc build: '--prebuilt' cannot be combined with '--target ${targetName}'`;
       if (isBareMetal(targetName))
         return `fishc build: '--prebuilt' cannot be combined with bare-metal target '${targetName}'`;
+      if (isUnikernel(targetName))
+        return `fishc build: '--prebuilt' cannot be combined with unikernel target '${targetName}'`;
     }
   }
   if (isPrebuiltLib && targetName !== undefined) {
@@ -249,6 +252,8 @@ export function validatePrebuiltBuildFlags(
       return `fishc build: '--lib=${libName!}' cannot be combined with '--target ${targetName}'`;
     if (isBareMetal(targetName))
       return `fishc build: '--lib=${libName!}' cannot be combined with bare-metal target '${targetName}'`;
+    if (isUnikernel(targetName))
+      return `fishc build: '--lib=${libName!}' cannot be combined with unikernel target '${targetName}'`;
     if (isWindows(targetName))
       return `fishc build: '--lib=${libName!}' is not supported for Windows target '${targetName}' yet`;
   }
