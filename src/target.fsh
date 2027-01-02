@@ -249,7 +249,7 @@ export type LtoMode = "off" | "thin";
 // within peak-memory and incremental-link budgets.
 /** @throws {Error} */
 export function parseLtoMode(raw: string | undefined): LtoMode {
-  if (raw === undefined || raw === "" || raw === "off") return "off";
+  if (raw === undefined || raw === "off") return "off";
   if (raw === "thin") return "thin";
   throw new Error(
     `fishc build: unknown LTO mode '${raw}'; use 'thin' or 'off'`,
@@ -267,12 +267,39 @@ export type ThinLtoCheck = {
   emitAsm: boolean;
   emitObj: boolean;
   lib?: string;
+  app?: boolean;
+  mobile?: boolean;
+  python?: boolean;
+  pgExtension?: boolean;
+  wasmUi?: boolean;
+  npm?: boolean;
+  addon?: boolean;
 };
 
 // Rejects incompatible `--lto=thin` flag combinations before any compilation starts.
 /** @throws {Error} */
 export function validateThinLto(opts: Ref<ThinLtoCheck>): void {
   if (opts.lto !== "thin") return;
+  const modeFlag =
+    opts.app === true
+      ? "--app"
+      : opts.mobile === true
+        ? "--mobile"
+        : opts.python === true
+          ? "--python"
+          : opts.pgExtension === true
+            ? "--pg-extension"
+            : opts.wasmUi === true
+              ? "--wasm-ui"
+              : opts.npm === true
+                ? "--npm"
+                : opts.addon === true
+                  ? "--addon"
+                  : undefined;
+  if (modeFlag !== undefined)
+    throw new Error(
+      `fishc build: '--lto=thin' cannot be combined with '${modeFlag}'`,
+    );
   if (opts.emitC)
     throw new Error(
       "fishc build: '--lto=thin' links LLVM bitcode objects and cannot be combined with '--emit-c'",
@@ -365,17 +392,21 @@ export function thinLtoLinkFlags(
     return isMac
       ? [
           "-flto=thin",
-          `-Wl,-cache_path_lto,${dir}`,
+          "-Xlinker",
+          "-cache_path_lto",
+          "-Xlinker",
+          dir,
           `-Wl,--thinlto-jobs=${jobCount}`,
         ]
       : [
           "-flto=thin",
-          `-Wl,--thinlto-cache-dir=${dir}`,
+          "-Xlinker",
+          `--thinlto-cache-dir=${dir}`,
           `-Wl,--thinlto-jobs=${jobCount}`,
         ];
   }
   if (isMac && fuse === undefined)
-    return ["-flto=thin", `-Wl,-cache_path_lto,${dir}`];
+    return ["-flto=thin", "-Xlinker", "-cache_path_lto", "-Xlinker", dir];
   return ["-flto=thin"];
 }
 

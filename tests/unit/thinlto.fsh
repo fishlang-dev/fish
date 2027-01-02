@@ -59,12 +59,14 @@ test("parseLtoMode defaults to off and accepts thin or off", () => {
   assert(LTO_MODES.includes("thin"), "LTO_MODES includes thin");
   try {
     assert(parseLtoMode(undefined) === "off", "omitted defaults to off");
-    assert(parseLtoMode("") === "off", "empty defaults to off");
     assert(parseLtoMode("off") === "off", "explicit off");
     assert(parseLtoMode("thin") === "thin", "explicit thin");
   } catch (e) {
     assert(false, `unexpected error: ${(e as { message: string }).message}`);
   }
+  expectThrows(() => {
+    const _m = parseLtoMode("");
+  }, "unknown LTO mode ''");
   expectThrows(() => {
     const _m = parseLtoMode("full");
   }, "unknown LTO mode 'full'");
@@ -115,7 +117,7 @@ test("thinLtoJobs bounds concurrency between 1 and 4", () => {
 
 test("thinLtoLinkFlags generates macOS ld64, Linux lld, macOS lld, and GNU ld flags", () => {
   const none: string[] = [];
-  const cacheDir = "/tmp/fish-thinlto-cache";
+  const cacheDir = "/tmp/fish,cache/thinlto";
   const macTarget: Target = {
     triple: "aarch64-apple-darwin",
     compile: [],
@@ -132,9 +134,12 @@ test("thinLtoLinkFlags generates macOS ld64, Linux lld, macOS lld, and GNU ld fl
     4,
   );
   assert(
-    macLd64.length === 2 &&
+    macLd64.length === 5 &&
       macLd64[0] === "-flto=thin" &&
-      macLd64[1] === `-Wl,-cache_path_lto,${cacheDir}`,
+      macLd64[1] === "-Xlinker" &&
+      macLd64[2] === "-cache_path_lto" &&
+      macLd64[3] === "-Xlinker" &&
+      macLd64[4] === cacheDir,
     `unexpected macOS ld64 flags: ${macLd64.join(" ")}`,
   );
 
@@ -154,10 +159,11 @@ test("thinLtoLinkFlags generates macOS ld64, Linux lld, macOS lld, and GNU ld fl
     8,
   );
   assert(
-    linuxLld.length === 3 &&
+    linuxLld.length === 4 &&
       linuxLld[0] === "-flto=thin" &&
-      linuxLld[1] === `-Wl,--thinlto-cache-dir=${cacheDir}` &&
-      linuxLld[2] === "-Wl,--thinlto-jobs=4",
+      linuxLld[1] === "-Xlinker" &&
+      linuxLld[2] === `--thinlto-cache-dir=${cacheDir}` &&
+      linuxLld[3] === "-Wl,--thinlto-jobs=4",
     `unexpected Linux lld flags: ${linuxLld.join(" ")}`,
   );
 
@@ -183,10 +189,13 @@ test("thinLtoLinkFlags generates macOS ld64, Linux lld, macOS lld, and GNU ld fl
     2,
   );
   assert(
-    macLld.length === 3 &&
+    macLld.length === 6 &&
       macLld[0] === "-flto=thin" &&
-      macLld[1] === `-Wl,-cache_path_lto,${cacheDir}` &&
-      macLld[2] === "-Wl,--thinlto-jobs=2",
+      macLld[1] === "-Xlinker" &&
+      macLld[2] === "-cache_path_lto" &&
+      macLld[3] === "-Xlinker" &&
+      macLld[4] === cacheDir &&
+      macLld[5] === "-Wl,--thinlto-jobs=2",
     `unexpected macOS lld flags: ${macLld.join(" ")}`,
   );
 
@@ -252,6 +261,27 @@ test("validateThinLto rejects incompatible combinations cleanly", () => {
   expectThrows(() => {
     validateThinLto({ ...validCheck(), lib: "static" });
   }, "--lib");
+  expectThrows(() => {
+    validateThinLto({ ...validCheck(), app: true });
+  }, "--app");
+  expectThrows(() => {
+    validateThinLto({ ...validCheck(), mobile: true });
+  }, "--mobile");
+  expectThrows(() => {
+    validateThinLto({ ...validCheck(), python: true });
+  }, "--python");
+  expectThrows(() => {
+    validateThinLto({ ...validCheck(), pgExtension: true });
+  }, "--pg-extension");
+  expectThrows(() => {
+    validateThinLto({ ...validCheck(), wasmUi: true });
+  }, "--wasm-ui");
+  expectThrows(() => {
+    validateThinLto({ ...validCheck(), npm: true });
+  }, "--npm");
+  expectThrows(() => {
+    validateThinLto({ ...validCheck(), addon: true });
+  }, "--addon");
 });
 
 test("ThinLTO and non-LTO units never collide in the object cache", () => {

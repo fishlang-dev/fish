@@ -349,6 +349,7 @@ import {
   withFlags,
   type Container,
   type Target,
+  type ThinLtoCheck,
 } from "./target.fsh";
 import { browserFiles, loader } from "./wasi.fsh";
 import { foldIdenticalFunctions } from "./fold.fsh";
@@ -18954,19 +18955,27 @@ async function main(): Promise<void> {
     }
   })();
   if (command === "build") {
+    const ltoCheck: ThinLtoCheck = {
+      lto: ltoMode,
+      release,
+      size,
+      linker: values.linker,
+      target: values.target,
+      emitC: values["emit-c"] === true,
+      emitLlvm: llvm,
+      emitAsm: asm,
+      emitObj: values["emit-obj"] === true,
+      lib: libName,
+      app: values.app !== undefined,
+      mobile: values.mobile !== undefined,
+      python: values.python === true,
+      pgExtension: values["pg-extension"] === true,
+      wasmUi: values["wasm-ui"] === true,
+      npm: values.npm === true,
+      addon: values.addon === true,
+    };
     try {
-      validateThinLto({
-        lto: ltoMode,
-        release,
-        size,
-        linker: values.linker,
-        target: values.target,
-        emitC: values["emit-c"] === true,
-        emitLlvm: llvm,
-        emitAsm: asm,
-        emitObj: values["emit-obj"] === true,
-        lib: libName,
-      });
+      validateThinLto(ltoCheck);
     } catch (e) {
       fail((e as { message: string }).message);
     }
