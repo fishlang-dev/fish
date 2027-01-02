@@ -50,6 +50,7 @@ export type Dependency = {
   start: usize;
   end: usize;
   capabilities?: Capability[];
+  isolated?: boolean;
 } & (
   | { path: string }
   | { git: string; rev: string }
@@ -87,6 +88,7 @@ export type Manifest = {
   edition: Edition;
   capabilities: Capability[];
   capabilitiesStated?: true;
+  isolated?: boolean;
   dependencies: Dependency[];
   devDependencies?: Dependency[];
   overrides?: Dependency[];
@@ -443,7 +445,9 @@ export function readManifest(src: string, dir: string): Manifest {
     registry,
     dir,
   };
+  const isolated = flagIn(pkg.keys, "isolated");
   if (pkg.keys.has("capabilities")) made.capabilitiesStated = true;
+  if (isolated === true) made.isolated = true;
   if (dev !== undefined) made.devDependencies = dev;
   if (overrides !== undefined) made.overrides = overrides;
   if (reads !== undefined) made.reads = reads;
@@ -1548,6 +1552,7 @@ function dependency(
   const capabilities = entries.has("capabilities")
     ? capabilityList(entries.get("capabilities"))
     : undefined;
+  const isolated = flagIn(entries, "isolated");
   const shared = entries.get("workspace");
   if (shared !== undefined) {
     if (shared.value.value !== true)
@@ -1559,7 +1564,11 @@ function dependency(
         shared.value.end,
       );
     for (const { key: k } of entries.values()) {
-      if (k.value !== "workspace" && k.value !== "capabilities")
+      if (
+        k.value !== "workspace" &&
+        k.value !== "capabilities" &&
+        k.value !== "isolated"
+      )
         throw catalogued(
           "E0905",
           "manifest.workspaceOnly",
@@ -1573,6 +1582,7 @@ function dependency(
       start: key.start,
       end: value.end,
       capabilities,
+      isolated,
       workspace: true,
     };
   }
@@ -1600,10 +1610,10 @@ function dependency(
         version.start,
         version.end,
       );
-    return { name, start, end, capabilities, version: version.value };
+    return { name, start, end, capabilities, isolated, version: version.value };
   }
   if (path !== undefined)
-    return { name, start, end, capabilities, path: path.value };
+    return { name, start, end, capabilities, isolated, path: path.value };
   if (git === undefined)
     throw catalogued(
       "E0905",
@@ -1618,7 +1628,15 @@ function dependency(
     throw catalogued("E0905", "manifest.gitPinned", [], value.start, value.end);
   if (!/^[0-9a-f]{7,40}$/.test(rev.value))
     throw catalogued("E0905", "manifest.revHash", [], rev.start, rev.end);
-  return { name, start, end, capabilities, git: git.value, rev: rev.value };
+  return {
+    name,
+    start,
+    end,
+    capabilities,
+    isolated,
+    git: git.value,
+    rev: rev.value,
+  };
 }
 
 // The nearest `fish.toml` at or above `from`.

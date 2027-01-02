@@ -820,6 +820,9 @@ export const STD_MODULES: Record<string, string> = {
   xml: readText("src/std/modules/xml.fsh"),
   // Excel workbooks (.xlsx) over std:zip and std:xml, imported as std:xlsx.
   xlsx: readText("src/std/modules/xlsx.fsh"),
+  // Columnar data frames with SIMD aggregations, relational operations, CSV, JSONL, and Parquet,
+  // imported as std:frame.
+  frame: readText("src/std/modules/frame.fsh"),
   // CommonMark rendered to HTML, imported as std:markdown: raw HTML in the input escaped unless
   // allowed.
   markdown:
@@ -972,6 +975,9 @@ export const STD_MODULES: Record<string, string> = {
   // A durable key-value store in one file, imported as std:kv: a B-tree of pages, changed in
   // transactions a write-ahead log keeps whole across a crash.
   kv: readText("src/std/modules/kv.fsh"),
+  // A pure-Fish durable page-based B-tree with SQLite-format write-ahead log and read-only
+  // SQLite3 database and WAL reader, imported as std:embedded_store.
+  embedded_store: readText("src/std/modules/embedded_store.fsh"),
   // Full-text search, imported as std:search: an inverted index ranked by BM25, changed a document
   // at a time, in memory or kept in a std:kv store.
   search: readText("src/std/modules/search.fsh"),
@@ -1131,6 +1137,7 @@ export const STD_ONLY = new Set<string>([
   "yaml",
   "xml",
   "xlsx",
+  "frame",
   "markdown",
   "sanitize",
   "query",
@@ -1185,6 +1192,7 @@ export const STD_ONLY = new Set<string>([
   "faults",
   "site",
   "kv",
+  "embedded_store",
   "cassette",
   "crdt",
   "load",

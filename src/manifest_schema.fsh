@@ -202,6 +202,12 @@ export const DEPENDENCY_KEY_SPECS: ManifestKeySpec[] = [
     values: CAPABILITY_VALUES.clone(),
   },
   {
+    name: "isolated",
+    doc: "Set to `true` to enforce strict sandbox isolation on this dependency and its transitive dependencies.",
+    valueType: "boolean",
+    values: BOOLEAN_VALUES.clone(),
+  },
+  {
     name: "workspace",
     doc: "Set to `true` to inherit this dependency's source from `[workspace.dependencies]`.",
     valueType: "boolean",
@@ -306,6 +312,12 @@ export const MANIFEST_SECTIONS: ManifestSectionSpec[] = [
         doc: "Capabilities this package uses (`\"net\"`, `\"fs\"`, `\"ffi\"`, `\"unsafe\"`, `\"spawn\"`). Dependents must grant these.",
         valueType: "string[]",
         values: CAPABILITY_VALUES.clone(),
+      },
+      {
+        name: "isolated",
+        doc: "Set to `true` to enforce strict sandbox isolation on this package.",
+        valueType: "boolean",
+        values: BOOLEAN_VALUES.clone(),
       },
       {
         name: "include",
