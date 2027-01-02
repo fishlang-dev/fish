@@ -44,6 +44,7 @@ import {
   copyRuntimeUnitOverrides,
   type RuntimeUnitOverride,
 } from "./runtime_units.fsh";
+import type { IsolationConfig } from "./isolation.fsh";
 import type { RustName, RustTables } from "./rust.fsh";
 import type { Suppression } from "./suppress.fsh";
 import {
@@ -337,6 +338,8 @@ export type Session = {
   // Runs a package's build script for `build:`. The CLI's sessions set it to `runBuildScript`;
   // loading can't import that, since running a script loads and checks a program of its own.
   buildScripts?: BuildScripts;
+  // When set and enabled, enforces strict sandbox isolation across the compiled module graph.
+  sandbox?: IsolationConfig;
 };
 
 // What running a build script gave: the source it returned, or the error saying why it gave none,
