@@ -446,6 +446,12 @@ test("@soa rejects spread, rvalue reverse, disposers, array match, equality, and
   assert(spreadLitErr !== undefined, "expected error for [...ps]");
   same(spreadLitErr!.code, "E0801", `spread literal error: ${spreadLitErr!.message}`);
 
+  const spreadMixedErr = checkError(
+    wrap("  const xs: (Particle | null)[] = [...ps, null];\n  console.log(xs.length);"),
+  );
+  assert(spreadMixedErr !== undefined, "expected error for [...ps, null]");
+  same(spreadMixedErr!.code, "E0801", `spread mixed literal error: ${spreadMixedErr!.message}`);
+
   const spreadPushErr = checkError(
     wrap("  ps.push(...other);\n  console.log(ps.length);"),
   );
@@ -527,9 +533,15 @@ test("@soa array field inside struct uses columnar size in layout and supports g
     '  let items: Item[] = [new Item("a", 10), new Item("b", 20)];',
     "  let total: i64 = 0;",
     "  for (const s of iterScores(items)) total += s;",
+    "  console.log(items);",
+    "  console.log({ a: { b: { c: items } } });",
     "  console.log(total);",
     "}",
     "main();",
   ].join("\n");
-  runs("gen-for-of", genSrc, "30");
+  runs(
+    "gen-for-of",
+    genSrc,
+    "[ Item { name: 'a', score: 10 }, Item { name: 'b', score: 20 } ]\n{ a: { b: { c: [Array] } } }\n30",
+  );
 });
