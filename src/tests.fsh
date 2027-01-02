@@ -1874,6 +1874,7 @@ export type RunOptions = {
   image?: TestImage;
   quiet?: boolean;
   reporter?: ReportFormat;
+  live?: boolean;
 };
 
 // Where the tests of a coverage build at `binary` leave their counts, one file per process.
@@ -2124,6 +2125,7 @@ export function runDefaults(): RunOptions {
     failOnSkip: false,
     update: false,
     bail: false,
+    live: false,
   };
 }
 
