@@ -20,14 +20,21 @@ function stripCr(line: string): string {
   return line.endsWith("\r") ? line.slice(0, -1) : line;
 }
 
-function commitOf(lines: Ref<string[]>): string {
+function fieldOf(lines: Ref<string[]>, prefix: string): string {
   let found: string[] = [];
   for (const raw of lines) {
     const line = stripCr(raw);
-    if (line.startsWith("commit = "))
-      found.push(line.slice("commit = ".length as i64));
+    if (line.startsWith(prefix)) found.push(line.slice(prefix.length as i64));
   }
   return found.join("\n");
+}
+
+function commitOf(lines: Ref<string[]>): string {
+  return fieldOf(lines, "commit = ");
+}
+
+function pgoSha256Of(lines: Ref<string[]>): string {
+  return fieldOf(lines, "pgo_sha256 = ");
 }
 
 function sectionEntries(
@@ -56,12 +63,17 @@ export function mergePins(
   const firstPath = files[0]!.path;
   const firstLines = splitLines(files[0]!.content);
   const commit = commitOf(firstLines);
+  const pgoSha = pgoSha256Of(firstLines);
   let allLines: string[][] = [firstLines];
   for (let i: usize = 1; i < files.length; i++) {
     const lines = splitLines(files[i]!.content);
     if (commitOf(lines) !== commit)
       throw new Error(
         `pins: ${files[i]!.path} pins another commit than ${firstPath}`,
+      );
+    if (pgoSha256Of(lines) !== pgoSha)
+      throw new Error(
+        `pins: ${files[i]!.path} pins another pgo_sha256 than ${firstPath}`,
       );
     allLines.push(lines);
   }

@@ -19,8 +19,11 @@
 // `--sanitize` with mimalloc is rejected.
 // `--sanitize address|thread` builds it under that sanitizer, and `--debug` as an unoptimized
 // build with debug info in place of the release build, to reproduce a compiler crash under either.
+// `--pgo <profile>` and `--pgo-instrument` are opt-in for release training and packing; plain
+// `scripts/build.fsh` builds stay without PGO by default.
 //   fishc run scripts/build.fsh -- [-o <fishc>] [--stage0 <fishc>|<tarball>] [--record] [--source <tree>] [--leaks]
 //                                  [--sanitize address|thread] [--debug] [--allocator system|mimalloc]
+//                                  [--pgo <profile> | --pgo-instrument]
 import { spawn, spawnSync } from "std:child_process";
 import {
   chmodSync,
@@ -344,11 +347,26 @@ async function main(): Promise<void> throws IoError | Error {
   if (plan.useMimalloc) {
     path = `${vendoredMimalloc(source)}:${path}`;
   }
+  let buildFlags = plan.flags;
+  if (plan.pgoProfile !== undefined) {
+    const absProfile = resolve(plan.pgoProfile!);
+    let resolvedFlags: string[] = [];
+    for (let i: usize = 0; i < buildFlags.length; i++) {
+      if (buildFlags[i]! === "--pgo" && i + 1 < buildFlags.length) {
+        resolvedFlags.push("--pgo");
+        resolvedFlags.push(absProfile);
+        i += 1;
+      } else {
+        resolvedFlags.push(buildFlags[i]!);
+      }
+    }
+    buildFlags = resolvedFlags;
+  }
   const built = await compiled(
     stage0,
     join(source, "src"),
     out,
-    plan.flags,
+    buildFlags,
     path,
   );
   if (!built) fail(`stage 0 couldn't build ${out}`);

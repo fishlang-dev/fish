@@ -2894,6 +2894,7 @@ function namedInStd(name: string): boolean {
 // the code they write. A program's macros can name them too, so none may take an address or a handle.
 const WRITTEN = [
   "__html",
+  "__island",
   "__bin",
   "__mp",
   "__cbor",

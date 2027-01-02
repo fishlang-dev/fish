@@ -15,6 +15,7 @@ import {
   budgetMark,
   hasConstantTimeMark,
   hasSignalSafeMark,
+  hasNoAllocMark,
   markNote,
 } from "./parser.fsh";
 import { extractContracts } from "./contracts.fsh";
@@ -1486,6 +1487,9 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             ? (true as const)
             : undefined,
           signalSafe: hasSignalSafeMark(s.marks)
+            ? (true as const)
+            : undefined,
+          noAlloc: hasNoAllocMark(s.marks)
             ? (true as const)
             : undefined,
           contracts: extractContracts(this.host.cx.tables.ids, s.marks),
