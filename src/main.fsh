@@ -609,6 +609,19 @@ import { bindCrate } from "./bindrust.fsh";
 import { compareC, portCFile, portNotes } from "./portc.fsh";
 import { doctor } from "./doctor.fsh";
 import { cmakeConfig, pkgConfig } from "./libfiles.fsh";
+import {
+  ABI_MANIFEST_EXT,
+  createAbiManifest,
+  extractAbiSurface,
+  generateConsumerBinding,
+  generateLibraryShim,
+  resolvedAbiTriple,
+  serializeAbiManifest,
+  sha256File,
+  validateAbiPackage,
+  type AbiLinkKind,
+  type AbiManifest,
+} from "./abi.fsh";
 import { heapDiffFiles } from "./heap.fsh";
 import { toolchainBinary, upgrade } from "./upgrade.fsh";
 import {
@@ -2352,6 +2365,194 @@ export function buildLibrary(
   return { warnings: made.checked.warnings, looked };
 }
 
+// Builds `file` into a versioned stable-ABI prebuilt Fish package at `out`'s directory:
+// a runtime-free `lib<name>.a` (or shared `.dylib`/`.so`), `<name>.fshabi.json` interface
+// manifest with SHA-256 checksums, and `<name>.abi.fsh` consumer bindings.
+/** @throws {CompileError | Error | IoError | JsonError} */
+export function buildPrebuiltPackage(
+  session: BuildSession,
+  file: string,
+  out: string,
+  kind: AbiLinkKind = "static",
+  release = false,
+  panic: Panic = "unwind",
+  links: string[] = [],
+  target: Target = hostTarget(),
+  debug = false,
+  pkgName?: string,
+  pkgVersion?: string,
+): {
+  manifest: AbiManifest;
+  manifestPath: string;
+  libraryPath: string;
+  bindingPath: string;
+  warnings: CompileError[];
+} {
+  const absFile = resolve(file);
+  const src = readFileSync(absFile, "utf8");
+  const outDir = dirname(out);
+  if (!existsSync(outDir))
+    throw new Error(
+      `can't write the prebuilt package: the directory '${outDir}' doesn't exist`,
+    );
+  const name =
+    pkgName !== undefined && pkgName !== ""
+      ? pkgName!
+      : basename(out)
+          .replace(/^lib/, "")
+          .replace(/\.(a|so|dylib)$/, "");
+  const version =
+    pkgVersion !== undefined && pkgVersion !== ""
+      ? pkgVersion!
+      : packageVersion(absFile);
+  const triple = resolvedAbiTriple(target);
+  const darwin =
+    target.triple === ""
+      ? process.platform === "darwin"
+      : target.triple.includes("-apple-");
+  const libraryFile =
+    kind === "static"
+      ? `lib${name}.a`
+      : `lib${name}.${darwin ? "dylib" : "so"}`;
+  const libraryPath = join(outDir, libraryFile);
+  const manifestPath = join(outDir, `${name}${ABI_MANIFEST_EXT}`);
+  const bindingPath = join(outDir, `${name}.abi.fsh`);
+
+  const surface = extractAbiSurface(src, name, triple);
+  const prelim = createAbiManifest(
+    name,
+    version,
+    triple,
+    kind,
+    libraryFile,
+    "",
+    surface,
+  );
+
+  let { core } = apart(session);
+  core.build = buildFor(core.build, target.triple, release);
+  const dir = scratchDir("fishc-abi-");
+  const optimize =
+    target.opt !== undefined ? `-O${target.opt!}` : release ? "-O2" : "-O0";
+  const none: string[] = [];
+  const g = debug ? ["-g"] : [...none];
+  try {
+    const shimPath = join(dir, "__abi_shim.fsh");
+    const shimSrc = generateLibraryShim(absFile, dir, prelim, surface.origins);
+    writeFileSync(shimPath, shimSrc);
+    let looked: string[] = [];
+    const made = compiledIn(
+      newCompilation(core),
+      shimSrc,
+      shimPath,
+      release,
+      panic,
+      true,
+      false,
+      debug,
+      looked,
+    );
+    const ir = made.ir.join("\n");
+    const fishObj = join(dir, "fish.o");
+    run(
+      [
+        target.cc ?? "clang",
+        ...target.compile,
+        "-c",
+        "-fPIC",
+        "-x",
+        "ir",
+        "-",
+        "-o",
+        fishObj,
+        optimize,
+        ...g,
+      ],
+      ir,
+    );
+
+    if (kind === "shared") {
+      const chosen = linkerFlags(target);
+      const wanted = packageLinks(made.loaded.fish, links);
+      run([
+        target.cc ?? "clang",
+        ...target.compile,
+        ...target.link,
+        ...chosen,
+        ...reproducibleFlags(target, chosen),
+        "-shared",
+        "-fPIC",
+        ...(darwin ? ["-undefined", "dynamic_lookup"] : none),
+        fishObj,
+        "-o",
+        libraryPath,
+        optimize,
+        ...g,
+        "-lm",
+        ...wanted.map((l) => `-l${l}`),
+      ]);
+    } else {
+      if (target.ar !== "ar" && which(target.ar) === null)
+        throw new Error(
+          `fishc build: a static library for ${target.triple} is archived with llvm-ar, which isn't on PATH; install LLVM and put its bin directory on PATH, or build with --lib=prebuilt-shared`,
+        );
+      const apple = process.platform === "darwin" && target.ar === "ar";
+      // Prebuilt Fish archives contain only package objects so host and packages share one runtime.
+      run(
+        apple
+          ? ["env", "ZERO_AR_DATE=1", "ar", "rcs", libraryPath, fishObj]
+          : [target.ar, "rcsD", libraryPath, fishObj],
+      );
+    }
+
+    const digest = sha256File(libraryPath);
+    const manifest = createAbiManifest(
+      name,
+      version,
+      triple,
+      kind,
+      libraryFile,
+      digest,
+      surface,
+    );
+    writeFileSync(manifestPath, serializeAbiManifest(manifest));
+    writeFileSync(bindingPath, generateConsumerBinding(manifest));
+    return {
+      manifest,
+      manifestPath,
+      libraryPath,
+      bindingPath,
+      warnings: made.checked.warnings,
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Validates a prebuilt package manifest and compiled object for `target`, and writes its
+// consumer Fish binding module. Throws on any ABI version, target, signature, or checksum mismatch.
+/** @throws {Error | IoError} */
+export function consumePrebuiltPackage(
+  manifestPath: string,
+  target: Target = hostTarget(),
+  bindingOutPath?: string,
+): { manifest: AbiManifest; libraryPath: string; bindingPath: string } {
+  const checked = validateAbiPackage(manifestPath, resolvedAbiTriple(target));
+  if (checked.ok === false) {
+    throw new Error(`${checked.code}: ${checked.message}`);
+  }
+  const outPath =
+    bindingOutPath !== undefined
+      ? bindingOutPath!
+      : join(dirname(manifestPath), `${checked.manifest.packageName}.abi.fsh`);
+  writeFileSync(outPath, generateConsumerBinding(checked.manifest));
+  return {
+    manifest: checked.manifest,
+    libraryPath: checked.libraryPath,
+    bindingPath: outPath,
+  };
+}
+
 // `fishc dev`'s builds: with `handlers`, the program as a shared library its host loads, its serve
 // answering through the host; else the host, an executable. `glue` is the C half it links. Gives
 // the warnings, and the shapes of the state the handlers keep and their routes, as "GET /path";
@@ -2801,6 +3002,7 @@ export function build(
   debug = false,
   profile: Profiling = false,
   sim = false,
+  extraObjects: string[] = [],
 ): CompileError[] {
   let looked: string[] = [];
   return built(
@@ -2817,6 +3019,10 @@ export function build(
     profile,
     false,
     sim,
+    undefined,
+    false,
+    undefined,
+    extraObjects,
   ).warnings;
 }
 
@@ -2918,6 +3124,7 @@ export function built(
   samplePgo: SamplePgoInput | undefined = undefined,
   fnReach: boolean = false,
   emitManifest?: string,
+  extraObjects: string[] = [],
 ): {
   warnings: CompileError[];
   session: BuildSession;
@@ -2976,7 +3183,7 @@ export function built(
     leaks,
     debug,
     undefined,
-    [],
+    extraObjects,
     emitManifest !== undefined,
   );
   if (emitManifest !== undefined) {
@@ -13837,6 +14044,7 @@ async function main(): Promise<void> {
           "verify-contracts": { type: "boolean" },
           panic: { type: "string", default: "unwind" },
           link: { type: "string", multiple: true },
+          prebuilt: { type: "string", multiple: true },
           lib: { type: "string" },
           target: { type: "string" },
           sysroot: { type: "string" },
@@ -19030,7 +19238,11 @@ async function main(): Promise<void> {
     fuzzFlag ||
     (panicName !== "unwind" && panicName !== "abort") ||
     links.some((l) => l.trim() === "") ||
-    (libName !== undefined && libName !== "static" && libName !== "shared")
+    (libName !== undefined &&
+      libName !== "static" &&
+      libName !== "shared" &&
+      libName !== "prebuilt" &&
+      libName !== "prebuilt-shared")
   ) {
     if (command !== undefined && command!.endsWith(".fsh"))
       fail(`fishc: can't find '${command!}'`);
@@ -19460,7 +19672,21 @@ async function main(): Promise<void> {
       try {
         let warnings: CompileError[];
         let npm: NpmPart[] = [];
-        if (lib !== undefined)
+        if (libName === "prebuilt" || libName === "prebuilt-shared") {
+          const prebuiltKind: AbiLinkKind =
+            libName === "prebuilt-shared" ? "shared" : "static";
+          warnings = buildPrebuiltPackage(
+            sessionFor(),
+            target!,
+            binary,
+            prebuiltKind,
+            release,
+            panic,
+            [...links],
+            copyTarget(platform),
+            debug,
+          ).warnings;
+        } else if (lib !== undefined)
           warnings = buildLibrary(
             sessionFor(),
             target!,
@@ -19483,6 +19709,24 @@ async function main(): Promise<void> {
             debug,
           );
         else {
+          const prebuiltPaths: string[] =
+            values.prebuilt === undefined ? [] : [...values.prebuilt];
+          let prebuiltObjects: string[] = [];
+          for (const manifestPath of prebuiltPaths) {
+            const checkedAbi = validateAbiPackage(
+              manifestPath,
+              resolvedAbiTriple(platform),
+            );
+            if (checkedAbi.ok === false) {
+              fail(`fishc build: ${checkedAbi.code}: ${checkedAbi.message}`);
+            }
+            prebuiltObjects.push(checkedAbi.libraryPath);
+            if (checkedAbi.manifest.linkKind === "shared") {
+              platform.link.push(
+                `-Wl,-rpath,${dirname(resolve(checkedAbi.libraryPath))}`,
+              );
+            }
+          }
           const start = performance.now();
           let looked: string[] = [];
           let session = sessionFor();
@@ -19504,6 +19748,7 @@ async function main(): Promise<void> {
             samplePgo,
             values["fn-reach"] === true,
             values["emit-unit-manifest"],
+            prebuiltObjects,
           );
           reportTimings(
             made.session,
