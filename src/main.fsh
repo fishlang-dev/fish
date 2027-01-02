@@ -354,6 +354,11 @@ import {
   type Allowed,
   type SandboxOs,
 } from "./sandbox.fsh";
+import {
+  parseSandboxCapability,
+  SANDBOX_CAPABILITIES,
+  type SandboxCapability,
+} from "./isolation.fsh";
 import { planAll, queriesOf, type PlannedQuery } from "./dbcheck.fsh";
 import {
   cancelWorkflow,
@@ -13590,6 +13595,8 @@ async function main(): Promise<void> {
           "no-check-cache": { type: "boolean" },
           "no-cache": { type: "boolean" },
           "check-all": { type: "boolean" },
+          sandbox: { type: "boolean" },
+          "allow-cap": { type: "string", multiple: true },
           "comptime-steps": { type: "string" },
           "comptime-depth": { type: "string" },
           "layout-seed": { type: "string" },
@@ -13830,6 +13837,23 @@ async function main(): Promise<void> {
     values["overflow-checks"] === true ? true : profiled?.overflowChecks;
   const tracing = values["trace-comptime"] === true;
   const traceFormat = values["trace-format"] ?? "tree";
+  const sandboxEnabled = values.sandbox === true;
+  let sandboxAllowed: SandboxCapability[] = [];
+  const rawAllowCaps: Ref<string[] | undefined> = values["allow-cap"];
+  if (rawAllowCaps !== undefined && rawAllowCaps.length > 0 && !sandboxEnabled)
+    fail(
+      `fishc ${command ?? ""}: '--allow-cap' requires '--sandbox'`,
+    );
+  if (rawAllowCaps !== undefined) {
+    for (const rawCap of rawAllowCaps) {
+      const parsedCap = parseSandboxCapability(rawCap);
+      if (parsedCap === undefined)
+        fail(
+          `fishc ${command ?? ""}: unknown sandbox capability '${rawCap}'; valid capabilities are ${SANDBOX_CAPABILITIES.join(", ")}`,
+        );
+      if (!sandboxAllowed.includes(parsedCap)) sandboxAllowed.push(parsedCap);
+    }
+  }
   const sessionFor = (): BuildSession => {
     let made = sessionWith(
       locked,
@@ -13847,6 +13871,10 @@ async function main(): Promise<void> {
     made.moveWorkers = moveWorkers;
     if (runtimeUnitOverrides.length > 0)
       made.runtimeUnits = copyRuntimeUnitOverrides(runtimeUnitOverrides);
+    if (sandboxEnabled) {
+      made.sandbox = { enabled: true, allowed: [...sandboxAllowed] };
+      made.checkCache = false;
+    }
     // A check made under other limits, layout seeds, or runtime units may differ, so none is read or kept.
     if (
       comptimeSteps !== undefined ||
@@ -17801,6 +17829,8 @@ async function main(): Promise<void> {
       "timings-json",
       "no-check-cache",
       "check-all",
+      "sandbox",
+      "allow-cap",
       "backend",
       "flag",
       "comptime-steps",
@@ -17967,6 +17997,8 @@ async function main(): Promise<void> {
       "timings-json",
       "no-check-cache",
       "check-all",
+      "sandbox",
+      "allow-cap",
       "backend",
       "flag",
       "comptime-steps",
@@ -18039,6 +18071,8 @@ async function main(): Promise<void> {
       "timings-json",
       "no-check-cache",
       "check-all",
+      "sandbox",
+      "allow-cap",
       "backend",
       "flag",
       "comptime-steps",
@@ -18215,6 +18249,8 @@ async function main(): Promise<void> {
       "timings-json",
       "no-check-cache",
       "check-all",
+      "sandbox",
+      "allow-cap",
       "backend",
       "flag",
       "comptime-steps",
@@ -18253,6 +18289,8 @@ async function main(): Promise<void> {
       "timings-json",
       "no-check-cache",
       "check-all",
+      "sandbox",
+      "allow-cap",
       "backend",
       "flag",
       "comptime-steps",
