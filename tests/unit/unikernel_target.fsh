@@ -97,11 +97,12 @@ test("linker scripts place aarch64 and x86_64 unikernel sections properly", () =
   assert(arm.includes("__bss_start = .;"), "aarch64 bss start");
 
   const x64 = unikernelLinkerScript("x86_64-none-unikernel");
-  assert(x64.includes("ENTRY(_start)"), "x86_64 entry");
+  assert(x64.includes("ENTRY(_start32)"), "x86_64 32-bit PVH entry");
   assert(x64.includes(". = 0x100000;"), "x86_64 1 MiB load address");
   assert(x64.includes("KEEP(*(.note.Xen))"), "x86_64 PVH ELF note");
   assert(x64.includes("KEEP(*(.multiboot2))"), "x86_64 Multiboot2 header");
   assert(x64.includes("note PT_NOTE FLAGS(4);"), "x86_64 PT_NOTE phdr");
+  assert(x64.includes(".bss.boot (NOLOAD) : ALIGN(4096)"), "x86_64 boot page tables section");
 });
 
 test("board library and hardware shim embed arena size, serial, poweroff and virtio hooks", () => {
@@ -137,8 +138,18 @@ test("board library and hardware shim embed arena size, serial, poweroff and vir
   assert(shim.includes("0x09000000UL"), "PL011 UART address");
   assert(shim.includes("0x84000008ULL"), "PSCI SYSTEM_OFF");
   assert(shim.includes("0x3F8"), "COM1 serial port");
-  assert(shim.includes("fsh_uk_pvh_note"), "PVH ELF note");
-  assert(shim.includes("fsh_uk_mb2"), "Multiboot2 header");
+  assert(shim.includes(".long _start32"), "PVH ELF note references _start32");
+  assert(shim.includes(".code32") && shim.includes(".code64"), "32-bit to 64-bit trampoline");
+  assert(shim.includes("0xE85250D6"), "Multiboot2 magic");
+  assert(
+    shim.includes("andq $~(1 << 2), %rax") &&
+      shim.includes("orq $((1 << 9) | (1 << 10)), %rax"),
+    "x86_64 SSE/SSE2 enablement",
+  );
+  assert(
+    shim.includes("if (*p == 'z') { longs = 2; p++; }\n    if (*p == '\\0') break;"),
+    "uk_vprintf guards trailing length modifier before NUL",
+  );
 });
 
 test("QEMU command, Firecracker config, and refusal messages are well-formed", () => {
@@ -296,8 +307,36 @@ function compileUnikernelElf(
   return outPath;
 }
 
+function readU32LE(bytes: Ref<u8[]>, off: usize): u32 {
+  return (
+    (bytes[off]! as u32) |
+    ((bytes[off + 1]! as u32) << 8) |
+    ((bytes[off + 2]! as u32) << 16) |
+    ((bytes[off + 3]! as u32) << 24)
+  );
+}
+
+// Finds the XEN_ELFNOTE_PHYS32_ENTRY (type 18, name "Xen") descriptor in an ELF binary.
+function findPvhEntry(bytes: Ref<u8[]>): u32 {
+  if (bytes.length < 20) return 0;
+  for (let i: usize = 0; i + 20 <= bytes.length; i += 4) {
+    if (
+      readU32LE(bytes, i) === 4 &&
+      readU32LE(bytes, i + 4) === 4 &&
+      readU32LE(bytes, i + 8) === 18 &&
+      bytes[i + 12]! === 0x58 &&
+      bytes[i + 13]! === 0x65 &&
+      bytes[i + 14]! === 0x6e &&
+      bytes[i + 15]! === 0
+    ) {
+      return readU32LE(bytes, i + 16);
+    }
+  }
+  return 0;
+}
+
 test(
-  "compiles aarch64 and x86_64 ELF unikernel images and boots aarch64 on QEMU",
+  "compiles aarch64 and x86_64 ELF unikernel images and boots both on QEMU",
   () => {
     let hasToolchain = true;
     try {
@@ -350,16 +389,27 @@ test(
         x64Bytes[16]! === 2 && x64Bytes[18]! === 0x3e && x64Bytes[19]! === 0,
         "x86_64 executable",
       );
+      // Verify ELF e_entry and PVH note point to _start32 (past .note.Xen at 0x100000).
+      const x64Entry = readU32LE(x64Bytes, 24);
+      const pvhEntry = findPvhEntry(x64Bytes);
+      assert(
+        x64Entry > 0x100000,
+        `x86_64 e_entry (${x64Entry}) must point to _start32 past .note.Xen`,
+      );
+      assert(
+        pvhEntry === x64Entry,
+        `PVH note entry (${pvhEntry}) must match ELF e_entry (${x64Entry})`,
+      );
 
       // 3. Boot the aarch64 unikernel image under qemu-system-aarch64 if available on the host.
-      const qemuBin = which("qemu-system-aarch64");
-      if (qemuBin !== null) {
+      const qemuArm = which("qemu-system-aarch64");
+      if (qemuArm !== null) {
         const cmd = qemuCommand(armElf, "aarch64-none-unikernel", 128, false);
         const run = spawnSync("sh", [
           "-c",
           `"$@" & q=$!; i=0; while kill -0 $q 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; kill $q 2>/dev/null; wait $q 2>/dev/null; true`,
           "sh",
-          qemuBin,
+          qemuArm,
           ...cmd.slice(1),
         ]);
         const output = new TextDecoder().decode(run.stdout);
@@ -367,6 +417,24 @@ test(
           output.trim(),
           "fib 6765 5 25",
           `QEMU aarch64 serial output (status ${run.status ?? -1}, stderr: ${new TextDecoder().decode(run.stderr)})`,
+        );
+      }
+
+      // 4. Boot the x86_64 unikernel image under qemu-system-x86_64 -M microvm if available.
+      const qemuX64 = which("qemu-system-x86_64");
+      if (qemuX64 !== null) {
+        const cmd = qemuCommand(x64Elf, "x86_64-none-unikernel", 128, false);
+        const run = spawnSync("sh", [
+          "-c",
+          `"$@" & q=$!; i=0; while kill -0 $q 2>/dev/null && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; kill $q 2>/dev/null; wait $q 2>/dev/null; true`,
+          "sh",
+          qemuX64,
+          ...cmd.slice(1),
+        ]);
+        const output = new TextDecoder().decode(run.stdout);
+        assert(
+          output.includes("fib 6765 5 25"),
+          `QEMU x86_64 microvm serial output did not contain expected line (got: ${JSON.stringify(output)}, status ${run.status ?? -1})`,
         );
       }
     } finally {

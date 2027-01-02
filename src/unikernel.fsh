@@ -172,7 +172,7 @@ SECTIONS
 }
 `;
   }
-  return `ENTRY(_start)
+  return `ENTRY(_start32)
 
 PHDRS
 {
@@ -210,6 +210,10 @@ SECTIONS
     __data_start = .;
     *(.data .data.* .sdata .sdata.*)
     __data_end = .;
+  } :data
+
+  .bss.boot (NOLOAD) : ALIGN(4096) {
+    *(.bss.boot .bss.boot.*)
   } :data
 
   .bss (NOLOAD) : ALIGN(16) {
@@ -730,6 +734,7 @@ static int uk_vprintf(const char *fmt, va_list ap) {
     int longs = 0;
     while (*p == 'l') { longs++; p++; }
     if (*p == 'z') { longs = 2; p++; }
+    if (*p == '\0') break;
     switch (*p) {
       case '%':
         uk_serial_putc('%');
@@ -848,40 +853,136 @@ __attribute__((naked, section(".text.boot"))) void _start(void) {
 }
 void fsh_uk_start_c(void) { fsh_uk_start(); }
 #elif defined(__x86_64__)
-// PVH ELF note (XEN_ELFNOTE_PHYS32_ENTRY = 18) recognized by Firecracker and QEMU microvm.
-__attribute__((section(".note.Xen"), aligned(4), used))
-static const struct {
-  uint32_t namesz;
-  uint32_t descsz;
-  uint32_t type;
-  char name[4];
-  uint32_t entry;
-} fsh_uk_pvh_note = { 4, 4, 18, "Xen", 0x100000u };
+// PVH ELF note (XEN_ELFNOTE_PHYS32_ENTRY = 18) referencing _start32, Multiboot2 header,
+// 32-bit protected-mode -> 64-bit long-mode trampoline with 4 GiB identity 2 MiB page tables,
+// and SSE/SSE2 enablement (CR0.EM=0, CR0.MP=1, CR4.OSFXSR=1, CR4.OSXMMEXCPT=1).
+__asm__(
+  ".section .note.Xen, \"a\", @note\n\t"
+  ".p2align 2\n\t"
+  ".long 4\n\t"
+  ".long 4\n\t"
+  ".long 18\n\t"
+  ".asciz \"Xen\"\n\t"
+  ".p2align 2\n\t"
+  ".long _start32\n\t"
 
-// Multiboot2 header for standard x86_64 bootloaders and QEMU.
-__attribute__((section(".multiboot2"), aligned(8), used))
-static const uint32_t fsh_uk_mb2[6] = {
-  0xE85250D6u,
-  0u,
-  24u,
-  (uint32_t)(0u - (0xE85250D6u + 24u)),
-  0u,
-  8u,
-};
+  ".section .multiboot2, \"a\", @progbits\n\t"
+  ".p2align 3\n\t"
+  ".long 0xE85250D6\n\t"
+  ".long 0\n\t"
+  ".long 24\n\t"
+  ".long 0x17ADAF12\n\t"
+  ".short 0\n\t"
+  ".short 0\n\t"
+  ".long 8\n\t"
 
-__attribute__((naked, section(".text.boot"))) void _start(void) {
-  __asm__ volatile(
-    "leaq __stack_top(%%rip), %%rsp\n\t"
-    "andq $-16, %%rsp\n\t"
-    "call fsh_uk_start_c\n\t"
-    "1: cli\n\t"
-    "hlt\n\t"
-    "jmp 1b\n\t"
-    :
-    :
-    : "memory"
-  );
-}
+  ".section .rodata, \"a\", @progbits\n\t"
+  ".p2align 3\n\t"
+  "_uk_gdt:\n\t"
+  ".quad 0x0000000000000000\n\t"
+  ".quad 0x00AF9A000000FFFF\n\t"
+  ".quad 0x00CF92000000FFFF\n\t"
+  "_uk_gdt_desc:\n\t"
+  ".word (_uk_gdt_desc - _uk_gdt - 1)\n\t"
+  ".quad _uk_gdt\n\t"
+
+  ".section .bss.boot, \"aw\", @nobits\n\t"
+  ".p2align 12\n\t"
+  "_uk_pml4:\n\t"
+  ".space 4096\n\t"
+  "_uk_pdpt:\n\t"
+  ".space 4096\n\t"
+  "_uk_pd:\n\t"
+  ".space 16384\n\t"
+
+  ".section .text.boot, \"ax\", @progbits\n\t"
+  ".code32\n\t"
+  ".globl _start32\n\t"
+  ".globl _start\n\t"
+  "_start32:\n\t"
+  "_start:\n\t"
+  "cli\n\t"
+  "movl $_uk_pml4, %edi\n\t"
+  "xorl %eax, %eax\n\t"
+  "movl $6144, %ecx\n\t"
+  "rep stosl\n\t"
+
+  "movl $_uk_pdpt, %eax\n\t"
+  "orl $0x03, %eax\n\t"
+  "movl %eax, _uk_pml4\n\t"
+
+  "movl $_uk_pd, %eax\n\t"
+  "orl $0x03, %eax\n\t"
+  "movl $_uk_pdpt, %edi\n\t"
+  "movl $4, %ecx\n\t"
+  "1:\n\t"
+  "movl %eax, (%edi)\n\t"
+  "addl $4096, %eax\n\t"
+  "addl $8, %edi\n\t"
+  "decl %ecx\n\t"
+  "jnz 1b\n\t"
+
+  "movl $_uk_pd, %edi\n\t"
+  "xorl %eax, %eax\n\t"
+  "xorl %edx, %edx\n\t"
+  "movl $2048, %ecx\n\t"
+  "2:\n\t"
+  "movl %eax, %ebx\n\t"
+  "orl $0x83, %ebx\n\t"
+  "movl %ebx, (%edi)\n\t"
+  "movl %edx, 4(%edi)\n\t"
+  "addl $0x200000, %eax\n\t"
+  "adcl $0, %edx\n\t"
+  "addl $8, %edi\n\t"
+  "decl %ecx\n\t"
+  "jnz 2b\n\t"
+
+  "movl $_uk_pml4, %eax\n\t"
+  "movl %eax, %cr3\n\t"
+
+  "movl %cr4, %eax\n\t"
+  "orl $(1 << 5), %eax\n\t"
+  "movl %eax, %cr4\n\t"
+
+  "movl $0xC0000080, %ecx\n\t"
+  "rdmsr\n\t"
+  "orl $(1 << 8), %eax\n\t"
+  "wrmsr\n\t"
+
+  "movl %cr0, %eax\n\t"
+  "orl $0x80000001, %eax\n\t"
+  "movl %eax, %cr0\n\t"
+
+  "lgdt _uk_gdt_desc\n\t"
+  "ljmp $0x08, $_start64\n\t"
+
+  ".code64\n\t"
+  ".globl _start64\n\t"
+  "_start64:\n\t"
+  "movw $0x10, %ax\n\t"
+  "movw %ax, %ds\n\t"
+  "movw %ax, %es\n\t"
+  "movw %ax, %fs\n\t"
+  "movw %ax, %gs\n\t"
+  "movw %ax, %ss\n\t"
+
+  "movq %cr0, %rax\n\t"
+  "andq $~(1 << 2), %rax\n\t"
+  "orq $(1 << 1), %rax\n\t"
+  "movq %rax, %cr0\n\t"
+
+  "movq %cr4, %rax\n\t"
+  "orq $((1 << 9) | (1 << 10)), %rax\n\t"
+  "movq %rax, %cr4\n\t"
+
+  "leaq __stack_top(%rip), %rsp\n\t"
+  "andq $-16, %rsp\n\t"
+  "call fsh_uk_start_c\n\t"
+  "3:\n\t"
+  "cli\n\t"
+  "hlt\n\t"
+  "jmp 3b\n\t"
+);
 void fsh_uk_start_c(void) { fsh_uk_start(); }
 #endif
 `;
