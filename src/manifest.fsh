@@ -546,10 +546,15 @@ function appConfigIn(
   let cfg: AppConfig = {};
   const title = textIn(table.keys, "title", true);
   if (title !== undefined) {
-    if (title.value.trim() === "")
+    if (
+      title.value.trim() === "" ||
+      title.value.includes("\n") ||
+      title.value.includes("\r") ||
+      title.value.includes("\0")
+    )
       throw new CompileError(
         "E0905",
-        "[app] title must be a non-empty string",
+        "[app] title must be a single-line non-empty string without control characters",
         title.start,
         title.end,
       );
@@ -602,7 +607,22 @@ function appConfigIn(
   const resizable = flagIn(table.keys, "resizable");
   if (resizable !== undefined) cfg.resizable = resizable;
   const icon = packagePath(table, "icon");
-  if (icon !== undefined) cfg.icon = icon;
+  if (icon !== undefined) {
+    if (
+      icon.includes("\n") ||
+      icon.includes("\r") ||
+      icon.includes("\0")
+    ) {
+      const iconEntry = table.keys.get("icon")!;
+      throw new CompileError(
+        "E0905",
+        "[app] icon path must not contain control characters",
+        iconEntry.value.start,
+        iconEntry.value.end,
+      );
+    }
+    cfg.icon = icon;
+  }
   return cfg;
 }
 

@@ -12727,7 +12727,7 @@ function buildDesktopApp(
         }
       }
       if (pkgFlags !== undefined) {
-        let ccArgs: string[] = ["clang", release ? "-O2" : "-O0"];
+        let ccArgs: string[] = ["clang", "-pthread", release ? "-O2" : "-O0"];
         if (debug) ccArgs.push("-g");
         ccArgs.push(hostSrc);
         ccArgs.push("-o");

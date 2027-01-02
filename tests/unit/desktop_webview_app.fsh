@@ -11,6 +11,7 @@ import {
   DEFAULT_APP_RESIZABLE,
   DEFAULT_APP_WIDTH,
   desktopBundleOf,
+  desktopEscape,
   infoPlistOf,
   resolveAppSpec,
   sanitizeAppName,
@@ -106,6 +107,18 @@ title = "   "
     `expected empty title error, got: ${emptyTitle}`,
   );
 
+  const newlineTitle = manifestRefusal(`[package]
+name = "demo"
+version = "0.1.0"
+
+[app]
+title = "My App\\nExec=/bin/sh"
+`);
+  assert(
+    newlineTitle.includes("control characters"),
+    `expected newline title rejection, got: ${newlineTitle}`,
+  );
+
   const badId = manifestRefusal(`[package]
 name = "demo"
 version = "0.1.0"
@@ -170,6 +183,11 @@ test("resolveAppSpec applies sensible defaults and honors [app] overrides", () =
   same(sanitizeAppName("123-demo.fsh"), "fish-app-123-demo", "leading digit");
   same(xmlEscape(`A & <B> "C" 'D'`), "A &amp; &lt;B&gt; &quot;C&quot; &apos;D&apos;", "xmlEscape");
   same(cEscape(`Say "hi"\\n`), `Say \\"hi\\"\\\\n`, "cEscape");
+  same(
+    desktopEscape("App\\Name\nExec=bad\r\t"),
+    "App\\\\Name\\nExec=bad\\r\\t",
+    "desktopEscape",
+  );
 });
 
 test("desktopBundleOf generates macOS, Linux, and Windows hosts with loopback origin security", () => {
@@ -224,8 +242,12 @@ test("desktopBundleOf generates macOS, Linux, and Windows hosts with loopback or
     bundle.macosHostM.includes("isAllowedLoopbackURL") &&
       bundle.macosHostM.includes("WKNavigationActionPolicyCancel") &&
       bundle.macosHostM.includes("isAllowedOrigin") &&
-      bundle.macosHostM.includes("stop_child_server"),
-    "macOS host enforces loopback origin/IPC boundary and clean shutdown",
+      bundle.macosHostM.includes("stop_child_server") &&
+      bundle.macosHostM.includes("drain_child_stdout") &&
+      bundle.macosHostM.includes("pthread_detach") &&
+      bundle.macosHostM.includes("POLLERR | POLLNVAL") &&
+      bundle.macosHostM.includes("CLOCK_MONOTONIC"),
+    "macOS host enforces loopback origin/IPC boundary, stdout drainer, monotonic timeout, and clean shutdown",
   );
 
   // Linux WebKitGTK host and .desktop entry
@@ -235,8 +257,13 @@ test("desktopBundleOf generates macOS, Linux, and Windows hosts with loopback or
       bundle.linuxHostC.includes("is_allowed_loopback_uri") &&
       bundle.linuxHostC.includes("FISH_APP_READY") &&
       bundle.linuxHostC.includes("X-Fish-App-Token") &&
-      bundle.linuxHostC.includes("stop_child_server"),
-    "Linux host enforces WebKitGTK loopback origin boundary and clean shutdown",
+      bundle.linuxHostC.includes("stop_child_server") &&
+      bundle.linuxHostC.includes("drain_child_stdout") &&
+      bundle.linuxHostC.includes("pthread_detach") &&
+      bundle.linuxHostC.includes("POLLERR | POLLNVAL") &&
+      bundle.linuxHostC.includes("CLOCK_MONOTONIC") &&
+      !bundle.linuxHostC.includes("rand()"),
+    "Linux host enforces WebKitGTK loopback origin boundary, CSPRNG without rand(), stdout drainer, and clean shutdown",
   );
   assert(
     bundle.linuxDesktopEntry.includes("[Desktop Entry]") &&
@@ -250,12 +277,21 @@ test("desktopBundleOf generates macOS, Linux, and Windows hosts with loopback or
   assert(
     bundle.windowsHostCpp.includes("#include <WebView2.h>") &&
       bundle.windowsHostCpp.includes("CreateCoreWebView2EnvironmentWithOptions") &&
+      bundle.windowsHostCpp.includes("AddWebResourceRequestedFilter") &&
+      bundle.windowsHostCpp.includes("add_WebResourceRequested") &&
+      bundle.windowsHostCpp.includes("X-Fish-App-Token") &&
       bundle.windowsHostCpp.includes("add_NavigationStarting") &&
       bundle.windowsHostCpp.includes("put_Cancel(TRUE)") &&
+      bundle.windowsHostCpp.includes("add_NewWindowRequested") &&
+      bundle.windowsHostCpp.includes("put_Handled(TRUE)") &&
       bundle.windowsHostCpp.includes("add_WebMessageReceived") &&
       bundle.windowsHostCpp.includes("JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE") &&
+      bundle.windowsHostCpp.includes("BCRYPT_SUCCESS") &&
+      bundle.windowsHostCpp.includes("drain_child_stdout") &&
+      bundle.windowsHostCpp.includes("PeekNamedPipe") &&
+      bundle.windowsHostCpp.includes("SetEnvironmentVariableW(L\"FISH_APP_TOKEN\", NULL)") &&
       bundle.windowsHostCpp.includes("FISH_APP_READY"),
-    "Windows host enforces WebView2 loopback origin boundary and Job Object cleanup",
+    "Windows host enforces WebView2 loopback origin boundary, token header, NewWindowRequested, CSPRNG, stdout drainer, and Job Object cleanup",
   );
 });
 
