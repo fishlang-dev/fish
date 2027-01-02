@@ -86,6 +86,8 @@ const SQLITE_TABLE_INTERIOR: u8 = 0x05;
 const SQLITE_INDEX_LEAF: u8 = 0x0a;
 const SQLITE_TABLE_LEAF: u8 = 0x0d;
 
+const MAX_BTREE_DEPTH: i64 = 64;
+
 // ============================================================================
 // Binary helpers (pure Fish)
 // ============================================================================
@@ -289,12 +291,19 @@ function writeExact(
   buf: Ref<u8[]>,
   len: i64,
   position: i64,
-): void throws IoError {
+): void throws StoreError | IoError {
   let total: i64 = 0;
   while (total < len) {
     const n = writeSync(fd, buf, total, len - total, position + total);
-    if (n <= 0) break;
+    if (n <= 0) {
+      throw new StoreError(
+        `short write: writeSync returned ${n} after ${total} of ${len} bytes`,
+      );
+    }
     total += n;
+  }
+  if (total !== len) {
+    throw new StoreError(`short write: wrote ${total} of ${len} bytes`);
   }
 }
 
@@ -661,10 +670,17 @@ export class EmbeddedStore {
     const dbFd = openSync(path, dbFlags, 0o666);
 
     let walFd: i64 = -1;
-    if (!readOnly) {
-      walFd = openSync(walPath, constants.O_RDWR | constants.O_CREAT, 0o666);
-    } else if (existsSync(walPath)) {
-      walFd = openSync(walPath, constants.O_RDONLY, 0o666);
+    try {
+      if (!readOnly) {
+        walFd = openSync(walPath, constants.O_RDWR | constants.O_CREAT, 0o666);
+      } else if (existsSync(walPath)) {
+        walFd = openSync(walPath, constants.O_RDONLY, 0o666);
+      }
+    } catch (e) {
+      try {
+        closeSync(dbFd);
+      } catch (_c) {}
+      throw e;
     }
 
     let store = new EmbeddedStore(
@@ -845,7 +861,7 @@ export class EmbeddedStore {
     this.#entryCount = readU64BE(page, STORE_META_OFFSET + 8) as i64;
   }
 
-  #initFreshWalHeader(this: Mut<this>): void throws IoError {
+  #initFreshWalHeader(this: Mut<this>): void throws StoreError | IoError {
     this.#walSalt1 = (this.#walSalt1 + 1) & 0xffffffff;
     this.#walSalt2 = ((this.#walSalt2 * 1103515245) + 12345) & 0xffffffff;
     this.#walBigEndian = false;
@@ -1192,38 +1208,45 @@ export class EmbeddedStore {
     let writePos = this.#walFileSize;
     let newOffsets: i64[] = [];
 
-    for (let i: i64 = 0; i < nFrames; i++) {
-      const pno = dirtyPageNos[i as usize]!;
-      const pageData = this.#dirtyPages.get(pno)!;
-      const dbSizeField = i === nFrames - 1 ? (this.#totalPages as u64) : 0;
+    try {
+      for (let i: i64 = 0; i < nFrames; i++) {
+        const pno = dirtyPageNos[i as usize]!;
+        const pageData = this.#dirtyPages.get(pno)!;
+        const dbSizeField = i === nFrames - 1 ? (this.#totalPages as u64) : 0;
 
-      let frame: u8[] = new Array(frameSize as usize).fill(0 as u8);
-      writeU32BE(frame, 0, pno as u64);
-      writeU32BE(frame, 4, dbSizeField);
-      writeU32BE(frame, 8, this.#walSalt1);
-      writeU32BE(frame, 12, this.#walSalt2);
-      copySlice(frame, WAL_FRAME_HEADER_SIZE, pageData, 0, this.#pageSize);
+        let frame: u8[] = new Array(frameSize as usize).fill(0 as u8);
+        writeU32BE(frame, 0, pno as u64);
+        writeU32BE(frame, 4, dbSizeField);
+        writeU32BE(frame, 8, this.#walSalt1);
+        writeU32BE(frame, 12, this.#walSalt2);
+        copySlice(frame, WAL_FRAME_HEADER_SIZE, pageData, 0, this.#pageSize);
 
-      const cs1 = walChecksum(frame, 0, 8, runS0, runS1, this.#walBigEndian);
-      const cs2 = walChecksum(
-        frame,
-        WAL_FRAME_HEADER_SIZE,
-        this.#pageSize,
-        cs1.s0,
-        cs1.s1,
-        this.#walBigEndian,
-      );
-      writeU32BE(frame, 16, cs2.s0);
-      writeU32BE(frame, 20, cs2.s1);
+        const cs1 = walChecksum(frame, 0, 8, runS0, runS1, this.#walBigEndian);
+        const cs2 = walChecksum(
+          frame,
+          WAL_FRAME_HEADER_SIZE,
+          this.#pageSize,
+          cs1.s0,
+          cs1.s1,
+          this.#walBigEndian,
+        );
+        writeU32BE(frame, 16, cs2.s0);
+        writeU32BE(frame, 20, cs2.s1);
 
-      writeExact(this.#walFd, frame, frameSize, writePos);
-      newOffsets.push(writePos + WAL_FRAME_HEADER_SIZE);
-      writePos += frameSize;
-      runS0 = cs2.s0;
-      runS1 = cs2.s1;
+        writeExact(this.#walFd, frame, frameSize, writePos);
+        newOffsets.push(writePos + WAL_FRAME_HEADER_SIZE);
+        writePos += frameSize;
+        runS0 = cs2.s0;
+        runS1 = cs2.s1;
+      }
+
+      fsyncSync(this.#walFd);
+    } catch (e) {
+      try {
+        ftruncateSync(this.#walFd, this.#walFileSize);
+      } catch (_t) {}
+      throw e;
     }
-
-    fsyncSync(this.#walFd);
 
     for (let i: i64 = 0; i < nFrames; i++) {
       this.#walPages.set(dirtyPageNos[i as usize]!, newOffsets[i as usize]!);
@@ -1312,7 +1335,17 @@ export class EmbeddedStore {
     this.#ensureOpen();
     const k = bytesOf(key);
     let cur = this.#rootPage;
+    let visited: Set<i64> = new Set();
+    let depth: i64 = 0;
     while (true) {
+      if (depth > MAX_BTREE_DEPTH) {
+        throw new StoreError("B-tree exceeds maximum depth during lookup");
+      }
+      if (visited.has(cur)) {
+        throw new StoreError(`B-tree cycle detected on page ${cur}`);
+      }
+      visited.add(cur);
+      depth += 1;
       const raw = this.#readRawPage(cur);
       if (raw[0] === PAGE_LEAF) {
         const leaf = decodeLeafPage(raw);
@@ -1429,19 +1462,34 @@ export class EmbeddedStore {
         return new SplitResult(false, [], 0, insertedNew);
       }
 
-      // Split leaf around byte midpoint.
-      const totalBytes = leaf.serializedSize();
-      const target = totalBytes / 2;
+      // Split leaf by cumulative byte size so BOTH halves fit within pageSize.
+      const totalPayloadBytes = leaf.serializedSize() - PAGE_HEADER_SIZE;
       const n = leaf.cells.length as i64;
-      let acc = PAGE_HEADER_SIZE;
-      let mid: i64 = 1;
+      let leftPayload: i64 = 0;
+      let bestMid: i64 = -1;
+      let bestDiff: i64 = totalPayloadBytes + this.#pageSize;
       for (let i: i64 = 0; i < n - 1; i++) {
-        acc += leaf.cells[i as usize]!.byteSize();
-        mid = i + 1;
-        if (acc >= target) break;
+        leftPayload += leaf.cells[i as usize]!.byteSize();
+        const rightPayload = totalPayloadBytes - leftPayload;
+        const leftBytes = PAGE_HEADER_SIZE + leftPayload;
+        const rightBytes = PAGE_HEADER_SIZE + rightPayload;
+        if (leftBytes <= this.#pageSize && rightBytes <= this.#pageSize) {
+          const diff =
+            leftBytes >= rightBytes
+              ? leftBytes - rightBytes
+              : rightBytes - leftBytes;
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            bestMid = i + 1;
+          }
+        }
       }
-      if (mid < 1) mid = 1;
-      if (mid > n - 1) mid = n - 1;
+      if (bestMid < 1) {
+        throw new StoreError(
+          "leaf page cannot be split into two pages within pageSize",
+        );
+      }
+      const mid = bestMid;
 
       let leftCells: LeafCell[] = [];
       let rightCells: LeafCell[] = [];
@@ -1501,11 +1549,38 @@ export class EmbeddedStore {
       return new SplitResult(false, [], 0, childRes.insertedNew);
     }
 
-    // Split interior node.
+    // Split interior node by cumulative byte size so BOTH halves fit within pageSize.
     const totalKeys = node.keys.length as i64;
-    let mid = totalKeys / 2;
-    if (mid < 1) mid = 1;
-    if (mid > totalKeys - 1) mid = totalKeys - 1;
+    const totalKeyBytes = node.serializedSize() - PAGE_HEADER_SIZE;
+    let leftKeyBytes: i64 = 0;
+    let bestMid: i64 = -1;
+    let bestDiff: i64 = totalKeyBytes + this.#pageSize;
+    const maxCandidate = totalKeys > 2 ? totalKeys - 2 : totalKeys - 1;
+    for (let i: i64 = 0; i < totalKeys; i++) {
+      const entryBytes = 6 + (node.keys[i as usize]!.length as i64);
+      if (i >= 1 && i <= maxCandidate) {
+        const rightKeyBytes = totalKeyBytes - leftKeyBytes - entryBytes;
+        const leftBytes = PAGE_HEADER_SIZE + leftKeyBytes;
+        const rightBytes = PAGE_HEADER_SIZE + rightKeyBytes;
+        if (leftBytes <= this.#pageSize && rightBytes <= this.#pageSize) {
+          const diff =
+            leftBytes >= rightBytes
+              ? leftBytes - rightBytes
+              : rightBytes - leftBytes;
+          if (diff < bestDiff) {
+            bestDiff = diff;
+            bestMid = i;
+          }
+        }
+      }
+      leftKeyBytes += entryBytes;
+    }
+    if (bestMid < 1) {
+      throw new StoreError(
+        "interior page cannot be split into two pages within pageSize",
+      );
+    }
+    const mid = bestMid;
 
     const promotedKey = node.keys[mid as usize]!.slice();
     let leftKeys: u8[][] = [];
@@ -1913,6 +1988,7 @@ export class EmbeddedStore {
 
     let out: StoreEntry[] = [];
     if (limit === 0) return out;
+    let visited: Set<i64> = new Set();
 
     this.#scanRecursive(
       this.#rootPage,
@@ -1924,6 +2000,8 @@ export class EmbeddedStore {
       prefixKey,
       reverse,
       limit,
+      0,
+      visited,
       out,
     );
     return out;
@@ -1953,9 +2031,18 @@ export class EmbeddedStore {
     prefixKey: Ref<u8[]>,
     reverse: boolean,
     limit: i64,
+    depth: i64,
+    visited: Mut<Set<i64>>,
     out: Mut<StoreEntry[]>,
   ): void throws StoreError | IoError {
     if (limit > 0 && (out.length as i64) >= limit) return;
+    if (depth > MAX_BTREE_DEPTH) {
+      throw new StoreError("B-tree exceeds maximum depth during scan");
+    }
+    if (visited.has(pageNo)) {
+      throw new StoreError(`B-tree cycle detected on page ${pageNo}`);
+    }
+    visited.add(pageNo);
 
     const raw = this.#readRawPage(pageNo);
     if (raw[0] === PAGE_LEAF) {
@@ -2031,6 +2118,8 @@ export class EmbeddedStore {
           prefixKey,
           reverse,
           limit,
+          depth + 1,
+          visited,
           out,
         );
       }
@@ -2062,6 +2151,8 @@ export class EmbeddedStore {
           prefixKey,
           reverse,
           limit,
+          depth + 1,
+          visited,
           out,
         );
       }
@@ -2104,7 +2195,15 @@ export class EmbeddedStore {
     this.#ensureOpen();
     let h: i64 = 1;
     let cur = this.#rootPage;
+    let visited: Set<i64> = new Set();
     while (true) {
+      if (h > MAX_BTREE_DEPTH) {
+        throw new StoreError("B-tree exceeds maximum depth");
+      }
+      if (visited.has(cur)) {
+        throw new StoreError(`B-tree cycle detected on page ${cur}`);
+      }
+      visited.add(cur);
       const raw = this.#readRawPage(cur);
       if (raw[0] === PAGE_LEAF) return h;
       const node = decodeInteriorPage(raw);
@@ -2273,24 +2372,45 @@ function decodeSqliteRecord(payload: Ref<u8[]>): SqliteValue[] throws StoreError
     if (st === 0) {
       values.push(SqliteValue.nullValue());
     } else if (st === 1) {
+      if (bodyPos + 1 > limit) {
+        throw new StoreError("corrupted SQLite record: truncated 1-byte int");
+      }
       values.push(SqliteValue.integer(readSignedBE(payload, bodyPos, 1)));
       bodyPos += 1;
     } else if (st === 2) {
+      if (bodyPos + 2 > limit) {
+        throw new StoreError("corrupted SQLite record: truncated 2-byte int");
+      }
       values.push(SqliteValue.integer(readSignedBE(payload, bodyPos, 2)));
       bodyPos += 2;
     } else if (st === 3) {
+      if (bodyPos + 3 > limit) {
+        throw new StoreError("corrupted SQLite record: truncated 3-byte int");
+      }
       values.push(SqliteValue.integer(readSignedBE(payload, bodyPos, 3)));
       bodyPos += 3;
     } else if (st === 4) {
+      if (bodyPos + 4 > limit) {
+        throw new StoreError("corrupted SQLite record: truncated 4-byte int");
+      }
       values.push(SqliteValue.integer(readSignedBE(payload, bodyPos, 4)));
       bodyPos += 4;
     } else if (st === 5) {
+      if (bodyPos + 6 > limit) {
+        throw new StoreError("corrupted SQLite record: truncated 6-byte int");
+      }
       values.push(SqliteValue.integer(readSignedBE(payload, bodyPos, 6)));
       bodyPos += 6;
     } else if (st === 6) {
+      if (bodyPos + 8 > limit) {
+        throw new StoreError("corrupted SQLite record: truncated 8-byte int");
+      }
       values.push(SqliteValue.integer(readSignedBE(payload, bodyPos, 8)));
       bodyPos += 8;
     } else if (st === 7) {
+      if (bodyPos + 8 > limit) {
+        throw new StoreError("corrupted SQLite record: truncated float64");
+      }
       values.push(SqliteValue.real(readF64BE(payload, bodyPos)));
       bodyPos += 8;
     } else if (st === 8) {
@@ -2299,10 +2419,16 @@ function decodeSqliteRecord(payload: Ref<u8[]>): SqliteValue[] throws StoreError
       values.push(SqliteValue.integer(1));
     } else if (st >= 12 && (st & 1) === 0) {
       const n = (st - 12) / 2;
+      if (n < 0 || n > limit - bodyPos) {
+        throw new StoreError("corrupted SQLite record: truncated blob");
+      }
       values.push(SqliteValue.blob(sliceCopy(payload, bodyPos, n)));
       bodyPos += n;
     } else if (st >= 13 && (st & 1) === 1) {
       const n = (st - 13) / 2;
+      if (n < 0 || n > limit - bodyPos) {
+        throw new StoreError("corrupted SQLite record: truncated text");
+      }
       const slice = sliceCopy(payload, bodyPos, n);
       values.push(SqliteValue.text(decodeUtf8(slice)));
       bodyPos += n;
@@ -2542,10 +2668,11 @@ export class SqliteReader {
       return overlaid.slice();
     }
     const ps = this.#header.pageSize;
-    const off = (pageNo - 1) * ps;
-    if (pageNo <= 0 || off + ps > (this.#dbBytes.length as i64)) {
+    const maxDiskPages = (this.#dbBytes.length as i64) / ps;
+    if (pageNo <= 0 || pageNo > maxDiskPages) {
       throw new StoreError(`SQLite page ${pageNo} out of bounds`);
     }
+    const off = (pageNo - 1) * ps;
     return sliceCopy(this.#dbBytes, off, ps);
   }
 
@@ -2556,6 +2683,16 @@ export class SqliteReader {
     totalLen: i64,
     isIndex: boolean,
   ): u8[] throws StoreError {
+    const pageLen = page.length as i64;
+    const diskBytes = this.#dbBytes.length as i64;
+    const logicalBytes = this.#header.pageSize * this.#effectivePageCount;
+    const maxPayload = logicalBytes > diskBytes ? logicalBytes : diskBytes;
+    if (totalLen < 0 || totalLen > maxPayload) {
+      throw new StoreError(
+        `SQLite payload length ${totalLen} out of bounds (max ${maxPayload})`,
+      );
+    }
+
     const u = this.#header.usableSize;
     const x = isIndex ? ((u - 12) * 64) / 255 - 23 : u - 35;
     const m = ((u - 12) * 32) / 255 - 23;
@@ -2565,8 +2702,16 @@ export class SqliteReader {
       local = k <= x ? k : m;
     }
 
+    if (payloadOff < 0 || local < 0 || local > pageLen - payloadOff) {
+      throw new StoreError("SQLite local payload extends past page end");
+    }
+
     if (local >= totalLen) {
       return sliceCopy(page, payloadOff, totalLen);
+    }
+
+    if (payloadOff + local + 4 > pageLen) {
+      throw new StoreError("SQLite overflow page pointer extends past page end");
     }
 
     let out: u8[] = new Array(totalLen as usize).fill(0 as u8);
@@ -2599,37 +2744,77 @@ export class SqliteReader {
 
   readTablePage(this: Ref<this>, rootPage: i64): SqliteRow[] throws StoreError {
     let rows: SqliteRow[] = [];
-    this.#walkTablePage(rootPage, rows);
+    let visited: Set<i64> = new Set();
+    this.#walkTablePage(rootPage, 0, visited, rows);
     return rows;
   }
 
   #walkTablePage(
     this: Ref<this>,
     pageNo: i64,
+    depth: i64,
+    visited: Mut<Set<i64>>,
     out: Mut<SqliteRow[]>,
   ): void throws StoreError {
+    if (depth > MAX_BTREE_DEPTH) {
+      throw new StoreError("SQLite table B-tree exceeds maximum depth");
+    }
+    if (visited.has(pageNo)) {
+      throw new StoreError(`SQLite table B-tree cycle detected on page ${pageNo}`);
+    }
+    visited.add(pageNo);
+
     const page = this.#getPage(pageNo);
+    const pageLen = page.length as i64;
     const hdrOff: i64 = pageNo === 1 ? 100 : 0;
+    if (hdrOff + 8 > pageLen) {
+      throw new StoreError(`SQLite page ${pageNo} header truncated`);
+    }
     const pageType = page[hdrOff as usize];
     const cellCount = readU16BE(page, hdrOff + 3);
 
     if (pageType === SQLITE_TABLE_INTERIOR) {
-      const rightMost = readU32BE(page, hdrOff + 8) as i64;
       const ptrStart = hdrOff + 12;
+      if (ptrStart + cellCount * 2 > pageLen) {
+        throw new StoreError(
+          `SQLite interior table page ${pageNo} cell pointer array out of bounds`,
+        );
+      }
+      const rightMost = readU32BE(page, hdrOff + 8) as i64;
       for (let i: i64 = 0; i < cellCount; i++) {
         const cellOff = readU16BE(page, ptrStart + i * 2);
+        if (cellOff < ptrStart || cellOff + 4 > pageLen) {
+          throw new StoreError(
+            `SQLite interior table page ${pageNo} cell offset ${cellOff} out of bounds`,
+          );
+        }
         const leftChild = readU32BE(page, cellOff) as i64;
-        this.#walkTablePage(leftChild, out);
+        this.#walkTablePage(leftChild, depth + 1, visited, out);
       }
-      this.#walkTablePage(rightMost, out);
+      this.#walkTablePage(rightMost, depth + 1, visited, out);
       return;
     }
 
     if (pageType === SQLITE_TABLE_LEAF) {
       const ptrStart = hdrOff + 8;
+      if (ptrStart + cellCount * 2 > pageLen) {
+        throw new StoreError(
+          `SQLite leaf table page ${pageNo} cell pointer array out of bounds`,
+        );
+      }
       for (let i: i64 = 0; i < cellCount; i++) {
         const cellOff = readU16BE(page, ptrStart + i * 2);
+        if (cellOff < ptrStart || cellOff >= pageLen) {
+          throw new StoreError(
+            `SQLite leaf table page ${pageNo} cell offset ${cellOff} out of bounds`,
+          );
+        }
         const lenRes = readVarint(page, cellOff);
+        if (lenRes.nextOffset >= pageLen) {
+          throw new StoreError(
+            `SQLite leaf table page ${pageNo} truncated cell header`,
+          );
+        }
         const rowidRes = readVarint(page, lenRes.nextOffset);
         const payload = this.#assemblePayload(
           page,
@@ -2653,27 +2838,52 @@ export class SqliteReader {
     rootPage: i64,
   ): SqliteValue[][] throws StoreError {
     let entries: SqliteValue[][] = [];
-    this.#walkIndexPage(rootPage, entries);
+    let visited: Set<i64> = new Set();
+    this.#walkIndexPage(rootPage, 0, visited, entries);
     return entries;
   }
 
   #walkIndexPage(
     this: Ref<this>,
     pageNo: i64,
+    depth: i64,
+    visited: Mut<Set<i64>>,
     out: Mut<SqliteValue[][]>,
   ): void throws StoreError {
+    if (depth > MAX_BTREE_DEPTH) {
+      throw new StoreError("SQLite index B-tree exceeds maximum depth");
+    }
+    if (visited.has(pageNo)) {
+      throw new StoreError(`SQLite index B-tree cycle detected on page ${pageNo}`);
+    }
+    visited.add(pageNo);
+
     const page = this.#getPage(pageNo);
+    const pageLen = page.length as i64;
     const hdrOff: i64 = pageNo === 1 ? 100 : 0;
+    if (hdrOff + 8 > pageLen) {
+      throw new StoreError(`SQLite page ${pageNo} header truncated`);
+    }
     const pageType = page[hdrOff as usize];
     const cellCount = readU16BE(page, hdrOff + 3);
 
     if (pageType === SQLITE_INDEX_INTERIOR) {
-      const rightMost = readU32BE(page, hdrOff + 8) as i64;
       const ptrStart = hdrOff + 12;
+      if (ptrStart + cellCount * 2 > pageLen) {
+        throw new StoreError(
+          `SQLite interior index page ${pageNo} cell pointer array out of bounds`,
+        );
+      }
+      const rightMost = readU32BE(page, hdrOff + 8) as i64;
       for (let i: i64 = 0; i < cellCount; i++) {
         const cellOff = readU16BE(page, ptrStart + i * 2);
+        if (cellOff < ptrStart || cellOff + 4 >= pageLen) {
+          throw new StoreError(
+            `SQLite interior index page ${pageNo} cell offset ${cellOff} out of bounds`,
+          );
+        }
         const leftChild = readU32BE(page, cellOff) as i64;
-        this.#walkIndexPage(leftChild, out);
+        this.#walkIndexPage(leftChild, depth + 1, visited, out);
         const lenRes = readVarint(page, cellOff + 4);
         const payload = this.#assemblePayload(
           page,
@@ -2683,14 +2893,24 @@ export class SqliteReader {
         );
         out.push(decodeSqliteRecord(payload));
       }
-      this.#walkIndexPage(rightMost, out);
+      this.#walkIndexPage(rightMost, depth + 1, visited, out);
       return;
     }
 
     if (pageType === SQLITE_INDEX_LEAF) {
       const ptrStart = hdrOff + 8;
+      if (ptrStart + cellCount * 2 > pageLen) {
+        throw new StoreError(
+          `SQLite leaf index page ${pageNo} cell pointer array out of bounds`,
+        );
+      }
       for (let i: i64 = 0; i < cellCount; i++) {
         const cellOff = readU16BE(page, ptrStart + i * 2);
+        if (cellOff < ptrStart || cellOff >= pageLen) {
+          throw new StoreError(
+            `SQLite leaf index page ${pageNo} cell offset ${cellOff} out of bounds`,
+          );
+        }
         const lenRes = readVarint(page, cellOff);
         const payload = this.#assemblePayload(
           page,

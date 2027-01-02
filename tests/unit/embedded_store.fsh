@@ -657,3 +657,268 @@ function main(): void throws StoreError | IoError {
     }
   }
 });
+
+test("mixed small and max-size keys/values on 512-byte pages (byte-balanced leaf and interior splits)", () => {
+  let dir = "";
+  try {
+    dir = mkdtempSync(join(tmpdir(), "fish-embedded-store-mixed-"));
+    const dbPath = join(dir, "mixed.db");
+    let store = EmbeddedStore.open(dbPath, {
+      pageSize: 512,
+      autoCheckpointFrames: 0,
+    });
+    try {
+      // Max key and inline value for 512B page is (512 - 64) / 4 = 112 bytes.
+      const maxPad = "M".repeat(104);
+      const maxVal = "V".repeat(112);
+
+      // Interleave tiny keys ("a000".."a119") with max-size keys ("m000"+104B.."m119"+104B)
+      // to stress both leaf byte-balanced splits and interior byte-balanced splits.
+      store.begin();
+      for (let i: i64 = 0; i < 120; i++) {
+        store.set(`a${pad4(i)}`, "s");
+        store.set(`m${pad4(i)}_${maxPad}`, maxVal);
+      }
+      store.commit();
+
+      assertEqI64(store.count(), 240, "mixed count");
+      assert(
+        store.treeHeight() >= 3,
+        `expected multi-level tree for mixed max-size keys, got height ${store.treeHeight()}`,
+      );
+
+      for (let i: i64 = 0; i < 120; i++) {
+        assertEqStr(store.getText(`a${pad4(i)}`)!, "s", `tiny key a${pad4(i)}`);
+        assertEqStr(
+          store.getText(`m${pad4(i)}_${maxPad}`)!,
+          maxVal,
+          `max key m${pad4(i)}`,
+        );
+      }
+    } finally {
+      store.close();
+    }
+
+    // Reopen from WAL and verify all 240 mixed entries survived intact.
+    let reopened = EmbeddedStore.open(dbPath, {
+      pageSize: 512,
+      autoCheckpointFrames: 0,
+    });
+    try {
+      assertEqI64(reopened.count(), 240, "reopened mixed count");
+      const all = reopened.scan();
+      assertEqI64(all.length as i64, 240, "reopened scan length");
+    } finally {
+      reopened.close();
+    }
+  } catch (e) {
+    assert(false, e.message);
+  } finally {
+    if (dir !== "") {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch (_e) {}
+    }
+  }
+});
+
+test("delete all keys down to 0 plus empty and NUL-byte binary keys", () => {
+  let dir = "";
+  try {
+    dir = mkdtempSync(join(tmpdir(), "fish-embedded-store-empty-"));
+    const dbPath = join(dir, "empty.db");
+    let store = EmbeddedStore.open(dbPath, {
+      pageSize: 512,
+      autoCheckpointFrames: 0,
+    });
+    try {
+      const emptyKey: u8[] = [];
+      const nulKey1: u8[] = [0 as u8];
+      const nulKey2: u8[] = [0 as u8, 1 as u8, 0 as u8, 2 as u8];
+      const nulVal: u8[] = [0 as u8, 255 as u8, 0 as u8];
+
+      store.begin();
+      store.set(emptyKey.slice(), "empty-key-val");
+      store.set(nulKey1.slice(), nulVal.slice());
+      store.set(nulKey2.slice(), "nul-embedded");
+      for (let i: i64 = 0; i < 80; i++) {
+        store.set(`d:${pad4(i)}`, `v:${pad4(i)}`);
+      }
+      store.commit();
+
+      assertEqI64(store.count(), 83, "count with empty + NUL + 80 keys");
+      assertEqStr(store.getText(emptyKey.slice())!, "empty-key-val", "empty key lookup");
+      const gotNul = store.get(nulKey1.slice());
+      assert(gotNul !== null && gotNul!.length === 3, "nulKey1 len");
+      assertEqI64(gotNul![1] as i64, 255, "nulKey1 byte 1");
+      assertEqStr(store.getText(nulKey2.slice())!, "nul-embedded", "nulKey2 lookup");
+
+      // Delete every single key down to 0.
+      store.begin();
+      assert(store.delete(emptyKey.slice()), "delete emptyKey");
+      assert(store.delete(nulKey1.slice()), "delete nulKey1");
+      assert(store.delete(nulKey2.slice()), "delete nulKey2");
+      for (let i: i64 = 0; i < 80; i++) {
+        assert(store.delete(`d:${pad4(i)}`), `delete d:${pad4(i)}`);
+      }
+      store.commit();
+
+      assertEqI64(store.count(), 0, "count after deleting all keys");
+      assertEqI64(store.treeHeight(), 1, "treeHeight collapsed to 1");
+      assertEqI64(store.scan().length as i64, 0, "empty scan");
+      assert(store.get(emptyKey.slice()) === null, "empty key gone");
+
+      // Re-insert after emptying to verify store remains healthy.
+      store.set("", "back");
+      assertEqI64(store.count(), 1, "count after re-insert");
+      assertEqStr(store.getText("")!, "back", "re-inserted empty key");
+    } finally {
+      store.close();
+    }
+  } catch (e) {
+    assert(false, e.message);
+  } finally {
+    if (dir !== "") {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch (_e) {}
+    }
+  }
+});
+
+test("corrupt and cyclic SQLite3 files rejected cleanly with StoreError", () => {
+  let dir = "";
+  try {
+    dir = mkdtempSync(join(tmpdir(), "fish-embedded-store-corrupt-sqlite-"));
+    const magic = "SQLite format 3\0";
+
+    // Helper to build a minimal 1-page (4096B) SQLite3 header buffer.
+    const makeBasePage = (): u8[] => {
+      let page: u8[] = new Array(4096).fill(0 as u8);
+      for (let i: usize = 0; i < 16; i++) {
+        page[i] = magic.charCodeAt(i) as u8;
+      }
+      page[16] = 0x10 as u8; // pageSize = 4096
+      page[17] = 0x00 as u8;
+      page[18] = 1 as u8;
+      page[19] = 1 as u8;
+      page[20] = 0 as u8;
+      page[21] = 64 as u8;
+      page[22] = 32 as u8;
+      page[23] = 32 as u8;
+      page[31] = 1 as u8; // pageCount = 1
+      page[59] = 1 as u8; // UTF-8
+      return page;
+    };
+
+    // 1. Cyclic table interior page: page 1 interior with rightMost = 1.
+    let cyclicPage = makeBasePage();
+    cyclicPage[100] = 0x05 as u8; // SQLITE_TABLE_INTERIOR
+    cyclicPage[103] = 0 as u8;
+    cyclicPage[104] = 0 as u8; // cellCount = 0
+    cyclicPage[108] = 0 as u8;
+    cyclicPage[109] = 0 as u8;
+    cyclicPage[110] = 0 as u8;
+    cyclicPage[111] = 1 as u8; // rightMost = page 1 (self-cycle)
+    const cyclicPath = join(dir, "cyclic.db");
+    writeFileSync(cyclicPath, cyclicPage);
+
+    let cyclicErr = "";
+    try {
+      const r = SqliteReader.open(cyclicPath);
+      r.readTablePage(1);
+    } catch (e) {
+      cyclicErr = e.message;
+    }
+    assert(
+      cyclicErr.includes("cycle"),
+      `expected cycle StoreError, got: "${cyclicErr}"`,
+    );
+
+    // 2. Huge payload varint (would OOM if unbounded before array allocation).
+    let hugePage = makeBasePage();
+    hugePage[100] = 0x0d as u8; // SQLITE_TABLE_LEAF
+    hugePage[103] = 0 as u8;
+    hugePage[104] = 1 as u8; // cellCount = 1
+    // Cell pointer at offset 108 -> 0x0200 (512)
+    hugePage[108] = 0x02 as u8;
+    hugePage[109] = 0x00 as u8;
+    // At offset 512: 5-byte varint encoding huge payload length (> 4GB) + rowid 1
+    hugePage[512] = 0x8f as u8;
+    hugePage[513] = 0xff as u8;
+    hugePage[514] = 0xff as u8;
+    hugePage[515] = 0xff as u8;
+    hugePage[516] = 0x7f as u8;
+    hugePage[517] = 0x01 as u8; // rowid = 1
+    const hugePath = join(dir, "huge.db");
+    writeFileSync(hugePath, hugePage);
+
+    let hugeErr = "";
+    try {
+      const r = SqliteReader.open(hugePath);
+      r.readTablePage(1);
+    } catch (e) {
+      hugeErr = e.message;
+    }
+    assert(
+      hugeErr.includes("out of bounds"),
+      `expected payload out of bounds StoreError, got: "${hugeErr}"`,
+    );
+
+    // 3. Truncated record body (serial type 6 = 8-byte int, only 2 bytes in payload).
+    let truncPage = makeBasePage();
+    truncPage[100] = 0x0d as u8; // SQLITE_TABLE_LEAF
+    truncPage[103] = 0 as u8;
+    truncPage[104] = 1 as u8; // cellCount = 1
+    truncPage[108] = 0x02 as u8;
+    truncPage[109] = 0x00 as u8; // cellOff = 512
+    truncPage[512] = 0x04 as u8; // payload len = 4 bytes
+    truncPage[513] = 0x01 as u8; // rowid = 1
+    truncPage[514] = 0x02 as u8; // record header len = 2
+    truncPage[515] = 0x06 as u8; // serial type 6 (8-byte int)
+    truncPage[516] = 0x00 as u8; // only 2 bytes left!
+    truncPage[517] = 0x01 as u8;
+    const truncPath = join(dir, "trunc.db");
+    writeFileSync(truncPath, truncPage);
+
+    let truncErr = "";
+    try {
+      const r = SqliteReader.open(truncPath);
+      r.readTablePage(1);
+    } catch (e) {
+      truncErr = e.message;
+    }
+    assert(
+      truncErr.includes("truncated"),
+      `expected truncated record StoreError, got: "${truncErr}"`,
+    );
+
+    // 4. Out-of-bounds cell pointer array (cellCount = 5000 on 4096B page).
+    let oobPage = makeBasePage();
+    oobPage[100] = 0x0d as u8; // SQLITE_TABLE_LEAF
+    oobPage[103] = 0x13 as u8;
+    oobPage[104] = 0x88 as u8; // cellCount = 5000
+    const oobPath = join(dir, "oob.db");
+    writeFileSync(oobPath, oobPage);
+
+    let oobErr = "";
+    try {
+      const r = SqliteReader.open(oobPath);
+      r.readTablePage(1);
+    } catch (e) {
+      oobErr = e.message;
+    }
+    assert(
+      oobErr.includes("out of bounds"),
+      `expected cell pointer array out of bounds StoreError, got: "${oobErr}"`,
+    );
+  } catch (e) {
+    assert(false, e.message);
+  } finally {
+    if (dir !== "") {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch (_e) {}
+    }
+  }
+});
