@@ -4,6 +4,7 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from "std:fs";
 import { dirname } from "std:path";
@@ -329,8 +330,17 @@ export function writeUnitManifest(
 ): void {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${randomUUID()}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(manifest)}\n`);
-  renameSync(tmp, path);
+  try {
+    writeFileSync(tmp, `${JSON.stringify(manifest)}\n`);
+    renameSync(tmp, path);
+  } catch (e) {
+    try {
+      rmSync(tmp, { force: true });
+    } catch (_cleanup) {
+      // Ignore cleanup failures and rethrow the original error.
+    }
+    throw e;
+  }
 }
 
 function flagsMatch(
