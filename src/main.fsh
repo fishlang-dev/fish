@@ -18779,7 +18779,6 @@ async function main(): Promise<void> {
       "runtime-unit",
       "overflow-checks",
       "verify-contracts",
-      "effects",
       "trace-comptime",
       "trace-format",
       "trace-filter",

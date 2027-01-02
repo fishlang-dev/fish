@@ -5216,6 +5216,8 @@ export const ENGLISH: Record<string, string> = {
     "'@noalloc' function '{0}' calls '{1}', which allocates on the heap ({2}; call chain: {3})",
   "effects.noallocIndirect":
     "'@noalloc' function '{0}' makes an indirect call through a dynamic function value that may allocate on the heap",
+  "effects.noallocIndirectTransitive":
+    "'@noalloc' function '{0}' calls '{1}', which makes an indirect call through a dynamic function value that may allocate on the heap (call chain: {2})",
   "check.contractBoolean":
     "'@{0}' condition must be a boolean, not '{1}'",
   "expr.invariantArgs":

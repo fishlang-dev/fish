@@ -61,6 +61,14 @@ export type AllocSite = {
   end: usize;
 };
 
+// Awaited future edge recorded during AST scanning for transitive effect and witness propagation.
+export type AwaitedFutureEdge = {
+  target: InstanceId;
+  start: usize;
+  end: usize;
+  raises: boolean;
+};
+
 // Inferred effects for one compiled function, method, constructor, or closure instance.
 export type InstanceEffects = {
   id: InstanceId;
@@ -76,8 +84,14 @@ export type InstanceEffects = {
   summary: EffectSet;
   // First direct heap allocation site in this body, if any.
   firstAlloc?: AllocSite;
-  // First indirect call site (Dyn or function value) whose allocation behavior is opaque.
+  // First indirect call site (closure, Dyn, or function value) whose allocation behavior is opaque.
   firstIndirectCall?: Span;
+  // Whether calling this instance synchronously may transitively perform an indirect call.
+  callIndirect: boolean;
+  // Whether running this instance's body to completion may transitively perform an indirect call.
+  pollIndirect: boolean;
+  // Awaited future edges from `await` expressions inside this body.
+  awaitedFutures: AwaitedFutureEdge[];
 };
 
 // Effect inference result for all compiled instances in a program.
@@ -243,8 +257,31 @@ type DirectScan = {
   own: EffectBits;
   firstAlloc: AllocSite | undefined;
   firstIndirectCall: Span | undefined;
-  awaitedFutures: { target: InstanceId; raises: boolean }[];
+  awaitedFutures: AwaitedFutureEdge[];
 };
+
+// Built-in classes whose `new` expression allocates heap backing storage directly.
+const HEAP_BUILTIN_CLASSES = new Set<string>([
+  "Set",
+  "Error",
+  "TypeError",
+  "RangeError",
+  "SyntaxError",
+  "ReferenceError",
+  "URIError",
+  "EvalError",
+  "AggregateError",
+  "IoError",
+  "Buffer",
+  "Request",
+  "Response",
+  "Headers",
+  "URL",
+  "URLSearchParams",
+  "Router",
+  "StateRouter",
+  "RegExp",
+]);
 
 function recordAlloc(
   scan: Mut<DirectScan>,
@@ -506,17 +543,20 @@ function scanExpr(
       return;
     case "array": {
       const t = inst.types.get(e);
-      const isFixed =
-        t !== undefined &&
-        typeof t !== "string" &&
-        tables.typing.recRef(t!).kind === "fixed";
-      if (!isFixed) recordAlloc(scan, "array literal", e.start, e.end);
+      let isStackValue = false;
+      if (t !== undefined && typeof t !== "string") {
+        const r = tables.typing.recRef(t!);
+        if (r.kind === "fixed" || (r.kind === "object" && r.tuple === true))
+          isStackValue = true;
+      }
+      if (!isStackValue) recordAlloc(scan, "array literal", e.start, e.end);
       for (const x of e.elements)
         if (x !== undefined) scanExpr(tables, id, futureOwners, scan, x);
       return;
     }
     case "object": {
-      recordAlloc(scan, "object literal", e.start, e.end);
+      // Plain object literals are stack-allocated value types in Fish; scan their property
+      // expressions so any heap allocation inside a property value is still recorded.
       for (const p of e.props) scanProp(tables, id, futureOwners, scan, p);
       return;
     }
@@ -543,6 +583,8 @@ function scanExpr(
           if (owner !== undefined) {
             scan.awaitedFutures.push({
               target: owner,
+              start: e.start,
+              end: e.end,
               raises: inst.raises.has(e),
             });
           }
@@ -634,11 +676,22 @@ function scanExpr(
       const t = inst.types.get(e);
       if (t !== undefined && typeof t !== "string") {
         const r = tables.typing.recRef(t!);
-        if (r.kind === "interior" && r.which === "Atomic") return;
+        // Stack-allocated value types (`Atomic`, `Cell`, and plain value classes whose
+        // constructor does not allocate) do not directly heap-allocate. Heap-backed
+        // collections, synchronization primitives, and built-in heap classes do.
+        const isHeapNew =
+          r.kind === "array" ||
+          r.kind === "map" ||
+          r.kind === "shared" ||
+          r.kind === "block" ||
+          (r.kind === "interior" &&
+            (r.which === "Lock" || r.which === "RwLock")) ||
+          (r.kind === "class" &&
+            (HEAP_BUILTIN_CLASSES.has(r.name) || r.rust !== undefined));
+        if (isHeapNew) {
+          recordAlloc(scan, `new ${tables.typing.show(t!)}`, e.start, e.end);
+        }
       }
-      const label =
-        t !== undefined ? `new ${tables.typing.show(t!)}` : "new expression";
-      recordAlloc(scan, label, e.start, e.end);
       return;
     }
     case "call": {
@@ -713,18 +766,35 @@ function scanExpr(
           recordAlloc(scan, `${name}()`, e.start, e.end);
       }
 
-      // Indirect call through a boxed Dyn or function value.
+      // Indirect call through a closure, boxed Dyn (callable or interface method), or function value.
       if (inst.calls.get(e) === undefined) {
-        const calleeType = inst.types.get(e.callee);
-        if (calleeType !== undefined) {
-          const bareCallee = bareType(tables, calleeType!);
-          if (typeof bareCallee !== "string") {
-            const r = tables.typing.recRef(bareCallee);
-            if (r.kind === "function" || r.kind === "dyn") {
-              recordIndirect(scan, e.start, e.end);
+        let isIndirect = false;
+        if (e.callee.kind === "member") {
+          const objType = inst.types.get(e.callee.object);
+          if (objType !== undefined) {
+            const bareObj = bareType(tables, objType!);
+            if (typeof bareObj !== "string" && tables.typing.recRef(bareObj).kind === "dyn") {
+              isIndirect = true;
             }
           }
         }
+        if (!isIndirect) {
+          const calleeType = inst.types.get(e.callee);
+          if (calleeType !== undefined) {
+            const bareCallee = bareType(tables, calleeType!);
+            if (typeof bareCallee !== "string") {
+              const r = tables.typing.recRef(bareCallee);
+              if (
+                r.kind === "closure" ||
+                r.kind === "function" ||
+                r.kind === "dyn"
+              ) {
+                isIndirect = true;
+              }
+            }
+          }
+        }
+        if (isIndirect) recordIndirect(scan, e.start, e.end);
       }
       return;
     }
@@ -750,8 +820,10 @@ export function inferEffects(
   let scans = new Map<InstanceId, DirectScan>();
   let pollBits = new Map<InstanceId, EffectBits>();
   let callBits = new Map<InstanceId, EffectBits>();
+  let pollIndirects = new Map<InstanceId, boolean>();
+  let callIndirects = new Map<InstanceId, boolean>();
 
-  // Phase 1: compute direct (own) effects for every compiled instance.
+  // Compute direct (own) effects for every compiled instance.
   for (const id of compiled) {
     const inst = tables.arenas.instanceOf(id);
     const body = bodyOf(tables.arenas, inst);
@@ -806,13 +878,16 @@ export function inferEffects(
       : tables.blockingTasks.has(body.start)
         ? (own & (~EFF_BLOCKING as u32))
         : own;
+    const directIndirect = scan.firstIndirectCall !== undefined;
 
     scans.set(id, scan);
     pollBits.set(id, own);
     callBits.set(id, initCall);
+    pollIndirects.set(id, directIndirect);
+    callIndirects.set(id, isDeferred ? false : directIndirect);
   }
 
-  // Phase 2: propagate effects across the call graph until fixed point.
+  // Propagate effects and indirect-call reachability across the call graph until fixed point.
   let changed = true;
   while (changed) {
     changed = false;
@@ -823,7 +898,10 @@ export function inferEffects(
 
       const prevPoll = pollBits.get(id) ?? EFF_NONE;
       const prevCall = callBits.get(id) ?? EFF_NONE;
+      const prevPollInd = pollIndirects.get(id) ?? false;
+      const prevCallInd = callIndirects.get(id) ?? false;
       let nextPoll = prevPoll;
+      let nextPollInd = prevPollInd;
       const canThrowOut = inst.throws !== undefined || body.throws !== undefined;
       const stdSyncNoBlock =
         inStdOffset(tables, body.start) &&
@@ -851,6 +929,7 @@ export function inferEffects(
           propagated = (propagated & (~EFF_BLOCKING as u32)) as u32;
         }
         nextPoll = effectJoin(nextPoll, propagated);
+        if (callIndirects.get(callee) === true) nextPollInd = true;
       }
 
       // Accessor setter calls.
@@ -863,6 +942,7 @@ export function inferEffects(
           propagated = (propagated & (~EFF_BLOCKING as u32)) as u32;
         }
         nextPoll = effectJoin(nextPoll, propagated);
+        if (callIndirects.get(callee) === true) nextPollInd = true;
       }
 
       // Awaited futures pull in the awaited async body's `poll` effects.
@@ -874,6 +954,7 @@ export function inferEffects(
             propagated = (propagated & (~EFF_THROWS as u32)) as u32;
           }
           nextPoll = effectJoin(nextPoll, propagated);
+          if (pollIndirects.get(aw.target) === true) nextPollInd = true;
         }
       }
 
@@ -901,6 +982,7 @@ export function inferEffects(
               propagated = (propagated & (~EFF_BLOCKING as u32)) as u32;
           }
           nextPoll = effectJoin(nextPoll, propagated);
+          if (pollIndirects.get(c) === true) nextPollInd = true;
         }
       }
 
@@ -910,16 +992,24 @@ export function inferEffects(
         : tables.blockingTasks.has(body.start)
           ? ((nextPoll & (~EFF_BLOCKING as u32)) as u32)
           : nextPoll;
+      const nextCallInd = isDeferred ? false : nextPollInd;
 
-      if (nextPoll !== prevPoll || nextCall !== prevCall) {
+      if (
+        nextPoll !== prevPoll ||
+        nextCall !== prevCall ||
+        nextPollInd !== prevPollInd ||
+        nextCallInd !== prevCallInd
+      ) {
         pollBits.set(id, nextPoll);
         callBits.set(id, nextCall);
+        pollIndirects.set(id, nextPollInd);
+        callIndirects.set(id, nextCallInd);
         changed = true;
       }
     }
   }
 
-  // Phase 3: assemble the `EffectTable`.
+  // Assemble the `EffectTable`.
   let byInstance = new Map<InstanceId, InstanceEffects>();
   let order: InstanceId[] = [];
   for (const id of compiled) {
@@ -939,6 +1029,14 @@ export function inferEffects(
       summary: effectSetOf(poll, throwsType),
       firstAlloc: scan.firstAlloc,
       firstIndirectCall: scan.firstIndirectCall,
+      callIndirect: callIndirects.get(id) ?? false,
+      pollIndirect: pollIndirects.get(id) ?? false,
+      awaitedFutures: scan.awaitedFutures.map((aw) => ({
+        target: aw.target,
+        start: aw.start,
+        end: aw.end,
+        raises: aw.raises,
+      })),
     };
     byInstance.set(id, entry);
     order.push(id);
@@ -946,7 +1044,8 @@ export function inferEffects(
   return { byInstance, order };
 }
 
-// Reconstructs a shortest call chain from `start` to an instance with a direct heap allocation.
+// Reconstructs a shortest call chain from `start` to an instance with a direct heap allocation,
+// following calls, setters, awaited futures, and inline closures.
 function traceAllocChain(
   tables: Ref<Tables>,
   table: Ref<EffectTable>,
@@ -982,8 +1081,176 @@ function traceAllocChain(
       visited.add(callee);
       queue.push({ id: callee, chain: [...cur.chain, ce.name] });
     }
+    for (const aw of entry.awaitedFutures) {
+      if (visited.has(aw.target)) continue;
+      const ce = table.byInstance.get(aw.target);
+      if (ce === undefined || !effectHas(ce.poll, EFF_ALLOC)) continue;
+      visited.add(aw.target);
+      queue.push({ id: aw.target, chain: [...cur.chain, ce.name] });
+    }
+    if (inst.inner !== undefined) {
+      for (const c of inst.inner) {
+        if (visited.has(c)) continue;
+        const ci = tables.arenas.instanceOf(c);
+        const cb = bodyOf(tables.arenas, ci);
+        if (
+          ci.retired === true ||
+          cb.closure === undefined ||
+          cb.closure.parent !== cur.id ||
+          cb.async === true ||
+          cb.generator === true ||
+          tables.blockingTasks.has(cb.start)
+        ) {
+          continue;
+        }
+        const ce = table.byInstance.get(c);
+        if (ce === undefined || !effectHas(ce.poll, EFF_ALLOC)) continue;
+        visited.add(c);
+        queue.push({ id: c, chain: [...cur.chain, ce.name] });
+      }
+    }
   }
   return undefined;
+}
+
+// Reconstructs a shortest call chain from `start` to an instance with a direct indirect call,
+// following calls, setters, awaited futures, and inline closures.
+function traceIndirectChain(
+  tables: Ref<Tables>,
+  table: Ref<EffectTable>,
+  start: InstanceId,
+): string[] | undefined {
+  let queue: { id: InstanceId; chain: string[] }[] = [];
+  let visited = new Set<InstanceId>();
+  const startEntry = table.byInstance.get(start);
+  if (startEntry === undefined) return undefined;
+  queue.push({ id: start, chain: [startEntry.name] });
+  visited.add(start);
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    const entry = table.byInstance.get(cur.id);
+    if (entry === undefined) continue;
+    if (entry.firstIndirectCall !== undefined) {
+      return cur.chain;
+    }
+    const inst = tables.arenas.instanceOf(cur.id);
+    for (const at of inst.calls.ids()) {
+      const callee = inst.calls.getById(at);
+      if (callee === undefined || visited.has(callee)) continue;
+      const ce = table.byInstance.get(callee);
+      if (ce === undefined || !ce.callIndirect) continue;
+      visited.add(callee);
+      queue.push({ id: callee, chain: [...cur.chain, ce.name] });
+    }
+    for (const callee of inst.setters.values()) {
+      if (visited.has(callee)) continue;
+      const ce = table.byInstance.get(callee);
+      if (ce === undefined || !ce.callIndirect) continue;
+      visited.add(callee);
+      queue.push({ id: callee, chain: [...cur.chain, ce.name] });
+    }
+    for (const aw of entry.awaitedFutures) {
+      if (visited.has(aw.target)) continue;
+      const ce = table.byInstance.get(aw.target);
+      if (ce === undefined || !ce.pollIndirect) continue;
+      visited.add(aw.target);
+      queue.push({ id: aw.target, chain: [...cur.chain, ce.name] });
+    }
+    if (inst.inner !== undefined) {
+      for (const c of inst.inner) {
+        if (visited.has(c)) continue;
+        const ci = tables.arenas.instanceOf(c);
+        const cb = bodyOf(tables.arenas, ci);
+        if (
+          ci.retired === true ||
+          cb.closure === undefined ||
+          cb.closure.parent !== cur.id ||
+          cb.async === true ||
+          cb.generator === true ||
+          tables.blockingTasks.has(cb.start)
+        ) {
+          continue;
+        }
+        const ce = table.byInstance.get(c);
+        if (ce === undefined || !ce.pollIndirect) continue;
+        visited.add(c);
+        queue.push({ id: c, chain: [...cur.chain, ce.name] });
+      }
+    }
+  }
+  return undefined;
+}
+
+// Finds the earliest outgoing edge (call, setter, awaited future, or inline closure) in `id`
+// that matches `checkCall` (for synchronous edges) or `checkPoll` (for awaited/inline edges).
+function earliestViolatingEdge(
+  tables: Ref<Tables>,
+  table: Ref<EffectTable>,
+  id: InstanceId,
+  entry: Ref<InstanceEffects>,
+  checkCall: (e: Ref<InstanceEffects>) => boolean,
+  checkPoll: (e: Ref<InstanceEffects>) => boolean,
+): { callee: InstanceId; span: Span } | undefined {
+  const inst = tables.arenas.instanceOf(id);
+  const body = bodyOf(tables.arenas, inst);
+  let bestCallee: InstanceId | undefined = undefined;
+  let bestSpan: Span = { start: body.start, end: body.end };
+
+  for (const at of inst.calls.ids()) {
+    const callee = inst.calls.getById(at);
+    if (callee === undefined) continue;
+    const ce = table.byInstance.get(callee);
+    if (ce === undefined || !checkCall(ce)) continue;
+    const span = inst.calls.spanById(at);
+    const s: Span =
+      span !== undefined ? { start: span.start, end: span.end } : { start: body.start, end: body.end };
+    if (bestCallee === undefined || s.start < bestSpan.start) {
+      bestCallee = callee;
+      bestSpan = s;
+    }
+  }
+  for (const [e, callee] of inst.setters) {
+    const ce = table.byInstance.get(callee);
+    if (ce === undefined || !checkCall(ce)) continue;
+    const written: Ref<Expr> = e;
+    if (bestCallee === undefined || written.start < bestSpan.start) {
+      bestCallee = callee;
+      bestSpan = { start: written.start, end: written.end };
+    }
+  }
+  for (const aw of entry.awaitedFutures) {
+    const ce = table.byInstance.get(aw.target);
+    if (ce === undefined || !checkPoll(ce)) continue;
+    if (bestCallee === undefined || aw.start < bestSpan.start) {
+      bestCallee = aw.target;
+      bestSpan = { start: aw.start, end: aw.end };
+    }
+  }
+  if (inst.inner !== undefined) {
+    for (const c of inst.inner) {
+      const ci = tables.arenas.instanceOf(c);
+      const cb = bodyOf(tables.arenas, ci);
+      if (
+        ci.retired === true ||
+        cb.closure === undefined ||
+        cb.closure.parent !== id ||
+        cb.async === true ||
+        cb.generator === true ||
+        tables.blockingTasks.has(cb.start)
+      ) {
+        continue;
+      }
+      const ce = table.byInstance.get(c);
+      if (ce === undefined || !checkPoll(ce)) continue;
+      if (bestCallee === undefined || cb.start < bestSpan.start) {
+        bestCallee = c;
+        bestSpan = { start: cb.start, end: cb.end };
+      }
+    }
+  }
+  if (bestCallee === undefined) return undefined;
+  return { callee: bestCallee!, span: bestSpan };
 }
 
 // Checks every compiled `@noalloc` instance against the inferred effect table, throwing `E0613`
@@ -1022,28 +1289,21 @@ export function checkNoAlloc(
         span.end,
       );
     } else if (effectHas(entry.poll, EFF_ALLOC)) {
-      // Find the earliest call site in `id` whose callee transitively allocates.
-      let callSpan: Span = { start: body.start, end: body.end };
-      let badCallee: InstanceId | undefined = undefined;
-      for (const at of inst.calls.ids()) {
-        const callee = inst.calls.getById(at);
-        if (callee === undefined) continue;
-        const ce = table.byInstance.get(callee);
-        if (ce === undefined || !effectHas(ce.call, EFF_ALLOC)) continue;
-        const span = inst.calls.spanById(at);
-        if (
-          badCallee === undefined ||
-          (span !== undefined && span.start < callSpan.start)
-        ) {
-          badCallee = callee;
-          if (span !== undefined) callSpan = { start: span.start, end: span.end };
-        }
-      }
-      if (badCallee !== undefined) {
-        const traced = traceAllocChain(tables, table, badCallee!);
+      const edge = earliestViolatingEdge(
+        tables,
+        table,
+        id,
+        entry,
+        (ce) => effectHas(ce.call, EFF_ALLOC),
+        (ce) => effectHas(ce.poll, EFF_ALLOC),
+      );
+      if (edge !== undefined) {
+        const traced = traceAllocChain(tables, table, edge.callee);
         const calleeName =
-          table.byInstance.get(badCallee!)?.name ??
-          bodyWritten(bodyOf(tables.arenas, tables.arenas.instanceOf(badCallee!)));
+          table.byInstance.get(edge.callee)?.name ??
+          bodyWritten(
+            bodyOf(tables.arenas, tables.arenas.instanceOf(edge.callee)),
+          );
         const chain =
           traced !== undefined
             ? `${entry.name} -> ${traced.chain.join(" -> ")}`
@@ -1054,14 +1314,50 @@ export function checkNoAlloc(
           "E0613",
           "effects.noallocTransitive",
           [entry.name, calleeName, reason, chain],
-          callSpan.start,
-          callSpan.end,
+          edge.span.start,
+          edge.span.end,
         );
       } else {
         err = catalogued(
           "E0613",
           "effects.noallocDirect",
           [entry.name, "heap allocation"],
+          body.start,
+          body.end,
+        );
+      }
+    } else if (entry.pollIndirect) {
+      const edge = earliestViolatingEdge(
+        tables,
+        table,
+        id,
+        entry,
+        (ce) => ce.callIndirect,
+        (ce) => ce.pollIndirect,
+      );
+      if (edge !== undefined) {
+        const traced = traceIndirectChain(tables, table, edge.callee);
+        const calleeName =
+          table.byInstance.get(edge.callee)?.name ??
+          bodyWritten(
+            bodyOf(tables.arenas, tables.arenas.instanceOf(edge.callee)),
+          );
+        const chain =
+          traced !== undefined
+            ? `${entry.name} -> ${traced.join(" -> ")}`
+            : `${entry.name} -> ${calleeName}`;
+        err = catalogued(
+          "E0613",
+          "effects.noallocIndirectTransitive",
+          [entry.name, calleeName, chain],
+          edge.span.start,
+          edge.span.end,
+        );
+      } else {
+        err = catalogued(
+          "E0613",
+          "effects.noallocIndirect",
+          [entry.name],
           body.start,
           body.end,
         );
@@ -1088,14 +1384,16 @@ export type EffectReportEntry = {
 };
 
 // Collects user-defined compiled functions and methods for `fishc check --effects` reporting,
-// excluding std internals, compiler-generated wrappers, and retired instances.
+// excluding std internals, compiler-generated wrappers, and retired instances. Effects across
+// multiple monomorphized instances of the same function are joined via `effectJoin`.
 export function collectEffectReport(
   tables: Ref<Tables>,
   compiled: Ref<InstanceId[]>,
   table: Ref<EffectTable>,
 ): EffectReportEntry[] {
   let out: EffectReportEntry[] = [];
-  let seen = new Set<string>();
+  let bitsByIndex: EffectBits[] = [];
+  let indexByKey = new Map<string, usize>();
   for (const id of compiled) {
     const inst = tables.arenas.instanceOf(id);
     if (inst.retired === true) continue;
@@ -1111,8 +1409,31 @@ export function collectEffectReport(
     const entry = table.byInstance.get(id);
     if (entry === undefined) continue;
     const key = `${entry.name}@${body.start}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const existing = indexByKey.get(key);
+    if (existing !== undefined) {
+      const idx = existing!;
+      const joined = effectJoin(bitsByIndex[idx]!, entry.summary.bits);
+      bitsByIndex[idx] = joined;
+      const cur: Ref<EffectReportEntry> = out[idx]!;
+      const curName = cur.name;
+      const curNoAlloc = cur.noAlloc;
+      const throwsType = cur.throwsType ?? entry.summary.throwsType;
+      const set = effectSetOf(joined, throwsType);
+      out[idx] = {
+        name: curName,
+        noAlloc: curNoAlloc || body.noAlloc === true,
+        async: set.async,
+        throws: set.throws,
+        throwsType: set.throwsType,
+        blocking: set.blocking,
+        allocates: set.allocates,
+        capabilities: set.capabilities,
+        effects: effectNames(joined),
+      };
+      continue;
+    }
+    indexByKey.set(key, out.length);
+    bitsByIndex.push(entry.summary.bits);
     out.push({
       name: entry.name,
       noAlloc: body.noAlloc === true,

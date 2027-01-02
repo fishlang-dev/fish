@@ -324,9 +324,18 @@ async function main(): Promise<void> {
   );
 });
 
-test("@noalloc accepts stack-only functions, FixedArray, Atomic, and non-allocating callees", () => {
+test("@noalloc accepts stack-only functions, value objects, tuples, plain classes, FixedArray, Atomic, and Cell", () => {
   const src = `
 const g_counter = new Atomic<i64>(0);
+
+class Point {
+  x: i64;
+  y: i64;
+  constructor(x: i64, y: i64) {
+    this.x = x;
+    this.y = y;
+  }
+}
 
 @noalloc
 function leaf(a: i64, b: i64): i64 {
@@ -336,7 +345,11 @@ function leaf(a: i64, b: i64): i64 {
 @noalloc
 function stackWork(n: i64): i64 {
   let buf: FixedArray<i64, 4> = [1, 2, 3, 4];
-  let acc: i64 = 0;
+  const pair: [i64, i64] = [n, n + 1];
+  const obj = { a: pair[0], b: pair[1] };
+  const pt = new Point(obj.a, obj.b);
+  const cell = new Cell<i64>(pt.x + pt.y);
+  let acc: i64 = cell.get();
   for (let i: usize = 0; i < 4; i++) {
     acc += leaf(buf[i], n);
   }
@@ -364,7 +377,7 @@ function main(): void {
   assert(!sw.allocates, "stackWork does not allocate");
 });
 
-test("@noalloc rejects direct allocations with E0613", () => {
+test("@noalloc rejects direct allocations and heap-allocating constructors with E0613", () => {
   const cases: [string, string][] = [
     [
       "array literal",
@@ -378,14 +391,20 @@ function main(): void { console.log(bad()); }
 `,
     ],
     [
-      "object literal",
+      "heap-allocating class constructor",
       `
-@noalloc
-function bad(): i64 {
-  const o = { a: 1, b: 2 };
-  return o.a;
+class Bag {
+  items: i64[];
+  constructor(n: i64) {
+    this.items = [n];
+  }
 }
-function main(): void { console.log(bad()); }
+@noalloc
+function bad(n: i64): i64 {
+  const b = new Bag(n);
+  return b.items.length as i64;
+}
+function main(): void { console.log(bad(1)); }
 `,
     ],
     [
@@ -503,14 +522,222 @@ function main(): void {
   same(err2!.code, "E0613", "mutual recursion alloc code");
 });
 
+test("@noalloc rejects direct and transitive indirect calls (function, closure, Dyn)", () => {
+  const directFn = `
+function id1(x: i64): i64 { return x + 1; }
+function id2(x: i64): i64 { return x + 2; }
+
+@noalloc
+function callDirect(cb: (x: i64) => i64): i64 {
+  return cb(1);
+}
+
+function main(): void {
+  let flag = true;
+  const fnVal: (x: i64) => i64 = flag ? id1 : id2;
+  console.log(callDirect(fnVal));
+}
+`;
+  const errDirect = checkErr(directFn);
+  assert(errDirect !== undefined, "expected E0613 for direct indirect call");
+  same(errDirect!.code, "E0613", "direct indirect call code");
+
+  const transitiveFn = `
+function id1(x: i64): i64 { return x + 1; }
+function id2(x: i64): i64 { return x + 2; }
+
+function invokeHelper(cb: (x: i64) => i64): i64 {
+  return cb(1);
+}
+
+@noalloc
+function topIndirect(cb: (x: i64) => i64): i64 {
+  return invokeHelper(cb);
+}
+
+function main(): void {
+  let flag = true;
+  const fnVal: (x: i64) => i64 = flag ? id1 : id2;
+  console.log(topIndirect(fnVal));
+}
+`;
+  const errTrans = checkErr(transitiveFn);
+  assert(errTrans !== undefined, "expected E0613 for transitive indirect call");
+  same(errTrans!.code, "E0613", "transitive indirect call code");
+  assert(
+    errTrans!.message.includes("topIndirect -> invokeHelper"),
+    `expected indirect call chain in message, got: ${errTrans!.message}`,
+  );
+
+  const dynIndirect = `
+interface Runner {
+  run(x: i64): i64;
+}
+class SimpleRunner implements Runner {
+  run(x: i64): i64 { return x + 1; }
+}
+function callDyn(r: Ref<Dyn<Runner>>): i64 {
+  return r.run(1);
+}
+@noalloc
+function topDyn(r: Ref<Dyn<Runner>>): i64 {
+  return callDyn(r);
+}
+function main(): void {
+  const r: Dyn<Runner> = new SimpleRunner();
+  console.log(topDyn(r));
+}
+`;
+  const errDyn = checkErr(dynIndirect);
+  assert(errDyn !== undefined, "expected E0613 for transitive Dyn call");
+  same(errDyn!.code, "E0613", "transitive Dyn call code");
+});
+
+test("@noalloc rejects unsupported class members with E1104", () => {
+  const fieldSrc = `
+class BadField {
+  @noalloc
+  x: i64 = 1;
+}
+function main(): void {
+  const b = new BadField();
+  console.log(b.x);
+}
+`;
+  const errField = checkErr(fieldSrc);
+  assert(errField !== undefined, "expected E1104 on class field");
+  same(errField!.code, "E1104", "class field code");
+
+  const abstractSrc = `
+abstract class BadAbstract {
+  @noalloc
+  abstract compute(x: i64): i64;
+}
+function main(): void {}
+`;
+  const errAbstract = checkErr(abstractSrc);
+  assert(errAbstract !== undefined, "expected E1104 on bodyless abstract method");
+  same(errAbstract!.code, "E1104", "abstract method code");
+
+  const genSrc = `
+class BadGen {
+  @noalloc
+  *gen(): Generator<i64> {
+    yield 1;
+  }
+}
+function main(): void {}
+`;
+  const errGen = checkErr(genSrc);
+  assert(errGen !== undefined, "expected E1104 on generator method");
+  same(errGen!.code, "E1104", "generator method code");
+});
+
+test("@noalloc rejects allocating setters and awaited futures with witness chains", () => {
+  const setterSrc = `
+class Box {
+  items: i64[] = [];
+  set value(n: i64) {
+    this.items.push(n);
+  }
+}
+
+@noalloc
+function writeBox(b: Mut<Box>, n: i64): void {
+  b.value = n;
+}
+
+function main(): void {
+  let b = new Box();
+  writeBox(b, 42);
+  console.log(b.items.length);
+}
+`;
+  const errSetter = checkErr(setterSrc);
+  assert(errSetter !== undefined, "expected E0613 for allocating setter");
+  same(errSetter!.code, "E0613", "allocating setter code");
+  assert(
+    errSetter!.message.includes("writeBox ->"),
+    `expected setter call chain in message, got: ${errSetter!.message}`,
+  );
+
+  const awaitSrc = `
+async function allocAsync(n: i64): Promise<i64> {
+  const xs = [n, n + 1];
+  return xs.length as i64;
+}
+
+@noalloc
+async function topAsync(n: i64): Promise<i64> {
+  return await allocAsync(n);
+}
+
+async function main(): Promise<void> {
+  console.log(await topAsync(1));
+}
+`;
+  const errAwait = checkErr(awaitSrc);
+  assert(errAwait !== undefined, "expected E0613 for awaited allocating future");
+  same(errAwait!.code, "E0613", "awaited allocating future code");
+  assert(
+    errAwait!.message.includes("topAsync -> allocAsync"),
+    `expected awaited future chain in message, got: ${errAwait!.message}`,
+  );
+});
+
+test("collectEffectReport joins effects across monomorphized generic instances", () => {
+  const src = `
+interface Op {
+  run(x: i64): i64;
+}
+
+class PureOp implements Op {
+  run(x: i64): i64 {
+    return x + 1;
+  }
+}
+
+@blocking
+function slowWork(x: i64): i64 {
+  const xs = [x];
+  return xs.length as i64;
+}
+
+class SlowOp implements Op {
+  run(x: i64): i64 {
+    return slowWork(x);
+  }
+}
+
+function apply<T extends Op>(n: i64, op: Ref<T>): i64 {
+  return op.run(n);
+}
+
+function main(): void {
+  const p = new PureOp();
+  const s = new SlowOp();
+  console.log(apply(1, p) + apply(2, s));
+}
+`;
+  const checked = checkOk(src);
+  const entries = collectEffectReport(
+    checked.tables,
+    checked.instances,
+    checked.effects!,
+  );
+  const ap = entryNamed(entries, "apply");
+  assert(ap.blocking, "joined apply entry includes blocking from second monomorphization");
+  assert(ap.allocates, "joined apply entry includes allocates from second monomorphization");
+});
+
 test("--effects flag registration and human/JSON report formatting", () => {
   assert(
     flagsOf("check").includes("--effects"),
     "fishc check usage includes --effects",
   );
   assert(
-    flagsOf("build").includes("--effects"),
-    "fishc build usage includes --effects",
+    !flagsOf("build").includes("--effects"),
+    "fishc build usage does not include --effects",
   );
 
   const src = `

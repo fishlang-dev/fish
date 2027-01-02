@@ -882,12 +882,14 @@ function main() {
     title: "a '@noalloc' function allocates on the heap",
     long: {
       text: `A function marked '@noalloc' must not perform heap allocation directly or through any
-function it calls. Heap allocations include 'new' expressions (other than 'Atomic'), dynamic
-array literals, object literals, string concatenation or interpolation, growing collection
-methods such as 'push', closures, bigint operations, and 'Dyn' boxing.
+function it calls. Heap allocations include heap-backed 'new' expressions (such as 'Map', 'Set',
+or 'Array'), dynamic array literals, string concatenation or interpolation, growing collection
+methods such as 'push', closures, bigint operations, and 'Dyn' boxing. Stack-allocated value types
+such as plain object literals, tuples, 'FixedArray', 'Atomic', 'Cell', and plain value classes
+with non-allocating constructors are permitted.
 
-To fix it, keep data in stack primitives or 'FixedArray', or move allocation out of the
-'@noalloc' function and pass pre-allocated buffers by 'Ref' or 'Mut'.`,
+To fix it, keep data in stack primitives, tuples, plain value objects, or 'FixedArray', or move
+allocation out of the '@noalloc' function and pass pre-allocated buffers by 'Ref' or 'Mut'.`,
       example: `@noalloc
 function build(n: i64): i64[] {
   return [n, n + 1];
