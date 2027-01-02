@@ -1,3 +1,4 @@
+import { readFileSync } from "std:fs";
 import { join } from "std:path";
 import { flagsOf } from "../../src/commands.fsh";
 import type { HotPatchSnapshot } from "../../src/hotpatch.fsh";
@@ -97,10 +98,127 @@ test("live test flag is registered and eligibility gates async and release suite
     "release suite should not be live-eligible",
   );
   assert(
-    !liveEligible([syncTest, asyncTest], false, defaults),
+    !liveEligible([syncTest.clone(), asyncTest], false, defaults),
     "suite with async test should not be live-eligible",
   );
+
+  let withBail = runDefaults();
+  withBail.bail = true;
+  assert(
+    !liveEligible([syncTest.clone()], false, withBail),
+    "--bail should disable live image",
+  );
+
+  let withRepeat = runDefaults();
+  withRepeat.repeat = 3;
+  assert(
+    !liveEligible([syncTest.clone()], false, withRepeat),
+    "--repeat > 1 should disable live image",
+  );
+
+  let withShuffle = runDefaults();
+  withShuffle.shuffle = 42 as u64;
+  assert(
+    !liveEligible([syncTest.clone()], false, withShuffle),
+    "--shuffle should disable live image",
+  );
+
+  let withSeed = runDefaults();
+  withSeed.propSeed = 7 as u64;
+  assert(
+    !liveEligible([syncTest], false, withSeed),
+    "--seed should disable live image",
+  );
 });
+
+test("live harness source uses _exit, redirects child stdin to /dev/null, and rejects patched <= 0", () => {
+  let src = "";
+  try {
+    src = readFileSync(
+      join(process.cwd(), "..", "..", "src", "livetest.fsh"),
+      "utf8",
+    );
+  } catch (e) {
+    throw new Error(`readFileSync failed: ${(e as { message: string }).message}`);
+  }
+  assert(src.includes("_exit(exitCode)"), "forked child should exit via _exit");
+  assert(
+    src.includes('open(cString("/dev/null")') && src.includes("dup2(devNull, 0"),
+    "forked child should redirect stdin fd 0 to /dev/null",
+  );
+  assert(
+    src.includes("if (patched <= 0)"),
+    "patch handler should reject patched <= 0",
+  );
+});
+
+test(
+  "callback function-value edit triggers conservative test selection without skipping caller",
+  () => {
+    if (process.platform === "win32") return;
+    const dir = scratch("fish-livetest-cb-");
+    const cbFile = join(dir, "cb.fsh");
+    const suiteFile = join(dir, "suite.fsh");
+    const binFile = join(dir, "tests-bin");
+    try {
+      write(
+        join(dir, "fish.toml"),
+        '[package]\nname = "live-cb"\nversion = "0.1.0"\n',
+      );
+      write(
+        cbFile,
+        [
+          "export function transform(x: i64): i64 { return x + 1; }",
+          "export function apply(f: (n: i64) => i64, v: i64): i64 { return f(v); }",
+        ].join("\n"),
+      );
+      write(
+        suiteFile,
+        [
+          'import { apply, transform } from "./cb.fsh";',
+          'test("uses callback", () => { assert(apply(transform, 5) === 6, "cb"); });',
+          'test("independent", () => { assert(1 + 1 === 2, "indep"); });',
+        ].join("\n"),
+      );
+
+      const built = buildOrFail(dir, [suiteFile], binFile);
+      assert(built.live && built.snapshot !== undefined, "expected live build");
+
+      write(
+        cbFile,
+        [
+          "export function transform(x: i64): i64 { return x + 2; }",
+          "export function apply(f: (n: i64) => i64, v: i64): i64 { return f(v); }",
+        ].join("\n"),
+      );
+      const patched = patchOrFail(
+        dir,
+        [suiteFile],
+        built.tests,
+        built.snapshot!,
+        dir,
+        1,
+      );
+      assert(
+        patched.kind === "patched",
+        `expected patched decision, got ${patched.kind}`,
+      );
+      if (patched.kind === "patched") {
+        assert(
+          patched.affected.all,
+          "callback/function-value edit should fall back conservatively to all tests",
+        );
+        assert(
+          patched.affected.indices.includes(0),
+          "calling test must not be skipped",
+        );
+      }
+    } finally {
+      removed(dir);
+    }
+  },
+  { timeout: 180_000 },
+);
 
 test(
   "affected-test selection picks only tests reaching changed helper and falls back on signature change",

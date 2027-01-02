@@ -52,7 +52,11 @@ export function liveEligible(
     options.interpret ||
     options.checkUnsafe ||
     options.coverage !== undefined ||
-    options.target !== undefined
+    options.target !== undefined ||
+    options.bail ||
+    options.repeat > 1 ||
+    options.shuffle !== undefined ||
+    options.propSeed !== undefined
   )
     return false;
   if (tests.length === 0) return false;
@@ -64,9 +68,10 @@ export function liveEligible(
 }
 
 // Computes the subset of tests that statically reach any symbol in `changedSymbols` through
-// direct calls, accessor setters, or inner closures. Falls back to all runnable tests when a
-// changed symbol cannot be localized cleanly (missing from instances or a dynamic method that
-// no test reaches statically).
+// direct calls, accessor setters, dynamic dispatch tables, closures/environments, error
+// wrappers, or inner closures. Falls back conservatively to all runnable tests when a changed
+// symbol cannot be localized cleanly (missing from instances, referenced as a function value /
+// callback, or a method/Drop/disposer that may be invoked dynamically or implicitly).
 export function affectedTests(
   checked: Ref<Checked>,
   tests: Ref<Test[]>,
@@ -89,8 +94,9 @@ export function affectedTests(
 
   let changedIds = new Set<InstanceId>();
   let matchedSymbols = new Set<string>();
-  let hasChangedMethod = false;
+  let conservativeAll = false;
   let edges = new Map<InstanceId, InstanceId[]>();
+  let madeWrapperIds = new Set<InstanceId>();
   let testRoots = new Map<string, InstanceId>();
   let testFnKeys: string[] = [];
   let testFnSet = new Set<string>();
@@ -108,6 +114,9 @@ export function affectedTests(
 
     if (testFnSet.has(inst.symbol)) testRoots.set(inst.symbol, id);
     if (testFnSet.has(body.name)) testRoots.set(body.name, id);
+    if (body.closure !== undefined && body.closure!.made === true) {
+      madeWrapperIds.add(id);
+    }
 
     const baseSym = symbolIn(arenas, inst, names);
     const ptrSym = pointerSymbol(baseSym);
@@ -122,7 +131,14 @@ export function affectedTests(
     }
     if (isChanged) {
       changedIds.add(id);
-      if (body.self !== undefined) hasChangedMethod = true;
+      if (
+        body.self !== undefined ||
+        body.name === "drop" ||
+        body.name === "dispose" ||
+        body.name.startsWith("__drop")
+      ) {
+        conservativeAll = true;
+      }
     }
 
     let next: InstanceId[] = [];
@@ -131,6 +147,35 @@ export function affectedTests(
     if (inst.inner !== undefined) {
       for (const cl of inst.inner!) next.push(cl);
     }
+    if (inst.dyns !== undefined) {
+      for (const d of inst.dyns!.values()) {
+        for (const m of d.methods) {
+          if (m !== undefined) next.push(m!);
+        }
+        for (const f of d.fields) {
+          if (f !== undefined) next.push(f!);
+        }
+        if (d.setters !== undefined) {
+          for (const s of d.setters!) {
+            if (s !== undefined) next.push(s!);
+          }
+        }
+        if (d.clone !== undefined && d.clone !== "copy") {
+          next.push(d.clone! as InstanceId);
+        }
+      }
+    }
+    if (inst.envs !== undefined) {
+      for (const e of inst.envs!.values()) next.push(e.of);
+    }
+    if (inst.made !== undefined) {
+      for (const list of inst.made!.values()) {
+        for (const e of list) next.push(e.of);
+      }
+    }
+    for (const r of inst.raises.values()) {
+      if (r.via !== undefined) next.push(r.via!);
+    }
     if (next.length > 0) edges.set(id, next);
   }
 
@@ -138,6 +183,18 @@ export function affectedTests(
   for (const sym of changedSymbols) {
     if (!matchedSymbols.has(sym)) {
       return { indices: allRunnable, all: true };
+    }
+  }
+  if (conservativeAll) return { indices: allRunnable, all: true };
+
+  // If any changed function is referenced as a function value / callback wrapper, fall back
+  // conservatively to all runnable tests since callbacks may flow through indirect structures.
+  for (const wrapperId of madeWrapperIds) {
+    const outs = edges.get(wrapperId);
+    if (outs !== undefined) {
+      for (const dep of outs!) {
+        if (changedIds.has(dep)) return { indices: allRunnable, all: true };
+      }
     }
   }
 
@@ -178,9 +235,6 @@ export function affectedTests(
   }
 
   if (!localized) return { indices: allRunnable, all: true };
-  if (selected.length === 0 && hasChangedMethod) {
-    return { indices: allRunnable, all: true };
-  }
   return { indices: selected, all: false };
 }
 
@@ -207,6 +261,7 @@ export function liveHarnessMain(
     .filter((t) => t.mark === undefined)
     .map((t) => String(t.index))
     .join(", ");
+  const errnoFn = process.platform === "darwin" ? "__error" : "__errno_location";
 
   const text = `
 declare function fsh_rt_hotpatch_apply(path: Ptr<u8>): i32;
@@ -214,6 +269,7 @@ declare function fork(): i32;
 declare function waitpid(pid: i32, status: MutPtr<i32>, options: i32): i32;
 declare function pipe(fds: MutPtr<i32>): i32;
 declare function dup2(oldfd: i32, newfd: i32): i32;
+declare function open(path: Ptr<u8>, flags: i32): i32;
 declare function close(fd: i32): i32;
 declare function read(fd: i32, buf: MutPtr<u8>, count: usize): i64;
 declare function poll(fds: MutPtr<u8>, nfds: u32, timeout: i32): i32;
@@ -222,6 +278,8 @@ declare function getpid(): i32;
 declare function kill(pid: i32, sig: i32): i32;
 declare function setenv(name: Ptr<u8>, value: Ptr<u8>, overwrite: i32): i32;
 declare function unsetenv(name: Ptr<u8>): i32;
+declare function _exit(status: i32): void;
+declare function ${errnoFn}(): Ptr<i32>;
 
 type __LiveCmd = {
   cmd: string;
@@ -249,9 +307,9 @@ type __LiveReply = {
   results?: __LiveTestOut[];
 };
 
-type __LiveRunStep =
-  | { kind: "parent"; out: __LiveTestOut }
-  | { kind: "child"; exitCode: i32 };
+function __lastErrno(): i32 {
+  return unsafe { ${errnoFn}().read() };
+}
 
 function __liveTestLeaks(index: i64): boolean {
 ${leakCases.join("")}  return true;
@@ -279,30 +337,32 @@ function __getI16LE(buf: Ref<u8[]>, at: usize): i32 {
   return ((buf[at]! as i32) | ((buf[at + 1]! as i32) << 8)) as i32;
 }
 
+function __readRetry(fd: i32, buf: Mut<u8[]>, count: usize): i64 {
+  while (true) {
+    const n = unsafe { read(fd, mutPtrOf(buf[0]), count) };
+    if (n < 0 && __lastErrno() === (4 as i32)) continue;
+    return n;
+  }
+}
+
 function __runOneLive(
   index: i64,
   timeoutMs: i64,
   snapshotDir: string,
   update: boolean,
-): __LiveRunStep {
+): __LiveTestOut {
   unsafe { fflush(nullPtr<u8>()); }
   let outFds: i32[] = [0 as i32, 0 as i32];
   let errFds: i32[] = [0 as i32, 0 as i32];
   if (unsafe { pipe(mutPtrOf(outFds[0])) } !== 0) {
-    return {
-      kind: "parent",
-      out: { index, code: 1, timedOut: false, stdout: "", stderr: "pipe(stdout) failed", ms: 0 },
-    };
+    return { index, code: 1, timedOut: false, stdout: "", stderr: "pipe(stdout) failed", ms: 0 };
   }
   if (unsafe { pipe(mutPtrOf(errFds[0])) } !== 0) {
     unsafe {
       close(outFds[0]!);
       close(outFds[1]!);
     }
-    return {
-      kind: "parent",
-      out: { index, code: 1, timedOut: false, stdout: "", stderr: "pipe(stderr) failed", ms: 0 },
-    };
+    return { index, code: 1, timedOut: false, stdout: "", stderr: "pipe(stderr) failed", ms: 0 };
   }
   const outR = outFds[0]!;
   const outW = outFds[1]!;
@@ -317,13 +377,15 @@ function __runOneLive(
       close(errR);
       close(errW);
     }
-    return {
-      kind: "parent",
-      out: { index, code: 1, timedOut: false, stdout: "", stderr: "fork() failed", ms: 0 },
-    };
+    return { index, code: 1, timedOut: false, stdout: "", stderr: "fork() failed", ms: 0 };
   }
   if (childPid === 0) {
     unsafe {
+      const devNull = open(cString("/dev/null"), 0 as i32);
+      if (devNull >= 0) {
+        dup2(devNull, 0 as i32);
+        if (devNull > (2 as i32)) close(devNull);
+      }
       dup2(outW, 1 as i32);
       dup2(errW, 2 as i32);
       close(outR);
@@ -351,8 +413,11 @@ function __runOneLive(
       console.error(e);
       exitCode = 1;
     }
-    unsafe { fflush(nullPtr<u8>()); }
-    return { kind: "child", exitCode };
+    unsafe {
+      fflush(nullPtr<u8>());
+      _exit(exitCode);
+    }
+    return { index, code: exitCode as i64, timedOut: false, stdout: "", stderr: "", ms: 0 };
   }
 
   unsafe {
@@ -384,16 +449,20 @@ function __runOneLive(
     __putI16LE(pfds, 12, 1 as i32);
     __putI16LE(pfds, 14, 0 as i32);
     const ready = unsafe { poll(mutPtrOf(pfds[0]), 2 as u32, waitMs) };
-    if (ready <= 0) continue;
+    if (ready < 0) {
+      if (__lastErrno() === (4 as i32)) continue;
+      break;
+    }
+    if (ready === 0) continue;
     if (outOpen && __getI16LE(pfds, 6) !== 0) {
-      const n = unsafe { read(outR, mutPtrOf(chunk[0]), 4096) };
+      const n = __readRetry(outR, chunk, 4096);
       if (n <= 0) outOpen = false;
       else {
         for (let i: i64 = 0; i < n; i++) outBytes.push(chunk[i as usize]!);
       }
     }
     if (errOpen && __getI16LE(pfds, 14) !== 0) {
-      const n = unsafe { read(errR, mutPtrOf(chunk[0]), 4096) };
+      const n = __readRetry(errR, chunk, 4096);
       if (n <= 0) errOpen = false;
       else {
         for (let i: i64 = 0; i < n; i++) errBytes.push(chunk[i as usize]!);
@@ -405,7 +474,11 @@ function __runOneLive(
     close(errR);
   }
   let status: i32[] = [0 as i32];
-  unsafe { waitpid(childPid, mutPtrOf(status[0]), 0 as i32); }
+  while (true) {
+    const w = unsafe { waitpid(childPid, mutPtrOf(status[0]), 0 as i32) };
+    if (w < 0 && __lastErrno() === (4 as i32)) continue;
+    break;
+  }
   const raw = status[0]!;
   let code: i64 = 0;
   if ((raw & (127 as i32)) === 0) {
@@ -416,15 +489,12 @@ function __runOneLive(
   const ms = performance.now() - began;
   const dec = new TextDecoder();
   return {
-    kind: "parent",
-    out: {
-      index,
-      code,
-      timedOut,
-      stdout: dec.decode(outBytes),
-      stderr: dec.decode(errBytes),
-      ms,
-    },
+    index,
+    code,
+    timedOut,
+    stdout: dec.decode(outBytes),
+    stderr: dec.decode(errBytes),
+    ms,
   };
 }
 
@@ -452,7 +522,7 @@ function __liveLoop(): i32 {
         line = dec.decode(lineBytes).trim();
         gotLine = true;
       } else {
-        const n = unsafe { read(0 as i32, mutPtrOf(chunk[0]), 4096) };
+        const n = __readRetry(0 as i32, chunk, 4096);
         if (n <= 0) {
           if (inBuf.length === 0) return 0;
           line = dec.decode(inBuf).trim();
@@ -468,7 +538,7 @@ function __liveLoop(): i32 {
     let req: __LiveCmd = { cmd: "" };
     try {
       req = JSON.parse<__LiveCmd>(line);
-    } catch (e) {
+    } catch (_e) {
       const bad: __LiveReply = {
         ok: false,
         pid,
@@ -493,11 +563,15 @@ function __liveLoop(): i32 {
     if (req.cmd === "patch") {
       const dylib = req.dylib ?? "";
       const patched = (unsafe { fsh_rt_hotpatch_apply(cString(dylib)) }) as i64;
-      if (patched < 0) {
+      if (patched <= 0) {
         const errReply: __LiveReply = {
           ok: false,
           pid,
-          error: "fsh_rt_hotpatch_apply failed for " + dylib,
+          patched,
+          error:
+            patched < 0
+              ? "fsh_rt_hotpatch_apply failed for " + dylib
+              : "fsh_rt_hotpatch_apply matched 0 slots for " + dylib,
         };
         console.log(JSON.stringify(errReply));
         unsafe { fflush(nullPtr<u8>()); }
@@ -511,9 +585,7 @@ function __liveLoop(): i32 {
       }
       let results: __LiveTestOut[] = [];
       for (const idx of req.tests!) {
-        const step = __runOneLive(idx, timeoutMs, snapDir.clone(), update);
-        if (step.kind === "child") return step.exitCode;
-        results.push(step.out);
+        results.push(__runOneLive(idx, timeoutMs, snapDir.clone(), update));
       }
       const okReply: __LiveReply = { ok: true, pid, patched, results };
       console.log(JSON.stringify(okReply));
@@ -526,9 +598,7 @@ function __liveLoop(): i32 {
         req.tests !== undefined ? req.tests! : allTests.clone();
       let results: __LiveTestOut[] = [];
       for (const idx of toRun) {
-        const step = __runOneLive(idx, timeoutMs, snapDir.clone(), update);
-        if (step.kind === "child") return step.exitCode;
-        results.push(step.out);
+        results.push(__runOneLive(idx, timeoutMs, snapDir.clone(), update));
       }
       const okReply: __LiveReply = { ok: true, pid, results };
       console.log(JSON.stringify(okReply));
@@ -620,11 +690,13 @@ export class LiveTestProcess {
   child: ChildProcess;
   lines: Channel<string>;
   closed: boolean;
+  reaped: boolean;
 
   private constructor(child: ChildProcess, lines: Channel<string>) {
     this.child = child;
     this.lines = lines;
     this.closed = false;
+    this.reaped = false;
   }
 
   /** @throws {IoError} */
@@ -725,12 +797,15 @@ export class LiveTestProcess {
   }
 
   async quit(this: Mut<this>): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    try {
-      await this.child.stdin.write('{"cmd":"quit"}\n');
-      await this.child.stdin.end();
-    } catch (_e) {}
+    if (this.reaped) return;
+    this.reaped = true;
+    if (!this.closed) {
+      this.closed = true;
+      try {
+        await this.child.stdin.write('{"cmd":"quit"}\n');
+        await this.child.stdin.end();
+      } catch (_e) {}
+    }
     const exited = await Promise.race([
       exitedFlag(this.child.exited),
       sleepFlag(500),

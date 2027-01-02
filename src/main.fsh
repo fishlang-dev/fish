@@ -4575,6 +4575,18 @@ function sameTestMetadata(a: Ref<Test[]>, b: Ref<Test[]>): boolean {
   return true;
 }
 
+function sameFileList(a: Ref<string[]>, b: Ref<string[]>): boolean {
+  if (a.length !== b.length) return false;
+  for (let i: usize = 0; i < a.length; i++) {
+    if (a[i]! !== b[i]!) return false;
+  }
+  return true;
+}
+
+function hasExpectedErrorComments(files: Ref<string[]>): boolean throws IoError {
+  return expectingTexts(files, undefined).size > 0;
+}
+
 function paintLiveError(e: Ref<CompileError>, dir: string): string {
   return painted(e, relative(process.cwd(), join(dir, MANIFEST)), "");
 }
@@ -5891,7 +5903,11 @@ async function watchTests(
     !options.interpret &&
     !options.checkUnsafe &&
     options.coverage === undefined &&
-    options.target === undefined;
+    options.target === undefined &&
+    !options.bail &&
+    options.repeat <= 1 &&
+    options.shuffle === undefined &&
+    options.propSeed === undefined;
   let liveProc: LiveTestProcess | undefined = undefined;
   let liveTests: Test[] = [];
   let liveSnapshot: HotPatchSnapshot | undefined = undefined;
@@ -5917,239 +5933,260 @@ async function watchTests(
   let run = [...roots];
   let kept: string[] = [];
   let firstRound = true;
-  while (received(s) === 0) {
-    // Take the snapshot before running so a save made during the run still triggers another round.
-    const pre = watchTestDeps(dir, manifest, roots, kept);
-    const before = snapshot(pre.files);
-    kept = pre.files;
+  let caught: Error | IoError | JsonError | undefined = undefined;
+  try {
+    while (received(s) === 0) {
+      // Take the snapshot before running so a save made during the run still triggers another round.
+      const pre = watchTestDeps(dir, manifest, roots, kept);
+      const before = snapshot(pre.files);
+      kept = pre.files;
+      const hasExpectedErrors = hasExpectedErrorComments(roots);
+      const roundCanLive = canTryLive && !hasExpectedErrors;
 
-    if (canTryLive && firstRound && run.length > 0) {
-      try {
-        const makeSession = fresh.clone();
-        const built = buildLiveTestImage(
-          makeSession(),
-          dir,
-          run,
-          out,
-          options.docs,
-        );
-        if (
-          built.live &&
-          built.snapshot !== undefined &&
-          liveEligible(built.tests, release, options)
-        ) {
-          let proc = await LiveTestProcess.start(out, dir);
-          liveTests = built.tests;
-          liveSnapshot = built.snapshot;
-          liveFiles = [...run];
-          let allIdx: usize[] = [];
-          for (const t of liveTests) allIdx.push(t.index);
-          const toRun = filterIndices(liveTests, allIdx, wanted);
-          note(`live test image started (pid ${proc.pid()})`);
-          const reply = await proc.run(
-            toRun,
-            options.timeout,
-            snapshotsOf(out),
-            options.update,
-          );
-          if (reply.ok && reply.results !== undefined) {
-            reportLiveResults(liveTests, reply.results!, options);
-            liveProc = proc;
-          } else {
-            note(
-              `live test run failed (${reply.error ?? "unknown error"}); falling back to rebuild`,
-            );
-            await proc.quit();
-            liveProc = undefined;
-            liveSnapshot = undefined;
-          }
-        } else {
-          if (options.live === true) {
-            note("live test image ineligible for this suite; running standard watch");
-          }
-          await testFiles(fresh.clone(), dir, out, run, wanted, release, options);
-        }
-      } catch (e) {
-        if (e instanceof CompileError) {
-          console.error(paintLiveError(e, dir));
-        } else {
-          console.error(`fishc test: ${(e as { message: string }).message}`);
-        }
-      }
-      firstRound = false;
-    } else if (run.length > 0) {
-      let handledLive = false;
-      if (
-        canTryLive &&
-        liveProc !== undefined &&
-        liveSnapshot !== undefined &&
-        liveFiles.length === roots.length
-      ) {
-        let proc = liveProc;
-        liveProc = undefined;
+      if (roundCanLive && firstRound && run.length > 0) {
         try {
-          patchSeq++;
           const makeSession = fresh.clone();
-          const res = compileLiveTestPatch(
+          const built = buildLiveTestImage(
             makeSession(),
             dir,
-            liveFiles,
-            liveTests,
-            liveSnapshot!,
-            scratch,
-            patchSeq,
+            run,
+            out,
             options.docs,
           );
-          if (res.kind === "noop") {
-            liveSnapshot = res.snapshot;
-            liveProc = proc;
-            note("no test changes");
-            handledLive = true;
-          } else if (res.kind === "patched") {
-            liveSnapshot = res.snapshot;
-            const toRun = filterIndices(liveTests, res.affected.indices, wanted);
-            note(
-              `patched ${res.names.join(", ")} (${toRun.length} of ${liveTests.length} tests affected)`,
-            );
-            const reply = await proc.patch(
-              res.library,
+          if (
+            built.live &&
+            built.snapshot !== undefined &&
+            liveEligible(built.tests, release, options)
+          ) {
+            let proc = await LiveTestProcess.start(out, dir);
+            liveTests = built.tests;
+            liveSnapshot = built.snapshot;
+            liveFiles = [...run];
+            let allIdx: usize[] = [];
+            for (const t of liveTests) allIdx.push(t.index);
+            const toRun = filterIndices(liveTests, allIdx, wanted);
+            note(`live test image started (pid ${proc.pid()})`);
+            const reply = await proc.run(
               toRun,
               options.timeout,
               snapshotsOf(out),
               options.update,
             );
-            if (reply.ok) {
-              if (reply.results !== undefined && reply.results!.length > 0) {
-                reportLiveResults(liveTests, reply.results!, options);
-              }
+            if (reply.ok && reply.results !== undefined) {
+              reportLiveResults(liveTests, reply.results!, options);
               liveProc = proc;
-              handledLive = true;
             } else {
               note(
-                `live patch failed (${reply.error ?? "unknown error"}); rebuilding`,
+                `live test run failed (${reply.error ?? "unknown error"}); falling back to rebuild`,
               );
               await proc.quit();
+              liveProc = undefined;
               liveSnapshot = undefined;
             }
           } else {
-            note(`rebuilding live test image (${res.reason})`);
-            await proc.quit();
-            liveSnapshot = undefined;
+            if (options.live === true) {
+              note("live test image ineligible for this suite; running standard watch");
+            }
+            await testFiles(fresh.clone(), dir, out, run, wanted, release, options);
           }
         } catch (e) {
           if (e instanceof CompileError) {
             console.error(paintLiveError(e, dir));
-            liveProc = proc;
-            handledLive = true;
           } else {
-            note(
-              `live patch failed (${(e as { message: string }).message}); rebuilding`,
-            );
-            await proc.quit();
-            liveSnapshot = undefined;
+            console.error(`fishc test: ${(e as { message: string }).message}`);
           }
         }
-      }
-      if (!handledLive) {
-        if (canTryLive && liveProc === undefined) {
+        firstRound = false;
+      } else if (run.length > 0) {
+        let handledLive = false;
+        if (
+          liveProc !== undefined &&
+          (!roundCanLive || !sameFileList(liveFiles, roots))
+        ) {
+          note(
+            roundCanLive
+              ? "rebuilding live test image (test file list changed)"
+              : "rebuilding tests (live image no longer eligible)",
+          );
+          let old = liveProc;
+          liveProc = undefined;
+          await old.quit();
+          liveSnapshot = undefined;
+        }
+        if (
+          roundCanLive &&
+          liveProc !== undefined &&
+          liveSnapshot !== undefined
+        ) {
+          let proc = liveProc;
+          liveProc = undefined;
           try {
+            patchSeq++;
             const makeSession = fresh.clone();
-            const built = buildLiveTestImage(
+            const res = compileLiveTestPatch(
               makeSession(),
               dir,
-              roots,
-              out,
+              liveFiles,
+              liveTests,
+              liveSnapshot!,
+              scratch,
+              patchSeq,
               options.docs,
             );
-            if (
-              built.live &&
-              built.snapshot !== undefined &&
-              liveEligible(built.tests, release, options)
-            ) {
-              let proc = await LiveTestProcess.start(out, dir);
-              liveTests = built.tests;
-              liveSnapshot = built.snapshot;
-              liveFiles = [...roots];
-              let allIdx: usize[] = [];
-              for (const t of liveTests) allIdx.push(t.index);
-              const toRun = filterIndices(liveTests, allIdx, wanted);
-              note(`live test image restarted (pid ${proc.pid()})`);
-              const reply = await proc.run(
+            if (res.kind === "noop") {
+              liveSnapshot = res.snapshot;
+              liveProc = proc;
+              note("no test changes");
+              handledLive = true;
+            } else if (res.kind === "patched") {
+              liveSnapshot = res.snapshot;
+              const toRun = filterIndices(liveTests, res.affected.indices, wanted);
+              note(
+                `patched ${res.names.join(", ")} (${toRun.length} of ${liveTests.length} tests affected)`,
+              );
+              const reply = await proc.patch(
+                res.library,
                 toRun,
                 options.timeout,
                 snapshotsOf(out),
                 options.update,
               );
-              if (reply.ok && reply.results !== undefined) {
-                reportLiveResults(liveTests, reply.results!, options);
+              if (reply.ok && (reply.patched ?? 0) > 0) {
+                if (reply.results !== undefined && reply.results!.length > 0) {
+                  reportLiveResults(liveTests, reply.results!, options);
+                }
                 liveProc = proc;
                 handledLive = true;
               } else {
+                note(
+                  `live patch failed (${reply.error ?? "no slots patched"}); rebuilding`,
+                );
                 await proc.quit();
                 liveSnapshot = undefined;
               }
+            } else {
+              note(`rebuilding live test image (${res.reason})`);
+              await proc.quit();
+              liveSnapshot = undefined;
             }
           } catch (e) {
             if (e instanceof CompileError) {
               console.error(paintLiveError(e, dir));
+              liveProc = proc;
               handledLive = true;
             } else {
-              console.error(`fishc test: ${(e as { message: string }).message}`);
-              handledLive = true;
+              note(
+                `live patch failed (${(e as { message: string }).message}); rebuilding`,
+              );
+              await proc.quit();
+              liveSnapshot = undefined;
             }
           }
         }
         if (!handledLive) {
-          try {
-            await testFiles(fresh.clone(), dir, out, run, wanted, release, options);
-          } catch (e) {
-            console.error(`fishc test: ${(e as { message: string }).message}`);
+          if (roundCanLive && liveProc === undefined) {
+            try {
+              const makeSession = fresh.clone();
+              const built = buildLiveTestImage(
+                makeSession(),
+                dir,
+                roots,
+                out,
+                options.docs,
+              );
+              if (
+                built.live &&
+                built.snapshot !== undefined &&
+                liveEligible(built.tests, release, options)
+              ) {
+                let proc = await LiveTestProcess.start(out, dir);
+                liveTests = built.tests;
+                liveSnapshot = built.snapshot;
+                liveFiles = [...roots];
+                let allIdx: usize[] = [];
+                for (const t of liveTests) allIdx.push(t.index);
+                const toRun = filterIndices(liveTests, allIdx, wanted);
+                note(`live test image restarted (pid ${proc.pid()})`);
+                const reply = await proc.run(
+                  toRun,
+                  options.timeout,
+                  snapshotsOf(out),
+                  options.update,
+                );
+                if (reply.ok && reply.results !== undefined) {
+                  reportLiveResults(liveTests, reply.results!, options);
+                  liveProc = proc;
+                  handledLive = true;
+                } else {
+                  await proc.quit();
+                  liveSnapshot = undefined;
+                }
+              }
+            } catch (e) {
+              if (e instanceof CompileError) {
+                console.error(paintLiveError(e, dir));
+                handledLive = true;
+              } else {
+                console.error(`fishc test: ${(e as { message: string }).message}`);
+                handledLive = true;
+              }
+            }
+          }
+          if (!handledLive) {
+            try {
+              await testFiles(fresh.clone(), dir, out, run, wanted, release, options);
+            } catch (e) {
+              console.error(`fishc test: ${(e as { message: string }).message}`);
+            }
           }
         }
       }
+      if (arg === undefined) {
+        let again: string[] = [];
+        roots = fishFiles(dir, again);
+      }
+      const post = watchTestDeps(dir, manifest, roots, kept);
+      let contents = snapshot(post.files);
+      kept = post.files;
+      for (const [f, text] of before) if (contents.has(f)) contents.set(f, text);
+      note("waiting for changes");
+      const found = await nextChanges(contents, s);
+      if (found === undefined) break;
+      const edited = new Set([...found]);
+      const everything = edited.has(
+        existsSync(manifest) ? realpathSync(manifest) : resolve(manifest),
+      );
+      run = [];
+      for (const root of roots) {
+        if (!existsSync(root)) continue;
+        const names = testNamesIn(root);
+        if (names !== undefined && names.length === 0) continue;
+        const preDeps = pre.closures.get(root);
+        const postDeps = post.closures.get(root);
+        if (
+          everything ||
+          (preDeps !== undefined && [...preDeps].some((f) => edited.has(f))) ||
+          (postDeps !== undefined && [...postDeps].some((f) => edited.has(f))) ||
+          edited.has(realpathSync(root))
+        )
+          run.push(root);
+      }
+      const shownFiles = found.map((f) => relative(process.cwd(), f)).join(", ");
+      note(
+        run.length === 0
+          ? `${shownFiles} changed; no test file depends on it`
+          : `${shownFiles} changed; running ${run.map((f) => relative(process.cwd(), f)).join(", ")}`,
+      );
     }
-    if (arg === undefined) {
-      let again: string[] = [];
-      roots = fishFiles(dir, again);
-    }
-    const post = watchTestDeps(dir, manifest, roots, kept);
-    let contents = snapshot(post.files);
-    kept = post.files;
-    for (const [f, text] of before) if (contents.has(f)) contents.set(f, text);
-    note("waiting for changes");
-    const found = await nextChanges(contents, s);
-    if (found === undefined) break;
-    const edited = new Set([...found]);
-    const everything = edited.has(
-      existsSync(manifest) ? realpathSync(manifest) : resolve(manifest),
-    );
-    run = [];
-    for (const root of roots) {
-      if (!existsSync(root)) continue;
-      const names = testNamesIn(root);
-      if (names !== undefined && names.length === 0) continue;
-      const preDeps = pre.closures.get(root);
-      const postDeps = post.closures.get(root);
-      if (
-        everything ||
-        (preDeps !== undefined && [...preDeps].some((f) => edited.has(f))) ||
-        (postDeps !== undefined && [...postDeps].some((f) => edited.has(f))) ||
-        edited.has(realpathSync(root))
-      )
-        run.push(root);
-    }
-    const shownFiles = found.map((f) => relative(process.cwd(), f)).join(", ");
-    note(
-      run.length === 0
-        ? `${shownFiles} changed; no test file depends on it`
-        : `${shownFiles} changed; running ${run.map((f) => relative(process.cwd(), f)).join(", ")}`,
-    );
+  } catch (e) {
+    caught = e;
   }
   if (liveProc !== undefined) {
     let proc = liveProc;
     await proc.quit();
   }
   rmSync(scratch, { recursive: true, force: true });
+  if (caught !== undefined) throw caught!;
   return s.interrupt.aborted ? 130 : 143;
 }
 
