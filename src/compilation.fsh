@@ -307,6 +307,14 @@ export type Session = {
   timings?: Timings;
   failed?: string[];
   checkCache?: boolean;
+  // False to disable reading/writing on-disk comptime cache entries; defaults to true unless
+  // `--no-check-cache` disables caching.
+  comptimeCache?: boolean;
+  // Optional override for the on-disk comptime cache directory (defaults to `<cacheDir>/comptime`).
+  comptimeCacheDir?: string;
+  // Observability counters for on-disk comptime cache lookups in this session.
+  comptimeCacheHits?: usize;
+  comptimeCacheMisses?: usize;
   // A build that reads nothing of its check once the program is emitted, so the checker empties
   // the tables of instances that are never compiled as each one's check ends.
   plain?: boolean;
@@ -508,6 +516,9 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
       locking: { locked: false },
       engineHook: c.session.engineHook,
       std: { kept: [], times: [], parses: 0, last: 0 },
+      checkCache: c.session.checkCache,
+      comptimeCache: c.session.comptimeCache,
+      comptimeCacheDir: c.session.comptimeCacheDir,
       build:
         c.session.build === undefined
           ? undefined
