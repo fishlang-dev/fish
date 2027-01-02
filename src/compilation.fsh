@@ -23,6 +23,7 @@ import {
   type Names,
 } from "./diag.fsh";
 import { Generated, Rewrites, NodeMap, NodeSet, type Ids } from "./nodes.fsh";
+import { NameInterner } from "./interner.fsh";
 import type {
   ClassMember,
   ClassNode,
@@ -45,6 +46,7 @@ import {
   type RuntimeUnitOverride,
 } from "./runtime_units.fsh";
 import type { IsolationConfig } from "./isolation.fsh";
+import type { StdCheckImage } from "./std_image.fsh";
 import type { RustName, RustTables } from "./rust.fsh";
 import type { Suppression } from "./suppress.fsh";
 import {
@@ -222,6 +224,7 @@ export type Compilation = {
   ids: Ids;
   rewrites: Rewrites;
   names: Names;
+  interner: NameInterner;
   regex: RegexTables;
   typing: Typing;
   arenas: Arenas;
@@ -304,6 +307,10 @@ export type Session = {
     last: usize;
     eager?: boolean;
   };
+  // Loaded and validated saved std check image, when present beside fishc or via FISH_STD_IMAGE.
+  stdImage?: StdCheckImage;
+  // True once this session has already attempted to auto-load a saved std check image.
+  stdImageChecked?: boolean;
   regex?: RegexTables;
   timings?: Timings;
   failed?: string[];
@@ -342,9 +349,23 @@ export type Session = {
   // Runs a package's build script for `build:`. The CLI's sessions set it to `runBuildScript`;
   // loading can't import that, since running a script loads and checks a program of its own.
   buildScripts?: BuildScripts;
+  // Probes whether an npm package's TypeScript source passes Fish's checker natively.
+  npmNativeProbe?: NpmNativeProbe;
+  // Real paths of npm package directories whose `.ts` files compile as native Fish edition.
+  nativeNpmRoots?: string[];
   // When set and enabled, enforces strict sandbox isolation across the compiled module graph.
   sandbox?: IsolationConfig;
 };
+
+// Outcome of probing an npm package's TypeScript source entry for native Fish compilation.
+export type NpmNativeProbeOutcome = {
+  ok: boolean;
+  error?: string;
+};
+export type NpmNativeProbe = (
+  entryFile: string,
+  packageDir: string,
+) => NpmNativeProbeOutcome;
 
 // What running a build script gave: the source it returned, or the error saying why it gave none,
 // with every file loading it read or looked for either way, which a rebuild depends on.
@@ -492,6 +513,7 @@ export function newCompilation(session: Session): Compilation {
     ids: { last: 0 },
     rewrites: new Rewrites(),
     names: { local: new Set(), madeUp: new Map() },
+    interner: new NameInterner(),
     regex,
     typing,
     arenas: new Arenas(),
@@ -528,6 +550,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
   }
   let typing = new Typing();
   typing.layoutSeed = c.session.layoutSeed;
+  typing.names = c.typing.names.clone();
   return {
     session: {
       locking: { locked: false },
@@ -554,6 +577,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
     ids: { last: c.ids.last },
     rewrites: new Rewrites(),
     names: copyNames(c.names),
+    interner: c.interner.clone(),
     regex: copyRegexTables(c.regex),
     typing,
     arenas: new Arenas(),
@@ -730,6 +754,7 @@ export type Tables = {
   // rest of the compilation it was made from, so the tables stand for the whole of it.
   session: Session;
   names: Names;
+  interner: NameInterner;
   enumInits: Compilation["enumInits"];
   versionSpecs: Map<usize, VersionSpec>;
   strictJsonTypes: Set<usize>;
@@ -1305,6 +1330,7 @@ export function tookNotes(tables: Mut<Tables>, into: Mut<CompileError[]>) {
 export function newTables({
   session,
   names,
+  interner,
   enumInits,
   versionSpecs,
   strictJsonTypes,
@@ -1337,6 +1363,7 @@ export function newTables({
   return {
     session,
     names,
+    interner,
     enumInits,
     versionSpecs,
     strictJsonTypes,

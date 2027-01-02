@@ -4,6 +4,7 @@ import { isToken, type Token } from "./lexer.fsh";
 import {
   accessorOf,
   alignExpr,
+  soaExpr,
   block,
   decorated,
   documentedArrow,
@@ -23,6 +24,7 @@ import {
   contractExpr,
   contractMarkKind,
   invariantExpr,
+  kernelExpr,
   signalSafeExpr,
   noAllocExpr,
   splitMarks,
@@ -256,6 +258,18 @@ export function unionDeclaration(
   const badSs = signalSafeExpr(marks);
   if (badSs !== undefined)
     throw catalogued("E1104", "parser.signalSafe", [], badSs.start, badSs.end);
+  const badSoaUnion = soaExpr(marks);
+  if (badSoaUnion !== undefined)
+    throw catalogued(
+      "E1104",
+      "classes.soaC",
+      [],
+      badSoaUnion.start,
+      badSoaUnion.end,
+    );
+  const badKernel = kernelExpr(marks);
+  if (badKernel !== undefined)
+    throw catalogued("E1104", "parser.kernel", [], badKernel.start, badKernel.end);
   const badNoAlloc = noAllocExpr(marks);
   if (badNoAlloc !== undefined)
     throw catalogued(
@@ -355,6 +369,9 @@ export function classNode(
   const badSs = signalSafeExpr(marks);
   if (badSs !== undefined)
     throw catalogued("E1104", "parser.signalSafe", [], badSs.start, badSs.end);
+  const badKernel = kernelExpr(marks);
+  if (badKernel !== undefined)
+    throw catalogued("E1104", "parser.kernel", [], badKernel.start, badKernel.end);
   const badNoAlloc = noAllocExpr(marks);
   if (badNoAlloc !== undefined)
     throw catalogued(
@@ -478,6 +495,24 @@ function classMember(c: Mut<Cursor>): ClassMember {
       [],
       badInvMember.start,
       badInvMember.end,
+    );
+  const badSoaMember = soaExpr(marks);
+  if (badSoaMember !== undefined)
+    throw catalogued(
+      "E1104",
+      "parser.soaTarget",
+      [],
+      badSoaMember.start,
+      badSoaMember.end,
+    );
+  const badKernelMember = kernelExpr(marks);
+  if (badKernelMember !== undefined)
+    throw catalogued(
+      "E1104",
+      "parser.kernel",
+      [],
+      badKernelMember.start,
+      badKernelMember.end,
     );
   if (modifiers.length === 1 && modifiers[0] === "static" && c.at("{")) {
     const badContractStatic = contractExpr(marks);

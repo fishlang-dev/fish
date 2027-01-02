@@ -1,6 +1,7 @@
 import type { Expr } from "./parser.fsh";
 import type { VersionInfo } from "./compilation.fsh";
 import { ARRAY, DYN, Conversions } from "./layout.fsh";
+import { soaElementClass, soaFields } from "./soa.fsh";
 import { nullPointerMember } from "./sizes.fsh";
 import { made } from "./match.fsh";
 import { STD_BASE } from "./std.fsh";
@@ -471,6 +472,70 @@ export class Rendering<H extends CodegenHost> {
     const lower2 = this.host.tables.typing.lower(
       this.host.tables.typing.rec(t).element,
     );
+    const soaCls = soaElementClass(this.host.tables.typing, t);
+    if (soaCls !== undefined) {
+      const soaTy = this.host.llvm(t);
+      const clsLlvm = this.host.llvm(soaCls);
+      const fields = soaFields(this.host.tables.typing, soaCls);
+      const length = this.host.temp();
+      this.host.emit(`${length} = extractvalue ${soaTy} ${v}, 0, 1`);
+      const index = this.host.alloca("i64");
+      this.host.emit(`store i64 0, ptr ${index}`);
+      const [head, loop, separate, write, done] = [
+        this.host.label(),
+        this.host.label(),
+        this.host.label(),
+        this.host.label(),
+        this.host.label(),
+      ];
+      this.host.emit(`br label %${head}`);
+      this.host.startBlock(head);
+      const [i, more] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${i} = load i64, ptr ${index}`);
+      this.host.emit(`${more} = icmp slt i64 ${i}, ${length}`);
+      this.host.emit(`br i1 ${more}, label %${loop}, label %${done}`);
+      this.host.startBlock(loop);
+      const first = this.host.temp();
+      this.host.emit(`${first} = icmp eq i64 ${i}, 0`);
+      this.host.emit(
+        `br i1 ${after ? "false" : first}, label %${write}, label %${separate}`,
+      );
+      this.host.startBlock(separate);
+      const line = `call void @fsh_rt_text_raw(ptr ${b}, ptr ${this.host.cString(",")})`;
+      this.host.emit(line);
+      this.host.emit(`br label %${write}`);
+      this.host.startBlock(write);
+      let assembled = "undef";
+      for (let k: usize = 0; k < fields.length; k++) {
+        const f: Ref<Field> = fields[k]!;
+        const fLlvm = this.host.llvm(f.type);
+        const [colData, colSlot, colVal, nextVal] = [
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+        ];
+        this.host.emit(`${colData} = extractvalue ${soaTy} ${v}, ${k}, 0`);
+        this.host.emit(
+          `${colSlot} = getelementptr ${fLlvm}, ptr ${colData}, i64 ${i}`,
+        );
+        this.host.emit(`${colVal} = load ${fLlvm}, ptr ${colSlot}`);
+        const path = this.host.tables.typing
+          .fieldPath(soaCls, f.name)
+          .join(", ");
+        this.host.emit(
+          `${nextVal} = insertvalue ${clsLlvm} ${assembled}, ${fLlvm} ${colVal}, ${path}`,
+        );
+        assembled = nextVal;
+      }
+      this.jsTextInto(b, assembled, this.host.tables.typing.rec(t).element);
+      const next = this.host.temp();
+      this.host.emit(`${next} = add i64 ${i}, 1`);
+      this.host.emit(`store i64 ${next}, ptr ${index}`);
+      this.host.emit(`br label %${head}`);
+      this.host.startBlock(done);
+      return;
+    }
     const element = this.host.llvm(lower2);
     const [length, data] = [this.host.temp(), this.host.temp()];
     if (this.host.tables.typing.kindOf(t) === "array") {
@@ -1049,7 +1114,13 @@ export class Rendering<H extends CodegenHost> {
       let length = r.kind === "fixed" ? String(r.size) : "";
       if (r.kind === "array") {
         length = this.host.temp();
-        this.host.emit(`${length} = extractvalue ${ARRAY} ${v}, 1`);
+        if (soaElementClass(this.host.tables.typing, t) !== undefined) {
+          this.host.emit(
+            `${length} = extractvalue ${this.host.llvm(t)} ${v}, 0, 1`,
+          );
+        } else {
+          this.host.emit(`${length} = extractvalue ${ARRAY} ${v}, 1`);
+        }
       }
       this.host.emit(
         `${node} = call ptr @fsh_rt_insp_list(i32 3, i64 ${length})`,
@@ -1137,6 +1208,66 @@ export class Rendering<H extends CodegenHost> {
     const lower2 = this.host.tables.typing.lower(
       this.host.tables.typing.rec(t).element,
     );
+    const soaCls = soaElementClass(this.host.tables.typing, t);
+    if (soaCls !== undefined) {
+      const soaTy = this.host.llvm(t);
+      const clsLlvm = this.host.llvm(soaCls);
+      const fields = soaFields(this.host.tables.typing, soaCls);
+      const length = this.host.temp();
+      this.host.emit(`${length} = extractvalue ${soaTy} ${v}, 0, 1`);
+      const node = this.host.temp();
+      this.host.emit(
+        `${node} = call ptr @fsh_rt_insp_list(i32 3, i64 ${length})`,
+      );
+      const [cap, kept] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${cap} = icmp slt i64 ${length}, 100`);
+      this.host.emit(`${kept} = select i1 ${cap}, i64 ${length}, i64 100`);
+      const index = this.host.alloca("i64");
+      this.host.emit(`store i64 0, ptr ${index}`);
+      const [head, loop, done] = [
+        this.host.label(),
+        this.host.label(),
+        this.host.label(),
+      ];
+      this.host.emit(`br label %${head}`);
+      this.host.startBlock(head);
+      const [i, more] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${i} = load i64, ptr ${index}`);
+      this.host.emit(`${more} = icmp slt i64 ${i}, ${kept}`);
+      this.host.emit(`br i1 ${more}, label %${loop}, label %${done}`);
+      this.host.startBlock(loop);
+      let assembled = "undef";
+      for (let k: usize = 0; k < fields.length; k++) {
+        const f: Ref<Field> = fields[k]!;
+        const fLlvm = this.host.llvm(f.type);
+        const [colData, colSlot, colVal, nextVal] = [
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+        ];
+        this.host.emit(`${colData} = extractvalue ${soaTy} ${v}, ${k}, 0`);
+        this.host.emit(
+          `${colSlot} = getelementptr ${fLlvm}, ptr ${colData}, i64 ${i}`,
+        );
+        this.host.emit(`${colVal} = load ${fLlvm}, ptr ${colSlot}`);
+        const path = this.host.tables.typing
+          .fieldPath(soaCls, f.name)
+          .join(", ");
+        this.host.emit(
+          `${nextVal} = insertvalue ${clsLlvm} ${assembled}, ${fLlvm} ${colVal}, ${path}`,
+        );
+        assembled = nextVal;
+      }
+      const line = `call void @fsh_rt_insp_push(ptr ${node}, ptr ${this.inspectTree(assembled, written, depth)})`;
+      this.host.emit(line);
+      const next = this.host.temp();
+      this.host.emit(`${next} = add i64 ${i}, 1`);
+      this.host.emit(`store i64 ${next}, ptr ${index}`);
+      this.host.emit(`br label %${head}`);
+      this.host.startBlock(done);
+      return node;
+    }
     const element = half ? "half" : this.host.llvm(lower2);
     const [length, data] = [this.host.temp(), this.host.temp()];
     if (this.host.tables.typing.kindOf(t) === "array") {

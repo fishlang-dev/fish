@@ -1626,8 +1626,10 @@ const MARKS = new Set([
   "warn",
   "budget",
   "align",
+  "soa",
   "constantTime",
   "signalSafe",
+  "kernel",
   "noalloc",
   "noAlloc",
   "requires",
@@ -1681,6 +1683,22 @@ export function alignExpr(
 ): Ref<Expr> | undefined {
   if (marks === undefined) return undefined;
   for (const d of marks) if (markName(d) === "align") return d;
+  return undefined;
+}
+
+// Whether `@soa` is among `marks`.
+export function hasSoaMark(marks: Ref<Expr[] | undefined>): boolean {
+  if (marks === undefined) return false;
+  for (const d of marks) if (markName(d) === "soa") return true;
+  return false;
+}
+
+// The first `@soa` mark in `marks`, for error spans.
+export function soaExpr(
+  marks: Ref<Expr[] | undefined>,
+): Ref<Expr> | undefined {
+  if (marks === undefined) return undefined;
+  for (const d of marks) if (markName(d) === "soa") return d;
   return undefined;
 }
 
@@ -1758,6 +1776,22 @@ export function signalSafeExpr(
   return undefined;
 }
 
+// Whether `@kernel` is among `marks`.
+export function hasKernelMark(marks: Ref<Expr[] | undefined>): boolean {
+  if (marks === undefined) return false;
+  for (const d of marks) if (markName(d) === "kernel") return true;
+  return false;
+}
+
+// The first `@kernel` mark in `marks`, for error spans.
+export function kernelExpr(
+  marks: Ref<Expr[] | undefined>,
+): Ref<Expr> | undefined {
+  if (marks === undefined) return undefined;
+  for (const d of marks) if (markName(d) === "kernel") return d;
+  return undefined;
+}
+
 // Whether `@noalloc` (or `@noAlloc`) is among `marks`.
 export function hasNoAllocMark(marks: Ref<Expr[] | undefined>): boolean {
   if (marks === undefined) return false;
@@ -1825,6 +1859,7 @@ export function splitMarks(
   let marks: Expr[] = [];
   let sawBudget = false;
   let sawAlign = false;
+  let sawSoa = false;
   let rest = decorators;
   rest.reverse();
   while (rest.length > 0) {
@@ -1850,6 +1885,15 @@ export function splitMarks(
       marks.push(d);
       continue;
     }
+    if (name === "soa") {
+      if (sawSoa)
+        throw catalogued("E1104", "parser.soaDuplicate", [], d.start, d.end);
+      if (d.kind === "call")
+        throw catalogued("E1104", "parser.soaArg", [], d.start, d.end);
+      sawSoa = true;
+      marks.push(d);
+      continue;
+    }
     if (name === "constantTime") {
       if (d.kind === "call")
         throw catalogued("E1104", "parser.constantTimeArg", [], d.start, d.end);
@@ -1859,6 +1903,12 @@ export function splitMarks(
     if (name === "signalSafe") {
       if (d.kind === "call")
         throw catalogued("E1104", "parser.signalSafeArg", [], d.start, d.end);
+      marks.push(d);
+      continue;
+    }
+    if (name === "kernel") {
+      if (d.kind === "call")
+        throw catalogued("E1104", "parser.kernelArg", [], d.start, d.end);
       marks.push(d);
       continue;
     }
@@ -2086,6 +2136,15 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
       badAlign.start,
       badAlign.end,
     );
+  const badSoa = soaExpr(marks);
+  if (badSoa !== undefined)
+    throw catalogued(
+      "E1104",
+      "parser.soaTarget",
+      [],
+      badSoa.start,
+      badSoa.end,
+    );
   const foreign = c.at("declare") && isToken(next, "function");
   const ambient =
     c.at("declare") && isToken(next, "interface") && !next.newlineBefore;
@@ -2191,6 +2250,15 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
         badCt.start,
         badCt.end,
       );
+    const badKernelDecl = kernelExpr(marks);
+    if (badKernelDecl !== undefined)
+      throw catalogued(
+        "E1104",
+        "parser.kernel",
+        [],
+        badKernelDecl.start,
+        badKernelDecl.end,
+      );
     const badContract = contractExpr(marks);
     if (badContract !== undefined)
       throw catalogued(
@@ -2266,6 +2334,22 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
       [],
       badSs.start,
       badSs.end,
+    );
+  const badKernel = kernelExpr(marks);
+  if (
+    badKernel !== undefined &&
+    (s.kind !== "function" ||
+      s.body === undefined ||
+      s.async ||
+      s.generator ||
+      s.macro)
+  )
+    throw catalogued(
+      "E1104",
+      "parser.kernel",
+      [],
+      badKernel.start,
+      badKernel.end,
     );
   const badNoAlloc = noAllocExpr(marks);
   if (

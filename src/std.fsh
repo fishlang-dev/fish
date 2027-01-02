@@ -678,6 +678,8 @@ export const STD_MODULES: Record<string, string> = {
   actors: readText("src/std/modules/actors.fsh"),
   // A microcontroller's peripherals, imported as std:mcu.
   mcu: readText("src/std/modules/mcu.fsh"),
+  // GPU kernels: typed device buffers, thread/block/grid intrinsics, and CPU fallback launchers.
+  gpu: readText("src/std/modules/gpu.fsh"),
   grpc: readText("src/std/modules/grpc.fsh"),
   // GraphQL over @objectType classes, imported as std:graphql: the document parser, validation,
   // DataLoader, execution, introspection, the graphql-ws protocol, then the macro, Schema and its
@@ -1185,6 +1187,7 @@ export const STD_ONLY = new Set<string>([
   "metrics",
   "durable",
   "mcu",
+  "gpu",
   "comptime",
   "mmap",
   "mem",
@@ -1532,24 +1535,18 @@ export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
 
-// One of std's sections: where its text is in STD_SOURCE, and its statements once a program's
-// choice of libraries needed them.
-type Part = {
+// One of std's sections: its index, byte range in STD_SOURCE, and whether its JSON value alias
+// is renamed before section selection reads its declared names.
+export type StdSectionRange = {
   index: usize;
   start: usize;
   end: usize;
-  loaded: boolean;
-  statements: Stmt[];
+  jsonRenamed: boolean;
 };
 
-// The std statements a program is checked with, their spans moved past its own.
-/** @throws {CompileError} */
-export function stdFor(
-  compilation: Mut<Compilation>,
-  written: Ref<Stmt[]>,
-): Stmt[] {
-  // Each of std's sections, in the order STD_SOURCE joins them, parsed only when needed.
-  let sections: Part[] = [];
+// Every section of STD_SOURCE in the exact order STD_SOURCE joins them.
+export function stdSectionRanges(): StdSectionRange[] {
+  let ranges: StdSectionRange[] = [];
   let from: usize = 0;
   for (const text of [
     PRELUDE,
@@ -1630,14 +1627,59 @@ export function stdFor(
     EVENT_TARGET,
     REGEXP_RUNTIME,
   ]) {
-    sections.push({
-      index: sections.length,
+    const index = ranges.length;
+    ranges.push({
+      index,
       start: from,
       end: from + text.length,
+      jsonRenamed: index === 20 || index === 21,
+    });
+    from += text.length;
+  }
+  return ranges;
+}
+
+// Applies the JSON section's internal renaming to a freshly parsed JSON section's statements.
+export function renameJsonStatements(statements: Mut<Stmt[]>): void {
+  renamed(statements, { kind: "json" });
+}
+
+// Top-level names declared by a statement, exported for std check image indexing.
+export function stdDeclaredNames(s: Ref<Stmt>): string[] {
+  return declaredNames(s);
+}
+
+// Foreign function signature for a statement, exported for std check image indexing.
+export function stdForeignSignature(s: Ref<Stmt>): string | undefined {
+  return foreignSignature(s);
+}
+
+// One of std's sections: where its text is in STD_SOURCE, and its statements once a program's
+// choice of libraries needed them.
+type Part = {
+  index: usize;
+  start: usize;
+  end: usize;
+  loaded: boolean;
+  statements: Stmt[];
+};
+
+// The std statements a program is checked with, their spans moved past its own.
+/** @throws {CompileError} */
+export function stdFor(
+  compilation: Mut<Compilation>,
+  written: Ref<Stmt[]>,
+): Stmt[] {
+  // Each of std's sections, in the order STD_SOURCE joins them, parsed only when needed.
+  let sections: Part[] = [];
+  for (const r of stdSectionRanges()) {
+    sections.push({
+      index: r.index,
+      start: r.start,
+      end: r.end,
       loaded: false,
       statements: [],
     });
-    from += text.length;
   }
   let prelude = sections.shift()!;
   let http = sections.shift()!;
@@ -1724,15 +1766,31 @@ export function stdFor(
   const devBuild = compilation.session.build?.dev === true;
   const fuzzBuild = compilation.session.build?.fuzzRoutes === true;
   const proxyBuild = compilation.session.build?.proxy === true;
-  // The JSON value alias is renamed before the choice, which reads the names each section declares.
-  load(compilation, json);
-  renamed(json.statements, { kind: "json" });
-  load(compilation, jsonName);
-  renamed(jsonName.statements, { kind: "json" });
-  load(compilation, ast);
+  // When a validated std check image is loaded on the session with indexed AST and JSON sections,
+  // section declared names are read directly from the image so unused sections are never parsed.
   let astNames: string[] = [];
-  for (const s of ast.statements)
-    for (const n of declaredNames(s)) astNames.push(n);
+  if (
+    compilation.session.stdImage !== undefined &&
+    ast.index < compilation.session.stdImage!.sections.length &&
+    json.index < compilation.session.stdImage!.sections.length &&
+    jsonName.index < compilation.session.stdImage!.sections.length &&
+    (compilation.session.stdImage!.sections[ast.index]!.flags & 1) !== 0 &&
+    (compilation.session.stdImage!.sections[json.index]!.flags & 1) !== 0 &&
+    (compilation.session.stdImage!.sections[jsonName.index]!.flags & 1) !== 0
+  ) {
+    for (const n of compilation.session.stdImage!.sections[ast.index]!
+      .declaredNames)
+      astNames.push(n);
+  } else {
+    // The JSON value alias is renamed before the choice, which reads the names each section declares.
+    load(compilation, json);
+    renamed(json.statements, { kind: "json" });
+    load(compilation, jsonName);
+    renamed(jsonName.statements, { kind: "json" });
+    load(compilation, ast);
+    for (const s of ast.statements)
+      for (const n of declaredNames(s)) astNames.push(n);
+  }
   const packages = written.some((s) => fromPackage(s));
   // A program's own URL, URLSearchParams or TypeError keeps its name, and std's takes one no
   // program can write.
@@ -1874,8 +1932,8 @@ export function stdFor(
   const encoding =
     httpUsed ||
     bufferUsed ||
-    (btoaUsed && btoa.statements.length > 0) ||
-    (atobUsed && atob.statements.length > 0) ||
+    (btoaUsed && partHasStatements(compilation, btoa)) ||
+    (atobUsed && partHasStatements(compilation, atob)) ||
     seen.encoder;
   // A schedule reads its cron expression's fields from a time through Date's helpers.
   const scheduled = uses(compilation, seen, scheduling, [
@@ -1926,7 +1984,8 @@ export function stdFor(
     httpUsed || transformed || uses(compilation, seen, streaming, STREAM_NAMES);
   // The checker turns typed arrays' constructors and methods into calls of these helpers.
   const typing =
-    (dataViewUsed && dataView.statements.length > 0) || seen.typedArray;
+    (dataViewUsed && partHasStatements(compilation, dataView)) ||
+    seen.typedArray;
   let chosen: Stmt[] = [];
   take(compilation, chosen, prelude);
   if (dated) {
@@ -1969,8 +2028,20 @@ export function stdFor(
   if (urlWanted) take(compilation, chosen, url);
   if (urlPatternUsed) take(compilation, chosen, urlPatterns);
   const islandsUsed = uses(compilation, seen, islands, ISLAND_NAMES);
-  if (jsonUsed || islandsUsed) take(compilation, chosen, json);
-  if (jsonNameUsed) take(compilation, chosen, jsonName);
+  if (jsonUsed || islandsUsed) {
+    if (!json.loaded) {
+      load(compilation, json);
+      renamed(json.statements, { kind: "json" });
+    }
+    take(compilation, chosen, json);
+  }
+  if (jsonNameUsed) {
+    if (!jsonName.loaded) {
+      load(compilation, jsonName);
+      renamed(jsonName.statements, { kind: "json" });
+    }
+    take(compilation, chosen, jsonName);
+  }
   if (astUsed) take(compilation, chosen, ast);
   if (jsUsed) take(compilation, chosen, js);
   if (dataViewUsed) take(compilation, chosen, dataView);
@@ -2428,6 +2499,24 @@ function fromPackage(s: Ref<Stmt>): boolean {
     : "js" in s && s.js !== undefined;
 }
 
+// Whether `part` holds at least one statement, reading from the loaded std image when the
+// section has not been parsed yet.
+function partHasStatements(
+  compilation: Ref<Compilation>,
+  part: Ref<Part>,
+): boolean {
+  if (!part.loaded && compilation.session.stdImage !== undefined) {
+    if (
+      part.index < compilation.session.stdImage!.sections.length &&
+      (compilation.session.stdImage!.sections[part.index]!.flags & 1) !== 0
+    )
+      return (
+        compilation.session.stdImage!.sections[part.index]!.stmtCount > 0
+      );
+  }
+  return part.statements.length > 0;
+}
+
 // A program that refers to a library by one of its names gets it, unless it declares one of the
 // library's top-level names itself.
 /** @throws {CompileError} */
@@ -2438,6 +2527,32 @@ function uses(
   wanted: Ref<string[]>,
 ): boolean {
   if (!wants(seen, wanted)) return false;
+  if (
+    !library.loaded &&
+    compilation.session.stdImage !== undefined &&
+    library.index < compilation.session.stdImage!.sections.length &&
+    (compilation.session.stdImage!.sections[library.index]!.flags & 1) !== 0
+  ) {
+    for (const n of compilation.session.stdImage!.sections[library.index]!
+      .declaredNames) {
+      if (seen.declared.has(n) && !HIDDEN_NAMES.includes(n)) {
+        const theirs = seen.foreign.get(n);
+        let matchesForeign = false;
+        if (theirs !== undefined) {
+          for (const [fnName, sig] of compilation.session.stdImage!.sections[
+            library.index
+          ]!.foreignSignatures) {
+            if (fnName === n && sig === theirs) {
+              matchesForeign = true;
+              break;
+            }
+          }
+        }
+        if (!matchesForeign) return false;
+      }
+    }
+    return true;
+  }
   load(compilation, library);
   // A C function both declare alike is one function, as a std module and a section may each need it.
   // A hidden name the program declares is renamed in std instead, so it doesn't keep the library out.

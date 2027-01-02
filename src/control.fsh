@@ -1,4 +1,5 @@
 import { alwaysThrows } from "./flow.fsh";
+import { soaElementClass } from "./soa.fsh";
 import { inherited, instantiated, selfTyped } from "./classes.fsh";
 import { catalogued, CompileError, named } from "./diag.fsh";
 import { STD_BASE } from "./std.fsh";
@@ -1798,6 +1799,19 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
               s.right.start,
               s.right.end,
             );
+          if (
+            soaElementClass(
+              this.host.cx.tables.typing,
+              this.host.cx.tables.typing.unfold(referred),
+            ) !== undefined
+          )
+            throw catalogued(
+              "E0206",
+              "expr.soaMutForOf",
+              [this.host.cx.tables.typing.show(referred)],
+              s.right.start,
+              s.right.end,
+            );
           this.exprs().lendsElements(s.right);
         }
         const element = this.host.cx.tables.typing.iterableElement(referred);
@@ -2181,10 +2195,16 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           const kr = recOf(this.host.cx.tables.typing, holder);
           if (kr?.kind === "array") elementType = kr.element;
         }
+        const soaInFrame =
+          soaElementClass(this.host.cx.tables.typing, object) !== undefined &&
+          (this.host.state.generatorType !== undefined ||
+            this.host.f().async === true);
         const lentElement =
           s.mutable === true
             ? this.host.cx.tables.typing.refType(elementType, true)
-            : this.host.lentElement(elementType);
+            : soaInFrame
+              ? elementType
+              : this.host.lentElement(elementType);
         this.host.declare(
           d.target.name,
           lentElement,

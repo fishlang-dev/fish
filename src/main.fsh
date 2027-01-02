@@ -249,6 +249,12 @@ import {
   startupShim,
 } from "./mcu.fsh";
 import {
+  attachStdImage,
+  bundledStdImagePath,
+  writeStdCheckImage,
+  type StdCheckImage,
+} from "./std_image.fsh";
+import {
   DEFAULT_UNIKERNEL_ARENA,
   unikernelBoardSource,
   unikernelLinkerScript,
@@ -330,6 +336,7 @@ import {
   isWasm,
   isWindows,
   linkerFlags,
+  parseLtoMode,
   PGO_INSTRUMENT,
   reproducibleFlags,
   pgoUse,
@@ -339,11 +346,16 @@ import {
   cpuTarget,
   staticTarget,
   testImage,
+  thinLtoCacheDir,
+  thinLtoCompileFlags,
+  thinLtoLinkFlags,
   threading,
+  validateThinLto,
   vendoredFlags,
   withFlags,
   type Container,
   type Target,
+  type ThinLtoCheck,
 } from "./target.fsh";
 import { browserFiles, loader } from "./wasi.fsh";
 import { foldIdenticalFunctions } from "./fold.fsh";
@@ -490,6 +502,12 @@ import {
   formatOwnershipJson,
   type OwnershipHit,
 } from "./ts_ownership.fsh";
+import {
+  checkTsProject,
+  formatTsCheckHuman,
+  formatTsCheckJson,
+  isAutoTsCheckTarget,
+} from "./ts_check.fsh";
 import {
   keepCompiler,
   keepFailed,
@@ -761,6 +779,13 @@ import {
 import { coverageReport, parseMinCoverage, withCoverage } from "./coverage.fsh";
 import { mutantsIn, mutated } from "./mutate.fsh";
 import { emitC } from "./cgen.fsh";
+import { irToBitcode } from "./bitcode.fsh";
+import {
+  compileGpuIrToPtx,
+  compileGpuIrToSpirvObj,
+  emitGpuModule,
+  type GpuTarget,
+} from "./gpu.fsh";
 import { jsModule, type JsModule } from "./jsgen.fsh";
 import { islandsBundleOf } from "./islands.fsh";
 import {
@@ -1045,6 +1070,8 @@ export type WorkerCache = {
     last: usize;
     eager?: boolean;
   };
+  stdImage?: StdCheckImage;
+  stdImageChecked?: boolean;
   clang?: string;
   clangCc?: string;
   digests: Map<string, string>;
@@ -1187,6 +1214,20 @@ export function handleWorkerRequest(
 
     let session = cachedSession();
     session.std = cloneWorkerStd(cache.std);
+    const hasStdImageEnvOverride =
+      req.env !== undefined && req.env!["FISH_STD_IMAGE"] !== undefined;
+    if (!hasStdImageEnvOverride) {
+      if (cache.stdImageChecked === true) {
+        session.stdImageChecked = true;
+        if (cache.stdImage !== undefined)
+          session.stdImage = cache.stdImage!.clone();
+      } else {
+        attachStdImage(session);
+        cache.stdImageChecked = true;
+        if (session.stdImage !== undefined)
+          cache.stdImage = session.stdImage!.clone();
+      }
+    }
     session.clang = cache.clang;
     session.clangCc = cache.clangCc;
     session.digests = copyDigests(cache.digests);
@@ -1526,6 +1567,8 @@ function apart(session: BuildSession): { core: Session; caches: Caches } {
       locking: session.locking,
       engineHook: session.engineHook,
       std: session.std,
+      stdImage: session.stdImage,
+      stdImageChecked: session.stdImageChecked,
       timings: session.timings,
       failed: session.failed,
       checkCache: session.checkCache,
@@ -1543,6 +1586,8 @@ function apart(session: BuildSession): { core: Session; caches: Caches } {
       verifyContracts: session.verifyContracts,
       runtimeUnits: session.runtimeUnits,
       buildScripts: session.buildScripts,
+      npmNativeProbe: session.npmNativeProbe,
+      nativeNpmRoots: session.nativeNpmRoots,
       sandbox: session.sandbox,
     },
     caches: {
@@ -1561,6 +1606,8 @@ function together(core: Session, caches: Caches): BuildSession {
     locking: core.locking,
     engineHook: core.engineHook,
     std: core.std,
+    stdImage: core.stdImage,
+    stdImageChecked: core.stdImageChecked,
     timings: core.timings,
     failed: core.failed,
     checkCache: core.checkCache,
@@ -1578,6 +1625,8 @@ function together(core: Session, caches: Caches): BuildSession {
     verifyContracts: core.verifyContracts,
     runtimeUnits: core.runtimeUnits,
     buildScripts: core.buildScripts,
+    npmNativeProbe: core.npmNativeProbe,
+    nativeNpmRoots: core.nativeNpmRoots,
     sandbox: core.sandbox,
     clang: caches.clang,
     clangCc: caches.clangCc,
@@ -3496,6 +3545,10 @@ function readied(
           (p.manifest.devDependencies !== undefined &&
             p.manifest.devDependencies!.some((d) => d.isolated === true)),
       ));
+  const targetKey =
+    target.lto !== undefined
+      ? `${target.triple}\0${target.compile.join(" ")}\0lto=${target.lto!}`
+      : `${target.triple}\0${target.compile.join(" ")}`;
   const key =
     prepared.key === "" ||
     prepared.compilation.session.verifyContracts === true ||
@@ -3508,7 +3561,7 @@ function readied(
       ? ""
       : outputKey(
           prepared.key,
-          `${target.triple}\0${target.compile.join(" ")}`,
+          targetKey,
           target.sanitize,
           release,
           panic,
@@ -3612,12 +3665,13 @@ function readied(
   if (shim !== undefined) refuseForeignRust(effectiveTarget);
   stageEnd(made.kept.checked.tables.session, "instrument", instrumenting);
   const splitting = stageStart(made.kept.checked.tables.session);
+  const forceSplit = emitManifest || (release && target.lto === "thin");
   const rawSymbols = partSymbols(
     ir,
     made.kept.checked,
     release,
     debug || sampleMode,
-    emitManifest,
+    forceSplit,
   );
   const symbols =
     spgoRenames !== undefined
@@ -3639,7 +3693,7 @@ function readied(
     debug || sampleMode,
     made.defines,
     keeping,
-    emitManifest,
+    forceSplit,
   );
   stageEnd(session, "split", splitting);
   if (session.timings !== undefined)
@@ -4311,6 +4365,59 @@ function refuseForeignRust(target: Ref<Target>) {
     );
 }
 
+// The flags `--emit-bc` goes with: it writes LLVM 15+ bitcode for the program's IR.
+const EMIT_BC_FLAGS = [
+  "emit-bc",
+  "out",
+  "release",
+  "debug",
+  "deny-warnings",
+  "panic",
+  "locked",
+  "offline",
+  "flag",
+  "move-workers",
+];
+
+// `fishc build --emit-bc`: compiles `file` to LLVM 15+ bitcode and writes it to `written`.
+/** @throws {Error | IoError} */
+function emitBcFile(
+  sessionFor: () => BuildSession,
+  file: string,
+  written: string,
+  release: boolean,
+  debug: boolean,
+  panic: Panic,
+  denyWarnings: boolean,
+): i64 {
+  const src = readFileSync(file, "utf8");
+  try {
+    let looked: string[] = [];
+    const made = compiledIn(
+      newCompilation(plain(sessionFor())),
+      src,
+      file,
+      release,
+      panic,
+      false,
+      false,
+      debug,
+      looked,
+      false,
+    );
+    for (const w of made.checked.warnings)
+      console.error(painted(w, file, src, "warning"));
+    if (denyWarnings && made.checked.warnings.length > 0) return 1;
+    const bc = irToBitcode(made.ir.join("\n"));
+    writeFileSync(written, bc);
+    return 0;
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, src));
+    else console.error((e as { message: string }).message);
+    return 1;
+  }
+}
+
 // The flags `--emit-c` goes with: it emits portable C11 instead of LLVM IR, so flags
 // for linking, native targets, bundles, or other emit modes do not apply.
 const EMIT_C_FLAGS = [
@@ -4363,6 +4470,82 @@ function emitCFile(
       console.error(painted(w, file, src, "warning"));
     if (denyWarnings && warnings.length > 0) return 1;
     writeFileSync(written, mod.c);
+    return 0;
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, src));
+    else console.error((e as { message: string }).message);
+    return 1;
+  }
+}
+
+// The flags `--emit-ptx` and `--emit-spirv` go with: they compile `@kernel` functions to
+// NVPTX or SPIR-V LLVM IR (and PTX assembly or SPIR-V binary when `llc` is installed).
+const EMIT_GPU_FLAGS = [
+  "emit-ptx",
+  "emit-spirv",
+  "out",
+  "release",
+  "deny-warnings",
+  "locked",
+  "offline",
+  "flag",
+  "move-workers",
+];
+
+// `fishc build --emit-ptx` / `--emit-spirv`: checks `file` and emits GPU kernel IR or assembly.
+/** @throws {Error | IoError} */
+function emitGpuFile(
+  sessionFor: () => BuildSession,
+  file: string,
+  written: string,
+  gpuTarget: GpuTarget,
+  denyWarnings: boolean,
+): i64 {
+  const src = readFileSync(file, "utf8");
+  try {
+    let compilation = newCompilation(plain(sessionFor()));
+    let looked: string[] = [];
+    let made = checkedSource(compilation, file, src, false, looked);
+    const sources = [...made.loaded.sources];
+    const names = copyNames(made.checked.tables.names);
+    let warnings = [...made.checked.warnings];
+    let mod: { ir: string; warnings: CompileError[] };
+    try {
+      const emitted = emitGpuModule(made.checked, { target: gpuTarget });
+      mod = { ir: emitted.ir, warnings: emitted.warnings };
+    } catch (e) {
+      throw sourced(e, names, sources);
+    }
+    for (const w of mod.warnings) warnings.push(w.clone());
+    for (const w of warnings)
+      console.error(painted(w, file, src, "warning"));
+    if (denyWarnings && warnings.length > 0) return 1;
+    if (gpuTarget === "ptx" && !written.endsWith(".ll")) {
+      const compiled = compileGpuIrToPtx(mod.ir);
+      if (compiled.ok) {
+        writeFileSync(written, compiled.output);
+        return 0;
+      }
+      if (compiled.tool !== "") {
+        console.error(
+          `fishc build: '--emit-ptx' could not compile PTX: ${compiled.error}`,
+        );
+        return 1;
+      }
+      writeFileSync(written, mod.ir);
+      return 0;
+    }
+    if (gpuTarget === "spirv" && written.endsWith(".spv")) {
+      const compiled = compileGpuIrToSpirvObj(mod.ir, written);
+      if (!compiled.ok) {
+        console.error(
+          `fishc build: '--emit-spirv' could not compile SPIR-V binary: ${compiled.error}`,
+        );
+        return 1;
+      }
+      return 0;
+    }
+    writeFileSync(written, mod.ir);
     return 0;
   } catch (e) {
     if (e instanceof CompileError) console.error(painted(e, file, src));
@@ -4574,6 +4757,7 @@ function parts(
     "ir",
     "-",
     ...optimization(release, target),
+    ...thinLtoCompileFlags(release, target),
     "-funwind-tables",
   ];
   const unit = (name: string, text: string): Unit =>
@@ -4789,6 +4973,8 @@ function linked(
     }
     return collected;
   }
+  if (release && target.lto === "thin")
+    mkdirSync(thinLtoCacheDir(), { recursive: true });
   if (alongside) {
     const linking = stageStart(session);
     clang([
@@ -4844,6 +5030,7 @@ function linked(
         object,
         "-funwind-tables",
         ...optimization(release, target),
+        ...thinLtoCompileFlags(release, target),
         ...g,
       ],
       program,
@@ -5037,11 +5224,13 @@ function knownObjects(
   let places: usize[] = [];
   for (let i: usize = 0; i < units.length; i++) {
     const u: Ref<Unit> = units[i]!;
-    // Kept apart by backend, so `fishc watch` never takes one backend's object for the other's.
+    // Kept apart by backend and LTO mode, so `fishc watch` never mixes native, non-LTO and ThinLTO objects.
     const key =
       u.args.length === 1 && u.args[0]! === NATIVE_UNIT
         ? `${u.name}.native`
-        : u.name;
+        : u.args.includes("-flto=thin")
+          ? `${u.name}.thinlto`
+          : u.name;
     const was = known.get(key);
     if (
       u.inputs.length === 0 &&
@@ -5064,7 +5253,9 @@ function knownObjects(
     known.set(
       u.args.length === 1 && u.args[0]! === NATIVE_UNIT
         ? `${u.name}.native`
-        : u.name,
+        : u.args.includes("-flto=thin")
+          ? `${u.name}.thinlto`
+          : u.name,
       [unitText(u), made[k]!],
     );
   }
@@ -8010,6 +8201,22 @@ function lintOwnership(paths: Ref<string[]>, json: boolean): i64 {
   return totalHits > 0 ? 1 : code;
 }
 
+// `fishc check --ts` (and automatic TS mode for `.ts`/`.tsx` or `tsconfig.json` projects):
+// type-checks plain TypeScript with TypeScript semantics, no ownership errors, and no binary.
+function runTsCheck(target: string, json: boolean): i64 {
+  const result = checkTsProject(target);
+  for (const msg of result.problems) console.error(msg);
+  if (json) {
+    console.log(formatTsCheckJson(result, (p) => fromHere(p)));
+  } else if (result.diagnostics.length > 0) {
+    console.error(formatTsCheckHuman(result, (p) => fromHere(p)));
+    console.error(
+      `Found ${result.diagnostics.length} TypeScript error${result.diagnostics.length === 1 ? "" : "s"} in ${result.files.length} file${result.files.length === 1 ? "" : "s"}.`,
+    );
+  }
+  return result.diagnostics.length > 0 || result.problems.length > 0 ? 1 : 0;
+}
+
 /** @throws {IoError} */
 function lintPaths(
   paths: string[],
@@ -9497,6 +9704,7 @@ export function runtimeUnits(
   for (const spec of fishRuntimeUnits(activeOverrides)) {
     const needed =
       spec.group === "core" ||
+      spec.name === "executor" ||
       (spec.name === "unicode" && callsUnicode(ir)) ||
       (spec.name === "zones" && callsZones(ir)) ||
       (spec.name === "tls" && callsTls(ir)) ||
@@ -9512,6 +9720,10 @@ export function runtimeUnits(
       throw new IoError(
         `fishc: runtime unit '${spec.name}' has no Fish port at ${fishPath}`,
       );
+    let unitInputs: string[] = [fishPath];
+    if (spec.name === "executor") {
+      unitInputs.push(join(sourceRoot(), "src/runtime/fish/executor_core.fsh"));
+    }
     fishPorts.push({
       name: `runtime-fish-${spec.name}`,
       args: [
@@ -9520,7 +9732,7 @@ export function runtimeUnits(
         ...(release ? ["--release"] : none),
         ...(target.triple !== "" ? ["--target", target.triple] : none),
       ],
-      inputs: [fishPath],
+      inputs: unitInputs,
     });
   }
   const shim = cShimLines(ir);
@@ -9687,6 +9899,7 @@ function clangArgs(
     ...chosen,
     ...reproducibleFlags(target, chosen),
     ...icfFlags(target, chosen, release),
+    ...thinLtoLinkFlags(target, chosen, release),
     ...buildIdFlags(target),
     ...program,
     "-x",
@@ -14501,6 +14714,12 @@ async function main(): Promise<void> {
               ? ["--app="]
               : a === "--release=size"
               ? ["--release", "--release-size"]
+              : building &&
+                  a === "--lto" &&
+                  (i + 1 >= (argsWithTimings.length as i64) ||
+                    argsWithTimings[(i + 1) as usize]!.startsWith("-") ||
+                    argsWithTimings[(i + 1) as usize]!.endsWith(".fsh"))
+                ? ["--lto=thin"]
               : formatting && a === "--diff"
                 ? ["--diff="]
                 : dbMigrating && a === "--status"
@@ -14559,9 +14778,12 @@ async function main(): Promise<void> {
           batch: { type: "boolean" },
           socket: { type: "string" },
           "emit-llvm": { type: "boolean" },
+          "emit-bc": { type: "boolean" },
           "emit-asm": { type: "boolean" },
           "emit-obj": { type: "boolean" },
           "emit-c": { type: "boolean" },
+          "emit-ptx": { type: "boolean" },
+          "emit-spirv": { type: "boolean" },
           "emit-unit-manifest": { type: "string" },
           "link-units": { type: "string" },
           "runtime-unit-obj": { type: "boolean" },
@@ -14581,6 +14803,7 @@ async function main(): Promise<void> {
           "verify-key": { type: "string" },
           release: { type: "boolean" },
           "release-size": { type: "boolean" },
+          lto: { type: "string" },
           "target-cpu": { type: "string" },
           opt: { type: "string" },
           "overflow-checks": { type: "boolean" },
@@ -14620,6 +14843,7 @@ async function main(): Promise<void> {
           version: { type: "string" },
           rank: { type: "boolean" },
           try: { type: "boolean" },
+          ts: { type: "boolean" },
           ownership: { type: "boolean" },
           skeleton: { type: "boolean" },
           converge: { type: "boolean" },
@@ -15004,8 +15228,51 @@ async function main(): Promise<void> {
         flags: flagsCopy(buildFlags),
         overflowChecks,
       };
+    attachStdImage(made);
     return made;
   };
+  if (command === "emit-std-image") {
+    if (positionals.length > 2)
+      fail(
+        `fishc emit-std-image: unexpected argument '${positionals[2]!}'\n${usageOf("emit-std-image")}`,
+      );
+    for (let i: usize = 1; i < given.length; i++) {
+      const arg = given[i]!;
+      if (arg === "-o" || arg === "--out") {
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith("--out=")) continue;
+      if (arg.startsWith("-"))
+        fail(
+          `fishc emit-std-image: unexpected flag '${arg}'\n${usageOf("emit-std-image")}`,
+        );
+    }
+    if (
+      values.out !== undefined &&
+      values.out! !== "" &&
+      named !== undefined &&
+      named! !== ""
+    )
+      fail(
+        `fishc emit-std-image: pass either '-o <path>' or '<path>', not both\n${usageOf("emit-std-image")}`,
+      );
+    const outPath =
+      values.out !== undefined && values.out! !== ""
+        ? values.out!
+        : named !== undefined && named! !== ""
+          ? named!
+          : bundledStdImagePath();
+    try {
+      const emitted = writeStdCheckImage(outPath);
+      console.log(
+        `wrote ${outPath} (${emitted.byteLength} bytes, ${emitted.image.sections.length} sections, ${emitted.image.instances.length} std instances, digest ${emitted.image.stdDigest.slice(0, 16)})`,
+      );
+      process.exit(0);
+    } catch (e) {
+      fail(`fishc emit-std-image: ${e.message}`);
+    }
+  }
   if (command === "daemon" && positionals.length === 1)
     await serveDaemon(daemonBuild);
   if (
@@ -15112,6 +15379,25 @@ async function main(): Promise<void> {
       sysroot: values.sysroot,
     });
     return;
+  }
+  if (values.ts === true && command !== "check")
+    fail(
+      `fishc ${command ?? ""}: '--ts' checks a plain TypeScript project for type errors alone; run it as 'fishc check --ts [<file.ts|dir>]'`,
+    );
+  if (
+    command === "check" &&
+    (values.ts === true ||
+      (values.files !== true &&
+        values.update !== true &&
+        values.package === undefined &&
+        isAutoTsCheckTarget(named, process.cwd())))
+  ) {
+    if (
+      positionals.length > 2 ||
+      flags.some((k) => k !== "panic" && k !== "ts" && k !== "json")
+    )
+      fail(usageOf("check"));
+    process.exit(runTsCheck(named ?? ".", values.json === true));
   }
   throughWorkspace(
     command,
@@ -18600,6 +18886,10 @@ async function main(): Promise<void> {
     fail(
       `fishc ${command ?? ""}: '--release=size' tunes a build's binary for size; build with 'fishc build --release=size'`,
     );
+  if (values.lto !== undefined && command !== "build")
+    fail(
+      `fishc ${command ?? ""}: '--lto' tunes a release build's link-time optimization; build with 'fishc build --release --lto=thin'`,
+    );
   if (values.profile === true && values["heap-profile"] === true)
     fail(
       `fishc ${command ?? ""}: '--profile' and '--heap-profile' each instrument the program on their own; build with one of them`,
@@ -18842,7 +19132,10 @@ async function main(): Promise<void> {
     asJson &&
     command === "build" &&
     (llvm ||
+      values["emit-bc"] === true ||
       values["emit-c"] === true ||
+      values["emit-ptx"] === true ||
+      values["emit-spirv"] === true ||
       values.mobile !== undefined ||
       values.app !== undefined ||
       values.addon === true ||
@@ -18864,7 +19157,10 @@ async function main(): Promise<void> {
     values.sbom === true &&
     (command !== "build" ||
       llvm ||
+      values["emit-bc"] === true ||
       values["emit-c"] === true ||
+      values["emit-ptx"] === true ||
+      values["emit-spirv"] === true ||
       values.mobile !== undefined ||
       values.app !== undefined ||
       values.addon === true ||
@@ -18888,9 +19184,12 @@ async function main(): Promise<void> {
     signingRequested &&
     (command !== "build" ||
       llvm ||
+      values["emit-bc"] === true ||
       values["emit-asm"] === true ||
       values["emit-obj"] === true ||
       values["emit-c"] === true ||
+      values["emit-ptx"] === true ||
+      values["emit-spirv"] === true ||
       values["emit-ast"] === true ||
       values["emit-types"] === true ||
       values.mobile !== undefined ||
@@ -18922,9 +19221,12 @@ async function main(): Promise<void> {
     attestRequested &&
     (command !== "build" ||
       llvm ||
+      values["emit-bc"] === true ||
       values["emit-asm"] === true ||
       values["emit-obj"] === true ||
       values["emit-c"] === true ||
+      values["emit-ptx"] === true ||
+      values["emit-spirv"] === true ||
       values["emit-ast"] === true ||
       values["emit-types"] === true ||
       values.mobile !== undefined ||
@@ -18960,8 +19262,11 @@ async function main(): Promise<void> {
   if (
     tracing &&
     (asm ||
+      values["emit-bc"] === true ||
       values["emit-obj"] === true ||
       values["emit-c"] === true ||
+      values["emit-ptx"] === true ||
+      values["emit-spirv"] === true ||
       values["emit-ast"] === true ||
       values["emit-types"] === true ||
       values.mobile !== undefined ||
@@ -18987,6 +19292,7 @@ async function main(): Promise<void> {
       "out",
       "release",
       "release-size",
+      "lto",
       "opt",
       "debug",
       "panic",
@@ -19020,9 +19326,12 @@ async function main(): Promise<void> {
       "deny-warnings",
       "json",
       "emit-llvm",
+      "emit-bc",
       "emit-asm",
       "emit-obj",
       "emit-c",
+      "emit-ptx",
+      "emit-spirv",
       "emit-unit-manifest",
       "runtime-unit-obj",
       "emit-ast",
@@ -19070,6 +19379,62 @@ async function main(): Promise<void> {
     ]);
     if (flags.some((k) => !buildAllowed.has(k))) fail(usageOf("build"));
   }
+  const ltoMode = (() => {
+    try {
+      return parseLtoMode(values.lto);
+    } catch (e) {
+      fail((e as { message: string }).message);
+    }
+  })();
+  if (command === "build") {
+    const ltoCheck: ThinLtoCheck = {
+      lto: ltoMode,
+      release,
+      size,
+      linker: values.linker,
+      target: values.target,
+      emitC: values["emit-c"] === true,
+      emitLlvm: llvm,
+      emitAsm: asm,
+      emitObj: values["emit-obj"] === true,
+      lib: libName,
+      app: values.app !== undefined,
+      mobile: values.mobile !== undefined,
+      python: values.python === true,
+      pgExtension: values["pg-extension"] === true,
+      wasmUi: values["wasm-ui"] === true,
+      npm: values.npm === true,
+      addon: values.addon === true,
+    };
+    try {
+      validateThinLto(ltoCheck);
+    } catch (e) {
+      fail((e as { message: string }).message);
+    }
+  }
+  if (command === "build" && values["emit-bc"] === true) {
+    if (
+      target === undefined ||
+      (panicName !== "unwind" && panicName !== "abort") ||
+      !flags.every((k) => EMIT_BC_FLAGS.includes(k))
+    ) {
+      fail(
+        "fishc build: '--emit-bc' writes LLVM 15+ bitcode for a Fish program; give a file and no more than -o, --release, -g, --panic, --deny-warnings, --locked, --offline and --flag",
+      );
+    }
+    const written = values.out ?? `${out ?? stem(target!)}.bc`;
+    process.exit(
+      emitBcFile(
+        sessionFor,
+        target!,
+        written,
+        release,
+        values.debug === true,
+        panicName === "abort" ? "abort" : "unwind",
+        deny,
+      ),
+    );
+  }
   if (command === "build" && values["emit-c"] === true) {
     if (
       target === undefined ||
@@ -19085,6 +19450,27 @@ async function main(): Promise<void> {
     process.exit(
       emitCFile(sessionFor, target!, written, release, overflowOn, deny),
     );
+  }
+  if (
+    command === "build" &&
+    (values["emit-ptx"] === true || values["emit-spirv"] === true)
+  ) {
+    const emitPtx = values["emit-ptx"] === true;
+    const emitSpirv = values["emit-spirv"] === true;
+    if (
+      target === undefined ||
+      (emitPtx && emitSpirv) ||
+      !flags.every((k) => EMIT_GPU_FLAGS.includes(k))
+    ) {
+      fail(
+        "fishc build: '--emit-ptx' and '--emit-spirv' compile '@kernel' functions for GPU; give one of them, a file, and no more than -o, --release, --deny-warnings, --locked, --offline and --flag",
+      );
+    }
+    const gpuTarget: GpuTarget = emitPtx ? "ptx" : "spirv";
+    const written =
+      values.out ??
+      `${out ?? stem(target!)}.${emitPtx ? "ptx" : "spirv.ll"}`;
+    process.exit(emitGpuFile(sessionFor, target!, written, gpuTarget, deny));
   }
   if (command === "build" && (asm || values["emit-obj"] === true)) {
     const triple = values.target;
@@ -20400,6 +20786,7 @@ async function main(): Promise<void> {
         ...sanitizing,
         package: dirname(resolve(target!)),
         opt,
+        lto: ltoMode === "thin" ? "thin" : undefined,
       };
       let platform = linking(
         instrumenting

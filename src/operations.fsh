@@ -1,5 +1,6 @@
 import { armReturns } from "./flow.fsh";
 import { rustClassOf } from "./rust.fsh";
+import { soaElementClass } from "./soa.fsh";
 import { shownName } from "./classes.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
@@ -1073,7 +1074,22 @@ export class Operations<C extends Context> {
           e.start,
           e.end,
         );
-      if (e.name !== "length" && e.name !== "capacity")
+      if (e.name !== "length" && e.name !== "capacity") {
+        const soaCls = soaElementClass(this.typing(), object);
+        if (soaCls !== undefined) {
+          const field = this.typing().field(soaCls, e.name);
+          if (field !== undefined) {
+            const colArr = this.ctx.tables().typing.arrayType(field.type);
+            const colRef = this.ctx.tables().typing.refType(colArr, false);
+            this.expecting().borrowsAt(e, [cloneExpr(e.object)]);
+            return this.receivers().linked(e)
+              ? this.receivers().optional(colRef, {
+                  start: e.start,
+                  end: e.end,
+                })
+              : colRef;
+          }
+        }
         throw catalogued(
           "E0502",
           "expr.noProperty",
@@ -1085,6 +1101,7 @@ export class Operations<C extends Context> {
           e.start,
           e.end,
         );
+      }
       this.loadThrough(e, object, through);
       return this.receivers().linked(e)
         ? this.receivers().optional("usize", { start: e.start, end: e.end })
@@ -1142,6 +1159,15 @@ export class Operations<C extends Context> {
       const access = getter.access;
       const declaring = getter.declared ?? getter.owner!;
       const getterId = getter.bodyId;
+      const soaObj = this.coercion().soaArrayIndex(e.object);
+      if (soaObj !== undefined)
+        throw catalogued(
+          "E0206",
+          "expr.soaBorrowElement",
+          [this.typing().show(soaObj)],
+          e.object.start,
+          e.object.end,
+        );
       this.expecting().visible(access, declaring, e.name, e);
       const instance = this.ctx.instanceOf(getterId, undefined);
       this.ctx.calls().set(e, instance);
@@ -1489,6 +1515,17 @@ export class Operations<C extends Context> {
         : fromSpreads
           ? this.ctx.tables().typing.unionType(spreadTypes.slice())
           : this.ctx.tables().typing.unionType(read.slice());
+    if (spreads.size > 0) {
+      const madeArr = this.ctx.tables().typing.arrayType(element);
+      if (soaElementClass(this.typing(), madeArr) !== undefined)
+        throw catalogued(
+          "E0801",
+          "expr.soaSpreadUnsupported",
+          [this.typing().show(madeArr)],
+          e.start,
+          e.end,
+        );
+    }
     let i: usize = 0;
     for (const x of e.elements) {
       if (x === undefined) continue;

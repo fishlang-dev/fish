@@ -78,6 +78,7 @@ import { liftBenches } from "./benches.fsh";
 import { liftFuzz } from "./fuzz.fsh";
 import { liftTests } from "./tests.fsh";
 import { FILE_SPAN } from "./program.fsh";
+import { attachStdImage } from "./std_image.fsh";
 import { topologyFileOf } from "./topology.fsh";
 
 // What one program is checked with: everything a check of it needs that is not the check itself.
@@ -230,6 +231,7 @@ function preparedFrom(
     manifest !== undefined ? textIn(open, manifest!) : undefined;
   const src = textIn(open, file);
   let compilation = newCompilation(session);
+  attachStdImage(compilation.session);
   // An editor's file may be half written: its syntax errors are reported with the rest's check.
   if (editing) compilation.syntax = [];
   let loaded = loadedFrom(
@@ -652,6 +654,7 @@ export async function checkedLoadedAsync(
   open: Ref<Map<string, string>>,
 ): Promise<{ checked: Checked; loaded: Loaded; parts: CheckerParts | undefined }> {
   let program = compilation;
+  attachStdImage(program.session);
   let modules = loaded;
   const library = taken !== false;
   let syntax: CompileError[] = [];
@@ -708,6 +711,7 @@ export function checkedLoaded(
   open: Ref<Map<string, string>>,
 ): { checked: Checked; loaded: Loaded; parts: CheckerParts | undefined } {
   let program = compilation;
+  attachStdImage(program.session);
   let modules = loaded;
   const library = taken !== false;
   let syntax: CompileError[] = [];
