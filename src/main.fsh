@@ -9612,6 +9612,9 @@ export function runtimeUnits(
     if (spec.name === "executor") {
       unitInputs.push(join(sourceRoot(), "src/runtime/fish/executor_core.fsh"));
     }
+    if (spec.name === "reactor") {
+      unitInputs.push(join(sourceRoot(), "src/runtime/fish/reactor_core.fsh"));
+    }
     fishPorts.push({
       name: `runtime-fish-${spec.name}`,
       args: [
