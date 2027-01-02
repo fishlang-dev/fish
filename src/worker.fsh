@@ -41,6 +41,7 @@ export type WorkerResponse = {
   exitCode: i64;
   stdout: string;
   stderr: string;
+  reached?: string[];
 };
 
 export type ParsedWorkerRequest = {

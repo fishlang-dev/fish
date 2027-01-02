@@ -1,4 +1,12 @@
 import { elided } from "./elide.fsh";
+import {
+  FN_REACH_HOOK_ENABLED,
+  FN_REACH_HOOK_RESET,
+  FN_REACH_HOOK_TAKE,
+  fnReachEntryStore,
+  fnReachLabel,
+  fnReachModuleIr,
+} from "./fnreach.fsh";
 import { hotPatchExportName, hotPatchSlotName } from "./hotpatch.fsh";
 import { tailCalls, threadedTailCalls } from "./tails.fsh";
 import assert from "std:assert";
@@ -520,6 +528,9 @@ class Codegen implements PrintHost, CodegenHost {
   filled: string[];
   hotPatch: boolean;
   hotPatchSlots: Map<string, string>;
+  fnReach: boolean;
+  fnReachEntries: string[];
+  fnReachIndex: Map<string, usize>;
 
   constructor(checked: Checked, options: Options) {
     const first = checked.instances[0]!;
@@ -543,6 +554,9 @@ class Codegen implements PrintHost, CodegenHost {
     this.library = options.library ?? false;
     this.hotPatch = options.hotPatch === true && !(options.library ?? false);
     this.hotPatchSlots = new Map<string, string>();
+    this.fnReach = options.fnReach === true && !(options.library ?? false);
+    this.fnReachEntries = [];
+    this.fnReachIndex = new Map<string, usize>();
     this.sources = options.sources !== undefined ? options.sources : [];
     this.newlines = new Map<string, usize[]>();
     this.refusals = new Map<string, usize>();
@@ -1474,9 +1488,11 @@ class Codegen implements PrintHost, CodegenHost {
               ? "unnamed_addr "
               : "";
           const line6 = `define ${linkage} ${pollType} ${this.symbol(instance)}(${takes}) ${addr}${this.hinted(instance)}${this.featureAttrs()}${this.unwinds} {`;
+          const reachStore = this.fnReachStoreFor(instance, from);
           this.out.push(line6);
           this.out.push("entry:");
           for (const pushed of this.allocas) this.out.push(pushed);
+          for (const pushed of reachStore) this.out.push(pushed);
           const more = asyncBudget
             ? this.popFrame(this.popBudgetAsync(pollType, this.body))
             : this.popFrame(this.body);
@@ -1495,6 +1511,17 @@ class Codegen implements PrintHost, CodegenHost {
             : this.futures().resultType(instance);
         const linkage =
           this.bodyAt(instance).weak === true ? "weak" : "internal";
+        const reachHookBody = this.fnReachHook(instance, gives, params.length);
+        if (reachHookBody !== undefined) {
+          this.out.push(
+            `define ${linkage} ${gives} ${named}(${params.join(", ")}) noinline ${this.unwinds} {`,
+          );
+          this.out.push("entry:");
+          for (const pushed of reachHookBody!) this.out.push(pushed);
+          this.out.push("}");
+          this.out.push("");
+          continue;
+        }
         const patchable = this.isHotPatchable(instance);
         if (patchable) this.hotPatchSlot(instance);
         const addr =
@@ -1510,6 +1537,7 @@ class Codegen implements PrintHost, CodegenHost {
         const noinlineAttr =
           patchable && !hinted.includes("noinline") ? "noinline " : "";
         const line7 = `define ${linkage} ${gives} ${named}(${params.join(", ")}) ${addr}${hinted}${noinlineAttr}${this.featureAttrs()}${this.unwinds} {`;
+        const reachStore = this.fnReachStoreFor(instance, from);
         const frame = this.pushFrame(instance);
         const budget = this.pushBudget(instance);
         this.out.push(line7);
@@ -1526,6 +1554,7 @@ class Codegen implements PrintHost, CodegenHost {
         if (more2.some((l) => l.includes("_retain(ptr %"))) {
           for (const pushed of elided([
             ...this.allocas,
+            ...reachStore,
             ...frame,
             ...budget,
             ...more2,
@@ -1533,6 +1562,7 @@ class Codegen implements PrintHost, CodegenHost {
             this.out.push(pushed);
         } else {
           for (const pushed of this.allocas) this.out.push(pushed);
+          for (const pushed of reachStore) this.out.push(pushed);
           for (const pushed of frame) this.out.push(pushed);
           for (const pushed of budget) this.out.push(pushed);
           for (const pushed of more2) this.out.push(pushed);
@@ -1578,13 +1608,14 @@ class Codegen implements PrintHost, CodegenHost {
       this.instances.find((i) => this.inst(i).symbol === "main") ?? this.main;
 
     const hotPatchReg = this.emitHotPatchRegistration();
+    const fnReachFns = this.emitFnReachModule();
 
     // Built before the module is put together, since its message adds a global.
     this.start = this.library
       ? this.instances
           .filter((i) => this.bodyAt(i).exported === true)
           .flatMap((i) => this.futures().exported(i))
-      : [...hotPatchReg, ...this.entry()];
+      : [...hotPatchReg, ...fnReachFns, ...this.entry()];
 
     this.filled = this.fillConstants();
     const entries = this.out.length;
@@ -1921,6 +1952,60 @@ class Codegen implements PrintHost, CodegenHost {
       "}",
       "",
     ];
+  }
+
+  // Lowers the pure-Fish fn-reach hook stubs when `--fn-reach` is active.
+  private fnReachHook(
+    i: InstanceId,
+    gives: string,
+    paramCount: usize,
+  ): string[] | undefined {
+    if (!this.fnReach || paramCount !== 0) return undefined;
+    const name = this.bodyAt(i).name;
+    if (name === FN_REACH_HOOK_RESET && gives === "void")
+      return ['  call void @"fsh.fnreach.reset"()', "  ret void"];
+    if (name === FN_REACH_HOOK_TAKE && gives === "ptr")
+      return ['  %r = call ptr @"fsh.fnreach.take"()', "  ret ptr %r"];
+    if (name === FN_REACH_HOOK_ENABLED && gives === "i1")
+      return ["  ret i1 true"];
+    return undefined;
+  }
+
+  // Assigns a stable sequential reachability index to user functions and returns the entry store.
+  private fnReachStoreFor(
+    this: Mut<this>,
+    i: InstanceId,
+    from: string,
+  ): string[] {
+    if (!this.fnReach) return [];
+    const b = this.bodyAt(i);
+    if (
+      b.start >= STD_BASE ||
+      BUILT_IN.test(from) ||
+      b.closure?.made === true ||
+      b.name === START_UP ||
+      b.name === FN_REACH_HOOK_RESET ||
+      b.name === FN_REACH_HOOK_TAKE ||
+      b.name === FN_REACH_HOOK_ENABLED
+    )
+      return [];
+    const label = fnReachLabel(from, this.frameName(i));
+    let id = this.fnReachIndex.get(label);
+    if (id === undefined) {
+      id = this.fnReachEntries.length;
+      this.fnReachEntries.push(label.clone());
+      this.fnReachIndex.set(label, id);
+    }
+    return [fnReachEntryStore(id!)];
+  }
+
+  // Emits the reachability globals, declarations, and runtime helpers for `--fn-reach`.
+  private emitFnReachModule(this: Mut<this>): string[] {
+    if (!this.fnReach) return [];
+    const ir = fnReachModuleIr(this.fnReachEntries);
+    for (const g of ir.globals) this.globals.push(g);
+    for (const d of ir.declarations) this.intrinsics.add(d);
+    return [...ir.functions, ""];
   }
 
   // What of a function goes through pointers: nothing for C and Rust functions, generators and
@@ -4188,12 +4273,16 @@ class Codegen implements PrintHost, CodegenHost {
       const hpCall: string[] = this.hotPatch
         ? ['  call void @"fsh.hotpatch.register"()']
         : [];
+      const reachCall: string[] = this.fnReach
+        ? ['  call void @"fsh.fnreach.register"()']
+        : [];
       const initCall: string[] =
         this.tables.inits.length > 0 ? ['  call void @"fsh.init"()'] : [];
       return [
         this.mainHead(),
         "  call void @fsh_rt_args(i32 %argc, ptr %argv)",
         ...hpCall,
+        ...reachCall,
         ...initCall,
         ...call,
         "}",
@@ -4217,6 +4306,7 @@ class Codegen implements PrintHost, CodegenHost {
     ];
     this.emit("call void @fsh_rt_args(i32 %argc, ptr %argv)");
     if (this.hotPatch) this.emit('call void @"fsh.hotpatch.register"()');
+    if (this.fnReach) this.emit('call void @"fsh.fnreach.register"()');
     if (this.tables.inits.length > 0) this.emit('call void @"fsh.init"()');
     const main = this.valueSymbol(this.main);
     this.emit(`${result} = call ${type} ${main}()`);
@@ -4342,6 +4432,7 @@ class Codegen implements PrintHost, CodegenHost {
     this.allocas.push(`  ${out} = alloca ${type}`);
     this.emit("call void @fsh_rt_args(i32 %argc, ptr %argv)");
     if (this.hotPatch) this.emit('call void @"fsh.hotpatch.register"()');
+    if (this.fnReach) this.emit('call void @"fsh.fnreach.register"()');
     if (this.tables.inits.length > 0) this.emit('call void @"fsh.init"()');
     const mainName = this.taskName(future);
     if (this.tables.typing.rec(future).gives === "i32")
