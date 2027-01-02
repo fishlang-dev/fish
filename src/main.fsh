@@ -747,6 +747,7 @@ import {
 } from "./debug.fsh";
 import { coverageReport, parseMinCoverage, withCoverage } from "./coverage.fsh";
 import { mutantsIn, mutated } from "./mutate.fsh";
+import { emitC } from "./cgen.fsh";
 import { jsModule, type JsModule } from "./jsgen.fsh";
 import {
   listening,
@@ -4212,6 +4213,66 @@ function refuseForeignRust(target: Ref<Target>) {
     throw new Error(
       `fishc build: ${UNINSTRUMENTED} Rust crates; build with '--sanitize address' instead`,
     );
+}
+
+// The flags `--emit-c` goes with: it emits portable C11 instead of LLVM IR, so flags
+// for linking, native targets, bundles, or other emit modes do not apply.
+const EMIT_C_FLAGS = [
+  "emit-c",
+  "out",
+  "release",
+  "overflow-checks",
+  "deny-warnings",
+  "panic",
+  "locked",
+  "offline",
+  "flag",
+  "move-workers",
+];
+
+// `fishc build --emit-c`: checks `file` and writes portable C11 to `written`. Gives the exit code.
+/** @throws {Error | IoError} */
+function emitCFile(
+  sessionFor: () => BuildSession,
+  file: string,
+  written: string,
+  release: boolean,
+  overflowChecks: boolean,
+  denyWarnings: boolean,
+): i64 {
+  const src = readFileSync(file, "utf8");
+  try {
+    let compilation = newCompilation(plain(sessionFor()));
+    let looked: string[] = [];
+    let made = checkedSource(compilation, file, src, false, looked);
+    const sources = [...made.loaded.sources];
+    const names = copyNames(made.checked.tables.names);
+    let warnings = [...made.checked.warnings];
+    const checkOverflow =
+      made.checked.tables.session.build?.overflowChecks ?? overflowChecks;
+    let mod: { c: string; warnings: CompileError[] };
+    try {
+      mod = emitC(made.checked, {
+        src,
+        file,
+        sources: [...sources],
+        release,
+        overflowChecks: checkOverflow,
+      });
+    } catch (e) {
+      throw sourced(e, names, sources);
+    }
+    for (const w of mod.warnings) warnings.push(w.clone());
+    for (const w of warnings)
+      console.error(painted(w, file, src, "warning"));
+    if (denyWarnings && warnings.length > 0) return 1;
+    writeFileSync(written, mod.c);
+    return 0;
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, src));
+    else console.error((e as { message: string }).message);
+    return 1;
+  }
 }
 
 // The flags `--emit-asm` and `--emit-obj` go with: they compile the program's IR alone, as
@@ -14265,6 +14326,7 @@ async function main(): Promise<void> {
           "emit-llvm": { type: "boolean" },
           "emit-asm": { type: "boolean" },
           "emit-obj": { type: "boolean" },
+          "emit-c": { type: "boolean" },
           "emit-unit-manifest": { type: "string" },
           "link-units": { type: "string" },
           "runtime-unit-obj": { type: "boolean" },
@@ -18460,6 +18522,7 @@ async function main(): Promise<void> {
     asJson &&
     command === "build" &&
     (llvm ||
+      values["emit-c"] === true ||
       values.mobile !== undefined ||
       values.app !== undefined ||
       values.addon === true ||
@@ -18480,6 +18543,7 @@ async function main(): Promise<void> {
     values.sbom === true &&
     (command !== "build" ||
       llvm ||
+      values["emit-c"] === true ||
       values.mobile !== undefined ||
       values.app !== undefined ||
       values.addon === true ||
@@ -18504,6 +18568,7 @@ async function main(): Promise<void> {
       llvm ||
       values["emit-asm"] === true ||
       values["emit-obj"] === true ||
+      values["emit-c"] === true ||
       values["emit-ast"] === true ||
       values["emit-types"] === true ||
       values.mobile !== undefined ||
@@ -18536,6 +18601,7 @@ async function main(): Promise<void> {
       llvm ||
       values["emit-asm"] === true ||
       values["emit-obj"] === true ||
+      values["emit-c"] === true ||
       values["emit-ast"] === true ||
       values["emit-types"] === true ||
       values.mobile !== undefined ||
@@ -18571,6 +18637,7 @@ async function main(): Promise<void> {
     tracing &&
     (asm ||
       values["emit-obj"] === true ||
+      values["emit-c"] === true ||
       values["emit-ast"] === true ||
       values["emit-types"] === true ||
       values.mobile !== undefined ||
@@ -18629,6 +18696,7 @@ async function main(): Promise<void> {
       "emit-llvm",
       "emit-asm",
       "emit-obj",
+      "emit-c",
       "emit-unit-manifest",
       "runtime-unit-obj",
       "emit-ast",
@@ -18673,6 +18741,22 @@ async function main(): Promise<void> {
       "fn-reach",
     ]);
     if (flags.some((k) => !buildAllowed.has(k))) fail(usageOf("build"));
+  }
+  if (command === "build" && values["emit-c"] === true) {
+    if (
+      target === undefined ||
+      !flags.every((k) => EMIT_C_FLAGS.includes(k))
+    ) {
+      fail(
+        "fishc build: '--emit-c' writes portable C11 for a Fish program; give a file and no more than -o, --release, --overflow-checks, --deny-warnings, --locked, --offline and --flag",
+      );
+    }
+    const written = values.out ?? `${out ?? stem(target!)}.c`;
+    const overflowOn =
+      values["overflow-checks"] === true ? true : !release;
+    process.exit(
+      emitCFile(sessionFor, target!, written, release, overflowOn, deny),
+    );
   }
   if (command === "build" && (asm || values["emit-obj"] === true)) {
     const triple = values.target;
