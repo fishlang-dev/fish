@@ -1214,12 +1214,14 @@ export function findImageCodecs(target: Ref<Target>): OpenSsl {
   return { compile, link: [...link, ...IMAGE_LIBS] };
 }
 
-export const ALLOCATORS = ["mimalloc", "jemalloc"];
+export const ALLOCATORS = ["mimalloc", "jemalloc", "fish"];
 
 // The allocator `fsh_rt_alloc` is built over when `--allocator` names one: found as OpenSSL is,
 // through pkg-config, Homebrew's prefix or the system's headers, and only in the sysroot for
-// another target; or why it isn't there. jemalloc's header is jemalloc/jemalloc.h.
+// another target; or why it isn't there. jemalloc's header is jemalloc/jemalloc.h. The built-in
+// Fish allocator is compiled from src/runtime/fish/alloc.fsh and needs no external libraries.
 export function findAllocator(target: Ref<Target>, name: string): OpenSsl {
+  if (name === "fish") return { compile: [], link: [] };
   const header =
     name === "jemalloc" ? join("jemalloc", "jemalloc.h") : "mimalloc.h";
   const libs = [`-l${name}`];

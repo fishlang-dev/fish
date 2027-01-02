@@ -8887,6 +8887,27 @@ export function runtimeUnits(
       ? wasmUnits(target, flags)
       : [];
   let fishPorts: Unit[] = [];
+  if (target.allocator === "fish") {
+    const fishAllocPath = join(sourceRoot(), "src/runtime/fish/alloc.fsh");
+    const fishAllocCorePath = join(
+      sourceRoot(),
+      "src/runtime/fish/alloc_core.fsh",
+    );
+    if (!existsSync(fishAllocPath))
+      throw new IoError(
+        `fishc: Fish allocator source missing at ${fishAllocPath}`,
+      );
+    fishPorts.push({
+      name: "runtime-fish-alloc",
+      args: [
+        FISH_RUNTIME_UNIT,
+        fishAllocPath,
+        ...(release ? ["--release"] : none),
+        ...(target.triple !== "" ? ["--target", target.triple] : none),
+      ],
+      inputs: [fishAllocPath, fishAllocCorePath],
+    });
+  }
   for (const spec of fishRuntimeUnits(activeOverrides)) {
     const needed =
       spec.group === "core" ||
@@ -17833,11 +17854,11 @@ async function main(): Promise<void> {
   const allocator = values.allocator;
   if (allocator !== undefined && command !== "build")
     fail(
-      `fishc ${command ?? ""}: '--allocator' chooses the allocator a built binary links; build with 'fishc build --allocator=mimalloc|jemalloc', then run the binary it writes`,
+      `fishc ${command ?? ""}: '--allocator' chooses the allocator a built binary links; build with 'fishc build --allocator=mimalloc|jemalloc|fish', then run the binary it writes`,
     );
   if (allocator !== undefined && !ALLOCATORS.includes(allocator))
     fail(
-      `fishc build: '--allocator' takes mimalloc or jemalloc, not '${allocator}'; leave it out for the system allocator`,
+      `fishc build: '--allocator' takes mimalloc, jemalloc or fish, not '${allocator}'; leave it out for the system allocator`,
     );
   if (values.sanitize !== undefined && command !== "build")
     fail(

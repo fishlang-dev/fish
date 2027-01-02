@@ -1058,6 +1058,12 @@ static void fsh_alloc_budget_uncharge(int64_t size);
 #include <jemalloc/jemalloc.h>
 #define fsh_malloc(n) mallocx((n) ? (size_t)(n) : 1, 0)
 #define fsh_free(p) dallocx(p, 0)
+#elif defined(FSH_ALLOC_FISH)
+extern void *fsh_fish_alloc(int64_t size);
+extern void fsh_fish_free(void *p);
+extern int64_t fsh_fish_usable_size(void *p);
+#define fsh_malloc(n) fsh_fish_alloc((int64_t)(n))
+#define fsh_free(p) fsh_fish_free(p)
 #else
 #define fsh_malloc(n) malloc(n)
 #define fsh_free(p) free(p)
@@ -1069,6 +1075,8 @@ static void fsh_alloc_budget_uncharge(int64_t size);
 #define fsh_block_bytes(p) (int64_t)mi_usable_size(p)
 #elif defined(FSH_ALLOC_JEMALLOC)
 #define fsh_block_bytes(p) (int64_t)sallocx(p, 0)
+#elif defined(FSH_ALLOC_FISH)
+#define fsh_block_bytes(p) fsh_fish_usable_size(p)
 #elif defined(__APPLE__)
 #include <malloc/malloc.h>
 #define fsh_block_bytes(p) (int64_t)malloc_size(p)

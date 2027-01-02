@@ -707,13 +707,30 @@ int64_t fsh_rt_fd_call(int64_t which, int64_t fd, int64_t value) {
 // where a private mapping on macOS keeps handing back pages it had read ahead. Each live mapping's
 // range is in fsh_maps, so the fault handler turns a fault inside one into a panic; a fault
 // anywhere else gets the action that was there before, and repeats as it would have.
-#if defined(_WIN32) || defined(__wasi__)
+#if defined(_WIN32)
+int64_t fsh_rt_mmap_map(int64_t fd, int64_t length) {
+  if (fd < 0) {
+    if (length <= 0) return -EINVAL;
+    void *at = VirtualAlloc(NULL, (size_t)length, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    return at ? (int64_t)(uintptr_t)at : -ENOMEM;
+  }
+  return FSH_VIRTUAL ? -ENOTSUP : -ENOSYS;
+}
+void fsh_rt_mmap_unmap(int64_t at, int64_t length) {
+  (void)length;
+  if (at > 0) VirtualFree((void *)(uintptr_t)at, 0, MEM_RELEASE);
+}
+#elif defined(__wasi__)
 int64_t fsh_rt_mmap_map(int64_t fd, int64_t length) { return FSH_VIRTUAL ? -ENOTSUP : -ENOSYS; }
 void fsh_rt_mmap_unmap(int64_t at, int64_t length) {}
 #else
 #include <sys/mman.h>
+#ifndef MAP_ANON
+#define MAP_ANON MAP_ANONYMOUS
+#endif
 #define FSH_MAPS 256
 static uintptr_t fsh_maps[FSH_MAPS][2];
+static int64_t fsh_maps_count = 0;
 static struct sigaction fsh_maps_bus, fsh_maps_segv;
 static pthread_once_t fsh_maps_once = PTHREAD_ONCE_INIT;
 
@@ -745,9 +762,16 @@ static void fsh_maps_start(void) {
   sigaction(SIGSEGV, &caught, &fsh_maps_segv);
 }
 
-// The mapping's address, or -errno. A mapping past the table's room still works; a truncation
-// under it crashes with SIGBUS rather than panicking.
+// The mapping's address, or -errno. When `fd < 0`, allocates an anonymous read-write private
+// mapping directly from the OS (used by the Fish allocator); otherwise maps the file read-only
+// and shared. A file mapping past the table's room still works; a truncation under it crashes
+// with SIGBUS rather than panicking.
 int64_t fsh_rt_mmap_map(int64_t fd, int64_t length) {
+  if (fd < 0) {
+    if (length <= 0) return -EINVAL;
+    void *at = mmap(NULL, (size_t)length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    return at == MAP_FAILED ? -errno : (int64_t)(uintptr_t)at;
+  }
   if (FSH_VIRTUAL) return -ENOTSUP;
   pthread_once(&fsh_maps_once, fsh_maps_start);
   void *at = mmap(NULL, (size_t)length, PROT_READ, MAP_SHARED, (int)fd, 0);
@@ -757,17 +781,21 @@ int64_t fsh_rt_mmap_map(int64_t fd, int64_t length) {
     if (__atomic_load_n(&fsh_maps[i][0], __ATOMIC_ACQUIRE) != 0) continue;
     if (!__atomic_compare_exchange_n(&fsh_maps[i][0], &free_slot, (uintptr_t)at, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) continue;
     __atomic_store_n(&fsh_maps[i][1], (uintptr_t)at + (uintptr_t)length, __ATOMIC_RELEASE);
+    __atomic_fetch_add(&fsh_maps_count, 1, __ATOMIC_RELAXED);
     break;
   }
   return (int64_t)(uintptr_t)at;
 }
 
 void fsh_rt_mmap_unmap(int64_t at, int64_t length) {
-  for (int i = 0; i < FSH_MAPS; i++) {
-    if (__atomic_load_n(&fsh_maps[i][0], __ATOMIC_ACQUIRE) != (uintptr_t)at) continue;
-    __atomic_store_n(&fsh_maps[i][1], 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&fsh_maps[i][0], 0, __ATOMIC_RELEASE);
-    break;
+  if (__atomic_load_n(&fsh_maps_count, __ATOMIC_RELAXED) > 0) {
+    for (int i = 0; i < FSH_MAPS; i++) {
+      if (__atomic_load_n(&fsh_maps[i][0], __ATOMIC_ACQUIRE) != (uintptr_t)at) continue;
+      __atomic_store_n(&fsh_maps[i][1], 0, __ATOMIC_RELEASE);
+      __atomic_store_n(&fsh_maps[i][0], 0, __ATOMIC_RELEASE);
+      __atomic_fetch_sub(&fsh_maps_count, 1, __ATOMIC_RELAXED);
+      break;
+    }
   }
   munmap((void *)(uintptr_t)at, (size_t)length);
 }
