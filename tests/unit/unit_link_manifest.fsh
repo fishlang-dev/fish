@@ -285,6 +285,9 @@ test("emit-unit-manifest and link-units link prebuilt .o units and run with iden
         looked,
         false,
         false,
+        false,
+        undefined,
+        false,
         manifestPath,
       );
 
@@ -371,6 +374,7 @@ test("emit-unit-manifest and link-units link prebuilt .o units and run with iden
         hostTarget(),
         undefined,
         false,
+        false,
         manifestPath,
       );
 
@@ -423,6 +427,7 @@ test("emit-unit-manifest and link-units link prebuilt .o units and run with iden
             : p.endsWith("math_lib.test.fsh")
               ? mutatedTest
               : undefined,
+        false,
         false,
         manifestPath,
       );
@@ -479,6 +484,7 @@ test("emit-unit-manifest and link-units link prebuilt .o units and run with iden
         optTarget,
         undefined,
         false,
+        false,
         manifestPath,
       );
       assert(
@@ -501,6 +507,7 @@ test("emit-unit-manifest and link-units link prebuilt .o units and run with iden
         false,
         hostTarget(),
         undefined,
+        false,
         false,
         join(dir, "does-not-exist.json"),
       );
@@ -551,6 +558,7 @@ test("emit-unit-manifest and link-units link prebuilt .o units and run with iden
         false,
         hostTarget(),
         undefined,
+        false,
         false,
         manifestPath,
       );

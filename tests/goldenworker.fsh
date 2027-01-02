@@ -3,7 +3,7 @@
 // restarting it automatically if it ever crashes unexpectedly and falling back cleanly when
 // the configured `fishc` binary does not support worker mode.
 import { spawn as spawnChild, spawnSync } from "std:child_process";
-import { chmodSync, rmSync } from "std:fs";
+import { chmodSync, existsSync, readFileSync, rmSync } from "std:fs";
 import { tmpdir } from "std:os";
 import { join } from "std:path";
 import { environment, ran, type Outcome } from "./harness.fsh";
@@ -26,6 +26,7 @@ export type WorkerRequest = {
   flags?: string[];
   runtimeUnits?: string[];
   leaks?: boolean;
+  sim?: boolean;
   debug?: boolean;
   locked?: boolean;
   offline?: boolean;
@@ -40,6 +41,7 @@ export type WorkerResponse = {
   exitCode: i64;
   stdout: string;
   stderr: string;
+  reached?: string[];
 };
 
 function emptyOutcome(): Outcome {
@@ -80,6 +82,7 @@ export function workerRequestFromCliArgs(
   let flags: string[] = [];
   let runtimeUnits: string[] = [];
   let leaks = false;
+  let sim = false;
   let debug = false;
   let locked = false;
   let offline = false;
@@ -123,6 +126,8 @@ export function workerRequestFromCliArgs(
       runtimeUnits.push(args[++i]!.clone());
     } else if (a === "--leaks") {
       leaks = true;
+    } else if (a === "--sim") {
+      sim = true;
     } else if (a === "-g" || a === "--debug") {
       debug = true;
     } else if (a === "--locked") {
@@ -156,6 +161,7 @@ export function workerRequestFromCliArgs(
     flags,
     runtimeUnits,
     leaks,
+    sim: sim ? true : undefined,
     debug,
     locked,
     offline,
@@ -298,6 +304,8 @@ export class FishcWorker {
   enabled: boolean;
   nextId: i64;
   restarts: i64;
+  lastReached: string[];
+  reachOutDir: string;
   pending: u8[];
   active: ActiveWorker | undefined;
 
@@ -306,6 +314,7 @@ export class FishcWorker {
     env: { [name: string]: string },
     workerArgs: string[] = ["worker"],
     enabled = true,
+    reachOutDir: string = "",
   ) {
     this.fishc = fishc;
     this.env = env;
@@ -313,8 +322,16 @@ export class FishcWorker {
     this.enabled = enabled;
     this.nextId = 0;
     this.restarts = 0;
+    this.lastReached = [];
+    this.reachOutDir = reachOutDir;
     this.pending = [];
     this.active = undefined;
+  }
+
+  takeReached(this: Mut<this>): string[] {
+    const out = this.lastReached.clone();
+    this.lastReached = [];
+    return out;
   }
 
   private async start(this: Mut<this>): Promise<void> throws IoError {
@@ -482,6 +499,8 @@ export class FishcWorker {
             stderr: `fishc worker response id mismatch: expected '${req.id}', got '${resp.id}'\n`,
           };
         }
+        this.lastReached =
+          resp.reached !== undefined ? resp.reached!.clone() : [];
         return {
           ...emptyOutcome(),
           stdout: resp.stdout,
@@ -504,31 +523,53 @@ export class FishcWorker {
     };
   }
 
+  private async runSubprocess(
+    this: Mut<this>,
+    args: Ref<string[]>,
+    cwd: string,
+    timeoutMs: i64,
+  ): Promise<Outcome> throws IoError {
+    let env = this.env.clone();
+    let reachFile = "";
+    if (this.reachOutDir !== "") {
+      const seq = WORKER_SOCKET_SEQ.add(1);
+      reachFile = join(this.reachOutDir, `fnreach-${process.pid}-${seq}.txt`);
+      env["FISH_FN_REACH_OUT"] = reachFile.clone();
+    }
+    try {
+      const out = await ran(args.clone(), cwd, env, null, timeoutMs);
+      if (reachFile !== "" && existsSync(reachFile)) {
+        let reached: string[] = [];
+        for (const raw of readFileSync(reachFile, "utf8").split("\n")) {
+          const t = raw.trim();
+          if (t !== "") reached.push(t);
+        }
+        this.lastReached = reached;
+      }
+      return out;
+    } finally {
+      if (reachFile !== "") {
+        try {
+          rmSync(reachFile, { force: true });
+        } catch (_e) {}
+      }
+    }
+  }
+
   async runArgs(
     this: Mut<this>,
     args: Ref<string[]>,
     cwd: string,
     timeoutMs: i64 = 300000,
   ): Promise<Outcome> throws IoError {
+    this.lastReached = [];
     if (!this.enabled) {
-      return await ran(
-        args.clone(),
-        cwd,
-        this.env.clone(),
-        null,
-        timeoutMs,
-      );
+      return await this.runSubprocess(args, cwd, timeoutMs);
     }
     this.nextId++;
     const req = workerRequestFromCliArgs(`r${this.nextId}`, args, cwd);
     if (req === undefined) {
-      return await ran(
-        args.clone(),
-        cwd,
-        this.env.clone(),
-        null,
-        timeoutMs,
-      );
+      return await this.runSubprocess(args, cwd, timeoutMs);
     }
     return await this.runRequest(req!, timeoutMs);
   }

@@ -8,6 +8,7 @@ import {
   literalOf,
   textOf,
 } from "./layout.fsh";
+import { nullPointerMember } from "./sizes.fsh";
 import { made } from "./match.fsh";
 import {
   EMBEDDED,
@@ -334,46 +335,81 @@ export class Glue<H extends CodegenHost> {
           : `call void @${release}(ptr %v)`,
       );
     } else if (r.kind === "union") {
-      // The copy starts as the value itself, which is right for members owning nothing.
-      const copy = kind === "copy" ? this.host.alloca(t) : "";
-      if (copy !== "") this.host.emit(`store ${t} %v, ptr ${copy}`);
-      const tag = this.host.temp();
-      inPlace = indirect && kind === "drop";
-      const held = inPlace ? this.host.temp() : "";
-      if (inPlace) {
-        this.host.emit(`${tag} = load i32, ptr %v.at`);
-        this.host.emit(`${held} = getelementptr ${t}, ptr %v.at, i32 0, i32 1`);
-      } else this.host.emit(`${tag} = extractvalue ${t} %v, 0`);
-      const owners = r.members.filter((type) => this.host.needsDrop(type));
-      const cases = owners.map(() => this.host.label());
-      const end = this.host.label();
-      this.host.emit(
-        `switch i32 ${tag}, label %${end} [ ${owners.map((m, i) => `i32 ${r.members.indexOf(m)}, label %${cases[i as usize]!}`).join(" ")} ]`,
-      );
-      let iAt: usize = 0;
-      for (const m of owners) {
-        const i = iAt;
-        iAt++;
-        this.host.startBlock(cases[i as usize]!);
-        if (inPlace) {
-          const old = this.host.temp();
-          this.statements().droppedAt(held, old, m);
+      const other = nullPointerMember(this.host.tables.typing, type);
+      if (other !== undefined) {
+        inPlace = indirect && kind === "drop";
+        if (this.host.needsDrop(other)) {
+          let p = "%v";
+          if (inPlace) {
+            p = this.host.temp();
+            this.host.emit(`${p} = load ptr, ptr %v.at`);
+          }
+          const some = this.host.temp();
+          const nonNull = this.host.label();
+          const end = this.host.label();
+          const entryBlock = this.host.block;
+          this.host.emit(`${some} = icmp ne ptr ${p}, null`);
+          this.host.emit(`br i1 ${some}, label %${nonNull}, label %${end}`);
+          this.host.startBlock(nonNull);
+          let part = "";
+          if (inPlace) {
+            const old = this.host.temp();
+            this.statements().droppedAt("%v.at", old, other);
+          } else {
+            part = each(this.host, "%v", other, false);
+          }
+          const nonNullEnd = this.host.block;
           this.host.emit(`br label %${end}`);
-          continue;
+          this.host.startBlock(end);
+          if (kind === "copy") {
+            result = this.host.temp();
+            this.host.emit(
+              `${result} = phi ptr [ null, %${entryBlock} ], [ ${part}, %${nonNullEnd} ]`,
+            );
+          }
         }
-        // One member's copy, made on its own path, so nothing else is pending beside it.
-        const convert2 = this.host.convert("%v", type, m);
-        const part = each(this.host, convert2, m, false);
+      } else {
+        // The copy starts as the value itself, which is right for members owning nothing.
+        const copy = kind === "copy" ? this.host.alloca(t) : "";
+        if (copy !== "") this.host.emit(`store ${t} %v, ptr ${copy}`);
+        const tag = this.host.temp();
+        inPlace = indirect && kind === "drop";
+        const held = inPlace ? this.host.temp() : "";
+        if (inPlace) {
+          this.host.emit(`${tag} = load i32, ptr %v.at`);
+          this.host.emit(`${held} = getelementptr ${t}, ptr %v.at, i32 0, i32 1`);
+        } else this.host.emit(`${tag} = extractvalue ${t} %v, 0`);
+        const owners = r.members.filter((type) => this.host.needsDrop(type));
+        const cases = owners.map(() => this.host.label());
+        const end = this.host.label();
+        this.host.emit(
+          `switch i32 ${tag}, label %${end} [ ${owners.map((m, i) => `i32 ${r.members.indexOf(m)}, label %${cases[i as usize]!}`).join(" ")} ]`,
+        );
+        let iAt: usize = 0;
+        for (const m of owners) {
+          const i = iAt;
+          iAt++;
+          this.host.startBlock(cases[i as usize]!);
+          if (inPlace) {
+            const old = this.host.temp();
+            this.statements().droppedAt(held, old, m);
+            this.host.emit(`br label %${end}`);
+            continue;
+          }
+          // One member's copy, made on its own path, so nothing else is pending beside it.
+          const convert2 = this.host.convert("%v", type, m);
+          const part = each(this.host, convert2, m, false);
+          if (copy !== "") {
+            const line = `store ${t} ${this.host.convert(part, m, type)}, ptr ${copy}`;
+            this.host.emit(line);
+          }
+          this.host.emit(`br label %${end}`);
+        }
+        this.host.startBlock(end);
         if (copy !== "") {
-          const line = `store ${t} ${this.host.convert(part, m, type)}, ptr ${copy}`;
-          this.host.emit(line);
+          result = this.host.temp();
+          this.host.emit(`${result} = load ${t}, ptr ${copy}`);
         }
-        this.host.emit(`br label %${end}`);
-      }
-      this.host.startBlock(end);
-      if (copy !== "") {
-        result = this.host.temp();
-        this.host.emit(`${result} = load ${t}, ptr ${copy}`);
       }
     } else {
       const whole =

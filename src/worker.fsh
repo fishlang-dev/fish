@@ -24,6 +24,7 @@ export type WorkerRequest = {
   flags?: string[];
   runtimeUnits?: string[];
   leaks?: boolean;
+  sim?: boolean;
   debug?: boolean;
   locked?: boolean;
   offline?: boolean;
@@ -40,6 +41,7 @@ export type WorkerResponse = {
   exitCode: i64;
   stdout: string;
   stderr: string;
+  reached?: string[];
 };
 
 export type ParsedWorkerRequest = {
