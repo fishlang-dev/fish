@@ -310,6 +310,9 @@ export type Session = {
   // A build that reads nothing of its check once the program is emitted, so the checker empties
   // the tables of instances that are never compiled as each one's check ends.
   plain?: boolean;
+  // When true, check and compile only what entry roots (main, exports, startup, init, comptime)
+  // reach rather than eagerly checking all declared functions and classes.
+  reachableOnly?: boolean;
   borrows?: BorrowEvent[];
   ownership?: OwnershipLint;
   comptimeSteps?: i64;

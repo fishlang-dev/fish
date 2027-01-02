@@ -287,6 +287,7 @@ function checkedPrepared(
   open: Ref<Map<string, string>>,
 ): Kept {
   let { compilation, loaded, contents, key } = prepared;
+  const reachableOnly = compilation.session.reachableOnly === true;
   // The check on disk is noted, but what is checked here is kept for a rebuild or an editor, which
   // need the checked program itself; only `fishc check` takes the warnings a hit gives instead.
   const found = key !== "" ? readCheck(checkPath(key), key) : undefined;
@@ -295,7 +296,8 @@ function checkedPrepared(
     found !== undefined ? "cache hit" : "cache miss",
   );
   let made = checkedLoaded(compilation, loaded, false, editing, open);
-  if (key !== "" && found === undefined) kept(key, made.checked);
+  if (key !== "" && found === undefined && !reachableOnly)
+    kept(key, made.checked);
   return {
     checked: made.checked,
     parts: made.parts,
@@ -314,6 +316,7 @@ async function checkedPreparedAsync(
   open: Ref<Map<string, string>>,
 ): Promise<Kept> {
   let { compilation, loaded, contents, key } = prepared;
+  const reachableOnly = compilation.session.reachableOnly === true;
   const found = key !== "" ? readCheck(checkPath(key), key) : undefined;
   noteCache(
     compilation.session,
@@ -326,7 +329,8 @@ async function checkedPreparedAsync(
     editing,
     open,
   );
-  if (key !== "" && found === undefined) kept(key, made.checked);
+  if (key !== "" && found === undefined && !reachableOnly)
+    kept(key, made.checked);
   return {
     checked: made.checked,
     parts: made.parts,
