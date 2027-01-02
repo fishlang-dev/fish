@@ -2690,6 +2690,39 @@ function newModuleExports(): ModuleExports {
   };
 }
 
+function canonicalPrimitiveTy(node: Ref<TypeNode>): Ty | undefined {
+  if (node.kind !== "ref" || node.args.length > 0) return undefined;
+  const name = node.name;
+  if (name === "any") return TY_ANY;
+  if (name === "unknown") return TY_UNKNOWN;
+  if (name === "never") return TY_NEVER;
+  if (name === "void") return TY_VOID;
+  if (name === "undefined") return TY_UNDEFINED;
+  if (name === "null") return TY_NULL;
+  if (name === "boolean" || name === "bool") return TY_BOOLEAN;
+  if (
+    name === "number" ||
+    name === "i8" ||
+    name === "i16" ||
+    name === "i32" ||
+    name === "i64" ||
+    name === "u8" ||
+    name === "u16" ||
+    name === "u32" ||
+    name === "u64" ||
+    name === "f32" ||
+    name === "f64" ||
+    name === "usize" ||
+    name === "isize"
+  )
+    return TY_NUMBER;
+  if (name === "string") return TY_STRING;
+  if (name === "bigint") return TY_BIGINT;
+  if (name === "symbol") return TY_SYMBOL;
+  if (name === "object" || name === "Object") return TY_OBJECT_PRIM;
+  return undefined;
+}
+
 function preRegisterStmt(
   c: Mut<TsChecker>,
   s: Ref<Stmt>,
@@ -2719,8 +2752,9 @@ function preRegisterStmt(
     }
   } else if (s.kind === "typeAlias") {
     if (!currentScope(c).types.has(s.name)) {
-      const placeholder = mkObject(c.arena, [], s.name);
-      currentScope(c).types.set(s.name, { typeParams: [], body: placeholder });
+      const prim = canonicalPrimitiveTy(s.type);
+      const body = prim !== undefined ? prim! : mkObject(c.arena, [], s.name);
+      currentScope(c).types.set(s.name, { typeParams: [], body });
     }
   } else if (s.kind === "enum") {
     registerEnum(c, s, false, exports, false);
@@ -2802,7 +2836,7 @@ function hoistStmt(
     let body = resolveTypeNode(c, s.type);
     popScope(c);
     const existingRef = currentScope(c).types.get(s.name);
-    if (existingRef !== undefined && existingRef!.body >= 12) {
+    if (body >= 12 && existingRef !== undefined && existingRef!.body >= 12) {
       const slot = existingRef!.body;
       c.arena.nodes[slot] = cloneTypeDesc(c.arena.nodes[body]);
       body = slot;

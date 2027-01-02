@@ -628,3 +628,30 @@ export function useA(): number {
   }
 });
 
+test("primitive type aliases preserve canonical primitive IDs including forward references", () => {
+  const valid = `
+interface A {
+  id: UserId;
+}
+type UserId = number;
+type Str = string;
+
+const id: UserId = 42;
+const s: Str = "hi";
+const n: number = s.length;
+const a: A = { id: 7 };
+if (id && n && a.id) {}
+`;
+  const ok = checkTsSource(valid, "prim_alias_ok.ts");
+  same(codesOf(ok), "", "primitive type aliases and forward refs should pass");
+
+  const invalid = `
+type UserId = number;
+const bad: UserId = "nope";
+if (bad) {}
+`;
+  const errs = checkTsSource(invalid, "prim_alias_bad.ts");
+  same(codesOf(errs), "TS2322", "string must not be assignable to number alias");
+});
+
+
