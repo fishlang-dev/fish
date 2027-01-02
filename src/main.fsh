@@ -249,6 +249,11 @@ import {
   startupShim,
 } from "./mcu.fsh";
 import {
+  attachStdImage,
+  bundledStdImagePath,
+  writeStdCheckImage,
+} from "./std_image.fsh";
+import {
   DEFAULT_UNIKERNEL_ARENA,
   unikernelBoardSource,
   unikernelLinkerScript,
@@ -14963,8 +14968,26 @@ async function main(): Promise<void> {
         flags: flagsCopy(buildFlags),
         overflowChecks,
       };
+    attachStdImage(made);
     return made;
   };
+  if (command === "emit-std-image") {
+    const outPath =
+      values.out !== undefined && values.out! !== ""
+        ? values.out!
+        : named !== undefined && named! !== ""
+          ? named!
+          : bundledStdImagePath();
+    try {
+      const emitted = writeStdCheckImage(outPath);
+      console.log(
+        `wrote ${outPath} (${emitted.byteLength} bytes, ${emitted.image.sections.length} sections, ${emitted.image.instances.length} std instances, digest ${emitted.image.stdDigest.slice(0, 16)})`,
+      );
+      process.exit(0);
+    } catch (e) {
+      fail(`fishc emit-std-image: ${e.message}`);
+    }
+  }
   if (command === "daemon" && positionals.length === 1)
     await serveDaemon(daemonBuild);
   if (

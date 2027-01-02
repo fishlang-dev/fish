@@ -633,6 +633,12 @@ export const COMMANDS: Command[] = [
     summary: "list the commands, or show one's usage",
     usage: ["fishc help [<command>]"],
   },
+  {
+    name: "emit-std-image",
+    summary:
+      "write a saved binary image of std's checked declarations and instance summaries for fast startup",
+    usage: ["fishc emit-std-image [-o <out.fshimg> | <out.fshimg>]"],
+  },
 ];
 
 export function commandNamed(name: string): Command | undefined {
