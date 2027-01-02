@@ -1055,6 +1055,16 @@ To fix it, grant the capability if the package should have it, have the macro ke
 To fix it, pass any needed authority explicitly as typed capability parameters (such as interfaces or closures from the host), or explicitly grant the capability with '--allow-cap <name>' or in fish.toml.`,
     },
   },
+  E0915: {
+    title: "an import that violates a declared module boundary in fish.toml",
+    long: {
+      text: `A package's fish.toml declares module boundaries under [boundaries] that restrict which layers may reach which other layers, directly or transitively. An import in this package crosses a forbidden boundary.
+
+The error names the source layer, the target layer, the violated rule, and the exact import chain from the source file to the forbidden target.
+
+To fix it, remove or invert the offending import, move shared types or helpers into an allowed lower layer, or update the [boundaries] rules in fish.toml.`,
+    },
+  },
 
   E1001: { title: "an operation that needs 'unsafe'" },
   E1002: { title: "invalid C function declaration" },

@@ -640,6 +640,27 @@ export const MANIFEST_SECTIONS: ManifestSectionSpec[] = [
       },
     ],
   },
+  {
+    name: "boundaries",
+    doc: "Declared module boundary layers and import reachability rules enforced during `fishc check` and `fishc build`.",
+    keys: [
+      {
+        name: "layers",
+        doc: "Table mapping each layer name to package-relative glob patterns selecting the files in that layer.",
+        valueType: "table",
+      },
+      {
+        name: "allow",
+        doc: "Table mapping each layer name to the list of other layer names it is allowed to reach (directly or transitively).",
+        valueType: "table",
+      },
+      {
+        name: "deny",
+        doc: "Table mapping each layer name to the list of other layer names it is forbidden from reaching (directly or transitively).",
+        valueType: "table",
+      },
+    ],
+  },
 ];
 
 // Look up a section spec by exact table name (including `""` and `"profile"`).

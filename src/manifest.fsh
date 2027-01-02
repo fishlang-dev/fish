@@ -120,7 +120,20 @@ export type Manifest = {
   licenses?: LicensePolicy;
   app?: AppConfig;
   prebuilt?: PrebuiltConfig;
+  boundaries?: BoundariesConfig;
   dir: string;
+};
+// One named layer under `[boundaries]`: package-relative globs selecting its files, and optional
+// `allow` (whitelist) and/or `deny` (blacklist) lists of target layer names.
+export type BoundaryLayer = {
+  name: string;
+  files: string[];
+  allow?: string[];
+  deny?: string[];
+};
+// `[boundaries]` module reachability rules enforced during `fishc check` and `fishc build`.
+export type BoundariesConfig = {
+  layers: BoundaryLayer[];
 };
 // `[prebuilt]` stable ABI prebuilt package metadata for `fishc build --lib=prebuilt`.
 export type PrebuiltConfig = {
@@ -261,6 +274,24 @@ export function readManifest(src: string, dir: string): Manifest {
           [name],
           found[0]!.start,
           found[0]!.end,
+        );
+      continue;
+    }
+    if (name.startsWith("boundaries.")) {
+      if (Array.isArray(found))
+        throw new CompileError(
+          "E0905",
+          `'[${name}]' must be a table, not an array of tables`,
+          found[0]!.start,
+          found[0]!.end,
+        );
+      const sub = name.slice("boundaries.".length as i64);
+      if (sub === "" || sub.includes("."))
+        throw new CompileError(
+          "E0905",
+          `invalid '[${name}]' table; declare layers as [boundaries.<layer>] or under [boundaries.layers]`,
+          found.start,
+          found.end,
         );
       continue;
     }
@@ -581,7 +612,332 @@ export function readManifest(src: string, dir: string): Manifest {
   if (licenses !== undefined) made.licenses = licenses;
   const app = appConfigIn(tables.get("app"));
   if (app !== undefined) made.app = app;
+  const boundaries = boundariesIn(tables);
+  if (boundaries !== undefined) made.boundaries = boundaries;
   return made;
+}
+
+const BOUNDARY_LAYER_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+
+// Validates a glob list for a `[boundaries]` layer: non-empty array of package-relative globs.
+/** @throws {CompileError} */
+function boundaryGlobsIn(
+  val: Ref<SpannedValue>,
+  layerName: string,
+): string[] {
+  const list: Ref<TomlValue> = val.value;
+  if (!Array.isArray(list) || list.length === 0)
+    throw new CompileError(
+      "E0905",
+      `boundary layer '${layerName}' must list one or more file globs, as in ["src/${layerName}/**"]`,
+      val.start,
+      val.end,
+    );
+  let out: string[] = [];
+  for (const item of list) {
+    const g: Ref<TomlValue> = item.value;
+    if (typeof g !== "string")
+      throw new CompileError(
+        "E0905",
+        `boundary layer '${layerName}' file globs must be strings`,
+        item.start,
+        item.end,
+      );
+    if (
+      g === "" ||
+      g.startsWith("/") ||
+      /^[A-Za-z]:/.test(g) ||
+      g.split("/").includes("..")
+    )
+      throw new CompileError(
+        "E0905",
+        `boundary glob '${g}' in layer '${layerName}' must be a non-empty path inside the package`,
+        item.start,
+        item.end,
+      );
+    out.push(g);
+  }
+  return out;
+}
+
+// Validates a list of target layer names for `allow` or `deny`.
+/** @throws {CompileError} */
+function boundaryTargetListIn(
+  val: Ref<SpannedValue>,
+  layerName: string,
+  kind: "allow" | "deny",
+): Spanned<string>[] {
+  const list: Ref<TomlValue> = val.value;
+  if (!Array.isArray(list))
+    throw new CompileError(
+      "E0905",
+      `boundary '${kind}' for layer '${layerName}' must be an array of layer names`,
+      val.start,
+      val.end,
+    );
+  let out: Spanned<string>[] = [];
+  let seen = new Set<string>();
+  for (const item of list) {
+    const name: Ref<TomlValue> = item.value;
+    if (typeof name !== "string" || name === "")
+      throw new CompileError(
+        "E0905",
+        `boundary '${kind}' for layer '${layerName}' must contain layer name strings`,
+        item.start,
+        item.end,
+      );
+    if (seen.has(name))
+      throw new CompileError(
+        "E0905",
+        `duplicate layer '${name}' in boundary '${kind}' for layer '${layerName}'`,
+        item.start,
+        item.end,
+      );
+    seen.add(name);
+    out.push({ value: `${name}`, start: item.start, end: item.end });
+  }
+  return out;
+}
+
+// Reads a table-valued key from `[boundaries]` or `[boundaries.<subName>]` (rejecting both at once).
+/** @throws {CompileError} */
+function boundaryRuleMapIn(
+  tables: Ref<Map<string, Table | Table[]>>,
+  rootTable: Ref<Table | undefined>,
+  subName: "layers" | "allow" | "deny",
+): Map<string, { key: Spanned<string>; value: SpannedValue }> {
+  let out = new Map<string, { key: Spanned<string>; value: SpannedValue }>();
+  if (rootTable !== undefined) {
+    const inlineEntry = rootTable!.keys.get(subName);
+    if (inlineEntry !== undefined) {
+      const v: Ref<TomlValue> = inlineEntry.value.value;
+      if (!(v instanceof Map))
+        throw new CompileError(
+          "E0905",
+          `'[boundaries] ${subName}' must be a table mapping layer names to arrays`,
+          inlineEntry.value.start,
+          inlineEntry.value.end,
+        );
+      for (const e of v.values())
+        out.set(e.key.value, {
+          key: { value: e.key.value, start: e.key.start, end: e.key.end },
+          value: e.value.clone(),
+        });
+    }
+  }
+  const subTable = tables.get(`boundaries.${subName}`);
+  if (subTable !== undefined && !Array.isArray(subTable)) {
+    for (const e of subTable.keys.values()) {
+      if (out.has(e.key.value))
+        throw new CompileError(
+          "E0905",
+          `duplicate boundary '${subName}' entry for layer '${e.key.value}'`,
+          e.key.start,
+          e.key.end,
+        );
+      out.set(e.key.value, {
+        key: { value: e.key.value, start: e.key.start, end: e.key.end },
+        value: e.value.clone(),
+      });
+    }
+  }
+  return out;
+}
+
+// `[boundaries]` module reachability rules: supports both `[boundaries]` with `layers`/`allow`/`deny`
+// tables (inline or `[boundaries.layers]`/`[boundaries.allow]`/`[boundaries.deny]`) and per-layer
+// sub-tables `[boundaries.<layer>]` with `files`, optional `allow`, and optional `deny`.
+/** @throws {CompileError} */
+function boundariesIn(
+  tables: Ref<Map<string, Table | Table[]>>,
+): BoundariesConfig | undefined {
+  const rawRoot = tables.get("boundaries");
+  const rootTable: Table | undefined =
+    rawRoot !== undefined && !Array.isArray(rawRoot) ? rawRoot.clone() : undefined;
+  let hasAny = rootTable !== undefined;
+  for (const name of tables.keys()) {
+    if (name.startsWith("boundaries.")) {
+      hasAny = true;
+      break;
+    }
+  }
+  if (!hasAny) return undefined;
+
+  let layerOrder: string[] = [];
+  let layerFiles = new Map<string, string[]>();
+  let layerAllows = new Map<string, { key: Spanned<string>; targets: Spanned<string>[] }>();
+  let layerDenies = new Map<string, { key: Spanned<string>; targets: Spanned<string>[] }>();
+
+  // 1. Collect from `layers` / `[boundaries.layers]`.
+  const layersMap = boundaryRuleMapIn(tables, rootTable, "layers");
+  for (const [layerName, entry] of layersMap) {
+    if (!BOUNDARY_LAYER_NAME.test(layerName))
+      throw new CompileError(
+        "E0905",
+        `invalid boundary layer name '${layerName}'; use letters, digits, '-' or '_', starting with a letter`,
+        entry.key.start,
+        entry.key.end,
+      );
+    const globs = boundaryGlobsIn(entry.value, layerName);
+    layerOrder.push(layerName);
+    layerFiles.set(layerName, globs);
+  }
+
+  // 2. Collect from `[boundaries.<layer>]` sub-tables (excluding reserved `layers`, `allow`, `deny`).
+  for (const [tableName, found] of tables) {
+    if (!tableName.startsWith("boundaries.") || Array.isArray(found)) continue;
+    const layerName = tableName.slice("boundaries.".length as i64);
+    if (layerName === "layers" || layerName === "allow" || layerName === "deny")
+      continue;
+    if (!BOUNDARY_LAYER_NAME.test(layerName))
+      throw new CompileError(
+        "E0905",
+        `invalid boundary layer name '${layerName}'; use letters, digits, '-' or '_', starting with a letter`,
+        found.start,
+        found.end,
+      );
+    if (layerFiles.has(layerName))
+      throw new CompileError(
+        "E0905",
+        `duplicate boundary layer '${layerName}'`,
+        found.start,
+        found.end,
+      );
+    for (const { key: k } of found.keys.values()) {
+      if (k.value !== "files" && k.value !== "allow" && k.value !== "deny")
+        throw new CompileError(
+          "E0905",
+          `unknown key '${k.value}' under [boundaries.${layerName}]; expected one of: files, allow, deny`,
+          k.start,
+          k.end,
+        );
+    }
+    const filesEntry = found.keys.get("files");
+    if (filesEntry === undefined)
+      throw new CompileError(
+        "E0905",
+        `[boundaries.${layerName}] must specify 'files = [...]'`,
+        found.start,
+        found.end,
+      );
+    const globs = boundaryGlobsIn(filesEntry.value, layerName);
+    layerOrder.push(layerName);
+    layerFiles.set(layerName, globs);
+    const allowEntry = found.keys.get("allow");
+    if (allowEntry !== undefined) {
+      const targets = boundaryTargetListIn(allowEntry.value, layerName, "allow");
+      layerAllows.set(layerName, {
+        key: { value: layerName, start: allowEntry.key.start, end: allowEntry.key.end },
+        targets,
+      });
+    }
+    const denyEntry = found.keys.get("deny");
+    if (denyEntry !== undefined) {
+      const targets = boundaryTargetListIn(denyEntry.value, layerName, "deny");
+      layerDenies.set(layerName, {
+        key: { value: layerName, start: denyEntry.key.start, end: denyEntry.key.end },
+        targets,
+      });
+    }
+  }
+
+  // 3. Collect from `allow` / `[boundaries.allow]` and `deny` / `[boundaries.deny]`.
+  const allowMap = boundaryRuleMapIn(tables, rootTable, "allow");
+  for (const [layerName, entry] of allowMap) {
+    if (layerAllows.has(layerName))
+      throw new CompileError(
+        "E0905",
+        `duplicate boundary 'allow' rule for layer '${layerName}'`,
+        entry.key.start,
+        entry.key.end,
+      );
+    const targets = boundaryTargetListIn(entry.value, layerName, "allow");
+    layerAllows.set(layerName, { key: entry.key.clone(), targets });
+  }
+  const denyMap = boundaryRuleMapIn(tables, rootTable, "deny");
+  for (const [layerName, entry] of denyMap) {
+    if (layerDenies.has(layerName))
+      throw new CompileError(
+        "E0905",
+        `duplicate boundary 'deny' rule for layer '${layerName}'`,
+        entry.key.start,
+        entry.key.end,
+      );
+    const targets = boundaryTargetListIn(entry.value, layerName, "deny");
+    layerDenies.set(layerName, { key: entry.key.clone(), targets });
+  }
+
+  // 4. Validate that every source and target layer name in `allow` and `deny` is a declared layer,
+  //    and that no target layer appears in both `allow` and `deny` for the same source layer.
+  for (const [srcLayer, rule] of layerAllows) {
+    if (!layerFiles.has(srcLayer))
+      throw new CompileError(
+        "E0905",
+        `unknown boundary layer '${srcLayer}' in 'allow'`,
+        rule.key.start,
+        rule.key.end,
+      );
+    for (const target of rule.targets) {
+      if (!layerFiles.has(target.value))
+        throw new CompileError(
+          "E0905",
+          `unknown boundary layer '${target.value}' in 'allow' for layer '${srcLayer}'`,
+          target.start,
+          target.end,
+        );
+    }
+  }
+  for (const [srcLayer, rule] of layerDenies) {
+    if (!layerFiles.has(srcLayer))
+      throw new CompileError(
+        "E0905",
+        `unknown boundary layer '${srcLayer}' in 'deny'`,
+        rule.key.start,
+        rule.key.end,
+      );
+    const allowRule = layerAllows.get(srcLayer);
+    for (const target of rule.targets) {
+      if (!layerFiles.has(target.value))
+        throw new CompileError(
+          "E0905",
+          `unknown boundary layer '${target.value}' in 'deny' for layer '${srcLayer}'`,
+          target.start,
+          target.end,
+        );
+      if (
+        allowRule !== undefined &&
+        allowRule!.targets.some((a) => a.value === target.value)
+      )
+        throw new CompileError(
+          "E0905",
+          `boundary layer '${srcLayer}' lists '${target.value}' in both 'allow' and 'deny'`,
+          target.start,
+          target.end,
+        );
+    }
+  }
+
+  let layers: BoundaryLayer[] = [];
+  for (const layerName of layerOrder) {
+    let layer: BoundaryLayer = {
+      name: layerName,
+      files: [...layerFiles.get(layerName)!],
+    };
+    const allowRule = layerAllows.get(layerName);
+    if (allowRule !== undefined) {
+      let allowNames: string[] = [];
+      for (const t of allowRule!.targets) allowNames.push(t.value);
+      layer.allow = allowNames;
+    }
+    const denyRule = layerDenies.get(layerName);
+    if (denyRule !== undefined) {
+      let denyNames: string[] = [];
+      for (const t of denyRule!.targets) denyNames.push(t.value);
+      layer.deny = denyNames;
+    }
+    layers.push(layer);
+  }
+  return { layers };
 }
 
 // `[app]` desktop webview metadata: title, identifier (or bundle-id), width, height, resizable, icon.
