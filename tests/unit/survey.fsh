@@ -506,7 +506,7 @@ test("forms that look alike are told apart", () => {
   );
   countsAre(
     'const r = new RegExp(p);\nconst t = s.replace(/a/g, "b").split(/,/);\nconst u = s.replace("a", "b");\n',
-    ["dynamicRegex: 1"],
+    [],
   );
   countsAre(
     'declare let d: number;\ndeclare global { var g: number; }\ndeclare module "m" { export const x: number; }\n',

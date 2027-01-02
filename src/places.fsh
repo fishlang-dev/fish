@@ -248,8 +248,9 @@ export function needsDrop(
     return true;
   if (type === undefined || typeof type === "string") return false;
   const r = typing.recRef(type);
-  // A pattern is a string, owned as one.
-  if (r.kind === "handle" || r.kind === "pattern") return true;
+  // A pattern is a string, owned as one; a regex may be heap-allocated at run time.
+  if (r.kind === "handle" || r.kind === "pattern" || r.kind === "regex")
+    return true;
   // A brand or a refinement is held as its base.
   if (r.kind === "brand") return needsDrop(typing, r.base);
   // A member kept behind a pointer owns the block that points to.

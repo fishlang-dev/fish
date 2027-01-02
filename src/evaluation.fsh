@@ -694,6 +694,46 @@ export class Evaluation<H extends CodegenHost> {
         const pattern = this.host.recOf(held);
         if (pattern?.kind === "regex") {
           const t = pattern;
+          if (t.any === true) {
+            const re = this.host.value(e.object, false);
+            if (e.name === "source" || e.name === "flags") {
+              const [fieldPtr, strVal] = [this.host.temp(), this.host.temp()];
+              this.host.emit(
+                `${fieldPtr} = getelementptr i8, ptr ${re}, i64 ${e.name === "source" ? 8 : 16}`,
+              );
+              this.host.emit(`${strVal} = load ptr, ptr ${fieldPtr}`);
+              return strVal;
+            }
+            const bit =
+              e.name === "hasIndices"
+                ? 512
+                : e.name === "global"
+                  ? 32
+                  : e.name === "ignoreCase"
+                    ? 64
+                    : e.name === "multiline"
+                      ? 128
+                      : e.name === "dotAll"
+                        ? 256
+                        : e.name === "unicode"
+                          ? 2048
+                          : e.name === "unicodeSets"
+                            ? 1024
+                            : 2;
+            const [flagsPtr, bits, masked, yes] = [
+              this.host.temp(),
+              this.host.temp(),
+              this.host.temp(),
+              this.host.temp(),
+            ];
+            this.host.emit(
+              `${flagsPtr} = getelementptr i8, ptr ${re}, i64 32`,
+            );
+            this.host.emit(`${bits} = load i32, ptr ${flagsPtr}`);
+            this.host.emit(`${masked} = and i32 ${bits}, ${bit}`);
+            this.host.emit(`${yes} = icmp ne i32 ${masked}, 0`);
+            return yes;
+          }
           if (e.name === "source") return this.host.text(t.source);
           if (e.name === "flags")
             return this.host.text(

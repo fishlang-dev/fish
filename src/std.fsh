@@ -21,10 +21,12 @@ import {
 } from "./namespaces.fsh";
 import {
   parseRange,
+  type Expr,
   type Pattern,
   type Stmt,
   type TypeNode,
 } from "./parser.fsh";
+import { knownText } from "./regex.fsh";
 import { SIMD_MASKS, SIMD_TYPES, TYPED_ARRAY_NAMES } from "./typing.fsh";
 import { readBytes, readText } from "std:comptime";
 
@@ -106,6 +108,31 @@ const URL_LIB = readText("src/std/url-lib.fsh");
 
 // URLPattern, which parses its string inputs with the URL library.
 const URL_PATTERN = readText("src/std/urlpattern.fsh");
+
+// Runtime RegExp parser and bytecode compiler, loaded lazily when a program constructs
+// `new RegExp(...)` with runtime arguments.
+function stripModuleSyntax(src: string): string {
+  return src
+    .replace(/^import\b[\s\S]*?from\s+"[^"]+";\n?/gm, "")
+    .replace(/^export /gm, "");
+}
+
+const EMOJI_SRC = readText("src/emoji.fsh");
+const UNIPROPS_SRC = readText("src/uniprops.fsh");
+const REGEX_FOLDS_SRC = readText("src/regex_folds.fsh");
+const REGEX_CORE_SRC = readText("src/regex_core.fsh");
+const REGEXP_HELPER_SRC = readText("src/std/regexp-runtime.fsh");
+
+const REGEXP_RUNTIME =
+  stripModuleSyntax(EMOJI_SRC) +
+  "\n" +
+  stripModuleSyntax(UNIPROPS_SRC) +
+  "\n" +
+  stripModuleSyntax(REGEX_FOLDS_SRC) +
+  "\n" +
+  stripModuleSyntax(REGEX_CORE_SRC) +
+  "\n" +
+  REGEXP_HELPER_SRC;
 
 const BYTE_METHODS = ["toBase64", "toHex", "setFromBase64", "setFromHex"];
 const BYTE_STATICS = ["fromBase64", "fromHex"];
@@ -1463,7 +1490,8 @@ export const STD_SOURCE =
   PERFORMANCE +
   INTL +
   INTL_PLURALS +
-  EVENT_TARGET;
+  EVENT_TARGET +
+  REGEXP_RUNTIME;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -1563,6 +1591,7 @@ export function stdFor(
     INTL,
     INTL_PLURALS,
     EVENT_TARGET,
+    REGEXP_RUNTIME,
   ]) {
     sections.push({
       index: sections.length,
@@ -1648,6 +1677,7 @@ export function stdFor(
   let intl = sections.shift()!;
   let intlPlurals = sections.shift()!;
   let eventTargets = sections.shift()!;
+  let regexpRuntime = sections.shift()!;
   // A serverless or edge target's serve answers through its platform, which reads its requests
   // with fetch or from standard input.
   const target = compilation.session.build?.triple ?? "";
@@ -1915,10 +1945,24 @@ export function stdFor(
     "decodeURI",
   ]);
   if (uriUsed) take(compilation, chosen, uri);
+  const dynamicRegexUsed = seen.dynamicRegex && !seen.declared.has("RegExp");
+  if (dynamicRegexUsed) {
+    load(compilation, regexpRuntime);
+    let internalNames = new Set<string>();
+    for (const s of regexpRuntime.statements) {
+      for (const n of declaredNames(s)) {
+        if (n !== "__regexpCompile" && n !== "__RegexpCompiled")
+          internalNames.add(n);
+      }
+    }
+    renamed(regexpRuntime.statements, { kind: "regexp", names: internalNames });
+    take(compilation, chosen, regexpRuntime);
+  }
   if (
     bufferUsed ||
     uriUsed ||
     intlPluralsUsed ||
+    dynamicRegexUsed ||
     uses(compilation, seen, errorClasses, ERROR_CLASS_NAMES)
   )
     take(compilation, chosen, errorClasses);
@@ -2027,7 +2071,10 @@ export function stdFor(
 // its own of become `std URL`; and the JSON value alias takes its unwritable name, shown as `Json`,
 // as its readers do, `__jsonField` becoming `json field`.
 type Renaming =
-  { kind: "helpers" } | { kind: "own"; names: Set<string> } | { kind: "json" };
+  | { kind: "helpers" }
+  | { kind: "own"; names: Set<string> }
+  | { kind: "json" }
+  | { kind: "regexp"; names: Set<string> };
 
 // The name `renaming` gives a node of kind `kind` named `name`, if it renames it.
 function renameOf(
@@ -2035,6 +2082,15 @@ function renameOf(
   kind: string,
   name: string,
 ): string | undefined {
+  if (renaming.kind === "regexp")
+    return (kind === "class" ||
+      kind === "function" ||
+      kind === "typeAlias" ||
+      kind === "ident" ||
+      kind === "ref") &&
+      renaming.names.has(name)
+      ? `regexp rt ${name}`
+      : undefined;
   if (
     renaming.kind === "json" &&
     (kind === "function" ||
@@ -2159,6 +2215,7 @@ type Seen = {
   sockets: boolean;
   timing: boolean;
   acme: boolean;
+  dynamicRegex: boolean;
   declared: Set<string>;
   foreign: Map<string, string>;
 };
@@ -2171,6 +2228,7 @@ function seenIn(written: Ref<Stmt[]>): Seen {
   let zoned = false;
   let sockets = false;
   let acme = false;
+  let dynamicRegex = false;
   // performance's names against its now() calls, which the checker reads as the clock without std.
   let performances = 0;
   let clocks = 0;
@@ -2182,6 +2240,16 @@ function seenIn(written: Ref<Stmt[]>): Seen {
     if (prop === "timeZone" || prop === "timezone") zoned = true;
     if (prop === "acme") acme = true;
     if (n.of === "expr" && n.node.kind === "matches") pattern = true;
+    if (
+      n.of === "expr" &&
+      n.node.kind === "new" &&
+      n.node.callee.kind === "ident" &&
+      n.node.callee.name === "RegExp"
+    ) {
+      const args: Ref<Expr[] | undefined> = n.node.args;
+      if (args !== undefined && args.some((a) => knownText(a) === undefined))
+        dynamicRegex = true;
+    }
     if (n.of === "expr" && n.node.kind === "member") {
       const m = n.node;
       if (m.name === "ws" || m.name === "channel") sockets = true;
@@ -2215,6 +2283,7 @@ function seenIn(written: Ref<Stmt[]>): Seen {
     sockets,
     timing: performances > clocks,
     acme,
+    dynamicRegex,
     declared,
     foreign: foreignShapes(written),
   };
@@ -2235,7 +2304,8 @@ export function needsOtherStd(
     (has.zoned && !had.zoned) ||
     (has.sockets && !had.sockets) ||
     (has.timing && !had.timing) ||
-    (has.acme && !had.acme)
+    (has.acme && !had.acme) ||
+    (has.dynamicRegex && !had.dynamicRegex)
   )
     return true;
   for (const n of has.names)

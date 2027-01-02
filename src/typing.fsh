@@ -8536,6 +8536,29 @@ export class Typing {
     const key = `match ${this.keyText(t)}`;
     let found = this.interned.get(key);
     if (found === undefined) {
+      if (this.rec(t).any === true) {
+        const maybe = this.unionType(["string", "null"]);
+        const fields: Field[] = [
+          { name: "0", type: "string" },
+          { name: "...", type: this.arrayType(maybe) },
+          { name: "index", type: "i64" },
+          { name: "input", type: "string" },
+        ];
+        const shape = this.objectType(fields);
+        found = this.made<ObjectType>(
+          {
+            kind: "object",
+            fields: this.rec(shape).fields.map((f) => ({ ...f })),
+            tuple: true,
+            match: true,
+            rest: maybe,
+            shape,
+          },
+          key,
+        );
+        this.interned.set(key, found);
+        return found;
+      }
       let fields: Field[] = [
         ...this.matchParts(t, "string"),
         { name: "index", type: "i64" },

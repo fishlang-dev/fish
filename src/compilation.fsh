@@ -1034,6 +1034,8 @@ export type Tables = {
   regexCalls: NodeMap<Expr, "test" | "exec" | "testAt" | "execAt">;
   // The `new RegExp(...)` expressions, which are regexes known while compiling.
   regexNews: NodeSet<Expr>;
+  // Calls rewritten from dynamic `new RegExp(pattern, flags?)`, mapped to the helper's compiled record type.
+  dynamicRegexCalls: NodeMap<Expr, ObjectType>;
   // The `toFixed` calls.
   fixedPrints: NodeSet<Expr>;
   // The `toPrecision` and `toExponential` calls, by which each is.
@@ -1473,6 +1475,7 @@ export function newTables({
     regexStringCalls: new NodeMap<Expr, string>(),
     regexCalls: new NodeMap<Expr, "test" | "exec" | "testAt" | "execAt">(),
     regexNews: new NodeSet<Expr>(),
+    dynamicRegexCalls: new NodeMap<Expr, ObjectType>(),
     fixedPrints: new NodeSet<Expr>(),
     precisionPrints: new NodeMap<Expr, "toPrecision" | "toExponential">(),
     maths: new NodeSet<Expr>(),
