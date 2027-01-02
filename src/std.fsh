@@ -820,6 +820,9 @@ export const STD_MODULES: Record<string, string> = {
   xml: readText("src/std/modules/xml.fsh"),
   // Excel workbooks (.xlsx) over std:zip and std:xml, imported as std:xlsx.
   xlsx: readText("src/std/modules/xlsx.fsh"),
+  // Columnar data frames with SIMD aggregations, relational operations, CSV, JSONL, and Parquet,
+  // imported as std:frame.
+  frame: readText("src/std/modules/frame.fsh"),
   // CommonMark rendered to HTML, imported as std:markdown: raw HTML in the input escaped unless
   // allowed.
   markdown:
@@ -1131,6 +1134,7 @@ export const STD_ONLY = new Set<string>([
   "yaml",
   "xml",
   "xlsx",
+  "frame",
   "markdown",
   "sanitize",
   "query",
