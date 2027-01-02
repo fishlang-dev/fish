@@ -46,6 +46,7 @@ import {
   type RuntimeUnitOverride,
 } from "./runtime_units.fsh";
 import type { IsolationConfig } from "./isolation.fsh";
+import type { StdCheckImage } from "./std_image.fsh";
 import type { RustName, RustTables } from "./rust.fsh";
 import type { Suppression } from "./suppress.fsh";
 import {
@@ -306,6 +307,10 @@ export type Session = {
     last: usize;
     eager?: boolean;
   };
+  // Loaded and validated saved std check image, when present beside fishc or via FISH_STD_IMAGE.
+  stdImage?: StdCheckImage;
+  // True once this session has already attempted to auto-load a saved std check image.
+  stdImageChecked?: boolean;
   regex?: RegexTables;
   timings?: Timings;
   failed?: string[];
