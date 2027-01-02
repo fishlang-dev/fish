@@ -514,3 +514,64 @@ function pick(): i64 {
     } catch (_e) {}
   }
 });
+
+test("cached top-level comptime const replays comptimeNotes on warm disk hit", () => {
+  const cacheDir = scratch("fish-ctcache-notes-");
+  try {
+    const src = `
+function emitNote(): i64 {
+  console.log("cached-comptime-note-42");
+  return 42;
+}
+const LOGGED: i64 = comptime emitNote();
+`;
+    // Cold miss: evaluates emitNote() inside LOGGED and records the note.
+    let s1 = makeSession(cacheDir);
+    let m1: ReturnType<typeof analyze>;
+    try {
+      m1 = analyze(s1, src, `${MEMORY}notes_cache.fsh`);
+    } catch (e) {
+      assert(false, `analyze 1 failed: ${e.message}`);
+      return;
+    }
+    const cid1 = findConst(m1.checked.tables, m1.checked.instances, "LOGGED");
+    let h1 = new ComptimeHost(m1.checked.tables);
+    try {
+      same(display(comptimeBody(h1, cid1), undefined), "42", "cold const value");
+    } catch (e) {
+      assert(false, `comptimeBody 1 failed: ${e.message}`);
+    }
+    assert((h1.tables.session.comptimeCacheMisses ?? 0) > 0, "cold const should miss");
+    assert(
+      h1.tables.comptimeNotes.some((n) => n.message === "cached-comptime-note-42"),
+      "cold evaluation should record comptimeNotes",
+    );
+
+    // Warm hit in a fresh compilation: replays the cached comptimeNote without re-running.
+    let s2 = makeSession(cacheDir);
+    let m2: ReturnType<typeof analyze>;
+    try {
+      m2 = analyze(s2, src, `${MEMORY}notes_cache.fsh`);
+    } catch (e) {
+      assert(false, `analyze 2 failed: ${e.message}`);
+      return;
+    }
+    const cid2 = findConst(m2.checked.tables, m2.checked.instances, "LOGGED");
+    let h2 = new ComptimeHost(m2.checked.tables);
+    try {
+      same(display(comptimeBody(h2, cid2), undefined), "42", "warm const value");
+    } catch (e) {
+      assert(false, `comptimeBody 2 failed: ${e.message}`);
+    }
+    assert((h2.tables.session.comptimeCacheHits ?? 0) > 0, "warm const should hit cache");
+    assert((h2.tables.session.comptimeCacheMisses ?? 0) === 0, "warm const should not miss");
+    assert(
+      h2.tables.comptimeNotes.some((n) => n.message === "cached-comptime-note-42"),
+      "warm disk cache hit must replay comptimeNotes",
+    );
+  } finally {
+    try {
+      rmSync(cacheDir, { recursive: true, force: true });
+    } catch (_e) {}
+  }
+});

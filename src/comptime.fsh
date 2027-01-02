@@ -1408,7 +1408,15 @@ class Interpreter implements BcHost {
       let restored = prevDeps;
       if (computedOk && this.deps !== undefined) {
         const collected = cloneComptimeDeps(this.deps!);
-        if (restored !== undefined) mergeComptimeDeps(restored!, collected);
+        if (restored !== undefined) {
+          mergeComptimeDeps(restored!, collected);
+          for (const n of collected.notes)
+            restored!.notes.push({
+              message: n.message,
+              start: n.start,
+              end: n.end,
+            });
+        }
         this.host.tables.constDeps.set(c, collected);
       }
       this.deps = restored;
