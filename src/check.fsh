@@ -293,6 +293,7 @@ import {
   type Numeric,
   type RefType,
   type Type,
+  type TypeRecord,
   Typing,
   type VariantType,
   type Bound,
@@ -314,13 +315,21 @@ import { lowerOverloads } from "./overloads.fsh";
 import { lowerThisParams } from "./thisparams.fsh";
 import { checkMoves, type MoveResult, type Origin } from "./moves.fsh";
 import {
+  canTransferCheckedBody,
+  capCheckWorkers,
+  CheckedBodyTransfer,
   CheckWorkerOutcome,
   DEFAULT_PARALLEL_CHECK_THRESHOLD,
   mergeWorkerOutcomes,
   partitionCheckWork,
+  reinternWorkerType,
+  remapTransferredInstance,
   resolveCheckWorkers,
+  WORKER_NODE_ID_STRIDE,
   workerCompilation,
+  type CallTargetDesc,
   type CheckPartition,
+  type LocalTransfer,
 } from "./parallel_check.fsh";
 
 declare function fsh_rt_worker_count(): i64;
@@ -3180,12 +3189,15 @@ function runCheckWorker(
         partition.workerIndex,
         0,
         0,
+        [],
+        [],
         [e],
         [],
         [],
         [],
         [],
         false,
+        undefined,
       );
     }
     return new CheckWorkerOutcome(
@@ -3197,7 +3209,10 @@ function runCheckWorker(
       [],
       [],
       [],
+      [],
+      [],
       false,
+      (e as { message: string }).message,
     );
   }
   let checker = new Checker(
@@ -3212,16 +3227,44 @@ function runCheckWorker(
   checker.moveWorkers = 1;
   checker.parallelMoves = false;
   checker.workerMode = true;
+  let fatalError: string | undefined = undefined;
+  let baseTypeCount: usize = 0;
+  let baseBodyCount: usize = 0;
+  let transferableBodies: BodyId[] = [];
   try {
     checker.prepare();
     const toCheck = checker.setupDeclarations();
-    checker.checkBodyPartition(
+    baseTypeCount = checker.tables.typing.typeCount();
+    baseBodyCount = checker.tables.arenas.bodyCount();
+    checker.tables.ids.last =
+      checker.tables.ids.last +
+      (partition.workerIndex + 1) * WORKER_NODE_ID_STRIDE;
+    transferableBodies = checker.checkBodyPartition(
       toCheck,
       partition.bodyIndices,
       partition.classIndices,
+      baseBodyCount,
     );
   } catch (e) {
     if (e instanceof CompileError) checker.recover(e);
+    else fatalError = (e as { message: string }).message;
+  }
+  let extraTypes: TypeRecord[] = [];
+  let transfers: CheckedBodyTransfer[] = [];
+  if (
+    fatalError === undefined &&
+    checker.errors.length === 0 &&
+    checker.workerPendingErrors.length === 0 &&
+    checker.tables.session.borrows === undefined &&
+    checker.tables.session.ownership === undefined
+  ) {
+    for (const bodyId of transferableBodies) {
+      const extracted = checker.extractBodyTransfer(bodyId, baseBodyCount);
+      if (extracted !== undefined) transfers.push(extracted);
+    }
+    if (transfers.length > 0) {
+      extraTypes = checker.tables.typing.recordsFrom(baseTypeCount);
+    }
   }
   let failedList: [BodyId, CompileError][] = [];
   for (const [b, err] of checker.failed) failedList.push([b, err.clone()]);
@@ -3235,12 +3278,15 @@ function runCheckWorker(
     partition.workerIndex,
     partition.bodyIndices.length,
     partition.classIndices.length,
+    extraTypes,
+    transfers,
     checker.errors.map((e) => e.clone()),
     checker.workerPendingErrors.map((e) => e.clone()),
     bodyCauses,
     tryCallees,
     failedList,
     checker.unending,
+    fatalError,
   );
 }
 
@@ -3304,7 +3350,13 @@ async function checkAllAsync(
   try {
     checker.prepare();
     const toCheck = checker.setupDeclarations();
-    const totalWork = toCheck.length + checker.declaredClasses.size;
+    const baseTypeCount = checker.tables.typing.typeCount();
+    const baseBodyCount = checker.tables.arenas.bodyCount();
+    const classWork: usize =
+      checker.tables.session.reachableOnly === true && !checker.macros
+        ? 0
+        : checker.declaredClasses.size;
+    const totalWork = toCheck.length + classWork;
     if (
       useParallelCheck &&
       snapshotComp !== undefined &&
@@ -3312,11 +3364,10 @@ async function checkAllAsync(
       checker.errors.length === 0 &&
       totalWork >= DEFAULT_PARALLEL_CHECK_THRESHOLD
     ) {
-      const actualWorkers: usize =
-        checkWorkers < totalWork ? checkWorkers : totalWork;
+      const actualWorkers = capCheckWorkers(checkWorkers, totalWork);
       let partitions = partitionCheckWork(
         toCheck.length,
-        checker.declaredClasses.size,
+        classWork,
         actualWorkers,
       );
       let handles: JoinHandle<CheckWorkerOutcome>[] = [];
@@ -3344,6 +3395,9 @@ async function checkAllAsync(
         outcomes.push(await h);
       }
       const merged = mergeWorkerOutcomes(outcomes, checker.tables.files);
+      if (merged.fatalError !== undefined) {
+        throw catalogued("E0001", "check.internal", [merged.fatalError], 0, 0);
+      }
       if (merged.errors.length > 0) {
         if (merged.unending) checker.unending = true;
         for (const pair of merged.bodyCauses)
@@ -3356,6 +3410,35 @@ async function checkAllAsync(
         }
         for (const err of merged.errors) checker.recover(err.clone());
         checker.stopOnErrors();
+      }
+      // Deterministically merge worker-checked bodies in canonical declaration order so the
+      // main thread never re-checks them and IR names remain byte-identical.
+      let transferLoc = new Map<BodyId, [usize, usize]>();
+      let typeCaches: Map<usize, Type>[] = [];
+      for (let wi: usize = 0; wi < outcomes.length; wi++) {
+        typeCaches.push(new Map<usize, Type>());
+        const list: Ref<CheckedBodyTransfer[]> = outcomes[wi]!.transfers;
+        for (let ti: usize = 0; ti < list.length; ti++) {
+          const bid = list[ti]!.bodyId;
+          if (!transferLoc.has(bid)) transferLoc.set(bid, [wi, ti]);
+        }
+      }
+      for (const id of toCheck) {
+        const loc = transferLoc.get(id);
+        if (loc === undefined) continue;
+        const wi = loc[0];
+        const ti = loc[1];
+        if (
+          checker.mergeTransferredBody(
+            outcomes[wi]!.extraTypes,
+            baseTypeCount,
+            baseBodyCount,
+            outcomes[wi]!.transfers[ti]!,
+            typeCaches[wi]!,
+          )
+        ) {
+          checker.tables.parallelMerged++;
+        }
       }
     }
     outcome = await checker.runAfterSetupAsync(toCheck);
@@ -3638,6 +3721,7 @@ class Checker
   checkingPending: boolean = false;
   checkingTopFunc: boolean = false;
   workerMode: boolean = false;
+  workerNonDeclaredClass: boolean = false;
   workerPendingErrors: CompileError[] = [];
   // The C names a library's exports can't take.
   takenInC: Set<string>;
@@ -4804,7 +4888,10 @@ class Checker
     // One mistake in a quote is made wherever its macro is applied, and reported once.
     const files: Ref<SourceFile[]> = this.tables.files;
     const at = writtenSpan(files, { start: e.start, end: e.end });
-    if (this.workerMode && this.checkingPending) {
+    if (
+      this.workerMode &&
+      (this.checkingPending || this.workerNonDeclaredClass)
+    ) {
       for (const x of this.workerPendingErrors) {
         if (x.message !== e.message) continue;
         const was = writtenSpan(files, { start: x.start, end: x.end });
@@ -5947,6 +6034,11 @@ class Checker
       this.tables.typing.openWithin = this.definingGeneric;
       this.perInstanceSeen = false;
       const definition = this.definition(id);
+      if (this.done.has(definition)) {
+        this.definingGeneric = false;
+        this.tables.typing.openWithin = false;
+        return;
+      }
       this.checkingTopFunc = true;
       try {
         this.checkBody(definition);
@@ -5987,20 +6079,168 @@ class Checker
     }
   }
 
+  // Sum of sizes of global `Tables` side-maps mutated by special std/interop/lowering calls.
+  // A body whose check leaves this unchanged wrote only to its own `Instance` and `Body`.
+  private tablesSideFingerprint(): usize {
+    const t: Ref<Tables> = this.tables;
+    return (
+      t.jsCalls.ids().length +
+      t.jsGiven.ids().length +
+      t.jsUses.length +
+      t.jsExports.ids().length +
+      t.jsMembers.ids().length +
+      t.jsMethods.ids().length +
+      t.jsNews.ids().length +
+      t.jsStatics.ids().length +
+      t.jsCrossings.ids().length +
+      t.routes.ids().length +
+      t.routerAuth.size +
+      t.served.size +
+      t.links.size +
+      t.comptimeNotes.length +
+      t.equalities.size +
+      t.printCalls.ids().length +
+      t.consoleGroups.ids().length +
+      t.consoleCalls.ids().length +
+      t.formatCalls.ids().length +
+      t.inspectCalls.ids().length +
+      t.printed.ids().length +
+      t.clocks.ids().length +
+      t.jsonCalls.ids().length +
+      t.parses.ids().length +
+      t.asserts.ids().length +
+      t.dbgTexts.ids().length +
+      t.panics.ids().length +
+      t.memCalls.ids().length +
+      t.bitCalls.ids().length +
+      t.hintCalls.ids().length +
+      t.loopInvariants.ids().length +
+      t.contractOlds.ids().length +
+      t.regexStringCalls.ids().length +
+      t.regexCalls.ids().length +
+      t.regexNews.ids().length +
+      t.dynamicRegexCalls.ids().length +
+      t.fixedPrints.ids().length +
+      t.precisionPrints.ids().length +
+      t.maths.ids().length +
+      t.integerCalls.ids().length +
+      t.integerConversions.ids().length +
+      t.floatBits.ids().length +
+      t.tagCalls.ids().length +
+      t.tupleLiterals.ids().length +
+      t.restStarts.ids().length +
+      t.restOptional.ids().length +
+      t.computed.ids().length +
+      t.fixedFills.ids().length +
+      t.fixedArrays.ids().length +
+      t.fixedFroms.ids().length +
+      t.simdCalls.ids().length +
+      t.stringBuilds.ids().length +
+      t.spreadArgs.ids().length +
+      t.joinCalls.ids().length +
+      t.abortCalls.ids().length +
+      t.finishedReads.ids().length +
+      t.definiteSlots.ids().length +
+      t.sameValues.ids().length +
+      t.sameZeros.ids().length +
+      t.blockingRuns.ids().length +
+      t.discarded.ids().length +
+      t.parsedArgs.ids().length +
+      t.timerSets.ids().length +
+      t.timerWrappers.ids().length +
+      t.timerCalls.ids().length +
+      t.combinedCalls.ids().length +
+      t.groupCalls.ids().length +
+      t.promiseVariants.ids().length +
+      t.quotes.ids().length +
+      t.entryUpdates.ids().length +
+      t.fills.ids().length +
+      t.packed.ids().length +
+      t.pairs.ids().length +
+      t.pairLists.ids().length +
+      t.emptyRests.ids().length +
+      t.partLiterals.size +
+      t.unionArms.size +
+      t.thisPredicates.size +
+      t.madeArrows.ids().length +
+      t.fnValueBodies.size +
+      t.thisCalls.ids().length +
+      t.arrowNames.ids().length +
+      t.mockArrows.size +
+      t.constructArrows.ids().length +
+      t.constructCalls.ids().length +
+      t.elementArrows.ids().length +
+      t.lengthChecks.ids().length +
+      t.fileCalls.ids().length +
+      t.syncFileCalls.ids().length +
+      t.jsEvaluations.ids().length +
+      t.exitHooks.ids().length
+    );
+  }
+
   // Checks one worker's deterministic slice of root bodies and declared classes, then drains
-  // any instances demanded by that slice.
+  // any instances demanded by that slice. Returns the root `BodyId`s that completed cleanly
+  // without mutating global side tables and can be merged directly into the main checker.
   /** @throws {CompileError} */
   checkBodyPartition(
     this: Mut<this>,
     toCheck: Ref<BodyId[]>,
     bodyIndices: Ref<usize[]>,
     classIndices: Ref<usize[]>,
-  ): void {
+    baseBodyCount: usize,
+  ): BodyId[] {
     const reachableOnly = this.isReachableOnly();
+    let ownedBodies = new Set<BodyId>();
+    let transferable: BodyId[] = [];
     for (const idx of bodyIndices) {
-      if (idx < toCheck.length) this.checkRootBody(toCheck[idx]!);
+      if (idx >= toCheck.length) continue;
+      const id = toCheck[idx]!;
+      ownedBodies.add(id);
+      const isGen = this.instancing().generic(id);
+      const body = this.tables.arenas.bodyOf(id);
+      const eligible =
+        id <= baseBodyCount &&
+        !isGen &&
+        body.async !== true &&
+        body.generator !== true &&
+        body.comptime === undefined &&
+        body.closure === undefined &&
+        !this.macroBodies.has(id) &&
+        body.js === undefined;
+      const sideBefore = this.tablesSideFingerprint();
+      const closuresBefore = this.closures.length;
+      const brokenBefore = this.broken.ids().length;
+      const continuedBefore = this.continued.ids().length;
+      const exhaustiveBefore = this.exhaustive.ids().length;
+      const errorsBefore = this.errors.length;
+      const pendingErrorsBefore = this.workerPendingErrors.length;
+      this.checkRootBody(id);
+      if (
+        eligible &&
+        this.errors.length === errorsBefore &&
+        this.workerPendingErrors.length === pendingErrorsBefore &&
+        this.tablesSideFingerprint() === sideBefore &&
+        this.closures.length === closuresBefore &&
+        this.broken.ids().length === brokenBefore &&
+        this.continued.ids().length === continuedBefore &&
+        this.exhaustive.ids().length === exhaustiveBefore
+      ) {
+        transferable.push(id);
+      }
     }
     if (!reachableOnly) {
+      // Check typed arrows belonging to bodies in this worker's partition.
+      let ownArrows: {
+        body: BodyId;
+        type: TypeNode;
+        arrow: Span & { throws?: TypeNode };
+        name: string;
+      }[] = [];
+      for (const a of this.typedArrows) {
+        if (ownedBodies.has(a.body)) ownArrows.push(a.clone());
+      }
+      this.typedArrows = ownArrows;
+      this.checkTypedArrows(false);
       const declaredList = [...this.declaredClasses];
       let ownedClasses = new Set<ClassId>();
       for (const cIdx of classIndices) {
@@ -6014,6 +6254,239 @@ class Checker
       this.registryState.unsettled = filtered;
     }
     this.drain();
+    if (reachableOnly) {
+      let ownArrows: {
+        body: BodyId;
+        type: TypeNode;
+        arrow: Span & { throws?: TypeNode };
+        name: string;
+      }[] = [];
+      for (const a of this.typedArrows) {
+        if (ownedBodies.has(a.body)) ownArrows.push(a.clone());
+      }
+      this.typedArrows = ownArrows;
+      this.checkTypedArrows(true);
+    }
+    if (this.errors.length === 0) this.verifyVersionedMigrations();
+    return transferable;
+  }
+
+  // Extracts a self-contained checked body instance from this worker for direct merge into main.
+  extractBodyTransfer(
+    this: Mut<this>,
+    bodyId: BodyId,
+    baseBodyCount: usize,
+  ): CheckedBodyTransfer | undefined {
+    const made = this.instancingState.instances.get(bodyId);
+    const instId = made !== undefined ? made.get("") : undefined;
+    if (instId === undefined || !this.done.has(instId)) return undefined;
+    const instRef = this.tables.arenas.instanceOf(instId);
+    if (
+      !instRef.concrete ||
+      instRef.retired === true ||
+      instRef.lowered !== undefined ||
+      instRef.frame !== undefined ||
+      instRef.future !== undefined ||
+      instRef.generator !== undefined ||
+      instRef.closure !== undefined ||
+      instRef.envs !== undefined ||
+      instRef.made !== undefined ||
+      instRef.inner !== undefined ||
+      instRef.iterators !== undefined ||
+      instRef.captures !== undefined ||
+      instRef.predicates !== undefined ||
+      instRef.keptBy !== undefined ||
+      instRef.lentFrom !== undefined ||
+      instRef.keepsAssumedBy !== undefined ||
+      instRef.patterns.ids().length > 0 ||
+      instRef.told.stores.size > 0 ||
+      instRef.told.dynUses.length > 0 ||
+      instRef.told.dynNarrower.length > 0
+    ) {
+      return undefined;
+    }
+    let neededLocals = new Set<LocalId>();
+    if (instRef.resultLocal !== undefined)
+      neededLocals.add(instRef.resultLocal);
+    if (instRef.branded !== undefined) {
+      for (const lid of instRef.branded.params.keys()) neededLocals.add(lid);
+    }
+    for (const k of instRef.locals.ids()) {
+      const lid = instRef.locals.getById(k);
+      if (lid !== undefined) neededLocals.add(lid);
+    }
+    let localIds = [...neededLocals];
+    localIds.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    let locals: LocalTransfer[] = [];
+    for (const lid of localIds) {
+      const l = this.tables.arenas.localOf(lid);
+      locals.push({
+        workerId: lid,
+        local: {
+          name: l.name,
+          type: l.type,
+          mutable: l.mutable,
+          param: l.param,
+          id: l.id,
+          localId: l.localId,
+          generic: l.generic,
+          using: l.using,
+          constAt: l.constAt,
+          at: l.at,
+        },
+      });
+    }
+    let neededTargets = new Set<InstanceId>();
+    for (const k of instRef.calls.ids()) {
+      const cid = instRef.calls.getById(k);
+      if (cid !== undefined) neededTargets.add(cid);
+    }
+    for (const k of instRef.setters.ids()) {
+      const sid = instRef.setters.getById(k);
+      if (sid !== undefined) neededTargets.add(sid);
+    }
+    for (const k of instRef.raises.ids()) {
+      const r = instRef.raises.getById(k);
+      if (r !== undefined && r.via !== undefined) neededTargets.add(r.via);
+    }
+    let targetIds = [...neededTargets];
+    targetIds.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    let callTargets: CallTargetDesc[] = [];
+    for (const tid of targetIds) {
+      const target = this.tables.arenas.instanceOf(tid);
+      if (target.body > baseBodyCount) return undefined;
+      let bindings: [string, Type][] = [];
+      for (const [k, t] of target.bindings) bindings.push([k, t]);
+      callTargets.push({ workerId: tid, body: target.body, bindings });
+    }
+    const body = this.tables.arenas.bodyOf(bodyId);
+    const tree = cloneStmts(this.tables.arenas.treeOf(body.tree));
+    let params: Param[] = [];
+    for (const p of body.params) params.push(cloneParam(p));
+    const paramsRebuilt = body.paramsRebuilt === true;
+    const placeholder: Instance = {
+      id: instId,
+      body: bodyId,
+      symbol: body.name,
+      bindings: new Map<string, Type>(),
+      concrete: false,
+      depth: 0,
+      returns: "void",
+      ...emptyTables(true),
+    };
+    const ownedInst = this.tables.arenas.swapInstance(instId, placeholder);
+    return new CheckedBodyTransfer(
+      bodyId,
+      ownedInst,
+      locals,
+      callTargets,
+      tree,
+      params,
+      paramsRebuilt,
+      this.tables.ids.last,
+    );
+  }
+
+  // Merges a validated worker-checked body into this checker without re-checking it.
+  mergeTransferredBody(
+    this: Mut<this>,
+    extraTypes: Ref<TypeRecord[]>,
+    baseTypeCount: usize,
+    baseBodyCount: usize,
+    transfer: Mut<CheckedBodyTransfer>,
+    typeCache: Mut<Map<usize, Type>>,
+  ): boolean throws CompileError {
+    let seen = new Map<usize, boolean>();
+    if (
+      !canTransferCheckedBody(
+        transfer,
+        baseTypeCount,
+        baseBodyCount,
+        extraTypes,
+        seen,
+      )
+    )
+      return false;
+    const mainInstId = this.definition(transfer.bodyId);
+    if (this.done.has(mainInstId)) return false;
+    let localMap = new Map<LocalId, LocalId>();
+    for (const lt of transfer.locals) {
+      const mappedType = reinternWorkerType(
+        lt.local.type,
+        baseTypeCount,
+        extraTypes,
+        this.tables.typing,
+        typeCache,
+      )!;
+      const added = this.tables.arenas.addLocal({
+        name: lt.local.name,
+        type: mappedType,
+        mutable: lt.local.mutable,
+        param: lt.local.param,
+        id: lt.local.id,
+        generic: lt.local.generic,
+        using: lt.local.using,
+        constAt: lt.local.constAt,
+        at: lt.local.at,
+      });
+      localMap.set(lt.workerId, added.localId);
+    }
+    let instMap = new Map<InstanceId, InstanceId>();
+    for (const ct of transfer.callTargets) {
+      if (ct.bindings.length === 0) {
+        instMap.set(ct.workerId, this.definition(ct.body));
+      } else {
+        let bindings = new Map<string, Type>();
+        for (const pair of ct.bindings) {
+          bindings.set(
+            pair[0],
+            reinternWorkerType(
+              pair[1],
+              baseTypeCount,
+              extraTypes,
+              this.tables.typing,
+              typeCache,
+            )!,
+          );
+        }
+        const sig = cloneSignature(this.tables.arenas.bodyOf(ct.body));
+        instMap.set(ct.workerId, this.instancing().instanceOf(sig, bindings).id);
+      }
+    }
+    remapTransferredInstance(
+      transfer.instance,
+      mainInstId,
+      baseTypeCount,
+      extraTypes,
+      this.tables.typing,
+      typeCache,
+      localMap,
+      instMap,
+    );
+    const placeholder: Instance = {
+      id: mainInstId,
+      body: transfer.bodyId,
+      symbol: transfer.instance.symbol,
+      bindings: new Map<string, Type>(),
+      concrete: false,
+      depth: 0,
+      returns: "void",
+      ...emptyTables(true),
+    };
+    const ownedInst = replace(transfer.instance, placeholder);
+    this.tables.arenas.putInstance(ownedInst);
+    const tree = this.tables.arenas.bodyOf(transfer.bodyId).tree;
+    const ownedTree = replace<Stmt[]>(transfer.tree, []);
+    this.tables.arenas.setTree(tree, ownedTree);
+    let bodyMut = this.tables.arenas.bodyMut(transfer.bodyId);
+    bodyMut.params = replace<Param[]>(transfer.params, []);
+    if (transfer.paramsRebuilt) bodyMut.paramsRebuilt = true;
+    this.tables.rewrites.startRebuild(tree);
+    this.tables.rewrites.endRebuild();
+    if (transfer.maxNodeId > this.tables.ids.last)
+      this.tables.ids.last = transfer.maxNodeId;
+    this.done.add(mainInstId);
+    return true;
   }
 
   /** @throws {CompileError} */
@@ -6657,6 +7130,7 @@ class Checker
             unsettledAt = 0;
           }
           this.settling = next;
+          this.workerNonDeclaredClass = !declaredClasses.has(next);
           this.settledClasses.add(next);
           // A generic class's definition, like a generic function's, leaves a member needing types
           // only each instance can compute to be checked in each instance of the class; so does an
@@ -6758,6 +7232,7 @@ class Checker
             }
           }
           this.settling = undefined;
+          this.workerNonDeclaredClass = false;
         } else {
           const pending =
             this.instancingState.pending[this.instancingState.pendingHead]!;

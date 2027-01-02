@@ -4324,7 +4324,6 @@ const EMIT_C_FLAGS = [
   "offline",
   "flag",
   "move-workers",
-  "check-workers",
 ];
 
 // `fishc build --emit-c`: checks `file` and writes portable C11 to `written`. Gives the exit code.
@@ -4390,7 +4389,6 @@ const EMIT_FLAGS = [
   "flag",
   "layout-seed",
   "move-workers",
-  "check-workers",
 ];
 
 // `fishc build --emit-asm` or `--emit-obj`: the program's IR compiled by clang for `triple`, or
@@ -19333,7 +19331,6 @@ async function main(): Promise<void> {
       "comptime-depth",
       "layout-seed",
       "move-workers",
-      "check-workers",
       "runtime-unit",
       "overflow-checks",
       "verify-contracts",
@@ -19513,7 +19510,6 @@ async function main(): Promise<void> {
       "comptime-depth",
       "layout-seed",
       "move-workers",
-      "check-workers",
       "runtime-unit",
       "overflow-checks",
       "verify-contracts",
@@ -19555,7 +19551,6 @@ async function main(): Promise<void> {
       "comptime-depth",
       "layout-seed",
       "move-workers",
-      "check-workers",
       "runtime-unit",
       "overflow-checks",
       "verify-contracts",

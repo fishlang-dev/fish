@@ -752,6 +752,8 @@ export type Tables = {
   leftOut: CompileError[];
   exportedMembers: Set<InstanceId>;
   exportedStatics: ExportedStatic[];
+  // Number of body instances merged directly from parallel check workers without re-checking on main.
+  parallelMerged: usize;
   // What comptime code printed, as notes, until the check or codegen that ran it reports them.
   comptimeNotes: CompileError[];
   // The address the stack may not grow past while comptime code runs.
@@ -1360,6 +1362,7 @@ export function newTables({
     tests,
     packages,
     cssUsed: new Set<string>(),
+    parallelMerged: 0,
     comptimeNotes: [],
     typing,
     arenas,

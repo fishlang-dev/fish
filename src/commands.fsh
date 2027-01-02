@@ -39,7 +39,7 @@ export const COMMANDS: Command[] = [
     name: "run",
     summary: "build a program and run it, or run a script fish.toml names",
     usage: [
-      "fishc run [<file.fsh>] [--interpret] [--release] [--overflow-checks] [--verify-contracts] [-g] [--offline] [--leaks] [--check-all] [--sandbox [--allow-cap <cap>]...] [--profile] [--heap-profile] [--trace-runtime] [--linker system|lld|mold|fish] [--backend native|llvm] [--runtime-unit <unit>=<c|fish>]... [--timings[=functions]] [--timings-json <path>] [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--move-workers <n>] [--check-workers <n>] [--flag <name>[=<value>]]... [-- <args>...]",
+      "fishc run [<file.fsh>] [--interpret] [--release] [--overflow-checks] [--verify-contracts] [-g] [--offline] [--leaks] [--check-all] [--sandbox [--allow-cap <cap>]...] [--profile] [--heap-profile] [--trace-runtime] [--linker system|lld|mold|fish] [--backend native|llvm] [--runtime-unit <unit>=<c|fish>]... [--timings[=functions]] [--timings-json <path>] [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--move-workers <n>] [--flag <name>[=<value>]]... [-- <args>...]",
       "fishc run -e '<code>' [-- <args>...]",
       "fishc run <script> [<args>...]",
     ],
@@ -242,7 +242,7 @@ export const COMMANDS: Command[] = [
     name: "test",
     summary: "run a package's test blocks",
     usage: [
-      "fishc test [<file> | <filter>] [-p <member>] [--release] [--offline] [--timeout <ms>] [--jobs <n>] [--shard <i>/<n>] [--repeat <n>] [--failed] [--fail-on-skip] [--bail] [--shuffle] [-u | --update] [--no-doc] [--no-cache] [--check-all] [--link-units <manifest>] [--seed <n>] [--sim [--seed <n>] [--seeds <count>]] [--show-output] [--reporter junit|json|github] [--since <commit>] [--comptime-steps <n>] [--comptime-depth <n>] [--move-workers <n>] [--check-workers <n>] [--runtime-unit <unit>=<c|fish>]... [--target <triple> [--sysroot <dir>]] [--watch [--live] | --live | --interpret | --check-unsafe | --coverage [--coverage-reporter text|lcov] [--min <percent>] | --mutate]",
+      "fishc test [<file> | <filter>] [-p <member>] [--release] [--offline] [--timeout <ms>] [--jobs <n>] [--shard <i>/<n>] [--repeat <n>] [--failed] [--fail-on-skip] [--bail] [--shuffle] [-u | --update] [--no-doc] [--no-cache] [--check-all] [--link-units <manifest>] [--seed <n>] [--sim [--seed <n>] [--seeds <count>]] [--show-output] [--reporter junit|json|github] [--since <commit>] [--comptime-steps <n>] [--comptime-depth <n>] [--move-workers <n>] [--runtime-unit <unit>=<c|fish>]... [--target <triple> [--sysroot <dir>]] [--watch [--live] | --live | --interpret | --check-unsafe | --coverage [--coverage-reporter text|lcov] [--min <percent>] | --mutate]",
       "fishc test [<file> | <filter>] -g -o <out> [--release]",
       "fishc test [<file> | <filter>] --list [--shard <i>/<n>] [--no-doc]",
     ],

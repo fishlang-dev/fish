@@ -11,8 +11,10 @@ import { newCompilation } from "../../src/compilation.fsh";
 import { catalogued, CompileError } from "../../src/diag.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 import {
+  capCheckWorkers,
   CheckWorkerOutcome,
   compareDiagnostics,
+  MAX_CHECK_WORKERS,
   mergeWorkerOutcomes,
   partitionCheckWork,
   resolveCheckWorkers,
@@ -25,7 +27,7 @@ async function emitIrWithCheckWorkers(
   src: string,
   checkWorkers: usize,
   release: boolean = false,
-): Promise<string> {
+): Promise<{ ir: string; parallelMerged: usize }> {
   try {
     let session = cachedSession();
     session.checkWorkers = checkWorkers;
@@ -33,6 +35,7 @@ async function emitIrWithCheckWorkers(
     let compilation = newCompilation(session);
     const program = parse(src, compilation.ids);
     const checked = await checkAsync(compilation, program, false);
+    const parallelMerged = checked.tables.parallelMerged;
     const done = codegenChecked(checked, {
       src,
       file: "parallel_check_test.fsh",
@@ -40,13 +43,13 @@ async function emitIrWithCheckWorkers(
       panic: "unwind",
       keep: false,
     });
-    return done.ir.join("\n");
+    return { ir: done.ir.join("\n"), parallelMerged };
   } catch (e) {
     assert(
       false,
       `emitIrWithCheckWorkers(${checkWorkers}) failed: ${e.message}`,
     );
-    return "";
+    return { ir: "", parallelMerged: 0 };
   }
 }
 
@@ -84,18 +87,24 @@ test("partitionCheckWork distributes bodies and classes deterministically", () =
   same(String(resolveCheckWorkers(undefined)), "1", "default is 1");
   same(String(resolveCheckWorkers(0)), "1", "0 clamps to 1");
   same(String(resolveCheckWorkers(4)), "4", "explicit count preserved");
+  same(
+    String(capCheckWorkers(999999, 100)),
+    String(MAX_CHECK_WORKERS),
+    "worker count capped at MAX_CHECK_WORKERS",
+  );
+  same(String(capCheckWorkers(8, 3)), "3", "worker count capped at totalWork");
 });
 
 test("mergeWorkerOutcomes deduplicates and sorts diagnostics independent of completion order", () => {
   const e1 = catalogued("E0101", "expr.typeNotAssignable", ["string", "i64"], 10, 20);
   const e2 = catalogued("E0101", "expr.typeNotAssignable", ["boolean", "i64"], 50, 60);
   const e3 = catalogued("E0101", "expr.typeNotAssignable", ["string", "i64"], 10, 20);
-  const o0 = new CheckWorkerOutcome(0, 2, 1, [e2.clone()], [], [], [], [], false);
-  const o1 = new CheckWorkerOutcome(1, 2, 1, [e1.clone()], [], [], [], [], false);
-  const o2 = new CheckWorkerOutcome(2, 1, 0, [e3.clone()], [], [], [], [], false);
-  const r0 = new CheckWorkerOutcome(0, 2, 1, [e2.clone()], [], [], [], [], false);
-  const r1 = new CheckWorkerOutcome(1, 2, 1, [e1.clone()], [], [], [], [], false);
-  const r2 = new CheckWorkerOutcome(2, 1, 0, [e3.clone()], [], [], [], [], false);
+  const o0 = new CheckWorkerOutcome(0, 2, 1, [], [], [e2.clone()], [], [], [], [], false, undefined);
+  const o1 = new CheckWorkerOutcome(1, 2, 1, [], [], [e1.clone()], [], [], [], [], false, undefined);
+  const o2 = new CheckWorkerOutcome(2, 1, 0, [], [], [e3.clone()], [], [], [], [], false, undefined);
+  const r0 = new CheckWorkerOutcome(0, 2, 1, [], [], [e2.clone()], [], [], [], [], false, undefined);
+  const r1 = new CheckWorkerOutcome(1, 2, 1, [], [], [e1.clone()], [], [], [], [], false, undefined);
+  const r2 = new CheckWorkerOutcome(2, 1, 0, [], [], [e3.clone()], [], [], [], [], false, undefined);
 
   const forward = mergeWorkerOutcomes([o0, o1, o2], []);
   const reversed = mergeWorkerOutcomes([r2, r1, r0], []);
@@ -226,7 +235,9 @@ function main(): void {
 `;
       writeFileSync(entry, entrySrc);
 
-      const compileWithWorkers = async (workers: usize): Promise<string> => {
+      const compileWithWorkers = async (
+        workers: usize,
+      ): Promise<{ ir: string; parallelMerged: usize }> => {
         try {
           let session = cachedSession();
           session.checkWorkers = workers;
@@ -240,6 +251,7 @@ function main(): void {
             false,
             looked,
           );
+          const parallelMerged = made.checked.tables.parallelMerged;
           const done = codegenChecked(made.checked, {
             src: entrySrc,
             file: entry,
@@ -248,21 +260,42 @@ function main(): void {
             sources: [...made.loaded.sources],
             keep: false,
           });
-          return done.ir.join("\n");
+          return { ir: done.ir.join("\n"), parallelMerged };
         } catch (e) {
           assert(
             false,
             `multi-module checkWorkers=${workers} failed: ${e.message}`,
           );
-          return "";
+          return { ir: "", parallelMerged: 0 };
         }
       };
 
-      const ir1 = await compileWithWorkers(1);
-      const ir2 = await compileWithWorkers(2);
-      const ir4 = await compileWithWorkers(4);
-      same(ir2, ir1, "checkWorkers=2 IR matches checkWorkers=1 byte-for-byte");
-      same(ir4, ir1, "checkWorkers=4 IR matches checkWorkers=1 byte-for-byte");
+      const res1 = await compileWithWorkers(1);
+      const res2 = await compileWithWorkers(2);
+      const res4 = await compileWithWorkers(4);
+      same(
+        String(res1.parallelMerged),
+        "0",
+        "checkWorkers=1 merges 0 bodies from workers",
+      );
+      assert(
+        res2.parallelMerged >= 3,
+        `expected checkWorkers=2 to merge worker-checked bodies without re-checking on main, got ${res2.parallelMerged}`,
+      );
+      assert(
+        res4.parallelMerged >= 3,
+        `expected checkWorkers=4 to merge worker-checked bodies without re-checking on main, got ${res4.parallelMerged}`,
+      );
+      same(
+        res2.ir,
+        res1.ir,
+        "checkWorkers=2 IR matches checkWorkers=1 byte-for-byte",
+      );
+      same(
+        res4.ir,
+        res1.ir,
+        "checkWorkers=4 IR matches checkWorkers=1 byte-for-byte",
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -311,17 +344,39 @@ function f3(xs: i64[]): i64 {
   return sum;
 }
 
+function f4(a: i64, b: i64): i64 {
+  let total: i64 = a * 2 + b;
+  if (total > 10) total -= 3;
+  return total;
+}
+
+function f5(xs: Ref<i64[]>): i64 {
+  let prod: i64 = 1;
+  for (const x of xs) prod += x * 2;
+  return prod;
+}
+
 function main(): void {
-  console.log(f1(4) + f2(5) + f3([1, 2, 3]));
+  const nums = [1, 2, 3];
+  console.log(f1(4) + f2(5) + f4(6, 7) + f5(nums) + f3(nums));
 }
 `;
   const irSync = emitIrSync(src);
-  const ir1 = await emitIrWithCheckWorkers(src, 1);
-  const ir2 = await emitIrWithCheckWorkers(src, 2);
-  const ir4 = await emitIrWithCheckWorkers(src, 4);
-  same(ir1, irSync, "checkWorkers=1 matches sync check IR");
-  same(ir2, ir1, "checkWorkers=2 matches checkWorkers=1 IR");
-  same(ir4, ir1, "checkWorkers=4 matches checkWorkers=1 IR");
+  const res1 = await emitIrWithCheckWorkers(src, 1);
+  const res2 = await emitIrWithCheckWorkers(src, 2);
+  const res4 = await emitIrWithCheckWorkers(src, 4);
+  same(String(res1.parallelMerged), "0", "checkWorkers=1 merges 0 bodies");
+  assert(
+    res2.parallelMerged >= 2,
+    `expected checkWorkers=2 to merge bodies without re-checking, got ${res2.parallelMerged}`,
+  );
+  assert(
+    res4.parallelMerged >= 2,
+    `expected checkWorkers=4 to merge bodies without re-checking, got ${res4.parallelMerged}`,
+  );
+  same(res1.ir, irSync, "checkWorkers=1 matches sync check IR");
+  same(res2.ir, res1.ir, "checkWorkers=2 matches checkWorkers=1 IR");
+  same(res4.ir, res1.ir, "checkWorkers=4 matches checkWorkers=1 IR");
 });
 
 test("diagnostics on programs with errors in multiple modules are identical for workers 1, 2, and 4", async () => {
