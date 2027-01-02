@@ -20,6 +20,7 @@ import {
   endStatement,
   func,
   budgetExpr,
+  signalSafeExpr,
   splitMarks,
   statement,
   type ClassMember,
@@ -248,6 +249,9 @@ export function unionDeclaration(
       badBudget.start,
       badBudget.end,
     );
+  const badSs = signalSafeExpr(marks);
+  if (badSs !== undefined)
+    throw catalogued("E1104", "parser.signalSafe", [], badSs.start, badSs.end);
   let node: ClassNode & { kind: "class" } = {
     kind: "class",
     id: nextId(c.ids),
@@ -326,6 +330,9 @@ export function classNode(
       badBudget.start,
       badBudget.end,
     );
+  const badSs = signalSafeExpr(marks);
+  if (badSs !== undefined)
+    throw catalogued("E1104", "parser.signalSafe", [], badSs.start, badSs.end);
   let node: ClassNode & { kind: "class" } = {
     kind: "class",
     id: nextId(c.ids),

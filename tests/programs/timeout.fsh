@@ -1,4 +1,5 @@
 // case: timeout_router
+// mode: sim
 // expect: /fast 200 ok
 // expect: /slow 503 Service Unavailable
 // expect: aborted 1
@@ -37,6 +38,7 @@ async function main(): Promise<void> {
   console.log("aborted", aborted.n.load());
 }
 // case: timeout_options
+// mode: sim
 // expect: 504 too slow
 // The status and body are options, and a deadline under one millisecond is one.
 import { timeout } from "std:timeout";

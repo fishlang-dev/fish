@@ -28,6 +28,7 @@
 //   // mode: all-errors  build with --all-errors: errors that follow from another are shown, not folded
 //   // mode: parse      only parse; passing means it parsed
 //   // mode: llvm       build with --emit-llvm and run nothing; the IR is checked by:
+//   // mode: sim        build with --sim and run with FISH_SIM_SEED=1 (unless // env: sets one)
 //   // ir: <text>       text that must appear in the emitted IR
 //   // ir-not: <text>   text that must not appear in it
 //   // link: <name>     link the C library <name>, as `--link <name>` does
@@ -198,7 +199,29 @@ const MODES = [
   "all-errors",
   "parse",
   "llvm",
+  "sim",
 ];
+
+// Whether a program names `mode` in a `// mode:` directive.
+function hasMode(src: string, mode: string): boolean {
+  return directive(src, "mode").some((m) => m.trim() === mode);
+}
+
+// Whether `fishc build` accepts `--sim`, probed once from `fishc help build`.
+async function probeSimBuildSupport(fishc: string): Promise<boolean> {
+  try {
+    const res = await ran(
+      [fishc, "help", "build"],
+      process.cwd(),
+      environment("NO_COLOR"),
+      null,
+      15000,
+    );
+    return res.exitCode === 0 && res.stdout.includes("--sim");
+  } catch (_e) {
+    return false;
+  }
+}
 
 // Why a program's `// mode:` lines can't be used, or "" when they can or it has none.
 function modeProblem(src: string): string {
@@ -339,6 +362,7 @@ async function outcome(
   rtHash: string,
   irTarget: string,
   release: boolean,
+  simBuild: boolean,
   fcWorker: Mut<FishcWorker>,
   runtimeUnit = "",
 ): Promise<OutcomeResult> {
@@ -346,6 +370,8 @@ async function outcome(
   try {
     const parseOnly = p.src.includes("// mode: parse");
     const llvm = p.src.includes("// mode: llvm");
+    const simMode = hasMode(p.src, "sim");
+    const releaseMode = p.src.includes("// mode: release") || (release && !llvm);
     const unitSuffix =
       runtimeUnit === "" ? "" : `-${runtimeUnit.replaceAll("=", "-")}`;
     const out =
@@ -365,8 +391,9 @@ async function outcome(
           wine,
         ])
           extraFlags.push(a);
-      if (p.src.includes("// mode: release") || (release && !llvm))
-        extraFlags.push("--release");
+      if (releaseMode) extraFlags.push("--release");
+      if (simMode && !llvm && (simBuild || releaseMode))
+        extraFlags.push("--sim");
       if (p.src.includes("// mode: overflow-checks"))
         extraFlags.push("--overflow-checks");
       if (p.src.includes("// mode: abort")) extraFlags.push("--panic=abort");
@@ -525,6 +552,8 @@ async function outcome(
     // runs where the runner does, so its paths to fixtures are relative to the repository.
     let vars = directive(p.src, "env");
     if (directive(p.src, "allocs").length > 0) vars.push("FISH_ALLOCS=1");
+    if (simMode && !vars.some((v) => v.startsWith("FISH_SIM_SEED=")))
+      vars.push("FISH_SIM_SEED=1");
     let cmd = runner(wine, tmp, binary, vars.clone());
     for (const a of directive(p.src, "args")) cmd.push(JSON.parse<string>(a));
     let env = environment("FISH_LEAKS");
@@ -820,6 +849,7 @@ type Queue = {
   update: boolean;
   spec: boolean;
   release: boolean;
+  simBuild: boolean;
   interpret: boolean;
   workerPool: boolean;
   diffRuntime: string;
@@ -907,6 +937,7 @@ async function runSingle(
     q.irTarget,
     q.spec,
     q.release,
+    q.simBuild,
     fcWorker,
     q.diffRuntime,
     q.interpret,
@@ -1114,6 +1145,7 @@ type Checked = {
 
 // Whether a program uses timers, timeouts, or network servers that can miss a deadline under load.
 function retryable(p: Ref<Program>): boolean {
+  if (hasMode(p.src, "sim")) return false;
   return (
     p.label.startsWith("http_") ||
     p.label.startsWith("tcp_") ||
@@ -1135,6 +1167,7 @@ async function checked(
   irTarget: string,
   spec: boolean,
   release: boolean,
+  simBuild: boolean,
   fcWorker: Mut<FishcWorker>,
   diffRuntime = "",
   interpret = false,
@@ -1176,6 +1209,7 @@ async function checked(
       "",
       "",
       release,
+      simBuild,
       fcWorker,
       `${diffRuntime}=c`,
     );
@@ -1197,6 +1231,7 @@ async function checked(
       "",
       "",
       release,
+      simBuild,
       fcWorker,
       `${diffRuntime}=fish`,
     );
@@ -1233,6 +1268,7 @@ async function checked(
     rtHash,
     irTarget,
     release,
+    simBuild,
     fcWorker,
   );
   const why = verdict(p.clone(), res.run.clone(), spec);
@@ -1266,6 +1302,7 @@ async function failure(
   irTarget: string,
   spec: boolean,
   release: boolean,
+  simBuild: boolean,
   diffRuntime = "",
   interpret = false,
 ): Promise<string> {
@@ -1286,6 +1323,7 @@ async function failure(
     irTarget,
     spec,
     release,
+    simBuild,
     fcWorker,
     diffRuntime,
     interpret,
@@ -1608,6 +1646,10 @@ async function main(): Promise<void> throws IoError {
           for (let i: usize = 0; i < programs.length; i++)
             work.push({ batchFile: "", programIndices: [i] });
         }
+        let simCount: i64 = 0;
+        for (const p of programs) if (hasMode(p.src, "sim")) simCount++;
+        let simBuild = false;
+        if (simCount > 0) simBuild = await probeSimBuildSupport(fishc);
         let useWorkerPool = false;
         if (workerPool && !interpret)
           useWorkerPool = await probeWorkerSupport(fishc);
@@ -1628,6 +1670,7 @@ async function main(): Promise<void> throws IoError {
           update,
           spec,
           release,
+          simBuild,
           interpret,
           workerPool: useWorkerPool,
           diffRuntime,
@@ -1697,6 +1740,7 @@ async function main(): Promise<void> throws IoError {
               "",
               spec,
               release,
+              simBuild,
               diffRuntime,
               interpret,
             );
@@ -1735,12 +1779,13 @@ async function main(): Promise<void> throws IoError {
         const away =
           elsewhere.length === 0 ? "" : `, ${elsewhere.length} skipped`;
         const rewrote = update ? `, ${updates.length} updated` : "";
+        const simNote = simCount === 0 ? "" : `, ${simCount} sim`;
         const cacheNote =
           cache === ""
             ? ""
             : ` (${primaryHits} cached, ${irHits} ir-reused, ${builtCount} built)`;
         console.log(
-          `${total - failed - skipped} pass${seconds}, ${failed} fail${unrun}${away}${rewrote}, ${total + (elsewhere.length as i64)} programs${cacheNote} in ${((performance.now() - started) / 1000).toFixed(0)}s`,
+          `${total - failed - skipped} pass${seconds}, ${failed} fail${unrun}${away}${rewrote}, ${total + (elsewhere.length as i64)} programs${simNote}${cacheNote} in ${((performance.now() - started) / 1000).toFixed(0)}s`,
         );
         if (interpret) {
           console.log(formatInterpretSummary(totalInterpretStats));

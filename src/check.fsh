@@ -68,6 +68,7 @@ import { taint } from "./taint.fsh";
 import { declaringName, refuseUnstable, warnings } from "./warnings.fsh";
 import { checkNoPanic } from "./nopanic.fsh";
 import { checkConstantTime } from "./constant_time.fsh";
+import { checkSignalSafe } from "./signalsafe.fsh";
 import { refuseHandedOn } from "./handedon.fsh";
 import { message } from "./messages.fsh";
 import { refuseHeldCopies } from "./heldcopies.fsh";
@@ -106,7 +107,12 @@ import type {
   TypeNode,
   TypeParam,
 } from "./parser.fsh";
-import { budgetMark, hasConstantTimeMark, markNote } from "./parser.fsh";
+import {
+  budgetMark,
+  hasConstantTimeMark,
+  hasSignalSafeMark,
+  markNote,
+} from "./parser.fsh";
 import {
   allowsOf,
   commentOptIns,
@@ -2920,12 +2926,14 @@ function addBodyTo(tables: Mut<Tables>, f: Func): BodyId {
   const mustUse = markNote(f.marks, "mustUse");
   const budget = budgetMark(f.marks);
   const constantTime = hasConstantTimeMark(f.marks);
+  const signalSafe = hasSignalSafeMark(f.marks);
   const unstable = unstability(f.name, f.doc);
   let body = tables.arenas.addBody(f);
   if (deprecated !== undefined) body.deprecated = deprecated;
   if (mustUse !== undefined) body.mustUse = mustUse;
   if (budget !== undefined) body.budget = budget;
   if (constantTime) body.constantTime = true;
+  if (signalSafe) body.signalSafe = true;
   if (unstable !== undefined) body.unstable = unstable;
   return body.bodyId;
 }
@@ -7152,6 +7160,7 @@ class Checker
     this.tables.typing.layOutForCodegen();
     checkNoPanic(this.tables, compiledIds);
     checkConstantTime(this.tables, compiledIds);
+    checkSignalSafe(this.tables, compiledIds);
     refuseHandedOn(this.tables, compiledIds);
     refuseHeldCopies(this.tables, compiledIds);
     refuseCrossings(this.tables, this.closureBodies, compiledIds);
@@ -14825,6 +14834,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       blocking: marks?.blocking,
       noPanic: marks?.noPanic,
       constantTime: marks?.constantTime,
+      signalSafe: marks?.signalSafe,
       hints: marks?.hints?.slice(),
       mustUse: marks?.mustUse,
       budget: marks?.budget,
