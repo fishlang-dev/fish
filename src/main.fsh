@@ -240,6 +240,13 @@ import {
   linkerScript,
   startupShim,
 } from "./mcu.fsh";
+import {
+  DEFAULT_UNIKERNEL_ARENA,
+  unikernelBoardSource,
+  unikernelLinkerScript,
+  unikernelRefusal,
+  unikernelStartupShim,
+} from "./unikernel.fsh";
 import { bundleKept, NPM_MARK, npmPartsIn, type NpmPart } from "./bundle.fsh";
 import { JS_NATIVE } from "./js_native.fsh";
 import {
@@ -297,6 +304,7 @@ import {
   copyTarget,
   dockerfile,
   isBareMetal,
+  isUnikernel,
   dockerfilePath,
   findAllocator,
   findBrotli,
@@ -2596,6 +2604,110 @@ function buildBareMetal(
         throw new Error(
           bareMetalRefusal(target.triple, missing, arena !== undefined),
         );
+      throw new Error(`clang failed:\n${err}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  return made.checked.warnings;
+}
+
+// A unikernel build: the program's IR, the pure-Fish unikernel board library, and the hardware
+// boot shim linked by lld at `out` as a single 64-bit bare-metal ELF image for QEMU or Firecracker.
+/** @throws {CompileError | Error | IoError | JsonError} */
+function buildUnikernel(
+  session: BuildSession,
+  file: string,
+  out: string,
+  release: boolean,
+  target: Target,
+  arena: usize | undefined,
+  debug: boolean,
+): CompileError[] {
+  const src = readFileSync(file, "utf8");
+  let { core } = apart(session);
+  core.build = buildFor(core.build, target.triple, release);
+  let looked: string[] = [];
+  const made = compiledIn(
+    newCompilation(core),
+    src,
+    file,
+    release,
+    "abort",
+    false,
+    false,
+    debug,
+    looked,
+  );
+  // A unikernel runs single-core with no TLS; replace thread_local frame chain with a plain global.
+  const ir = made.ir
+    .join("\n")
+    .replace(
+      "@fsh_rt_frames = external thread_local global ptr",
+      "@fsh_rt_frames = global ptr null",
+    );
+  const arenaSize = arena ?? DEFAULT_UNIKERNEL_ARENA;
+  const dir = scratchDir("fishc-unikernel-");
+  try {
+    const boardFsh = join(dir, "board.fsh");
+    const boardIr = join(dir, "board.ll");
+    const startup = join(dir, "startup.c");
+    const script = join(dir, "link.ld");
+    const boardText = unikernelBoardSource(arenaSize);
+    writeFileSync(boardFsh, boardText);
+    let boardCore = newSession();
+    boardCore.build = buildFor(boardCore.build, target.triple, release);
+    let boardLooked: string[] = [];
+    const boardMade = compiledIn(
+      newCompilation(boardCore),
+      boardText,
+      boardFsh,
+      release,
+      "abort",
+      true,
+      false,
+      debug,
+      boardLooked,
+    );
+    writeFileSync(
+      boardIr,
+      boardMade.ir
+        .join("\n")
+        .replace(
+          "@fsh_rt_frames = external thread_local global ptr",
+          "@fsh_rt_frames = global ptr null",
+        ),
+    );
+    writeFileSync(startup, unikernelStartupShim(arenaSize));
+    writeFileSync(script, unikernelLinkerScript(target.triple));
+    const none: string[] = [];
+    const args = [
+      target.cc ?? "clang",
+      ...target.compile,
+      "-x",
+      "ir",
+      "-",
+      boardIr,
+      "-x",
+      "c",
+      startup,
+      "-x",
+      "none",
+      `-Wl,-T,${script}`,
+      ...target.link,
+      "-o",
+      out,
+      release ? "-O2" : "-O0",
+      ...(debug ? ["-g"] : none),
+    ];
+    const done = spawnSync(args[0]!, args.slice(1), { input: ir });
+    if (done.status !== 0) {
+      const err = new TextDecoder().decode(done.stderr);
+      let missing: string[] = [];
+      for (const m of err.matchAll(/undefined symbol: ([\w.$]+)/g))
+        missing.push(m[1]!);
+      if (missing.length > 0)
+        throw new Error(unikernelRefusal(target.triple, missing));
       throw new Error(`clang failed:\n${err}`);
     }
   } finally {
@@ -8508,7 +8620,13 @@ function wasmUnits(target: Ref<Target>, flags: Ref<string[]>): Unit[] {
       : triple.startsWith("x86_64")
         ? "X86_64"
         : "";
-  if (cpu === "" || isWasm(triple) || isWindows(triple) || isBareMetal(triple))
+  if (
+    cpu === "" ||
+    isWasm(triple) ||
+    isWindows(triple) ||
+    isBareMetal(triple) ||
+    isUnikernel(triple)
+  )
     throw new IoError(
       `fishc build: std:wasm's plugin runtime isn't built for ${triple === "" ? "this machine" : triple}; build for macOS or Linux on ARM64 or x86-64`,
     );
@@ -18211,6 +18329,7 @@ async function main(): Promise<void> {
       triple !== undefined &&
       (isWasm(triple) ||
         isBareMetal(triple) ||
+        isUnikernel(triple) ||
         isLambda(triple) ||
         isWindows(triple) ||
         triple === "js");
@@ -19236,13 +19355,14 @@ async function main(): Promise<void> {
     );
   }
   const bare = values.target !== undefined && isBareMetal(values.target);
-  if (cpu !== undefined && (llvm || values.target === "js" || bare))
+  const unikernel = values.target !== undefined && isUnikernel(values.target);
+  if (cpu !== undefined && (llvm || values.target === "js" || bare || unikernel))
     fail(
-      "fishc build: '--target-cpu' tunes the code clang writes for a CPU, so it doesn't go with '--emit-llvm', a js build or a microcontroller target, which names its own CPU",
+      "fishc build: '--target-cpu' tunes the code clang writes for a CPU, so it doesn't go with '--emit-llvm', a js build or a bare-metal/unikernel target, which names its own CPU",
     );
-  if (values.arena !== undefined && !bare)
+  if (values.arena !== undefined && !bare && !unikernel)
     fail(
-      "fishc build: '--arena' declares a microcontroller build's heap; build with '--target thumbv7em-none-eabihf' or '--target riscv32imc-unknown-none-elf'",
+      "fishc build: '--arena' declares a bare-metal or unikernel build's heap; build with '--target thumbv7em-none-eabihf', '--target riscv32imc-unknown-none-elf', or '--target unikernel'",
     );
   const arenaBytes =
     values.arena === undefined
@@ -19251,8 +19371,8 @@ async function main(): Promise<void> {
         fail(
           `fishc build: '--arena' takes the arena's size in bytes, a whole number above 0, not '${values.arena}'`,
         ));
-  if (bare) {
-    const what = `fishc build: a ${values.target ?? ""} build has no runtime`;
+  if (bare || unikernel) {
+    const what = `fishc build: a ${values.target ?? ""} build has no OS runtime`;
     if (lib !== undefined)
       fail(
         `${what}; it is an image for the board, not a library, so leave out '--lib'`,
@@ -19474,6 +19594,16 @@ async function main(): Promise<void> {
           ).warnings;
         else if (bare)
           warnings = buildBareMetal(
+            sessionFor(),
+            target!,
+            binary,
+            release,
+            copyTarget(platform),
+            arenaBytes,
+            debug,
+          );
+        else if (unikernel)
+          warnings = buildUnikernel(
             sessionFor(),
             target!,
             binary,
