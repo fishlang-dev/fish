@@ -1632,6 +1632,7 @@ export type Options = {
   holds?: usize;
   target?: string;
   hotPatch?: boolean;
+  fnReach?: boolean;
 };
 
 // The owner a generated symbol is made for, when that is a type.

@@ -151,6 +151,15 @@ import {
 } from "./remotecache.fsh";
 import { caseReplaced, rewritten } from "./goldenupdate.fsh";
 import { FishcWorker, probeWorkerSupport } from "./goldenworker.fsh";
+import {
+  buildCoverageMap,
+  collectGitChanges,
+  defaultCoverageMapPath,
+  loadCoverageMap,
+  saveCoverageMap,
+  selectAffectedPrograms,
+  type ProgramCoverageRecord,
+} from "./goldencov.fsh";
 
 // How many errors a build's printed output names.
 function errorCount(text: string): i64 {
@@ -822,6 +831,7 @@ type Queue = {
   release: boolean;
   interpret: boolean;
   workerPool: boolean;
+  recordCoverage: boolean;
   diffRuntime: string;
   stop: Atomic<i64>;
   started: Atomic<i64>;
@@ -839,6 +849,7 @@ type Seen = {
   failed: i64[];
   times: Timed[];
   updates: Update[];
+  coverage: ProgramCoverageRecord[];
   primaryHits: i64;
   irHits: i64;
   builtCount: i64;
@@ -892,6 +903,7 @@ async function runSingle(
   failed: Mut<i64[]>,
   times: Mut<Timed[]>,
   updates: Mut<Update[]>,
+  coverage: Mut<ProgramCoverageRecord[]>,
 ): Promise<SingleRun> {
   q.started.add(1);
   const p = q.programs[progIdx]!.clone();
@@ -911,6 +923,12 @@ async function runSingle(
     q.diffRuntime,
     q.interpret,
   );
+  if (q.recordCoverage) {
+    const reached = fcWorker.takeReached();
+    if (reached.length > 0) {
+      coverage.push({ program: p.name.clone(), reached });
+    }
+  }
   finishOutcome(
     q.clone(),
     progIdx as i64,
@@ -929,6 +947,7 @@ async function worker(q: shared<Queue>): Promise<Seen> {
   let failed: i64[] = [];
   let times: Timed[] = [];
   let updates: Update[] = [];
+  let coverage: ProgramCoverageRecord[] = [];
   let primaryHits: i64 = 0;
   let irHits: i64 = 0;
   let builtCount: i64 = 0;
@@ -938,6 +957,7 @@ async function worker(q: shared<Queue>): Promise<Seen> {
     environment("NO_COLOR"),
     ["worker"],
     q.workerPool,
+    q.recordCoverage ? q.tmp.clone() : "",
   );
   try {
     while (true) {
@@ -953,6 +973,7 @@ async function worker(q: shared<Queue>): Promise<Seen> {
           failed,
           times,
           updates,
+          coverage,
         );
         if (res.cacheKind === 1) primaryHits++;
         else if (res.cacheKind === 2) irHits++;
@@ -1041,6 +1062,7 @@ async function worker(q: shared<Queue>): Promise<Seen> {
             failed,
             times,
             updates,
+            coverage,
           );
           if (res.cacheKind === 1) primaryHits++;
           else if (res.cacheKind === 2) irHits++;
@@ -1097,6 +1119,7 @@ async function worker(q: shared<Queue>): Promise<Seen> {
     failed,
     times,
     updates,
+    coverage,
     primaryHits,
     irHits,
     builtCount,
@@ -1343,6 +1366,10 @@ async function main(): Promise<void> throws IoError {
   let interpret = false;
   let interpretStats = false;
   let diffRuntime = "";
+  let affected = false;
+  let affectedBase = "HEAD";
+  let coverageMapPath = "";
+  let recordCoverage = "";
   let shard: Shard | undefined = undefined;
   const args = process.argv.slice(2);
   for (let i = 0; i < args.length; i++) {
@@ -1433,6 +1460,41 @@ async function main(): Promise<void> throws IoError {
         process.exit(2);
       }
       diffRuntime = raw;
+    } else if (a === "--affected" || a.startsWith("--affected=")) {
+      affected = true;
+      if (a.startsWith("--affected=")) {
+        const raw = a.slice(11);
+        if (raw !== "") affectedBase = raw;
+      } else if (i + 1 < args.length && !args[i + 1]!.startsWith("-")) {
+        affectedBase = args[++i]!;
+      }
+    } else if (a === "--coverage-map" || a.startsWith("--coverage-map=")) {
+      const raw =
+        a === "--coverage-map"
+          ? i + 1 < args.length
+            ? args[++i]!
+            : ""
+          : a.slice(15);
+      if (raw === "") {
+        console.error("--coverage-map needs a file path");
+        process.exit(2);
+      }
+      coverageMapPath = raw;
+    } else if (
+      a === "--record-coverage" ||
+      a.startsWith("--record-coverage=")
+    ) {
+      const raw =
+        a === "--record-coverage"
+          ? i + 1 < args.length
+            ? args[++i]!
+            : ""
+          : a.slice(18);
+      if (raw === "") {
+        console.error("--record-coverage needs an output path");
+        process.exit(2);
+      }
+      recordCoverage = raw;
     } else if (a === "--slowest") {
       slowest = 10;
       if (i + 1 < args.length && /^[1-9][0-9]*$/.test(args[i + 1]!))
@@ -1467,6 +1529,10 @@ async function main(): Promise<void> throws IoError {
     process.exit(2);
   }
   if (interpret) batchFiles = false;
+  if (recordCoverage !== "") {
+    caching = false;
+    batchFiles = false;
+  }
   if (update) retry = false;
   const dir = join(import.meta.dir, "programs");
   const tmp = mkdtempSync(join(tmpdir(), "fishc-"));
@@ -1484,6 +1550,54 @@ async function main(): Promise<void> throws IoError {
           (!spec || directive(p.src, "spec").length > 0)
         )
           programs.push(p.clone());
+    let affectedEmpty = false;
+    if (affected && programs.length > 0) {
+      const repoRoot = dirname(import.meta.dir);
+      const mapPath =
+        coverageMapPath !== ""
+          ? coverageMapPath
+          : defaultCoverageMapPath(repoRoot);
+      const covMap = loadCoverageMap(mapPath);
+      if (covMap === undefined) {
+        console.log(
+          `--affected: no coverage map at ${mapPath}; running all ${programs.length} programs`,
+        );
+      } else {
+        const gitRes = collectGitChanges(repoRoot, affectedBase);
+        if (!gitRes.ok) {
+          console.log(
+            `--affected: ${gitRes.error}; falling back to all ${programs.length} programs`,
+          );
+        } else {
+          let allNames: string[] = [];
+          for (const p of programs) allNames.push(p.name.clone());
+          const sel = selectAffectedPrograms(
+            covMap!,
+            gitRes.changedFiles,
+            gitRes.fileSources,
+            allNames,
+          );
+          if (sel.fallbackAll) {
+            console.log(
+              `--affected: falling back to all ${programs.length} programs (${sel.reason})`,
+            );
+          } else {
+            const before = programs.length;
+            let keepNames = new Set<string>();
+            for (const n of sel.selected) keepNames.add(n.clone());
+            let filtered: Program[] = [];
+            for (const p of programs) {
+              if (keepNames.has(p.name)) filtered.push(p.clone());
+            }
+            programs = filtered;
+            console.log(
+              `--affected: selected ${programs.length}/${before} programs (${sel.changedFunctions.length} changed function(s))`,
+            );
+            if (programs.length === 0) affectedEmpty = true;
+          }
+        }
+      }
+    }
     const matched = programs.length;
     const timingsDir = cacheRoot();
     const savedTimings =
@@ -1516,6 +1630,8 @@ async function main(): Promise<void> throws IoError {
         console.error(`no programs matched '${pattern}'`);
         exitCode = 1;
       }
+    } else if (affectedEmpty) {
+      console.log("0 pass, 0 fail, 0 programs (no golden programs affected)");
     } else if (shard !== undefined && matched > 0 && programs.length === 0) {
       console.log(`shard ${shard!.index}/${shard!.count} has no programs`);
     } else {
@@ -1630,6 +1746,7 @@ async function main(): Promise<void> throws IoError {
           release,
           interpret,
           workerPool: useWorkerPool,
+          recordCoverage: recordCoverage !== "",
           diffRuntime,
           stop: new Atomic(0),
           started: new Atomic(0),
@@ -1639,6 +1756,7 @@ async function main(): Promise<void> throws IoError {
         let again: i64[] = [];
         let times: Timed[] = [];
         let updates: Update[] = [];
+        let coverageRecords: ProgramCoverageRecord[] = [];
         let primaryHits: i64 = 0;
         let irHits: i64 = 0;
         let builtCount: i64 = 0;
@@ -1649,6 +1767,7 @@ async function main(): Promise<void> throws IoError {
           for (const i of saw.failed) again.push(i);
           for (const t of saw.times) times.push({ at: t.at, ms: t.ms });
           for (const u of saw.updates) updates.push(u.clone());
+          for (const c of saw.coverage) coverageRecords.push(c.clone());
           primaryHits += saw.primaryHits;
           irHits += saw.irHits;
           builtCount += saw.builtCount;
@@ -1742,6 +1861,13 @@ async function main(): Promise<void> throws IoError {
         console.log(
           `${total - failed - skipped} pass${seconds}, ${failed} fail${unrun}${away}${rewrote}, ${total + (elsewhere.length as i64)} programs${cacheNote} in ${((performance.now() - started) / 1000).toFixed(0)}s`,
         );
+        if (recordCoverage !== "") {
+          const covMap = buildCoverageMap(coverageRecords);
+          saveCoverageMap(recordCoverage, covMap);
+          console.log(
+            `recorded coverage map to ${recordCoverage} (${covMap.programs.length} programs, ${Object.keys(covMap.functions).length} functions)`,
+          );
+        }
         if (interpret) {
           console.log(formatInterpretSummary(totalInterpretStats));
         }

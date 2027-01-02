@@ -777,6 +777,7 @@ import {
   type WorkerRequest,
   type WorkerResponse,
 } from "./worker.fsh";
+import { fnReachEnabled, fnReachReset, fnReachTake } from "./fnreach.fsh";
 import { startTrace, traceJson, traceTree } from "./comptrace.fsh";
 import {
   checkPath,
@@ -1051,9 +1052,17 @@ export function handleWorkerRequest(
     else process.env[key] = value!;
   };
 
+  const withReached = (resp: WorkerResponse): WorkerResponse => {
+    if (!fnReachEnabled()) return resp;
+    const reached = fnReachTake();
+    fnReachReset();
+    return { ...resp, reached };
+  };
+
   try {
     // Reset all process-global diagnostic flags before every request so one build never leaks
     // formatting or error-folding state into the next.
+    fnReachReset();
     HINTED.store(false);
     GITHUB.store(req.errorFormat === "github");
     ALL_ERRORS.store(req.allErrors === true);
@@ -1074,7 +1083,12 @@ export function handleWorkerRequest(
     if (req.command === "parse") {
       const src = readFileSync(req.file, "utf8");
       parse(src, { last: 0 });
-      return { id: req.id.clone(), exitCode: 0, stdout: "", stderr: "" };
+      return withReached({
+        id: req.id.clone(),
+        exitCode: 0,
+        stdout: "",
+        stderr: "",
+      });
     }
 
     const parsedFlags = parseWorkerBuildFlags(req.flags ?? []);
@@ -1152,9 +1166,19 @@ export function handleWorkerRequest(
         stderr += `${painted(w, req.file, src, kind)}\n`;
       if (deny && made.warnings.length > 0) {
         stderr += `fishc check: ${made.warnings.length} warning${made.warnings.length === 1 ? "" : "s"} denied by '--deny-warnings'\n`;
-        return { id: req.id.clone(), exitCode: 1, stdout: "", stderr };
+        return withReached({
+          id: req.id.clone(),
+          exitCode: 1,
+          stdout: "",
+          stderr,
+        });
       }
-      return { id: req.id.clone(), exitCode: 0, stdout: "", stderr };
+      return withReached({
+        id: req.id.clone(),
+        exitCode: 0,
+        stdout: "",
+        stderr,
+      });
     }
 
     if (req.emitLlvm === true) {
@@ -1184,14 +1208,19 @@ export function handleWorkerRequest(
         for (const w of made.checked.warnings)
           stderr += `${painted(w, req.file, src, "error")}\n`;
         stderr += `fishc build: ${made.checked.warnings.length} warning${made.checked.warnings.length === 1 ? "" : "s"} denied by '--deny-warnings'\n`;
-        return { id: req.id.clone(), exitCode: 1, stdout: "", stderr };
+        return withReached({
+          id: req.id.clone(),
+          exitCode: 1,
+          stdout: "",
+          stderr,
+        });
       }
-      return {
+      return withReached({
         id: req.id.clone(),
         exitCode: 0,
         stdout: made.ir.join("\n"),
         stderr,
-      };
+      });
     }
 
     const fromEnv = process.env.FISH_SYSROOT ?? "";
@@ -1251,16 +1280,32 @@ export function handleWorkerRequest(
     for (const n of npmAdvisoryWarnings(made.npm)) stderr += `${n}\n`;
     if (deny && made.warnings.length > 0) {
       stderr += `fishc build: ${made.warnings.length} warning${made.warnings.length === 1 ? "" : "s"} denied by '--deny-warnings'\n`;
-      return { id: req.id.clone(), exitCode: 1, stdout: "", stderr };
+      return withReached({
+        id: req.id.clone(),
+        exitCode: 1,
+        stdout: "",
+        stderr,
+      });
     }
-    return { id: req.id.clone(), exitCode: 0, stdout: "", stderr };
+    return withReached({
+      id: req.id.clone(),
+      exitCode: 0,
+      stdout: "",
+      stderr,
+    });
   } catch (e) {
     const stderr =
       e instanceof CompileError
         ? `${painted(e, req.file, textOf(req.file))}\n`
         : `${(e as { message: string }).message}\n`;
-    return { id: req.id.clone(), exitCode: 1, stdout: "", stderr };
+    return withReached({
+      id: req.id.clone(),
+      exitCode: 1,
+      stdout: "",
+      stderr,
+    });
   } finally {
+    fnReachReset();
     try {
       process.chdir(savedCwd);
     } catch (_e) {}
@@ -1672,6 +1717,7 @@ function compiledIn(
   allowRuntimeExports: boolean = false,
   ownership: boolean = false,
   sampleProfile: boolean = false,
+  fnReach: boolean = false,
 ): Compiled {
   let program = compilation;
   program.session.build = buildFor(program.session.build, undefined, release);
@@ -1704,6 +1750,7 @@ function compiledIn(
     sampleProfile,
     failed,
     keep,
+    fnReach,
   });
 }
 
@@ -2742,6 +2789,7 @@ export function built(
   profile: Profiling = false,
   hotPatch: boolean = false,
   samplePgo: SamplePgoInput | undefined = undefined,
+  fnReach: boolean = false,
 ): {
   warnings: CompileError[];
   session: BuildSession;
@@ -2765,6 +2813,7 @@ export function built(
     profile,
     hotPatch,
     samplePgo,
+    fnReach,
   );
   let { natives, split, shim, warnings, building, names, npm, sampleTarget } =
     ready;
@@ -2803,6 +2852,7 @@ function readied(
   profile: Profiling = false,
   hotPatch: boolean = false,
   samplePgo: SamplePgoInput | undefined = undefined,
+  fnReach: boolean = false,
 ): {
   natives: Natives;
   split: { cached: Unit[]; program: string; times: [string, f64][] };
@@ -2825,7 +2875,7 @@ function readied(
     if (!links.includes(l)) links.push(l);
   // An unchanged program built the same way links from what its last build kept, unchecked.
   const key =
-    prepared.key === "" || hotPatch || samplePgo !== undefined
+    prepared.key === "" || hotPatch || fnReach || samplePgo !== undefined
       ? ""
       : outputKey(
           prepared.key,
@@ -2882,6 +2932,7 @@ function readied(
       : RELEASE_MODULE_LENGTH,
     hotPatch,
     sampleMode,
+    fnReach,
   );
   const instrumenting = stageStart(made.kept.checked.tables.session);
   let ir = instrumentedPieces(made.ir, target);
@@ -3302,6 +3353,7 @@ function generatedKept(
   holds: usize = 0,
   hotPatch: boolean = false,
   sampleProfile: boolean = false,
+  fnReach: boolean = false,
 ): {
   ir: string[];
   warnings: CompileError[];
@@ -3331,6 +3383,7 @@ function generatedKept(
     records: true,
     holds,
     hotPatch,
+    fnReach,
   });
   let warnings = [...made.checked.warnings];
   // A clean check gives its warnings in the order they are written in, which a kept one's
@@ -12756,6 +12809,7 @@ async function main(): Promise<void> {
           profile: { type: "boolean" },
           "heap-profile": { type: "boolean" },
           "trace-runtime": { type: "boolean" },
+          "fn-reach": { type: "boolean" },
           debug: { type: "boolean", short: "g" },
           attach: { type: "string" },
           core: { type: "string" },
@@ -16971,6 +17025,7 @@ async function main(): Promise<void> {
       "all-errors",
       "explain-errors",
       "hot-patch",
+      "fn-reach",
     ]);
     if (flags.some((k) => !buildAllowed.has(k))) fail(usageOf("build"));
   }
@@ -18000,6 +18055,7 @@ async function main(): Promise<void> {
         false,
         sanitize !== undefined && sanitize.includes("ownership"),
         samplePgo !== undefined,
+        values["fn-reach"] === true,
       );
       reportTimings(
         made.checked.tables.session,
@@ -18166,6 +18222,7 @@ async function main(): Promise<void> {
             profile,
             values["hot-patch"] === true,
             samplePgo,
+            values["fn-reach"] === true,
           );
           reportTimings(
             made.session,
