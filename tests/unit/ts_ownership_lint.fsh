@@ -321,8 +321,66 @@ function localHelperClosure(): number[] {
     out.push(n);
   };
   add(1);
-  add(2);
+  const x = 10;
+  add(x);
   return out;
+}
+
+function reassignInBranch(open: () => any, stale: boolean) {
+  let conn = open();
+  if (stale) {
+    conn.close();
+    conn = open();
+  }
+  conn.read();
+}
+
+function mutuallyExclusiveAliases(a: number[], cond: boolean) {
+  const b = a;
+  if (cond) {
+    b.push(1);
+  } else {
+    a.push(2);
+  }
+}
+
+function earlyReturnAfterAliasMutation(a: number[], cond: boolean): number {
+  const b = a;
+  if (cond) {
+    b.push(1);
+    return b.length;
+  }
+  return a.length;
+}
+
+function loopEarlyReturnNoLeak(conn: any, cond: boolean) {
+  while (cond) {
+    conn.close();
+    return;
+  }
+  conn.read();
+}
+
+function closureLocalShadowing(items: number[]) {
+  const fn = () => {
+    const items: number[] = [];
+    items.push(1);
+  };
+  fn();
+  items.push(2);
+}
+
+function helperParamShadowing(xs: number[]) {
+  {
+    const xs: number[] = [];
+    xs.push(1);
+  }
+}
+function callShadowedHelper(a: number[]) {
+  helperParamShadowing(a);
+  const b = a;
+  helperParamShadowing(b);
+  return a.length;
 }
 `;
   const hits = analyzeTsOwnership(src);
@@ -331,6 +389,38 @@ function localHelperClosure(): number[] {
     "0",
     `expected 0 false positives, got:\n${hits.map((h) => `${h.code}: ${h.message}`).join("\n")}`,
   );
+});
+
+test("W0030 propagates handoffs from finally, switch, and loop break", () => {
+  const src = `
+function closeInFinally(conn: any, work: () => void) {
+  try {
+    work();
+  } finally {
+    conn.close();
+  }
+  conn.read();
+}
+function closeOnLoopBreak(conn: any, cond: boolean) {
+  while (cond) {
+    conn.close();
+    break;
+  }
+  conn.read();
+}
+function closeInSwitch(conn: any, mode: number) {
+  switch (mode) {
+    case 1:
+      conn.close();
+      break;
+    default:
+      break;
+  }
+  conn.read();
+}
+`;
+  const hits = analyzeTsOwnership(src);
+  same(codesOf(hits), "W0030,W0030,W0030", "expected 3 W0030 hits");
 });
 
 test("gracefully handles TS-only constructs and syntax recovery without losing ownership hits", () => {

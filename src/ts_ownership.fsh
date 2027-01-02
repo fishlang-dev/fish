@@ -201,14 +201,27 @@ type IterLoop = {
   end: usize;
 };
 
+type ClosureInfo = {
+  bindingId: usize;
+  groups: usize[];
+  defStart: usize;
+  defEnd: usize;
+};
+
 type FlowState = {
   // Variable name -> Binding id in ctx.bindings.
   env: Map<string, usize>;
   // Group id -> active handoff info (for receiver/arg close/transfer/send/store).
   handoffs: Map<usize, HandoffInfo>;
+  // Group id -> path-sensitive mutations recorded along this control-flow path.
+  groupMutations: Map<usize, GroupEvent[]>;
+  // Closures stored in variables that mutate an outer group: varName -> closure info.
+  closureMutates: Map<string, ClosureInfo>;
   // Whether this control-flow path has already exited (return/throw/break/continue).
   terminated: boolean;
-  // Non-primitive variable name returned on this path (for try/finally tracking).
+  // Whether termination was via `break` (reaches code after enclosing loop/switch).
+  broke: boolean;
+  // Non-primitive variable group returned on this path (for try/finally tracking).
   returnedGroup?: usize;
   returnedStart: usize;
   returnedEnd: usize;
@@ -219,27 +232,54 @@ type AnalysisCtx = {
   mutatingParams: Map<string, Set<usize>>;
   bindings: Binding[];
   nextGroup: usize;
-  groupEvents: Map<usize, GroupEvent[]>;
   iterating: IterLoop[];
   loopDepth: usize;
   hits: OwnershipHit[];
-  // Closures stored in variables that mutate an outer group: varName -> closure info.
-  closureMutates: Map<
-    string,
-    { groups: usize[]; defStart: usize; defEnd: usize }
-  >;
 };
+
+function cloneGroupMutations(
+  m: Ref<Map<usize, GroupEvent[]>>,
+): Map<usize, GroupEvent[]> {
+  let out = new Map<usize, GroupEvent[]>();
+  for (const [k, list] of m) {
+    out.set(
+      k,
+      list.map((ev) => ({ ...ev })),
+    );
+  }
+  return out;
+}
+
+function cloneClosureMutates(
+  m: Ref<Map<string, ClosureInfo>>,
+): Map<string, ClosureInfo> {
+  let out = new Map<string, ClosureInfo>();
+  for (const [k, ci] of m) {
+    out.set(k, {
+      bindingId: ci.bindingId,
+      groups: [...ci.groups],
+      defStart: ci.defStart,
+      defEnd: ci.defEnd,
+    });
+  }
+  return out;
+}
 
 function cloneState(s: Ref<FlowState>): FlowState {
   let env = new Map<string, usize>();
   for (const [k, v] of s.env) env.set(k, v);
   let handoffs = new Map<usize, HandoffInfo>();
   for (const [k, v] of s.handoffs) handoffs.set(k, { ...v });
+  let groupMutations = cloneGroupMutations(s.groupMutations);
+  let closureMutates = cloneClosureMutates(s.closureMutates);
   if (s.returnedGroup !== undefined) {
     return {
       env,
       handoffs,
+      groupMutations,
+      closureMutates,
       terminated: s.terminated,
+      broke: s.broke,
       returnedGroup: s.returnedGroup!,
       returnedStart: s.returnedStart,
       returnedEnd: s.returnedEnd,
@@ -248,19 +288,135 @@ function cloneState(s: Ref<FlowState>): FlowState {
   return {
     env,
     handoffs,
+    groupMutations,
+    closureMutates,
     terminated: s.terminated,
+    broke: s.broke,
     returnedStart: s.returnedStart,
     returnedEnd: s.returnedEnd,
   };
 }
 
-function mergeStates(a: Ref<FlowState>, b: Ref<FlowState>): FlowState {
+function mergeGroupMutationsInto(
+  dst: Mut<Map<usize, GroupEvent[]>>,
+  src: Ref<Map<usize, GroupEvent[]>>,
+): void {
+  for (const [gid, list] of src) {
+    const existing = dst.get(gid);
+    if (existing === undefined) {
+      dst.set(
+        gid,
+        list.map((ev) => ({ ...ev })),
+      );
+    } else {
+      let merged = existing!.clone();
+      for (const ev of list) {
+        const dup = merged.some(
+          (m) =>
+            m.bindingId === ev.bindingId &&
+            m.start === ev.start &&
+            m.end === ev.end,
+        );
+        if (!dup) merged.push({ ...ev });
+      }
+      dst.set(gid, merged);
+    }
+  }
+}
+
+function mergeStates(
+  ctx: Ref<AnalysisCtx>,
+  a: Ref<FlowState>,
+  b: Ref<FlowState>,
+): FlowState {
   if (a.terminated && !b.terminated) return cloneState(b);
   if (b.terminated && !a.terminated) return cloneState(a);
   if (a.terminated && b.terminated) return cloneState(a);
   let out = cloneState(a);
+  // Reconcile outer variable bindings when one branch reassigned a variable.
+  // If a variable is live (not handed off) on both branches, ensure its merged
+  // binding points to a non-handed-off group (e.g. `if (stale) { c.close(); c = open(); }`).
+  for (const [name, aId] of a.env) {
+    const bId = b.env.get(name);
+    if (bId === undefined || aId === bId!) continue;
+    const aGroup = ctx.bindings[aId]!.groupId;
+    const bGroup = ctx.bindings[bId!]!.groupId;
+    const aHanded = a.handoffs.has(aGroup);
+    const bHanded = b.handoffs.has(bGroup);
+    if (!aHanded && !bHanded) {
+      // Pick the binding whose group is not handed off in either branch's handoff map.
+      if (!b.handoffs.has(aGroup)) {
+        out.env.set(name, aId);
+      } else if (!a.handoffs.has(bGroup)) {
+        out.env.set(name, bId!);
+      }
+    } else if (bHanded && !aHanded) {
+      out.env.set(name, bId!);
+    }
+  }
   for (const [k, v] of b.handoffs) {
     if (!out.handoffs.has(k)) out.handoffs.set(k, { ...v });
+  }
+  mergeGroupMutationsInto(out.groupMutations, b.groupMutations);
+  for (const [k, ci] of b.closureMutates) {
+    if (!out.closureMutates.has(k)) {
+      out.closureMutates.set(k, {
+        bindingId: ci.bindingId,
+        groups: [...ci.groups],
+        defStart: ci.defStart,
+        defEnd: ci.defEnd,
+      });
+    }
+  }
+  return out;
+}
+
+function applyState(dst: Mut<FlowState>, src: Ref<FlowState>): void {
+  let env = new Map<string, usize>();
+  for (const [k, v] of src.env) env.set(k, v);
+  dst.env = env;
+  let handoffs = new Map<usize, HandoffInfo>();
+  for (const [k, v] of src.handoffs) handoffs.set(k, { ...v });
+  dst.handoffs = handoffs;
+  dst.groupMutations = cloneGroupMutations(src.groupMutations);
+  dst.closureMutates = cloneClosureMutates(src.closureMutates);
+  dst.terminated = src.terminated;
+  dst.broke = src.broke;
+  if (src.returnedGroup !== undefined) {
+    dst.returnedGroup = src.returnedGroup!;
+    dst.returnedStart = src.returnedStart;
+    dst.returnedEnd = src.returnedEnd;
+  }
+}
+
+function collectPatternIdents(pat: Ref<Pattern>, out: Mut<Set<string>>): void {
+  if (pat.kind === "ident") {
+    out.add(pat.name);
+  } else if (pat.kind === "default") {
+    collectPatternIdents(pat.target, out);
+  } else if (pat.kind === "typed") {
+    collectPatternIdents(pat.target, out);
+  } else if (pat.kind === "object") {
+    for (const p of pat.props) collectPatternIdents(p.value, out);
+    if (pat.rest !== undefined) collectPatternIdents(pat.rest!, out);
+  } else if (pat.kind === "array") {
+    for (const el of pat.elements) {
+      if (el !== undefined) collectPatternIdents(el!, out);
+    }
+    if (pat.rest !== undefined) collectPatternIdents(pat.rest!, out);
+  }
+}
+
+function blockDeclaredNames(stmts: Ref<Stmt[]>): Set<string> {
+  let out = new Set<string>();
+  for (const st of stmts) {
+    if (st.kind === "let") {
+      for (const d of st.declarations) collectPatternIdents(d.target, out);
+    } else if (st.kind === "function" && st.name !== "") {
+      out.add(st.name);
+    } else if (st.kind === "class" && st.name !== undefined) {
+      out.add(st.name!);
+    }
   }
   return out;
 }
@@ -329,25 +485,69 @@ function collectParamNames(params: Ref<Param[]>): [string, usize][] {
 function scanMutatedParamsInNode(
   n: AnyNode,
   paramMap: Ref<Map<string, usize>>,
+  shadowed: Ref<Set<string>>,
   mutated: Mut<Set<usize>>,
 ): void {
+  if (n.of === "stmts") {
+    let nextShadowed = new Set<string>();
+    for (const s of shadowed) nextShadowed.add(s);
+    const localNames = blockDeclaredNames(n.node);
+    for (const name of localNames) nextShadowed.add(name);
+    for (const st of n.node) {
+      scanMutatedParamsInNode(
+        { of: "stmt", node: st },
+        paramMap,
+        nextShadowed,
+        mutated,
+      );
+    }
+    return;
+  }
   if (n.of === "expr") {
     const e: Ref<Expr> = n.node;
+    if (e.kind === "arrow" || e.kind === "function") {
+      let innerShadowed = new Set<string>();
+      for (const s of shadowed) innerShadowed.add(s);
+      for (const p of e.params) collectPatternIdents(p.pattern, innerShadowed);
+      if (e.kind === "function") {
+        scanMutatedParamsInNode(
+          { of: "stmts", node: e.body },
+          paramMap,
+          innerShadowed,
+          mutated,
+        );
+      } else if (Array.isArray(e.body)) {
+        scanMutatedParamsInNode(
+          { of: "stmts", node: e.body },
+          paramMap,
+          innerShadowed,
+          mutated,
+        );
+      } else {
+        scanMutatedParamsInNode(
+          { of: "expr", node: e.body },
+          paramMap,
+          innerShadowed,
+          mutated,
+        );
+      }
+      return;
+    }
     if (e.kind === "assign" && e.target.kind !== "ident") {
       const root = rootIdentName(e.target);
-      if (root !== undefined) {
+      if (root !== undefined && !shadowed.has(root!)) {
         const idx = paramMap.get(root!);
         if (idx !== undefined) mutated.add(idx!);
       }
     } else if (e.kind === "update" && e.operand.kind !== "ident") {
       const root = rootIdentName(e.operand);
-      if (root !== undefined) {
+      if (root !== undefined && !shadowed.has(root!)) {
         const idx = paramMap.get(root!);
         if (idx !== undefined) mutated.add(idx!);
       }
     } else if (e.kind === "unary" && e.op === "delete") {
       const root = rootIdentName(e.operand);
-      if (root !== undefined) {
+      if (root !== undefined && !shadowed.has(root!)) {
         const idx = paramMap.get(root!);
         if (idx !== undefined) mutated.add(idx!);
       }
@@ -355,7 +555,7 @@ function scanMutatedParamsInNode(
       const callee = unwrapExpr(e.callee);
       if (callee.kind === "member" && MUTATING_METHODS.has(callee.name)) {
         const root = rootIdentName(callee.object);
-        if (root !== undefined) {
+        if (root !== undefined && !shadowed.has(root!)) {
           const idx = paramMap.get(root!);
           if (idx !== undefined) mutated.add(idx!);
         }
@@ -367,14 +567,14 @@ function scanMutatedParamsInNode(
         e.args.length > 0
       ) {
         const root = rootIdentName(e.args[0]!);
-        if (root !== undefined) {
+        if (root !== undefined && !shadowed.has(root!)) {
           const idx = paramMap.get(root!);
           if (idx !== undefined) mutated.add(idx!);
         }
       }
     }
   }
-  forEachChild(n, (c) => scanMutatedParamsInNode(c, paramMap, mutated));
+  forEachChild(n, (c) => scanMutatedParamsInNode(c, paramMap, shadowed, mutated));
 }
 
 function recordMutatingFunction(
@@ -387,8 +587,9 @@ function recordMutatingFunction(
   if (names.length === 0) return;
   let paramMap = new Map<string, usize>();
   for (const [pn, idx] of names) paramMap.set(pn, idx);
+  let shadowed = new Set<string>();
   let mutated = new Set<usize>();
-  scanMutatedParamsInNode(body, paramMap, mutated);
+  scanMutatedParamsInNode(body, paramMap, shadowed, mutated);
   if (mutated.size > 0) out.set(name, mutated);
 }
 
@@ -592,8 +793,64 @@ function aliasBinding(
   return id;
 }
 
+function emitAliasMutationIfConflicting(
+  ctx: Mut<AnalysisCtx>,
+  state: Ref<FlowState>,
+  groupId: usize,
+  otherEv: Ref<GroupEvent>,
+): void {
+  const prior = state.groupMutations.get(groupId);
+  if (prior === undefined) return;
+  for (const mutEv of prior!) {
+    if (mutEv.bindingId === otherEv.bindingId) continue;
+    // Skip pairing a closure's own body event with its own call site.
+    if (
+      otherEv.isClosureCall &&
+      mutEv.start >= otherEv.closureDefStart &&
+      mutEv.end <= otherEv.closureDefEnd
+    ) {
+      continue;
+    }
+    if (
+      mutEv.isClosureCall &&
+      ((otherEv.start >= mutEv.closureDefStart &&
+        otherEv.end <= mutEv.closureDefEnd) ||
+        otherEv.kind !== "mutate")
+    ) {
+      continue;
+    }
+    const noteInfo: OwnershipNote = mutEv.hasAlias
+      ? {
+          message: `'${mutEv.name}' aliases '${mutEv.aliasSource}' here`,
+          start: mutEv.aliasStart,
+          end: mutEv.aliasEnd,
+        }
+      : otherEv.hasAlias
+        ? {
+            message: `'${otherEv.name}' aliases '${otherEv.aliasSource}' here`,
+            start: otherEv.aliasStart,
+            end: otherEv.aliasEnd,
+          }
+        : {
+            message: `also used through '${otherEv.name}' here`,
+            start: otherEv.start,
+            end: otherEv.end,
+          };
+    const otherAct = otherEv.kind === "mutate" ? "mutated" : "read";
+    ctx.hits.push({
+      code: "W0029",
+      kind: "aliased-mutation",
+      message: `'${mutEv.name}' mutates a value that is also ${otherAct} through '${otherEv.name}'`,
+      start: mutEv.start,
+      end: mutEv.end,
+      note: noteInfo,
+    });
+  }
+}
+
 function recordGroupEvent(
   ctx: Mut<AnalysisCtx>,
+  state: Mut<FlowState>,
   bindingId: usize,
   kind: "read" | "mutate",
   start: usize,
@@ -601,6 +858,7 @@ function recordGroupEvent(
 ): void {
   const b: Ref<Binding> = ctx.bindings[bindingId]!;
   if (b.isPrimitive) return;
+  const groupId = b.groupId;
   const ev: GroupEvent = {
     kind,
     bindingId: b.id,
@@ -616,13 +874,16 @@ function recordGroupEvent(
     closureDefStart: 0,
     closureDefEnd: 0,
   };
-  const existing = ctx.groupEvents.get(b.groupId);
-  if (existing === undefined) {
-    ctx.groupEvents.set(b.groupId, [ev]);
-  } else {
-    let list = existing!.clone();
-    list.push(ev);
-    ctx.groupEvents.set(b.groupId, list);
+  emitAliasMutationIfConflicting(ctx, state, groupId, ev);
+  if (kind === "mutate") {
+    const existing = state.groupMutations.get(groupId);
+    if (existing === undefined) {
+      state.groupMutations.set(groupId, [ev]);
+    } else {
+      let list = existing!.clone();
+      list.push(ev);
+      state.groupMutations.set(groupId, list);
+    }
   }
 }
 
@@ -700,7 +961,7 @@ function checkIteratingMutation(
 
 function markMutated(
   ctx: Mut<AnalysisCtx>,
-  state: Ref<FlowState>,
+  state: Mut<FlowState>,
   name: string,
   start: usize,
   end: usize,
@@ -711,12 +972,12 @@ function markMutated(
   if (b.isPrimitive) return;
   checkHandoffUse(ctx, state, bid!, true, start, end);
   checkIteratingMutation(ctx, bid!, start, end);
-  recordGroupEvent(ctx, bid!, "mutate", start, end);
+  recordGroupEvent(ctx, state, bid!, "mutate", start, end);
 }
 
 function markRead(
   ctx: Mut<AnalysisCtx>,
-  state: Ref<FlowState>,
+  state: Mut<FlowState>,
   name: string,
   start: usize,
   end: usize,
@@ -726,7 +987,7 @@ function markRead(
   const b: Ref<Binding> = ctx.bindings[bid!]!;
   if (b.isPrimitive) return;
   checkHandoffUse(ctx, state, bid!, false, start, end);
-  recordGroupEvent(ctx, bid!, "read", start, end);
+  recordGroupEvent(ctx, state, bid!, "read", start, end);
 }
 
 function markHandoff(
@@ -787,7 +1048,7 @@ function bindPattern(
   }
 }
 
-// Collects outer groupIds mutated inside a closure expression.
+// Collects outer groupIds mutated inside a closure expression, respecting local shadowing.
 function scanClosureMutatedGroups(
   node: AnyNode,
   ctx: Ref<AnalysisCtx>,
@@ -795,8 +1056,55 @@ function scanClosureMutatedGroups(
   shadowed: Ref<Set<string>>,
   out: Mut<usize[]>,
 ): void {
+  if (node.of === "stmts") {
+    let nextShadowed = new Set<string>();
+    for (const s of shadowed) nextShadowed.add(s);
+    const localNames = blockDeclaredNames(node.node);
+    for (const name of localNames) nextShadowed.add(name);
+    for (const st of node.node) {
+      scanClosureMutatedGroups(
+        { of: "stmt", node: st },
+        ctx,
+        state,
+        nextShadowed,
+        out,
+      );
+    }
+    return;
+  }
   if (node.of === "expr") {
     const e: Ref<Expr> = node.node;
+    if (e.kind === "arrow" || e.kind === "function") {
+      let innerShadowed = new Set<string>();
+      for (const s of shadowed) innerShadowed.add(s);
+      for (const p of e.params) collectPatternIdents(p.pattern, innerShadowed);
+      if (e.kind === "function") {
+        scanClosureMutatedGroups(
+          { of: "stmts", node: e.body },
+          ctx,
+          state,
+          innerShadowed,
+          out,
+        );
+      } else if (Array.isArray(e.body)) {
+        scanClosureMutatedGroups(
+          { of: "stmts", node: e.body },
+          ctx,
+          state,
+          innerShadowed,
+          out,
+        );
+      } else {
+        scanClosureMutatedGroups(
+          { of: "expr", node: e.body },
+          ctx,
+          state,
+          innerShadowed,
+          out,
+        );
+      }
+      return;
+    }
     let targetName: string | undefined = undefined;
     if (e.kind === "assign" && e.target.kind !== "ident") {
       targetName = rootIdentName(e.target);
@@ -1010,14 +1318,15 @@ function analyzeCall(
 
   if (callee.kind === "ident") {
     // Check if calling a stored closure that mutates an outer group.
-    const closureInfo = ctx.closureMutates.get(callee.name);
+    const closureInfo = state.closureMutates.get(callee.name);
     if (closureInfo !== undefined) {
       const ci = closureInfo!;
       for (const gid of ci.groups) {
-        // Record a mutation on a synthetic event for this closure handle.
+        // Use the closure variable's stable bindingId so repeated calls to the
+        // same closure never conflict with one another.
         const ev: GroupEvent = {
           kind: "mutate",
-          bindingId: ctx.bindings.length + 1000000,
+          bindingId: ci.bindingId,
           name: `${callee.name}()`,
           start: e.start,
           end: e.end,
@@ -1030,13 +1339,14 @@ function analyzeCall(
           closureDefStart: ci.defStart,
           closureDefEnd: ci.defEnd,
         };
-        const existing = ctx.groupEvents.get(gid);
+        emitAliasMutationIfConflicting(ctx, state, gid, ev);
+        const existing = state.groupMutations.get(gid);
         if (existing === undefined) {
-          ctx.groupEvents.set(gid, [ev]);
+          state.groupMutations.set(gid, [ev]);
         } else {
           let list = existing!.clone();
           list.push(ev);
-          ctx.groupEvents.set(gid, list);
+          state.groupMutations.set(gid, list);
         }
       }
     }
@@ -1213,8 +1523,8 @@ function analyzeExpr(
     let elseState = cloneState(state);
     analyzeExpr(ctx, thenState, e.then);
     analyzeExpr(ctx, elseState, e.else);
-    const merged = mergeStates(thenState, elseState);
-    state.handoffs = merged.handoffs;
+    const merged = mergeStates(ctx, thenState, elseState);
+    applyState(state, merged);
     return;
   }
   if (e.kind === "array") {
@@ -1344,14 +1654,44 @@ function analyzeBlock(
   state: Mut<FlowState>,
   stmts: Ref<Stmt[]>,
 ): void {
-  // Save outer env so block-scoped declarations do not leak out.
+  // Only restore bindings declared locally in this block so reassignments to
+  // outer variables (e.g. `conn = open()`) survive block exit.
+  const localNames = blockDeclaredNames(stmts);
   let savedEnv = new Map<string, usize>();
-  for (const [k, v] of state.env) savedEnv.set(k, v);
+  let savedClosures = new Map<string, ClosureInfo>();
+  for (const name of localNames) {
+    const prevEnv = state.env.get(name);
+    if (prevEnv !== undefined) savedEnv.set(name, prevEnv!);
+    const prevClosure = state.closureMutates.get(name);
+    if (prevClosure !== undefined) {
+      savedClosures.set(name, {
+        bindingId: prevClosure!.bindingId,
+        groups: [...prevClosure!.groups],
+        defStart: prevClosure!.defStart,
+        defEnd: prevClosure!.defEnd,
+      });
+    }
+  }
   for (const st of stmts) {
     if (state.terminated) break;
     analyzeStmt(ctx, state, st);
   }
-  state.env = savedEnv;
+  for (const name of localNames) {
+    const prevEnv = savedEnv.get(name);
+    if (prevEnv !== undefined) state.env.set(name, prevEnv!);
+    else state.env.delete(name);
+    const prevClosure = savedClosures.get(name);
+    if (prevClosure !== undefined) {
+      state.closureMutates.set(name, {
+        bindingId: prevClosure!.bindingId,
+        groups: [...prevClosure!.groups],
+        defStart: prevClosure!.defStart,
+        defEnd: prevClosure!.defEnd,
+      });
+    } else {
+      state.closureMutates.delete(name);
+    }
+  }
 }
 
 function analyzeStmt(
@@ -1375,12 +1715,12 @@ function analyzeStmt(
             isPrimitiveTypeNode(d.type!, ctx.primitiveTypes);
           const isPrimVal = isPrimType || isPrimitiveExpr(init, ctx, state);
           // Check if RHS is a stored closure that mutates an outer variable.
+          let mutatedGroups: usize[] = [];
           if (rhs.kind === "arrow" || rhs.kind === "function") {
             let shadowed = new Set<string>();
             for (const p of rhs.params) {
-              if (p.pattern.kind === "ident") shadowed.add(p.pattern.name);
+              collectPatternIdents(p.pattern, shadowed);
             }
-            let mutatedGroups: usize[] = [];
             if (rhs.kind === "function") {
               scanClosureMutatedGroups(
                 { of: "stmts", node: rhs.body },
@@ -1406,13 +1746,6 @@ function analyzeStmt(
                 mutatedGroups,
               );
             }
-            if (mutatedGroups.length > 0) {
-              ctx.closureMutates.set(d.target.name, {
-                groups: mutatedGroups,
-                defStart: d.start,
-                defEnd: d.end,
-              });
-            }
           }
           // Evaluate RHS (note: for direct alias `const b = a`, check handoff on `a`
           // without counting the alias creation itself as an independent read of `a`).
@@ -1425,7 +1758,15 @@ function analyzeStmt(
             }
           }
           analyzeExpr(ctx, state, init);
-          newBinding(ctx, state, d.target.name, isPrimVal);
+          const bindId = newBinding(ctx, state, d.target.name, isPrimVal);
+          if (mutatedGroups.length > 0) {
+            state.closureMutates.set(d.target.name, {
+              bindingId: bindId,
+              groups: mutatedGroups,
+              defStart: d.start,
+              defEnd: d.end,
+            });
+          }
           continue;
         }
         analyzeExpr(ctx, state, init);
@@ -1455,7 +1796,12 @@ function analyzeStmt(
     state.terminated = true;
     return;
   }
-  if (st.kind === "break" || st.kind === "continue") {
+  if (st.kind === "break") {
+    state.terminated = true;
+    state.broke = true;
+    return;
+  }
+  if (st.kind === "continue") {
     state.terminated = true;
     return;
   }
@@ -1471,14 +1817,8 @@ function analyzeStmt(
     if (st.else !== undefined) {
       analyzeBlock(ctx, elseState, st.else!);
     }
-    const merged = mergeStates(thenState, elseState);
-    state.handoffs = merged.handoffs;
-    state.terminated = merged.terminated;
-    if (merged.returnedGroup !== undefined) {
-      state.returnedGroup = merged.returnedGroup!;
-      state.returnedStart = merged.returnedStart;
-      state.returnedEnd = merged.returnedEnd;
-    }
+    const merged = mergeStates(ctx, thenState, elseState);
+    applyState(state, merged);
     return;
   }
   if (st.kind === "while") {
@@ -1487,9 +1827,12 @@ function analyzeStmt(
     let bodyState = cloneState(state);
     analyzeBlock(ctx, bodyState, st.body);
     ctx.loopDepth--;
-    // Loop may execute 0 times, so do not mark outer state terminated.
-    for (const [k, v] of bodyState.handoffs) {
-      if (!state.handoffs.has(k)) state.handoffs.set(k, { ...v });
+    // Only propagate loop-body effects when the loop can exit normally (or via break).
+    if (!bodyState.terminated || bodyState.broke) {
+      bodyState.terminated = false;
+      bodyState.broke = false;
+      const merged = mergeStates(ctx, state, bodyState);
+      applyState(state, merged);
     }
     return;
   }
@@ -1497,10 +1840,14 @@ function analyzeStmt(
     ctx.loopDepth++;
     let bodyState = cloneState(state);
     analyzeBlock(ctx, bodyState, st.body);
-    analyzeExpr(ctx, bodyState, st.cond);
+    if (!bodyState.terminated) analyzeExpr(ctx, bodyState, st.cond);
     ctx.loopDepth--;
-    for (const [k, v] of bodyState.handoffs) {
-      if (!state.handoffs.has(k)) state.handoffs.set(k, { ...v });
+    if (!bodyState.terminated || bodyState.broke) {
+      bodyState.terminated = false;
+      bodyState.broke = false;
+      applyState(state, bodyState);
+    } else {
+      state.terminated = true;
     }
     return;
   }
@@ -1510,10 +1857,15 @@ function analyzeStmt(
     if (st.test !== undefined) analyzeExpr(ctx, loopState, st.test!);
     ctx.loopDepth++;
     analyzeBlock(ctx, loopState, st.body);
-    if (st.update !== undefined) analyzeExpr(ctx, loopState, st.update!);
+    if (!loopState.terminated && st.update !== undefined) {
+      analyzeExpr(ctx, loopState, st.update!);
+    }
     ctx.loopDepth--;
-    for (const [k, v] of loopState.handoffs) {
-      if (!state.handoffs.has(k)) state.handoffs.set(k, { ...v });
+    if (!loopState.terminated || loopState.broke) {
+      loopState.terminated = false;
+      loopState.broke = false;
+      const merged = mergeStates(ctx, state, loopState);
+      applyState(state, merged);
     }
     return;
   }
@@ -1564,32 +1916,47 @@ function analyzeStmt(
     analyzeBlock(ctx, loopState, st.body);
     ctx.loopDepth--;
     if (pushedIter) ctx.iterating.pop();
-    for (const [k, v] of loopState.handoffs) {
-      if (!state.handoffs.has(k)) state.handoffs.set(k, { ...v });
+    if (!loopState.terminated || loopState.broke) {
+      loopState.terminated = false;
+      loopState.broke = false;
+      const merged = mergeStates(ctx, state, loopState);
+      applyState(state, merged);
     }
     return;
   }
   if (st.kind === "switch") {
     analyzeExpr(ctx, state, st.discriminant);
+    let combined = cloneState(state);
     for (const c of st.cases) {
       if (c.test !== undefined) analyzeExpr(ctx, state, c.test!);
       let caseState = cloneState(state);
       analyzeBlock(ctx, caseState, c.body);
+      if (!caseState.terminated || caseState.broke) {
+        caseState.terminated = false;
+        caseState.broke = false;
+        combined = mergeStates(ctx, combined, caseState);
+      }
     }
+    applyState(state, combined);
     return;
   }
   if (st.kind === "try") {
     let tryState = cloneState(state);
     analyzeBlock(ctx, tryState, st.block);
+    let afterTryCatch = cloneState(tryState);
     if (st.handler !== undefined) {
       let catchState = cloneState(state);
       if (st.param !== undefined) {
         bindPattern(ctx, catchState, st.param!, st.paramType, false);
       }
       analyzeBlock(ctx, catchState, st.handler!);
+      afterTryCatch = mergeStates(ctx, tryState, catchState);
     }
     if (st.finalizer !== undefined) {
-      let finState = cloneState(state);
+      let finState = cloneState(afterTryCatch);
+      const wasTerminated = finState.terminated;
+      finState.terminated = false;
+      finState.broke = false;
       if (tryState.returnedGroup !== undefined) {
         finState.handoffs.set(tryState.returnedGroup!, {
           kind: "stored",
@@ -1600,6 +1967,10 @@ function analyzeStmt(
         });
       }
       analyzeBlock(ctx, finState, st.finalizer!);
+      if (wasTerminated) finState.terminated = true;
+      applyState(state, finState);
+    } else {
+      applyState(state, afterTryCatch);
     }
     return;
   }
@@ -1658,20 +2029,16 @@ function analyzeFunction(
   params: Ref<Param[]>,
   body: Ref<Stmt[]>,
 ): void {
-  // Each function body gets its own fresh FlowState and group-event table so
-  // alias analysis is scoped accurately to the function.
-  let savedEvents = ctx.groupEvents.clone();
-  let savedClosures = ctx.closureMutates.clone();
-  ctx.groupEvents = new Map<usize, GroupEvent[]>();
-  ctx.closureMutates = new Map<
-    string,
-    { groups: usize[]; defStart: usize; defEnd: usize }
-  >();
+  const savedLoopDepth = ctx.loopDepth;
+  ctx.loopDepth = 0;
 
   let state: FlowState = {
     env: new Map<string, usize>(),
     handoffs: new Map<usize, HandoffInfo>(),
+    groupMutations: new Map<usize, GroupEvent[]>(),
+    closureMutates: new Map<string, ClosureInfo>(),
     terminated: false,
+    broke: false,
     returnedStart: 0,
     returnedEnd: 0,
   };
@@ -1683,96 +2050,7 @@ function analyzeFunction(
     analyzeStmt(ctx, state, st);
   }
 
-  finalizeAliasEvents(ctx);
-  ctx.groupEvents = savedEvents;
-  ctx.closureMutates = savedClosures;
-}
-
-// Emits W0029 for any alias group where a value is mutated through one name while
-// another name for the same value is still read or mutated afterwards.
-function finalizeAliasEvents(ctx: Mut<AnalysisCtx>): void {
-  for (const [_gid, events] of ctx.groupEvents) {
-    if (events.length < 2) continue;
-    for (let i: usize = 0; i < events.length; i++) {
-      const ev: Ref<GroupEvent> = events[i]!;
-      if (ev.kind !== "mutate") continue;
-      // Look for another binding in the same alias group used after this mutation
-      // (or in the same loop body, where the next iteration runs after this mutation).
-      let other: GroupEvent | undefined = undefined;
-      for (let j: usize = i + 1; j < events.length; j++) {
-        const cand: Ref<GroupEvent> = events[j]!;
-        if (cand.bindingId === ev.bindingId) continue;
-        // Skip pairing a closure's own body event with its own call site.
-        if (
-          cand.isClosureCall &&
-          ev.start >= cand.closureDefStart &&
-          ev.end <= cand.closureDefEnd
-        ) {
-          continue;
-        }
-        if (
-          ev.isClosureCall &&
-          ((cand.start >= ev.closureDefStart && cand.end <= ev.closureDefEnd) ||
-            cand.kind !== "mutate")
-        ) {
-          continue;
-        }
-        other = { ...cand };
-        break;
-      }
-      if (other === undefined && ev.inLoop) {
-        for (let j: usize = 0; j < i; j++) {
-          const cand: Ref<GroupEvent> = events[j]!;
-          if (!cand.inLoop || cand.bindingId === ev.bindingId) continue;
-          if (
-            cand.isClosureCall &&
-            ev.start >= cand.closureDefStart &&
-            ev.end <= cand.closureDefEnd
-          ) {
-            continue;
-          }
-          if (
-            ev.isClosureCall &&
-            ((cand.start >= ev.closureDefStart &&
-              cand.end <= ev.closureDefEnd) ||
-              cand.kind !== "mutate")
-          ) {
-            continue;
-          }
-          other = { ...cand };
-          break;
-        }
-      }
-      if (other === undefined) continue;
-      const otherEv: Ref<GroupEvent> = other!;
-      const noteInfo: OwnershipNote | undefined = ev.hasAlias
-        ? {
-            message: `'${ev.name}' aliases '${ev.aliasSource}' here`,
-            start: ev.aliasStart,
-            end: ev.aliasEnd,
-          }
-        : otherEv.hasAlias
-          ? {
-              message: `'${otherEv.name}' aliases '${otherEv.aliasSource}' here`,
-              start: otherEv.aliasStart,
-              end: otherEv.aliasEnd,
-            }
-          : {
-              message: `also used through '${otherEv.name}' here`,
-              start: otherEv.start,
-              end: otherEv.end,
-            };
-      const otherAct = otherEv.kind === "mutate" ? "mutated" : "read";
-      ctx.hits.push({
-        code: "W0029",
-        kind: "aliased-mutation",
-        message: `'${ev.name}' mutates a value that is also ${otherAct} through '${otherEv.name}'`,
-        start: ev.start,
-        end: ev.end,
-        note: noteInfo,
-      });
-    }
-  }
+  ctx.loopDepth = savedLoopDepth;
 }
 
 function dedupeAndSort(hits: Mut<OwnershipHit[]>): OwnershipHit[] {
@@ -1845,27 +2123,24 @@ function analyzeTsOwnershipWithMeta(src: string): {
     mutatingParams: collectMutatingFunctions(program),
     bindings: [],
     nextGroup: 1,
-    groupEvents: new Map<usize, GroupEvent[]>(),
     iterating: [],
     loopDepth: 0,
     hits: [],
-    closureMutates: new Map<
-      string,
-      { groups: usize[]; defStart: usize; defEnd: usize }
-    >(),
   };
 
   let topState: FlowState = {
     env: new Map<string, usize>(),
     handoffs: new Map<usize, HandoffInfo>(),
+    groupMutations: new Map<usize, GroupEvent[]>(),
+    closureMutates: new Map<string, ClosureInfo>(),
     terminated: false,
+    broke: false,
     returnedStart: 0,
     returnedEnd: 0,
   };
   for (const st of program) {
     analyzeStmt(ctx, topState, st);
   }
-  finalizeAliasEvents(ctx);
   return { hits: dedupeAndSort(ctx.hits), parseErrors };
 }
 
