@@ -126,6 +126,33 @@ function testConstructionAndValidation(): void throws FrameError {
     if (e instanceof FrameError) lenErr = true;
   }
   assert(lenErr, "mismatched row count throws FrameError");
+
+  // Short validity bitmap error
+  let shortValErr = false;
+  try {
+    Column.i64("bad", [1, 2, 3], []);
+  } catch (e) {
+    if (e instanceof FrameError) shortValErr = true;
+  }
+  assert(shortValErr, "short validity bitmap throws FrameError");
+
+  // mean() on empty non-numeric column throws FrameError
+  let meanStrErr = false;
+  try {
+    Column.string("empty_s", []).mean();
+  } catch (e) {
+    if (e instanceof FrameError) meanStrErr = true;
+  }
+  assert(meanStrErr, "mean() on empty string column throws FrameError");
+
+  // i64 comparison against 2^63 (9223372036854775808.0) must not saturate to i64::MAX
+  const maxI64Col = Column.i64("big", [9223372036854775807, 0, -9223372036854775807]);
+  const ltPow63 = maxI64Col.cmpMaskNum("lt", 9223372036854775808.0);
+  assert(ltPow63[0] === (1 as u8) && ltPow63[1] === (1 as u8) && ltPow63[2] === (1 as u8), "all i64 < 2^63");
+  const eqPow63 = maxI64Col.cmpMaskNum("eq", 9223372036854775808.0);
+  assert(eqPow63[0] === (0 as u8) && eqPow63[1] === (0 as u8) && eqPow63[2] === (0 as u8), "no i64 == 2^63");
+  const gePow63 = maxI64Col.cmpMaskNum("ge", 9223372036854775808.0);
+  assert(gePow63[0] === (0 as u8) && gePow63[1] === (0 as u8) && gePow63[2] === (0 as u8), "no i64 >= 2^63");
 }
 
 function testSimdFilterSelectSortAndAgg(): void throws FrameError {
@@ -468,11 +495,98 @@ function testCsvJsonlParquetAndDisplay(): void throws FrameError | IoError {
   }
 }
 
+function wrapParquet(pages: Ref<u8[]>, footer: Ref<u8[]>): u8[] {
+  let out: u8[] = [80 as u8, 65 as u8, 82 as u8, 49 as u8];
+  for (let i: usize = 0; i < pages.length; i++) out.push(pages[i]);
+  for (let i: usize = 0; i < footer.length; i++) out.push(footer[i]);
+  const fl = footer.length as i64;
+  out.push((fl & 0xff) as u8);
+  out.push(((fl >> 8) & 0xff) as u8);
+  out.push(((fl >> 16) & 0xff) as u8);
+  out.push(((fl >> 24) & 0xff) as u8);
+  out.push(80 as u8);
+  out.push(65 as u8);
+  out.push(82 as u8);
+  out.push(49 as u8);
+  return out;
+}
+
+function assertParquetThrows(buf: Ref<u8[]>, label: string): void {
+  let threw = false;
+  try {
+    DataFrame.fromParquet(buf);
+  } catch (e) {
+    if (e instanceof FrameError) threw = true;
+  }
+  assert(threw, label);
+}
+
+function testParquetMalformedInputs(): void throws FrameError {
+  // 1. Huge varint binary length in Thrift footer (i64 addition wraparound check)
+  // Field 6 (created_by, binary = type 8): delta=6 -> 0x68, varint length = 0x7fffffffffffffff
+  const wrapFooter: u8[] = [
+    0x68 as u8,
+    0xff as u8, 0xff as u8, 0xff as u8, 0xff as u8,
+    0xff as u8, 0xff as u8, 0xff as u8, 0xff as u8,
+    0x7f as u8,
+    0x00 as u8,
+  ];
+  assertParquetThrows(wrapParquet([], wrapFooter), "parquet huge varint binary length rejected");
+
+  // 2. Inflated FileMetaData.num_rows with 0 row groups (OOM bomb)
+  // field 1 (version=1): 0x15, 0x02; field 2 (schema list of 2 structs): 0x19, 0x2c,
+  //   root { field 4 name="s" (0x48,0x01,0x73), field 5 num_children=1 (0x15,0x02), stop },
+  //   leaf { field 1 type=2 INT64 (0x15,0x04), field 4 name="a" (0x38,0x01,0x61), stop }
+  // field 3 (num_rows = 50000000 -> zigzag 100000000): 0x16, 0x80, 0x84, 0xaf, 0x2f
+  // field 4 (row_groups = empty list): 0x19, 0x0c, stop
+  const oomFooter: u8[] = [
+    0x15 as u8, 0x02 as u8,
+    0x19 as u8, 0x2c as u8,
+    0x48 as u8, 0x01 as u8, 0x73 as u8, 0x15 as u8, 0x02 as u8, 0x00 as u8,
+    0x15 as u8, 0x04 as u8, 0x38 as u8, 0x01 as u8, 0x61 as u8, 0x00 as u8,
+    0x16 as u8, 0x80 as u8, 0x84 as u8, 0xaf as u8, 0x2f as u8,
+    0x19 as u8, 0x0c as u8,
+    0x00 as u8,
+  ];
+  assertParquetThrows(wrapParquet([], oomFooter), "parquet inflated num_rows with 0 row groups rejected");
+
+  // 3. Negative numValues in DataPageHeader (mutate a valid 1-row Parquet buffer)
+  // Build a valid 1-row i64 Parquet file, then patch DataPageHeader.num_values (zigzag 1 -> 0x02)
+  // to zigzag(-1) = 0x01, and also test oversized ph.numValues = 10000000.
+  const oneRow = new DataFrame([Column.i64("x", [42])]);
+  const validPq = oneRow.toParquet({ codec: "uncompressed" });
+  // PageHeader starts at byte 4:
+  //   0x15 0x00 (type=0 DATA), 0x15 0x10 (uncomp=8), 0x15 0x10 (comp=8),
+  //   0x2c (field 5 DataPageHeader struct), 0x15 0x02 (num_values=1), ...
+  assert(validPq[4] === (0x15 as u8) && validPq[10] === (0x2c as u8) && validPq[12] === (0x02 as u8), "expected DataPageHeader layout");
+  let negPage: u8[] = [];
+  for (let i: usize = 0; i < validPq.length; i++) negPage.push(validPq[i]);
+  negPage[12] = 0x01 as u8; // zigzag(-1) = 1
+  assertParquetThrows(negPage, "parquet negative DataPageHeader.num_values rejected");
+
+  // 4. Oversized DataPageHeader.num_values (RLE bomb: 64 values in a 1-row column)
+  let bombPage: u8[] = [];
+  for (let i: usize = 0; i < validPq.length; i++) bombPage.push(validPq[i]);
+  bombPage[12] = 0x7e as u8; // zigzag(63) = 126 > targetValues(1)
+  assertParquetThrows(bombPage, "parquet oversized DataPageHeader.num_values rejected");
+
+  // 5. Dictionary page on a BOOLEAN column rejected
+  const boolOne = new DataFrame([Column.boolean("b", [true])]);
+  const validBoolPq = boolOne.toParquet({ codec: "uncompressed" });
+  // Byte 5 is PageHeader.type (zigzag 0 -> 0x00). Patch to zigzag(2) = 0x04 (DICTIONARY_PAGE).
+  assert(validBoolPq[4] === (0x15 as u8) && validBoolPq[5] === (0x00 as u8), "expected boolean PageHeader layout");
+  let boolDictPq: u8[] = [];
+  for (let i: usize = 0; i < validBoolPq.length; i++) boolDictPq.push(validBoolPq[i]);
+  boolDictPq[5] = 0x04 as u8;
+  assertParquetThrows(boolDictPq, "parquet dictionary page on BOOLEAN column rejected");
+}
+
 function main(): void throws FrameError | IoError {
   testConstructionAndValidation();
   testSimdFilterSelectSortAndAgg();
   testJoins();
   testCsvJsonlParquetAndDisplay();
+  testParquetMalformedInputs();
   console.log("ok");
 }
 `;

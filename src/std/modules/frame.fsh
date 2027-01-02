@@ -426,22 +426,42 @@ export class Column {
     this.nullCount = nullCount;
   }
 
-  static i64(name: string, values: i64[], validity: u64[] | null = null): Column {
+  static i64(
+    name: string,
+    values: i64[],
+    validity: u64[] | null = null,
+  ): Column throws FrameError {
     const len = values.length as i64;
     let nc: i64 = 0;
     let val = validity;
     if (val !== null) {
+      const need = validityWordCount(len);
+      if ((val.length as i64) < need) {
+        throw new FrameError(
+          `validity bitmap for '${name}' has ${val.length} words, needs at least ${need}`,
+        );
+      }
       nc = bitmapCountNulls(val, len);
       if (nc === 0) val = null;
     }
     return new Column(name, "i64", values, [], [], [], val, nc);
   }
 
-  static f64(name: string, values: f64[], validity: u64[] | null = null): Column {
+  static f64(
+    name: string,
+    values: f64[],
+    validity: u64[] | null = null,
+  ): Column throws FrameError {
     const len = values.length as i64;
     let nc: i64 = 0;
     let val = validity;
     if (val !== null) {
+      const need = validityWordCount(len);
+      if ((val.length as i64) < need) {
+        throw new FrameError(
+          `validity bitmap for '${name}' has ${val.length} words, needs at least ${need}`,
+        );
+      }
       nc = bitmapCountNulls(val, len);
       if (nc === 0) val = null;
     }
@@ -452,11 +472,17 @@ export class Column {
     name: string,
     values: string[],
     validity: u64[] | null = null,
-  ): Column {
+  ): Column throws FrameError {
     const len = values.length as i64;
     let nc: i64 = 0;
     let val = validity;
     if (val !== null) {
+      const need = validityWordCount(len);
+      if ((val.length as i64) < need) {
+        throw new FrameError(
+          `validity bitmap for '${name}' has ${val.length} words, needs at least ${need}`,
+        );
+      }
       nc = bitmapCountNulls(val, len);
       if (nc === 0) val = null;
     }
@@ -467,11 +493,17 @@ export class Column {
     name: string,
     values: boolean[],
     validity: u64[] | null = null,
-  ): Column {
+  ): Column throws FrameError {
     const len = values.length as i64;
     let nc: i64 = 0;
     let val = validity;
     if (val !== null) {
+      const need = validityWordCount(len);
+      if ((val.length as i64) < need) {
+        throw new FrameError(
+          `validity bitmap for '${name}' has ${val.length} words, needs at least ${need}`,
+        );
+      }
       nc = bitmapCountNulls(val, len);
       if (nc === 0) val = null;
     }
@@ -871,6 +903,11 @@ export class Column {
   }
 
   mean(this: Ref<this>): f64 | null throws FrameError {
+    if (this.kind !== "f64" && this.kind !== "i64") {
+      throw new FrameError(
+        `mean() requires a numeric column, got ${this.kind} for '${this.name}'`,
+      );
+    }
     const c = this.count();
     if (c === 0) return null;
     return this.sum() / (c as f64);
@@ -999,15 +1036,35 @@ export class Column {
       return mask;
     }
     if (this.kind === "i64") {
-      const iv = value as i64;
-      if ((iv as f64) === value) {
-        let mask = simdCmpMaskI64(this.i64Data, op, iv);
-        if (this.hasNulls()) {
-          for (let i: i64 = 0; i < n; i++) {
-            if (this.isNull(i)) mask[i as usize] = 0 as u8;
-          }
+      if (value >= 9223372036854775808.0) {
+        // Every i64 is strictly less than 2^63.
+        const match = op === "lt" || op === "le" || op === "ne";
+        let mask: u8[] = [];
+        for (let i: i64 = 0; i < n; i++) {
+          mask.push(!this.isNull(i) && match ? (1 as u8) : (0 as u8));
         }
         return mask;
+      }
+      if (value < -9223372036854775808.0) {
+        // Every i64 is strictly greater than any f64 below -2^63.
+        const match = op === "gt" || op === "ge" || op === "ne";
+        let mask: u8[] = [];
+        for (let i: i64 = 0; i < n; i++) {
+          mask.push(!this.isNull(i) && match ? (1 as u8) : (0 as u8));
+        }
+        return mask;
+      }
+      if (!Number.isNaN(value)) {
+        const iv = value as i64;
+        if ((iv as f64) === value) {
+          let mask = simdCmpMaskI64(this.i64Data, op, iv);
+          if (this.hasNulls()) {
+            for (let i: i64 = 0; i < n; i++) {
+              if (this.isNull(i)) mask[i as usize] = 0 as u8;
+            }
+          }
+          return mask;
+        }
       }
       let mask: u8[] = [];
       for (let i: i64 = 0; i < n; i++) {
@@ -3472,12 +3529,16 @@ class ThriftReader {
   }
 
   readZigzagI32(this: Mut<this>): i64 throws FrameError {
-    return this.readZigzagI64();
+    const v = this.readZigzagI64();
+    if (v < -2147483648 || v > 2147483647) {
+      throw new FrameError(`thrift: i32 value ${v} out of bounds`);
+    }
+    return v;
   }
 
   readBinary(this: Mut<this>): u8[] throws FrameError {
     const len = this.readVarintU64() as i64;
-    if (len < 0 || this.pos + len > this.end) {
+    if (len < 0 || len > this.end - this.pos) {
       throw new FrameError(`thrift: binary length ${len} out of bounds`);
     }
     let out: u8[] = [];
@@ -3533,9 +3594,18 @@ class ThriftReader {
     return { elemKind, size };
   }
 
-  skip(this: Mut<this>, kind: i64, depth: i64 = 0): void throws FrameError {
+  skip(
+    this: Mut<this>,
+    kind: i64,
+    depth: i64 = 0,
+    inContainer: boolean = false,
+  ): void throws FrameError {
     if (depth > 32) throw new FrameError("thrift: nesting depth exceeded");
-    if (kind === __CT_BOOL_TRUE || kind === __CT_BOOL_FALSE) return;
+    if (kind === __CT_BOOL_TRUE || kind === __CT_BOOL_FALSE) {
+      // In Thrift Compact Protocol, booleans in list/set/map containers occupy 1 byte each.
+      if (inContainer) this.readByte();
+      return;
+    }
     if (kind === __CT_BYTE) {
       this.readByte();
       return;
@@ -3545,13 +3615,13 @@ class ThriftReader {
       return;
     }
     if (kind === __CT_DOUBLE) {
-      if (this.pos + 8 > this.end) throw new FrameError("thrift: EOF skipping double");
+      if (8 > this.end - this.pos) throw new FrameError("thrift: EOF skipping double");
       this.pos += 8;
       return;
     }
     if (kind === __CT_BINARY) {
       const len = this.readVarintU64() as i64;
-      if (len < 0 || this.pos + len > this.end) {
+      if (len < 0 || len > this.end - this.pos) {
         throw new FrameError("thrift: EOF skipping binary");
       }
       this.pos += len;
@@ -3560,7 +3630,7 @@ class ThriftReader {
     if (kind === __CT_LIST || kind === __CT_SET) {
       const lh = this.readListHeader();
       for (let i: i64 = 0; i < lh.size; i++) {
-        this.skip(lh.elemKind, depth + 1);
+        this.skip(lh.elemKind, depth + 1, true);
       }
       return;
     }
@@ -3574,8 +3644,8 @@ class ThriftReader {
       const kKind = (kv >> 4) & 0x0f;
       const vKind = kv & 0x0f;
       for (let i: i64 = 0; i < size; i++) {
-        this.skip(kKind, depth + 1);
-        this.skip(vKind, depth + 1);
+        this.skip(kKind, depth + 1, true);
+        this.skip(vKind, depth + 1, true);
       }
       return;
     }
@@ -3584,7 +3654,7 @@ class ThriftReader {
       while (true) {
         const fh = this.readFieldHeader();
         if (fh.kind === __CT_STOP) break;
-        this.skip(fh.kind, depth + 1);
+        this.skip(fh.kind, depth + 1, false);
       }
       this.endStruct();
       return;
@@ -3773,19 +3843,38 @@ function decompressParquetPage(
     let copy: u8[] = [];
     for (let i: usize = 0; i < data.length; i++) copy.push(data[i]);
     if (codecId === __PQ_CODEC_GZIP) {
-      return gunzipSync(copy, { maxOutputLength: __PARQUET_MAX_PAGE_BYTES });
+      const out = gunzipSync(copy, { maxOutputLength: uncompressedSize });
+      if ((out.length as i64) !== uncompressedSize) {
+        throw new FrameError(
+          `parquet: gzip page length ${out.length} != header ${uncompressedSize}`,
+        );
+      }
+      return out;
     }
     if (codecId === __PQ_CODEC_BROTLI) {
-      return brotliDecompressSync(copy, {
-        maxOutputLength: __PARQUET_MAX_PAGE_BYTES,
+      const out = brotliDecompressSync(copy, {
+        maxOutputLength: uncompressedSize,
       });
+      if ((out.length as i64) !== uncompressedSize) {
+        throw new FrameError(
+          `parquet: brotli page length ${out.length} != header ${uncompressedSize}`,
+        );
+      }
+      return out;
     }
     if (codecId === __PQ_CODEC_ZSTD) {
-      return zstdDecompressSync(copy, {
-        maxOutputLength: __PARQUET_MAX_PAGE_BYTES,
+      const out = zstdDecompressSync(copy, {
+        maxOutputLength: uncompressedSize,
       });
+      if ((out.length as i64) !== uncompressedSize) {
+        throw new FrameError(
+          `parquet: zstd page length ${out.length} != header ${uncompressedSize}`,
+        );
+      }
+      return out;
     }
   } catch (e) {
+    if (e instanceof FrameError) throw e;
     throw new FrameError(`parquet decompress error: ${e.message}`);
   }
   throw new FrameError(`parquet: unsupported compression codec ${codecId}`);
@@ -3801,6 +3890,9 @@ function decodeRleHybrid(
 ): i64[] throws FrameError {
   if (bitWidth < 0 || bitWidth > 32) {
     throw new FrameError(`parquet: invalid RLE bit width ${bitWidth}`);
+  }
+  if (count < 0) {
+    throw new FrameError(`parquet: negative RLE count ${count}`);
   }
   let out: i64[] = [];
   if (count === 0) return out;
@@ -4230,7 +4322,29 @@ function readParquetBytes(bytes: Ref<u8[]>): DataFrame throws FrameError {
   const ncols = leafSchemas.length as i64;
   if (ncols === 0) return DataFrame.empty();
 
-  // Initialize output storage per column
+  // Validate row group row totals match FileMetaData.num_rows before allocating
+  let totalRgRows: i64 = 0;
+  for (let rgIdx: usize = 0; rgIdx < meta.rowGroups.length; rgIdx++) {
+    const rgRows = meta.rowGroups[rgIdx].numRows;
+    if (rgRows < 0) {
+      throw new FrameError(
+        `parquet: row group ${rgIdx} has negative num_rows ${rgRows}`,
+      );
+    }
+    if (rgRows > meta.numRows - totalRgRows) {
+      throw new FrameError(
+        `parquet: row groups exceed file num_rows ${meta.numRows}`,
+      );
+    }
+    totalRgRows += rgRows;
+  }
+  if (totalRgRows !== meta.numRows) {
+    throw new FrameError(
+      `parquet: row group total rows ${totalRgRows} != file num_rows ${meta.numRows}`,
+    );
+  }
+
+  // Initialize output storage per column (validity bitmaps allocated lazily on first null)
   let i64Cols: i64[][] = [];
   let f64Cols: f64[][] = [];
   let strCols: string[][] = [];
@@ -4245,7 +4359,7 @@ function readParquetBytes(bytes: Ref<u8[]>): DataFrame throws FrameError {
     f64Cols.push([]);
     strCols.push([]);
     boolCols.push([]);
-    colValidity.push(makeAllValidBitmap(meta.numRows));
+    colValidity.push([]);
     colNullCounts.push(0);
   }
 
@@ -4257,11 +4371,22 @@ function readParquetBytes(bytes: Ref<u8[]>): DataFrame throws FrameError {
         `parquet: row group ${rgIdx} has ${rg.columns.length} columns, expected ${ncols}`,
       );
     }
+    if (rg.numRows < 0 || rg.numRows > meta.numRows - rowOffset) {
+      throw new FrameError(
+        `parquet: row group ${rgIdx} row range out of bounds`,
+      );
+    }
     for (let c: i64 = 0; c < ncols; c++) {
       const schemaElem: Ref<PqSchemaElem> = leafSchemas[c as usize];
       const chunk: Ref<PqColumnChunkMeta> = rg.columns[c as usize];
       const isOptional = schemaElem.repType === __PQ_REP_OPTIONAL;
       const phys = schemaElem.physType;
+
+      if (chunk.numValues < 0 || chunk.numValues !== rg.numRows) {
+        throw new FrameError(
+          `parquet: column '${schemaElem.name}' num_values ${chunk.numValues} != row group num_rows ${rg.numRows}`,
+        );
+      }
 
       let pagePos =
         chunk.hasDictPageOffset && chunk.dictPageOffset < chunk.dataPageOffset
@@ -4295,10 +4420,15 @@ function readParquetBytes(bytes: Ref<u8[]>): DataFrame throws FrameError {
         const ph = parsePageHeader(footerReader);
         if (
           ph.compressedSize < 0 ||
-          footerReader.pos + ph.compressedSize > footerStart
+          ph.compressedSize > footerStart - footerReader.pos
         ) {
           throw new FrameError(
             `parquet: page compressed size ${ph.compressedSize} out of bounds`,
+          );
+        }
+        if (ph.numValues < 0) {
+          throw new FrameError(
+            `parquet: page has negative num_values ${ph.numValues}`,
           );
         }
         let compSlice: u8[] = [];
@@ -4313,7 +4443,13 @@ function readParquetBytes(bytes: Ref<u8[]>): DataFrame throws FrameError {
         );
 
         if (ph.pageType === __PQ_PAGE_DICTIONARY) {
+          if (phys === __PQ_TYPE_BOOLEAN) {
+            throw new FrameError(
+              `parquet: dictionary page not supported for BOOLEAN column '${schemaElem.name}'`,
+            );
+          }
           let dpos: i64 = 0;
+          const dictPageEnd = pageBytes.length as i64;
           for (let i: i64 = 0; i < ph.numValues; i++) {
             if (phys === __PQ_TYPE_INT32) {
               dictI64.push(readI32LE(pageBytes, dpos) as i64);
@@ -4330,7 +4466,7 @@ function readParquetBytes(bytes: Ref<u8[]>): DataFrame throws FrameError {
             } else if (phys === __PQ_TYPE_BYTE_ARRAY) {
               const slen = readU32LE(pageBytes, dpos);
               dpos += 4;
-              if (slen < 0 || dpos + slen > (pageBytes.length as i64)) {
+              if (slen < 0 || slen > dictPageEnd - dpos) {
                 throw new FrameError("parquet: truncated dictionary string");
               }
               let sb: u8[] = [];
@@ -4348,6 +4484,11 @@ function readParquetBytes(bytes: Ref<u8[]>): DataFrame throws FrameError {
         if (ph.pageType !== __PQ_PAGE_DATA) {
           throw new FrameError(`parquet: unsupported page type ${ph.pageType}`);
         }
+        if (ph.numValues > targetValues - valuesRead) {
+          throw new FrameError(
+            `parquet: data page num_values ${ph.numValues} exceeds remaining ${targetValues - valuesRead}`,
+          );
+        }
 
         let pos: i64 = 0;
         const pageEnd = pageBytes.length as i64;
@@ -4356,7 +4497,7 @@ function readParquetBytes(bytes: Ref<u8[]>): DataFrame throws FrameError {
         if (isOptional) {
           const defByteLen = readU32LE(pageBytes, pos);
           pos += 4;
-          if (defByteLen < 0 || pos + defByteLen > pageEnd) {
+          if (defByteLen < 0 || defByteLen > pageEnd - pos) {
             throw new FrameError("parquet: definition level length out of bounds");
           }
           defLevels = decodeRleHybrid(
@@ -4379,6 +4520,11 @@ function readParquetBytes(bytes: Ref<u8[]>): DataFrame throws FrameError {
           ph.encoding === __PQ_ENC_PLAIN_DICTIONARY;
         let dictIndices: i64[] = [];
         if (useDict) {
+          if (phys === __PQ_TYPE_BOOLEAN) {
+            throw new FrameError(
+              `parquet: dictionary encoding not supported for BOOLEAN column '${schemaElem.name}'`,
+            );
+          }
           if (!hasDict) {
             throw new FrameError(
               `parquet: dictionary-encoded page without dictionary page in '${schemaElem.name}'`,
@@ -4402,12 +4548,18 @@ function readParquetBytes(bytes: Ref<u8[]>): DataFrame throws FrameError {
         let boolBitIdx: i64 = 0;
         for (let i: i64 = 0; i < ph.numValues; i++) {
           const globalRow = rowOffset + valuesRead + i;
+          if (globalRow < 0 || globalRow >= meta.numRows) {
+            throw new FrameError(
+              `parquet: row index ${globalRow} out of bounds for ${meta.numRows}`,
+            );
+          }
           const valid = !isOptional || defLevels[i as usize] !== 0;
           if (!valid) {
-            if (globalRow < meta.numRows) {
-              bitmapSet(colValidity[c as usize], globalRow, false);
-              colNullCounts[c as usize] += 1;
+            if (colValidity[c as usize].length === 0) {
+              colValidity[c as usize] = makeAllValidBitmap(meta.numRows);
             }
+            bitmapSet(colValidity[c as usize], globalRow, false);
+            colNullCounts[c as usize] += 1;
             if (colKinds[c as usize] === "i64") i64Cols[c as usize].push(0);
             else if (colKinds[c as usize] === "f64") f64Cols[c as usize].push(0.0);
             else if (colKinds[c as usize] === "string") strCols[c as usize].push("");
@@ -4450,7 +4602,7 @@ function readParquetBytes(bytes: Ref<u8[]>): DataFrame throws FrameError {
             } else if (phys === __PQ_TYPE_BYTE_ARRAY) {
               const slen = readU32LE(pageBytes, pos);
               pos += 4;
-              if (slen < 0 || pos + slen > pageEnd) {
+              if (slen < 0 || slen > pageEnd - pos) {
                 throw new FrameError("parquet: truncated BYTE_ARRAY value");
               }
               let sb: u8[] = [];
