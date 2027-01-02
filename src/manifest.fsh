@@ -50,6 +50,7 @@ export type Dependency = {
   start: usize;
   end: usize;
   capabilities?: Capability[];
+  isolated?: boolean;
 } & (
   | { path: string }
   | { git: string; rev: string }
@@ -87,6 +88,7 @@ export type Manifest = {
   edition: Edition;
   capabilities: Capability[];
   capabilitiesStated?: true;
+  isolated?: boolean;
   dependencies: Dependency[];
   devDependencies?: Dependency[];
   overrides?: Dependency[];
@@ -116,7 +118,17 @@ export type Manifest = {
   scripts?: Script[];
   links?: string[];
   licenses?: LicensePolicy;
+  app?: AppConfig;
   dir: string;
+};
+// `[app]` desktop webview application metadata for `fishc build --app`.
+export type AppConfig = {
+  title?: string;
+  identifier?: string;
+  width?: i64;
+  height?: i64;
+  resizable?: boolean;
+  icon?: string;
 };
 // `[licenses]` policy: the SPDX license identifiers allowed across dependencies, and any package
 // names allowed regardless of license (including unknown licenses).
@@ -433,7 +445,9 @@ export function readManifest(src: string, dir: string): Manifest {
     registry,
     dir,
   };
+  const isolated = flagIn(pkg.keys, "isolated");
   if (pkg.keys.has("capabilities")) made.capabilitiesStated = true;
+  if (isolated === true) made.isolated = true;
   if (dev !== undefined) made.devDependencies = dev;
   if (overrides !== undefined) made.overrides = overrides;
   if (reads !== undefined) made.reads = reads;
@@ -522,7 +536,98 @@ export function readManifest(src: string, dir: string): Manifest {
   if (authors !== undefined) made.authors = authors;
   const licenses = licensePolicyIn(tables.get("licenses"));
   if (licenses !== undefined) made.licenses = licenses;
+  const app = appConfigIn(tables.get("app"));
+  if (app !== undefined) made.app = app;
   return made;
+}
+
+// `[app]` desktop webview metadata: title, identifier (or bundle-id), width, height, resizable, icon.
+/** @throws {CompileError} */
+function appConfigIn(
+  table: Ref<Table | Table[] | undefined>,
+): AppConfig | undefined {
+  if (table === undefined || Array.isArray(table)) return undefined;
+  let cfg: AppConfig = {};
+  const title = textIn(table.keys, "title", true);
+  if (title !== undefined) {
+    if (
+      title.value.trim() === "" ||
+      title.value.includes("\n") ||
+      title.value.includes("\r") ||
+      title.value.includes("\0")
+    )
+      throw new CompileError(
+        "E0905",
+        "[app] title must be a single-line non-empty string without control characters",
+        title.start,
+        title.end,
+      );
+    cfg.title = title.value;
+  }
+  const idEntry = textIn(table.keys, "identifier", true);
+  const bundleIdEntry = textIn(table.keys, "bundle-id", true);
+  if (idEntry !== undefined && bundleIdEntry !== undefined)
+    throw new CompileError(
+      "E0905",
+      "use either 'identifier' or 'bundle-id' under [app], not both",
+      bundleIdEntry.start,
+      bundleIdEntry.end,
+    );
+  const chosenId = idEntry ?? bundleIdEntry;
+  if (chosenId !== undefined) {
+    if (!/^[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+$/.test(chosenId.value))
+      throw new CompileError(
+        "E0905",
+        `'${chosenId.value}' isn't a valid reverse-DNS app identifier, as in identifier = "com.example.myapp"`,
+        chosenId.start,
+        chosenId.end,
+      );
+    cfg.identifier = chosenId.value;
+  }
+  const widthEntry = table.keys.get("width");
+  if (widthEntry !== undefined) {
+    const written = widthEntry.value.value;
+    if (typeof written !== "number" || written < 100 || written > 16384)
+      throw new CompileError(
+        "E0905",
+        "[app] width must be an integer between 100 and 16384",
+        widthEntry.value.start,
+        widthEntry.value.end,
+      );
+    cfg.width = written;
+  }
+  const heightEntry = table.keys.get("height");
+  if (heightEntry !== undefined) {
+    const written = heightEntry.value.value;
+    if (typeof written !== "number" || written < 100 || written > 16384)
+      throw new CompileError(
+        "E0905",
+        "[app] height must be an integer between 100 and 16384",
+        heightEntry.value.start,
+        heightEntry.value.end,
+      );
+    cfg.height = written;
+  }
+  const resizable = flagIn(table.keys, "resizable");
+  if (resizable !== undefined) cfg.resizable = resizable;
+  const icon = packagePath(table, "icon");
+  if (icon !== undefined) {
+    if (
+      icon.includes("\n") ||
+      icon.includes("\r") ||
+      icon.includes("\0")
+    ) {
+      const iconEntry = table.keys.get("icon")!;
+      throw new CompileError(
+        "E0905",
+        "[app] icon path must not contain control characters",
+        iconEntry.value.start,
+        iconEntry.value.end,
+      );
+    }
+    cfg.icon = icon;
+  }
+  return cfg;
 }
 
 // `[licenses]`: `allow = ["MIT", ...]` and optional `allow-packages` / `allowPackages = ["pkg", ...]`.
@@ -1447,6 +1552,7 @@ function dependency(
   const capabilities = entries.has("capabilities")
     ? capabilityList(entries.get("capabilities"))
     : undefined;
+  const isolated = flagIn(entries, "isolated");
   const shared = entries.get("workspace");
   if (shared !== undefined) {
     if (shared.value.value !== true)
@@ -1458,7 +1564,11 @@ function dependency(
         shared.value.end,
       );
     for (const { key: k } of entries.values()) {
-      if (k.value !== "workspace" && k.value !== "capabilities")
+      if (
+        k.value !== "workspace" &&
+        k.value !== "capabilities" &&
+        k.value !== "isolated"
+      )
         throw catalogued(
           "E0905",
           "manifest.workspaceOnly",
@@ -1472,6 +1582,7 @@ function dependency(
       start: key.start,
       end: value.end,
       capabilities,
+      isolated,
       workspace: true,
     };
   }
@@ -1499,10 +1610,10 @@ function dependency(
         version.start,
         version.end,
       );
-    return { name, start, end, capabilities, version: version.value };
+    return { name, start, end, capabilities, isolated, version: version.value };
   }
   if (path !== undefined)
-    return { name, start, end, capabilities, path: path.value };
+    return { name, start, end, capabilities, isolated, path: path.value };
   if (git === undefined)
     throw catalogued(
       "E0905",
@@ -1517,7 +1628,15 @@ function dependency(
     throw catalogued("E0905", "manifest.gitPinned", [], value.start, value.end);
   if (!/^[0-9a-f]{7,40}$/.test(rev.value))
     throw catalogued("E0905", "manifest.revHash", [], rev.start, rev.end);
-  return { name, start, end, capabilities, git: git.value, rev: rev.value };
+  return {
+    name,
+    start,
+    end,
+    capabilities,
+    isolated,
+    git: git.value,
+    rev: rev.value,
+  };
 }
 
 // The nearest `fish.toml` at or above `from`.
