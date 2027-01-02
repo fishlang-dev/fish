@@ -24,6 +24,7 @@ import {
   contractMarkKind,
   invariantExpr,
   signalSafeExpr,
+  noAllocExpr,
   splitMarks,
   statement,
   type ClassMember,
@@ -255,6 +256,15 @@ export function unionDeclaration(
   const badSs = signalSafeExpr(marks);
   if (badSs !== undefined)
     throw catalogued("E1104", "parser.signalSafe", [], badSs.start, badSs.end);
+  const badNoAlloc = noAllocExpr(marks);
+  if (badNoAlloc !== undefined)
+    throw catalogued(
+      "E1104",
+      "parser.noalloc",
+      [],
+      badNoAlloc.start,
+      badNoAlloc.end,
+    );
   const badContract = contractExpr(marks);
   if (badContract !== undefined)
     throw catalogued(
@@ -345,6 +355,15 @@ export function classNode(
   const badSs = signalSafeExpr(marks);
   if (badSs !== undefined)
     throw catalogued("E1104", "parser.signalSafe", [], badSs.start, badSs.end);
+  const badNoAlloc = noAllocExpr(marks);
+  if (badNoAlloc !== undefined)
+    throw catalogued(
+      "E1104",
+      "parser.noalloc",
+      [],
+      badNoAlloc.start,
+      badNoAlloc.end,
+    );
   const badContract = contractExpr(marks);
   if (badContract !== undefined)
     throw catalogued(

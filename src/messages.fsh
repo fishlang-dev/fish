@@ -114,6 +114,8 @@ export const ENGLISH: Record<string, string> = {
   "parser.constantTimeArg": "'@constantTime' takes no arguments",
   "parser.signalSafe": "'@signalSafe' marks a function, method, or 'declare function'",
   "parser.signalSafeArg": "'@signalSafe' takes no arguments",
+  "parser.noalloc": "'@noalloc' marks a function or method with a body",
+  "parser.noallocArg": "'@noalloc' takes no arguments",
   "parser.contractArg": "'@{0}' takes one boolean expression, as in '@{0}(x > 0)'",
   "parser.contractTarget": "'@{0}' marks a function, method, or constructor with a body",
   "parser.contractAsync": "'@{0}' cannot mark an 'async' function or method",
@@ -5208,6 +5210,12 @@ export const ENGLISH: Record<string, string> = {
     "'@signalSafe' function '{0}' may panic here ({1}); panics allocate, lock stderr, and unwind",
   "ss.lazy":
     "'@signalSafe' function '{0}' cannot read lazy or runtime-initialized const '{1}'",
+  "effects.noallocDirect":
+    "'@noalloc' function '{0}' allocates on the heap here ({1})",
+  "effects.noallocTransitive":
+    "'@noalloc' function '{0}' calls '{1}', which allocates on the heap ({2}; call chain: {3})",
+  "effects.noallocIndirect":
+    "'@noalloc' function '{0}' makes an indirect call through a dynamic function value that may allocate on the heap",
   "check.contractBoolean":
     "'@{0}' condition must be a boolean, not '{1}'",
   "expr.invariantArgs":

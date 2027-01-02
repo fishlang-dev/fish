@@ -18,6 +18,7 @@ import { basename, dirname, join, relative, resolve, sep } from "std:path";
 import { parseArgs } from "std:util";
 import { bodyOf, type Arenas, type Instance } from "./arenas.fsh";
 import { C_KEYWORDS } from "./check.fsh";
+import { formatEffectsReport, inferEffects } from "./effects.fsh";
 import { linkMachOFiles, validateFishLinkerFlags } from "./macholink.fsh";
 import { codegenChecked } from "./codegen.fsh";
 import {
@@ -1650,12 +1651,18 @@ function checkedFile(
 async function checkedFileAsync(
   session: Session,
   file: string,
-): Promise<{ warnings: CompileError[]; session: Session }> {
+  emitEffects = false,
+  asJson = false,
+): Promise<{
+  warnings: CompileError[];
+  session: Session;
+  effectsReport?: string;
+}> {
   let looked: string[] = [];
   let queries = new Queries(file, undefined, new Map<string, string>());
   let prepared = queries.prepared(session, looked);
   const found =
-    prepared.key === ""
+    emitEffects || prepared.key === ""
       ? undefined
       : readCheck(checkPath(prepared.key), prepared.key);
   const replayed = found === undefined ? undefined : readWarnings(found!.state);
@@ -1671,7 +1678,21 @@ async function checkedFileAsync(
   }
   const kept = await queries.checkedPreparedAsync(prepared);
   let { checked } = kept;
-  return { warnings: checked.warnings, session: checked.tables.session };
+  const effectsReport = emitEffects
+    ? formatEffectsReport(
+        checked.tables,
+        checked.instances,
+        checked.effects !== undefined
+          ? checked.effects!
+          : inferEffects(checked.tables, checked.instances),
+        asJson,
+      )
+    : undefined;
+  return {
+    warnings: checked.warnings,
+    session: checked.tables.session,
+    effectsReport,
+  };
 }
 
 // `fishc check --portable`: prints each form in the program's own files that Bun can't run, and
@@ -14375,6 +14396,7 @@ async function main(): Promise<void> {
           opt: { type: "string" },
           "overflow-checks": { type: "boolean" },
           "verify-contracts": { type: "boolean" },
+          effects: { type: "boolean" },
           panic: { type: "string", default: "unwind" },
           link: { type: "string", multiple: true },
           prebuilt: { type: "string", multiple: true },
@@ -18757,6 +18779,7 @@ async function main(): Promise<void> {
       "runtime-unit",
       "overflow-checks",
       "verify-contracts",
+      "effects",
       "trace-comptime",
       "trace-format",
       "trace-filter",
@@ -18944,6 +18967,7 @@ async function main(): Promise<void> {
       "runtime-unit",
       "overflow-checks",
       "verify-contracts",
+      "effects",
       "trace-comptime",
       "trace-format",
       "trace-filter",
@@ -18972,9 +18996,20 @@ async function main(): Promise<void> {
     try {
       const start = performance.now();
       // Nothing but the warnings is read once the check ends, so it keeps what a plain build keeps.
-      const made = await checkedFileAsync(plain(sessionFor()), target);
+      const emitEffects = values.effects === true;
+      const made = await checkedFileAsync(
+        plain(sessionFor()),
+        target,
+        emitEffects,
+        asJson,
+      );
       reportTimings(made.session, FRONT_END, start);
-      reportWarnings(made.warnings, target, asJson, deny);
+      if (emitEffects && made.effectsReport !== undefined) {
+        console.log(made.effectsReport!);
+        if (!asJson || deny) reportWarnings(made.warnings, target, false, deny);
+      } else {
+        reportWarnings(made.warnings, target, asJson, deny);
+      }
       if (values.portable === true && !portableReported(target))
         process.exit(1);
     } catch (e) {
