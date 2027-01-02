@@ -528,6 +528,8 @@ declare src/runtime/fish/format.fsh fsh_rt_panic
 declare src/runtime/fish/format.fsh fsh_rt_str_from_points
 declare src/runtime/fish/format.fsh fsh_rt_str_release
 declare src/runtime/fish/format.fsh fsh_rt_str_retain
+declare src/runtime/fish/fs_core.fsh __errno_location
+declare src/runtime/fish/fs_core.fsh __error
 declare src/runtime/fish/fs_core.fsh close
 declare src/runtime/fish/fs_core.fsh closedir
 declare src/runtime/fish/fs_core.fsh fstat
@@ -560,6 +562,8 @@ declare src/runtime/fish/json.fsh pthread_getspecific
 declare src/runtime/fish/json.fsh pthread_key_create
 declare src/runtime/fish/json.fsh pthread_setspecific
 declare src/runtime/fish/json.fsh strtod
+declare src/runtime/fish/net_core.fsh __errno_location
+declare src/runtime/fish/net_core.fsh __error
 declare src/runtime/fish/net_core.fsh accept
 declare src/runtime/fish/net_core.fsh bind
 declare src/runtime/fish/net_core.fsh close
@@ -573,6 +577,8 @@ declare src/runtime/fish/net_core.fsh setsockopt
 declare src/runtime/fish/net_core.fsh shutdown
 declare src/runtime/fish/net_core.fsh socket
 declare src/runtime/fish/numbers.fsh fsh_rt_str_from_cstring
+declare src/runtime/fish/process_core.fsh __errno_location
+declare src/runtime/fish/process_core.fsh __error
 declare src/runtime/fish/process_core.fsh _exit
 declare src/runtime/fish/process_core.fsh chdir
 declare src/runtime/fish/process_core.fsh close
@@ -587,6 +593,7 @@ declare src/runtime/fish/process_core.fsh getpid
 declare src/runtime/fish/process_core.fsh getppid
 declare src/runtime/fish/process_core.fsh kill
 declare src/runtime/fish/process_core.fsh pipe
+declare src/runtime/fish/process_core.fsh poll
 declare src/runtime/fish/process_core.fsh read
 declare src/runtime/fish/process_core.fsh setenv
 declare src/runtime/fish/process_core.fsh unsetenv

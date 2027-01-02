@@ -27,6 +27,18 @@ declare function getsockname(
 ): i32;
 declare function close(fd: i32): i32;
 declare function fcntl(fd: i32, cmd: i32, ...args: CVarArgs): i32;
+declare function __error(): MutPtr<i32>;
+declare function __errno_location(): MutPtr<i32>;
+
+const POSIX_EINTR: i32 = 4;
+
+function netLastErrno(): i32 {
+  if (comptime target.os === "macos") {
+    return unsafe { __error().read() };
+  } else {
+    return unsafe { __errno_location().read() };
+  }
+}
 
 // ============================================================================
 // POSIX Socket Constants
@@ -224,11 +236,15 @@ export function netAccept(fd: i32): i32 {
   if (fd < 0) return -1;
   let addr: u8[] = new Array<u8>(SOCKADDR_IN_SIZE).fill(0 as u8);
   let lenBuf: u32[] = [SOCKADDR_IN_SIZE as u32];
-  const client = unsafe {
-    accept(fd, mutPtrOf(addr[0]), mutPtrOf(lenBuf[0]))
-  };
-  if (client >= 0) setSocketCloexec(client);
-  return client;
+  while (true) {
+    lenBuf[0] = SOCKADDR_IN_SIZE as u32;
+    const client = unsafe {
+      accept(fd, mutPtrOf(addr[0]), mutPtrOf(lenBuf[0]))
+    };
+    if (client < 0 && netLastErrno() === POSIX_EINTR) continue;
+    if (client >= 0) setSocketCloexec(client);
+    return client;
+  }
 }
 
 export function netConnectIpv4(fd: i32, ip: string, port: u16): boolean {
@@ -237,20 +253,34 @@ export function netConnectIpv4(fd: i32, ip: string, port: u16): boolean {
   if (octets === undefined) return false;
   let addr: u8[] = new Array<u8>(SOCKADDR_IN_SIZE).fill(0 as u8);
   packSockaddrIn(addr, octets![0]!, octets![1]!, octets![2]!, octets![3]!, port);
-  return unsafe { connect(fd, ptrOf(addr[0]), SOCKADDR_IN_SIZE as u32) } === 0;
+  while (true) {
+    const rc = unsafe { connect(fd, ptrOf(addr[0]), SOCKADDR_IN_SIZE as u32) };
+    if (rc < 0 && netLastErrno() === POSIX_EINTR) continue;
+    return rc === 0;
+  }
 }
 
 export function netSend(fd: i32, data: Ref<u8[]>, offset: usize, len: usize): i64 {
-  if (fd < 0 || len === 0 || offset >= data.length) return 0;
+  if (fd < 0) return -1;
+  if (len === 0 || data.length === 0 || offset >= data.length) return 0;
   const avail = data.length - offset;
   const limit = len < avail ? len : avail;
-  return unsafe { send(fd, ptrOf(data[offset]), limit, 0) } as i64;
+  while (true) {
+    const n = unsafe { send(fd, ptrOf(data[offset]), limit, 0) } as i64;
+    if (n < 0 && netLastErrno() === POSIX_EINTR) continue;
+    return n;
+  }
 }
 
 export function netRecv(fd: i32, buf: Mut<u8[]>, maxLen: usize): i64 {
-  if (fd < 0 || maxLen === 0) return 0;
+  if (fd < 0) return -1;
+  if (maxLen === 0 || buf.length === 0) return 0;
   const limit = maxLen < buf.length ? maxLen : buf.length;
-  return unsafe { recv(fd, mutPtrOf(buf[0]), limit, 0) } as i64;
+  while (true) {
+    const n = unsafe { recv(fd, mutPtrOf(buf[0]), limit, 0) } as i64;
+    if (n < 0 && netLastErrno() === POSIX_EINTR) continue;
+    return n;
+  }
 }
 
 export function netShutdown(fd: i32, how: i32): boolean {
@@ -311,21 +341,33 @@ export function rtNetConnectIpv4(fd: i32, ipU32Host: u32, port: u16): i32 {
   const ip2 = ((ipU32Host >> 8) & 0xff) as u8;
   const ip3 = (ipU32Host & 0xff) as u8;
   packSockaddrIn(addr, ip0, ip1, ip2, ip3, port);
-  return unsafe { connect(fd, ptrOf(addr[0]), SOCKADDR_IN_SIZE as u32) };
+  while (true) {
+    const rc = unsafe { connect(fd, ptrOf(addr[0]), SOCKADDR_IN_SIZE as u32) };
+    if (rc < 0 && netLastErrno() === POSIX_EINTR) continue;
+    return rc;
+  }
 }
 
 export function rtNetSend(fd: i32, buf: Ptr<u8>, len: i64, flags: i32): i64 {
   if (fd < 0 || len < 0) return -1;
   if (len === 0) return 0;
   if (unsafe { buf.isNull() }) return -1;
-  return unsafe { send(fd, buf, len as usize, flags) } as i64;
+  while (true) {
+    const n = unsafe { send(fd, buf, len as usize, flags) } as i64;
+    if (n < 0 && netLastErrno() === POSIX_EINTR) continue;
+    return n;
+  }
 }
 
 export function rtNetRecv(fd: i32, buf: MutPtr<u8>, len: i64, flags: i32): i64 {
   if (fd < 0 || len < 0) return -1;
   if (len === 0) return 0;
   if (unsafe { buf.isNull() }) return -1;
-  return unsafe { recv(fd, buf, len as usize, flags) } as i64;
+  while (true) {
+    const n = unsafe { recv(fd, buf, len as usize, flags) } as i64;
+    if (n < 0 && netLastErrno() === POSIX_EINTR) continue;
+    return n;
+  }
 }
 
 export function rtNetShutdown(fd: i32, how: i32): i32 {

@@ -6,6 +6,8 @@
 // `childPostForkExec` and performs zero heap allocations, acquires zero locks,
 // and invokes only async-signal-safe POSIX syscalls.
 
+import { target } from "std:build";
+
 declare function getpid(): i32;
 declare function getppid(): i32;
 declare function getenv(name: Ptr<u8>): Ptr<u8>;
@@ -27,7 +29,10 @@ declare function execve(
 declare function waitpid(pid: i32, status: MutPtr<i32>, options: i32): i32;
 declare function kill(pid: i32, sig: i32): i32;
 declare function read(fd: i32, buf: MutPtr<u8>, count: i64): i64;
+declare function poll(fds: MutPtr<i32>, nfds: u32, timeout: i32): i32;
 declare function fcntl(fd: i32, cmd: i32, ...args: CVarArgs): i32;
+declare function __error(): MutPtr<i32>;
+declare function __errno_location(): MutPtr<i32>;
 
 // ============================================================================
 // Constants and Types
@@ -38,9 +43,20 @@ export const PROC_MAX_ARGC: i32 = 16384;
 export const PROC_MAX_ARG_BYTES: usize = 131072;
 export const PROC_WNOHANG: i32 = 1;
 
+const F_DUPFD: i32 = 0;
 const F_GETFD: i32 = 1;
 const F_SETFD: i32 = 2;
 const FD_CLOEXEC: i32 = 1;
+const POSIX_EINTR: i32 = 4;
+const POLLIN: i32 = 0x0001;
+
+function procLastErrno(): i32 {
+  if (comptime target.os === "macos") {
+    return unsafe { __error().read() };
+  } else {
+    return unsafe { __errno_location().read() };
+  }
+}
 
 export type WaitResult = {
   pid: i32;
@@ -236,22 +252,31 @@ export function procKill(pid: i32, sig: i32): i32 {
 export function procWaitpid(pid: i32, options: i32 = 0): WaitResult | undefined {
   if (pid <= 0 && pid !== -1) return undefined;
   let statusBuf: i32[] = [0];
-  const r = unsafe { waitpid(pid, mutPtrOf(statusBuf[0]), options) };
-  if (r < 0) return undefined;
-  if (r === 0) {
-    return { pid: 0, exited: false, exitCode: -1, signal: 0 };
+  while (true) {
+    const r = unsafe { waitpid(pid, mutPtrOf(statusBuf[0]), options) };
+    if (r < 0 && procLastErrno() === POSIX_EINTR) continue;
+    if (r < 0) return undefined;
+    if (r === 0) {
+      return { pid: 0, exited: false, exitCode: -1, signal: 0 };
+    }
+    return decodeWaitStatus(r, statusBuf[0]!);
   }
-  return decodeWaitStatus(r, statusBuf[0]!);
 }
 
 // ============================================================================
-// Async-Signal-Safe Post-Fork Child Execution (@noalloc)
+// Async-Signal-Safe Post-Fork Child Execution
 // ============================================================================
 
 // Strictly async-signal-safe helper invoked ONLY in the child immediately after
 // `fork()`. Uses only raw pointer/integer operations and async-signal-safe
-// POSIX syscalls (`close`, `dup2`, `chdir`, `execve`, `_exit`), with zero heap
-// allocations and zero locks.
+// POSIX syscalls (`fcntl`, `close`, `dup2`, `chdir`, `execve`, `_exit`), with
+// zero heap allocations and zero locks.
+//
+// Safely handles target collisions (e.g. stdinFd=1, stdoutFd=0) and shared
+// source descriptors (e.g. stdoutFd === stderrFd for 2>&1) by relocating any
+// colliding source FD in 0..2 to >= 3 via `fcntl(fd, F_DUPFD, 3)` first, then
+// dup2-ing each slot to 0/1/2 (clearing FD_CLOEXEC when fd === target), and
+// finally closing each unique >= 3 source FD once.
 function childPostForkExec(
   execPath: Ptr<u8>,
   argvPtr: Ptr<Ptr<u8>>,
@@ -265,27 +290,77 @@ function childPostForkExec(
   closeFd2: i32,
 ): void {
   unsafe {
-    if (closeFd0 >= 0) close(closeFd0);
-    if (closeFd1 >= 0) close(closeFd1);
-    if (closeFd2 >= 0) close(closeFd2);
-    if (stdinFd >= 0) {
-      if (stdinFd !== 0) {
-        if (dup2(stdinFd, 0) < 0) _exit(127);
-        close(stdinFd);
+    let inFd = stdinFd;
+    let outFd = stdoutFd;
+    let errFd = stderrFd;
+
+    if (closeFd0 >= 0 && closeFd0 !== inFd && closeFd0 !== outFd && closeFd0 !== errFd) {
+      close(closeFd0);
+    }
+    if (closeFd1 >= 0 && closeFd1 !== inFd && closeFd1 !== outFd && closeFd1 !== errFd) {
+      close(closeFd1);
+    }
+    if (closeFd2 >= 0 && closeFd2 !== inFd && closeFd2 !== outFd && closeFd2 !== errFd) {
+      close(closeFd2);
+    }
+
+    // Relocate any source FD in 0..2 that collides with a different target FD.
+    if (inFd === 1 || inFd === 2) {
+      const old = inFd;
+      const moved = fcntl(old, F_DUPFD, 3);
+      if (moved < 0) _exit(127);
+      inFd = moved;
+      if (outFd === old) outFd = moved;
+      if (errFd === old) errFd = moved;
+      close(old);
+    }
+    if (outFd === 0 || outFd === 2) {
+      const old = outFd;
+      const moved = fcntl(old, F_DUPFD, 3);
+      if (moved < 0) _exit(127);
+      outFd = moved;
+      if (inFd === old) inFd = moved;
+      if (errFd === old) errFd = moved;
+      close(old);
+    }
+    if (errFd === 0 || errFd === 1) {
+      const old = errFd;
+      const moved = fcntl(old, F_DUPFD, 3);
+      if (moved < 0) _exit(127);
+      errFd = moved;
+      if (inFd === old) inFd = moved;
+      if (outFd === old) outFd = moved;
+      close(old);
+    }
+
+    // Install stdin (0), stdout (1), stderr (2), clearing FD_CLOEXEC if already in place.
+    if (inFd >= 0) {
+      if (inFd === 0) {
+        if (fcntl(0, F_SETFD, 0) < 0) _exit(127);
+      } else {
+        if (dup2(inFd, 0) < 0) _exit(127);
       }
     }
-    if (stdoutFd >= 0) {
-      if (stdoutFd !== 1) {
-        if (dup2(stdoutFd, 1) < 0) _exit(127);
-        close(stdoutFd);
+    if (outFd >= 0) {
+      if (outFd === 1) {
+        if (fcntl(1, F_SETFD, 0) < 0) _exit(127);
+      } else {
+        if (dup2(outFd, 1) < 0) _exit(127);
       }
     }
-    if (stderrFd >= 0) {
-      if (stderrFd !== 2) {
-        if (dup2(stderrFd, 2) < 0) _exit(127);
-        close(stderrFd);
+    if (errFd >= 0) {
+      if (errFd === 2) {
+        if (fcntl(2, F_SETFD, 0) < 0) _exit(127);
+      } else {
+        if (dup2(errFd, 2) < 0) _exit(127);
       }
     }
+
+    // Close each distinct >= 3 source descriptor once.
+    if (inFd >= 3) close(inFd);
+    if (outFd >= 3 && outFd !== inFd) close(outFd);
+    if (errFd >= 3 && errFd !== inFd && errFd !== outFd) close(errFd);
+
     if (!cwdPtr.isNull()) {
       if (chdir(cwdPtr) !== 0) _exit(127);
     }
@@ -294,18 +369,71 @@ function childPostForkExec(
   }
 }
 
-function drainFdToBytes(fd: i32): u8[] {
-  let out: u8[] = [];
+type TwoFdOutput = {
+  out: u8[];
+  err: u8[];
+};
+
+// Multiplexes reading two pipe descriptors concurrently via POSIX `poll()`
+// until both reach EOF, preventing pipe-buffer deadlocks when a child writes
+// large output to stderr before closing stdout.
+function drainTwoFds(outRead: i32, errRead: i32): TwoFdOutput {
+  let outBytes: u8[] = [];
+  let errBytes: u8[] = [];
+  let r0 = outRead;
+  let r1 = errRead;
   let buf: u8[] = new Array<u8>(4096).fill(0 as u8);
-  while (true) {
-    const n = unsafe { read(fd, mutPtrOf(buf[0]), 4096) };
-    if (n <= 0) break;
-    const got = n as usize;
-    for (let i: usize = 0; i < got; i += 1) {
-      out.push(buf[i]!);
+  let pfds: i32[] = [r0, POLLIN, r1, POLLIN];
+
+  try {
+    while (r0 >= 0 || r1 >= 0) {
+      pfds[0] = r0;
+      pfds[1] = POLLIN;
+      pfds[2] = r1;
+      pfds[3] = POLLIN;
+      const pr = unsafe { poll(mutPtrOf(pfds[0]), 2 as u32, -1) };
+      if (pr < 0) {
+        if (procLastErrno() === POSIX_EINTR) continue;
+        break;
+      }
+      const rev0 = (pfds[1]! >> 16) & 0xffff;
+      if (r0 >= 0 && rev0 !== 0) {
+        let n: i64 = 0;
+        while (true) {
+          n = unsafe { read(r0, mutPtrOf(buf[0]), 4096) };
+          if (n < 0 && procLastErrno() === POSIX_EINTR) continue;
+          break;
+        }
+        if (n > 0) {
+          const got = n as usize;
+          for (let i: usize = 0; i < got; i += 1) outBytes.push(buf[i]!);
+        } else {
+          unsafe { close(r0); }
+          r0 = -1;
+        }
+      }
+      const rev1 = (pfds[3]! >> 16) & 0xffff;
+      if (r1 >= 0 && rev1 !== 0) {
+        let n: i64 = 0;
+        while (true) {
+          n = unsafe { read(r1, mutPtrOf(buf[0]), 4096) };
+          if (n < 0 && procLastErrno() === POSIX_EINTR) continue;
+          break;
+        }
+        if (n > 0) {
+          const got = n as usize;
+          for (let i: usize = 0; i < got; i += 1) errBytes.push(buf[i]!);
+        } else {
+          unsafe { close(r1); }
+          r1 = -1;
+        }
+      }
     }
+  } finally {
+    if (r0 >= 0) unsafe { close(r0); }
+    if (r1 >= 0) unsafe { close(r1); }
   }
-  return out;
+  return { out: outBytes, err: errBytes };
 }
 
 // Spawns `execPath` with pre-built `argv`, `envp`, and optional `cwd`,
@@ -374,7 +502,9 @@ export function procSpawnCapture(
   const errRead = errPipe[0]!;
   const errWrite = errPipe[1]!;
   setFdCloexec(outRead);
+  setFdCloexec(outWrite);
   setFdCloexec(errRead);
+  setFdCloexec(errWrite);
 
   const execPtr = ptrOf(cExec![0]);
   const argvBase = ptrOf(argvPtrs[0]);
@@ -407,22 +537,14 @@ export function procSpawnCapture(
     );
   }
 
-  // Parent path: close child write ends, drain stdout/stderr, and reap child.
+  // Parent path: close child write ends, drain stdout/stderr concurrently, and reap child.
   unsafe {
     close(outWrite);
     close(errWrite);
   }
-  let stdoutBytes: u8[] = [];
-  let stderrBytes: u8[] = [];
-  try {
-    stdoutBytes = drainFdToBytes(outRead);
-    stderrBytes = drainFdToBytes(errRead);
-  } finally {
-    unsafe {
-      close(outRead);
-      close(errRead);
-    }
-  }
+  const drained = drainTwoFds(outRead, errRead);
+  const stdoutBytes = drained.out;
+  const stderrBytes = drained.err;
 
   const waited = procWaitpid(pid, 0);
   if (waited === undefined) {
@@ -567,16 +689,19 @@ export function rtProcWaitpid(
 ): i32 {
   if (pid <= 0 && pid !== -1) return -1;
   let statusBuf: i32[] = [0];
-  const r = unsafe { waitpid(pid, mutPtrOf(statusBuf[0]), options) };
-  if (r <= 0) return r;
-  const decoded = decodeWaitStatus(r, statusBuf[0]!);
-  if (unsafe { !outExitCode.isNull() }) {
-    unsafe { outExitCode.write(decoded.exitCode); }
+  while (true) {
+    const r = unsafe { waitpid(pid, mutPtrOf(statusBuf[0]), options) };
+    if (r < 0 && procLastErrno() === POSIX_EINTR) continue;
+    if (r <= 0) return r;
+    const decoded = decodeWaitStatus(r, statusBuf[0]!);
+    if (unsafe { !outExitCode.isNull() }) {
+      unsafe { outExitCode.write(decoded.exitCode); }
+    }
+    if (unsafe { !outSignal.isNull() }) {
+      unsafe { outSignal.write(decoded.signal); }
+    }
+    return r;
   }
-  if (unsafe { !outSignal.isNull() }) {
-    unsafe { outSignal.write(decoded.signal); }
-  }
-  return r;
 }
 
 export function rtProcKill(pid: i32, sig: i32): i32 {

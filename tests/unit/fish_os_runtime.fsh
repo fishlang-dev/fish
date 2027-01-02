@@ -27,6 +27,7 @@ import {
   fsFstat,
   fsMkdir,
   fsOpen,
+  fsRead,
   fsReadDir,
   fsReadFile,
   fsRealpath,
@@ -34,6 +35,7 @@ import {
   fsRmdir,
   fsStat,
   fsUnlink,
+  fsWrite,
   fsWriteFile,
   pathToCBytes,
 } from "../../src/runtime/fish/fs_core.fsh";
@@ -104,6 +106,8 @@ import {
   parseRuntimeUnitFlags,
   resolveRuntimeUnitBackend,
 } from "../../src/runtime_units.fsh";
+
+declare function pipe(fds: MutPtr<i32>): i32;
 
 // ============================================================================
 // 1. Filesystem Operations
@@ -359,7 +363,7 @@ test("3b. Child spawn via fork + async-signal-safe dup2/execve/_exit + waitpid (
   const nonZero = procSpawnCapture("/bin/sh", ["/bin/sh", "-c", "exit 7"], []);
   assert(nonZero !== undefined && nonZero!.exited && nonZero!.exitCode === 7, "expected exitCode 7");
 
-  // Non-existent binary must cleanly _exit(127) in the @noalloc post-fork child.
+  // Non-existent binary must cleanly _exit(127) in the post-fork child.
   const missing = procSpawnCapture(
     "/nonexistent/fish_missing_binary_1344",
     ["/nonexistent/fish_missing_binary_1344"],
@@ -371,6 +375,95 @@ test("3b. Child spawn via fork + async-signal-safe dup2/execve/_exit + waitpid (
     missing!.exitCode === 127,
     `expected exitCode 127 for missing binary, got ${String(missing!.exitCode)}`,
   );
+});
+
+test("3c. Regression: stdoutFd === stderrFd (2>&1) merged redirection and >128KB stderr without deadlock", () => {
+  // (a) Shared stdoutFd === stderrFd redirection (2>&1) via fsh_fish_proc_spawn_raw.
+  let mergedPipe: i32[] = [-1, -1];
+  assert(unsafe { pipe(mutPtrOf(mergedPipe[0])) } === 0, "pipe() for merged 2>&1 must succeed");
+  const rfd = mergedPipe[0]!;
+  const wfd = mergedPipe[1]!;
+  try {
+    const sh = pathToCBytes("/bin/sh")!;
+    const flag = pathToCBytes("-c")!;
+    const cmd = pathToCBytes("printf 'OUT1;' && printf 'ERR2;' >&2 && printf 'OUT3'")!;
+    let argv: Ptr<u8>[] = [
+      ptrOf(sh[0]),
+      ptrOf(flag[0]),
+      ptrOf(cmd[0]),
+      unsafe { nullPtr<u8>() as Ptr<u8> },
+    ];
+    let envp: Ptr<u8>[] = [unsafe { nullPtr<u8>() as Ptr<u8> }];
+    const nullU8 = unsafe { nullPtr<u8>() as Ptr<u8> };
+    const pid = fsh_fish_proc_spawn_raw(
+      ptrOf(sh[0]),
+      ptrOf(argv[0]),
+      ptrOf(envp[0]),
+      nullU8,
+      -1,
+      wfd,
+      wfd,
+    );
+    assert(pid > 0, "fsh_fish_proc_spawn_raw with shared stdoutFd === stderrFd must succeed");
+    assert(fsClose(wfd) === 0, "parent close of write end must succeed");
+    let merged: u8[] = [];
+    let chunk: u8[] = new Array<u8>(256).fill(0 as u8);
+    while (true) {
+      const n = fsRead(rfd, chunk, 256);
+      if (n <= 0) break;
+      for (let i: usize = 0; i < (n as usize); i += 1) merged.push(chunk[i]!);
+    }
+    let exitCodeBuf: i32[] = [-1];
+    let sigBuf: i32[] = [-1];
+    const waited = fsh_fish_proc_waitpid(
+      pid,
+      mutPtrOf(exitCodeBuf[0]),
+      mutPtrOf(sigBuf[0]),
+      0,
+    );
+    assert(waited === pid, "waitpid must reap merged-fd child");
+    assert(exitCodeBuf[0]! === 0 && sigBuf[0]! === 0, "merged-fd child must exit 0");
+    const text = new TextDecoder().decode(merged);
+    assert(
+      text === "OUT1;ERR2;OUT3",
+      `expected merged output 'OUT1;ERR2;OUT3', got '${text}'`,
+    );
+  } finally {
+    fsClose(rfd);
+  }
+
+  // (b) Child writing > 128KB to stderr BEFORE writing to stdout (must not deadlock).
+  const bigRes = procSpawnCapture(
+    "/bin/sh",
+    [
+      "/bin/sh",
+      "-c",
+      "dd if=/dev/zero bs=1024 count=160 2>/dev/null | tr '\\0' 'E' >&2 && printf 'DONE-OUT'",
+    ],
+    [],
+  );
+  assert(bigRes !== undefined, "procSpawnCapture with >128KB stderr must succeed");
+  assert(bigRes!.exited && bigRes!.exitCode === 0, "big-stderr child must exit 0");
+  assert(
+    bigRes!.stderr.length === 160 * 1024,
+    `expected 163840 bytes on stderr, got ${String(bigRes!.stderr.length)}`,
+  );
+  assert(
+    new TextDecoder().decode(bigRes!.stdout) === "DONE-OUT",
+    "stdout after >128KB stderr must arrive intact",
+  );
+
+  // (c) fsRead/fsWrite/netRecv/netSend: fd = -1 returns -1, empty buffer returns 0.
+  let emptyBuf: u8[] = [];
+  let nonEmptyBuf: u8[] = [1 as u8, 2 as u8];
+  assert(fsRead(-1, nonEmptyBuf, 2) === -1, "fsRead(-1) must return -1");
+  assert(fsWrite(-1, nonEmptyBuf, 0, 2) === -1, "fsWrite(-1) must return -1");
+  assert(netRecv(-1, nonEmptyBuf, 2) === -1, "netRecv(-1) must return -1");
+  assert(netSend(-1, nonEmptyBuf, 0, 2) === -1, "netSend(-1) must return -1");
+  assert(fsRead(0, emptyBuf, 16) === 0, "fsRead(emptyBuf) must return 0");
+  assert(fsWrite(1, emptyBuf, 0, 16) === 0, "fsWrite(emptyBuf) must return 0");
+  assert(netRecv(0, emptyBuf, 16) === 0, "netRecv(emptyBuf) must return 0");
+  assert(netSend(1, emptyBuf, 0, 16) === 0, "netSend(emptyBuf) must return 0");
 });
 
 // ============================================================================

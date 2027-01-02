@@ -25,6 +25,18 @@ declare function readdir(dirp: Ptr<u8>): Ptr<u8>;
 declare function closedir(dirp: Ptr<u8>): i32;
 declare function realpath(path: Ptr<u8>, resolved: MutPtr<u8>): Ptr<u8>;
 declare function getcwd(buf: MutPtr<u8>, size: usize): Ptr<u8>;
+declare function __error(): MutPtr<i32>;
+declare function __errno_location(): MutPtr<i32>;
+
+const POSIX_EINTR: i32 = 4;
+
+function fsLastErrno(): i32 {
+  if (comptime target.os === "macos") {
+    return unsafe { __error().read() };
+  } else {
+    return unsafe { __errno_location().read() };
+  }
+}
 
 // ============================================================================
 // Portable Open Flags and Mode Constants
@@ -100,7 +112,9 @@ export function osOpenFlags(portableFlags: i32): i32 {
 }
 
 export function osStatBufSize(): usize {
-  if (comptime target.os === "macos") {
+  if (comptime target.os === "macos" && target.arch === "x86_64") {
+    return 120;
+  } else if (comptime target.os === "macos") {
     return 144;
   } else if (comptime target.arch === "aarch64") {
     return 128;
@@ -149,7 +163,34 @@ function readI64LE(buf: Ref<u8[]>, off: usize): i64 {
 }
 
 export function unpackStat(buf: Ref<u8[]>): FsStat {
-  if (comptime target.os === "macos") {
+  if (comptime target.os === "macos" && target.arch === "x86_64") {
+    // macOS x86_64 legacy 32-bit-inode `struct stat` (120 bytes) for unversioned `stat`/`fstat`.
+    const dev = readU32LE(buf, 0) as u64;
+    const ino = readU32LE(buf, 4) as u64;
+    const mode = readU16LE(buf, 8) as u32;
+    const nlink = readU16LE(buf, 10) as u64;
+    const uid = readU32LE(buf, 12);
+    const gid = readU32LE(buf, 16);
+    const atimeSec = readI64LE(buf, 24);
+    const mtimeSec = readI64LE(buf, 40);
+    const ctimeSec = readI64LE(buf, 56);
+    const size = readI64LE(buf, 72);
+    const kind = mode & FS_S_IFMT;
+    return {
+      dev,
+      ino,
+      mode,
+      nlink,
+      uid,
+      gid,
+      size,
+      atimeSec,
+      mtimeSec,
+      ctimeSec,
+      isFile: kind === FS_S_IFREG,
+      isDir: kind === FS_S_IFDIR,
+    };
+  } else if (comptime target.os === "macos") {
     const dev = readU32LE(buf, 0) as u64;
     const mode = readU16LE(buf, 4) as u32;
     const nlink = readU16LE(buf, 6) as u64;
@@ -280,16 +321,26 @@ export function fsOpen(path: string, portableFlags: i32, mode: u32 = 0o644): i32
 }
 
 export function fsRead(fd: i32, buf: Mut<u8[]>, count: usize): i64 {
-  if (fd < 0 || count === 0) return 0;
+  if (fd < 0) return -1;
+  if (count === 0 || buf.length === 0) return 0;
   const limit = count < buf.length ? count : buf.length;
-  return unsafe { read(fd, mutPtrOf(buf[0]), limit as i64) };
+  while (true) {
+    const n = unsafe { read(fd, mutPtrOf(buf[0]), limit as i64) };
+    if (n < 0 && fsLastErrno() === POSIX_EINTR) continue;
+    return n;
+  }
 }
 
 export function fsWrite(fd: i32, buf: Ref<u8[]>, offset: usize, count: usize): i64 {
-  if (fd < 0 || count === 0 || offset >= buf.length) return 0;
+  if (fd < 0) return -1;
+  if (count === 0 || buf.length === 0 || offset >= buf.length) return 0;
   const avail = buf.length - offset;
   const limit = count < avail ? count : avail;
-  return unsafe { write(fd, ptrOf(buf[offset]), limit) } as i64;
+  while (true) {
+    const n = unsafe { write(fd, ptrOf(buf[offset]), limit) } as i64;
+    if (n < 0 && fsLastErrno() === POSIX_EINTR) continue;
+    return n;
+  }
 }
 
 export function fsClose(fd: i32): i32 {
@@ -393,13 +444,20 @@ export function fsReadDir(path: string, includeDots: boolean = false): FsDirEntr
       for (let i: usize = 0; i < 24; i += 1) {
         hdr[i] = unsafe { ent.offset(i as i64).read() };
       }
-      const ino = readU64LE(hdr, 0);
+      let ino: u64;
       let dType: u8;
       let nameOff: i64;
-      if (comptime target.os === "macos") {
+      if (comptime target.os === "macos" && target.arch === "x86_64") {
+        // macOS x86_64 legacy 32-bit-inode `struct dirent` for unversioned `readdir`.
+        ino = readU32LE(hdr, 0) as u64;
+        dType = hdr[6]!;
+        nameOff = 8;
+      } else if (comptime target.os === "macos") {
+        ino = readU64LE(hdr, 0);
         dType = hdr[20]!;
         nameOff = 21;
       } else {
+        ino = readU64LE(hdr, 0);
         dType = hdr[18]!;
         nameOff = 19;
       }
@@ -444,14 +502,22 @@ export function rtFsRead(fd: i32, buf: MutPtr<u8>, count: i64): i64 {
   if (fd < 0 || count < 0) return -1;
   if (count === 0) return 0;
   if (unsafe { buf.isNull() }) return -1;
-  return unsafe { read(fd, buf, count) };
+  while (true) {
+    const n = unsafe { read(fd, buf, count) };
+    if (n < 0 && fsLastErrno() === POSIX_EINTR) continue;
+    return n;
+  }
 }
 
 export function rtFsWrite(fd: i32, buf: Ptr<u8>, count: i64): i64 {
   if (fd < 0 || count < 0) return -1;
   if (count === 0) return 0;
   if (unsafe { buf.isNull() }) return -1;
-  return unsafe { write(fd, buf, count as usize) } as i64;
+  while (true) {
+    const n = unsafe { write(fd, buf, count as usize) } as i64;
+    if (n < 0 && fsLastErrno() === POSIX_EINTR) continue;
+    return n;
+  }
 }
 
 export function rtFsClose(fd: i32): i32 {
