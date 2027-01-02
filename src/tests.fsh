@@ -1874,6 +1874,7 @@ export type RunOptions = {
   image?: TestImage;
   quiet?: boolean;
   reporter?: ReportFormat;
+  linkUnits?: string;
 };
 
 // Where the tests of a coverage build at `binary` leave their counts, one file per process.
