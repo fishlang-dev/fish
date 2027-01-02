@@ -337,6 +337,8 @@ export type Session = {
   layoutSeed?: u64;
   // Worker thread count for parallel move checking (`--move-workers <n>`); 1 forces sequential.
   moveWorkers?: usize;
+  // Worker thread count for parallel body checking (`--check-workers <n>`); 1 forces sequential.
+  checkWorkers?: usize;
   // Whether `--verify-contracts` was explicitly requested on the command line.
   verifyContracts?: boolean;
   // Per-unit runtime backend overrides (`--runtime-unit <unit>=<c|fish>`).
@@ -383,6 +385,8 @@ export type ScriptSettings = {
   layoutSeed?: u64;
   // Worker thread count for parallel move checking (`--move-workers <n>`); 1 forces sequential.
   moveWorkers?: usize;
+  // Worker thread count for parallel body checking (`--check-workers <n>`); 1 forces sequential.
+  checkWorkers?: usize;
   // Whether `--verify-contracts` was explicitly requested on the command line.
   verifyContracts?: boolean;
   // Per-unit runtime backend overrides (`--runtime-unit <unit>=<c|fish>`).
@@ -408,6 +412,7 @@ export function scriptSettings(session: Ref<Session>): ScriptSettings {
     comptimeDepth: session.comptimeDepth,
     layoutSeed: session.layoutSeed,
     moveWorkers: session.moveWorkers,
+    checkWorkers: session.checkWorkers,
     verifyContracts: session.verifyContracts,
     runtimeUnits:
       session.runtimeUnits === undefined
@@ -562,6 +567,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
       comptimeDepth: c.session.comptimeDepth,
       layoutSeed: c.session.layoutSeed,
       moveWorkers: c.session.moveWorkers,
+      checkWorkers: c.session.checkWorkers,
       verifyContracts: c.session.verifyContracts,
       runtimeUnits:
         c.session.runtimeUnits === undefined
@@ -771,6 +777,8 @@ export type Tables = {
   leftOut: CompileError[];
   exportedMembers: Set<InstanceId>;
   exportedStatics: ExportedStatic[];
+  // Number of body instances merged directly from parallel check workers without re-checking on main.
+  parallelMerged: usize;
   // What comptime code printed, as notes, until the check or codegen that ran it reports them.
   comptimeNotes: CompileError[];
   // The address the stack may not grow past while comptime code runs.
@@ -1381,6 +1389,7 @@ export function newTables({
     tests,
     packages,
     cssUsed: new Set<string>(),
+    parallelMerged: 0,
     comptimeNotes: [],
     typing,
     arenas,

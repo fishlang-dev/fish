@@ -10874,6 +10874,21 @@ export class Typing {
       : `${this.showMode(e, describing)}[]`;
   }
 
+  // Highest `TypeId` currently interned in this typing arena (or `FIRST_ID - 1` when empty).
+  typeCount(this: Ref<this>): usize {
+    return this.arena.length + FIRST_ID - 1;
+  }
+
+  // Copies all type records interned strictly after `baseTypeId` (returned by `typeCount()`).
+  recordsFrom(this: Ref<this>, baseTypeId: usize): TypeRecord[] {
+    let out: TypeRecord[] = [];
+    const start: usize = baseTypeId + 1 >= FIRST_ID ? baseTypeId + 1 - FIRST_ID : 0;
+    for (let i: usize = start; i < this.arena.length; i++) {
+      out.push(copyRecord(this.arena[i]!));
+    }
+    return out;
+  }
+
   // Independent copy of the type tables for a move-check worker thread, leaving JS-interop error
   // maps empty since move checking never consults them.
   cloneForWorker(this: Ref<this>): Typing {
