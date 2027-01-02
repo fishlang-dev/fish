@@ -1,5 +1,11 @@
-import { createHash } from "std:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "std:fs";
+import { createHash, randomUUID } from "std:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "std:fs";
 import { dirname } from "std:path";
 import { firstNameIn } from "./layout.fsh";
 import { unitText, type Unit } from "./mathlib.fsh";
@@ -21,6 +27,14 @@ export type UnitManifestFlags = {
   compileFlags: string;
   layoutSeed: string;
   runtimeUnits: string;
+  profile: string;
+  hotPatch: boolean;
+  overflowChecks: boolean;
+  opt: string;
+  size: boolean;
+  ownership: boolean;
+  buildFlags: string;
+  compilerFingerprint: string;
 };
 
 export type UnitManifestSource = {
@@ -47,7 +61,27 @@ export type PreparedUnitInfo = {
   name: string;
   defines: string[];
   declares: string[];
+  allDefines: string[];
+  excluded: boolean;
 };
+
+const COMPILER_FINGERPRINT_CACHE = new Lock<{ value: string }>({ value: "" });
+
+// Content hash of the running compiler executable (which embeds std), cached once per process so
+// rebuilding fishc invalidates prebuilt manifests automatically.
+export function compilerFingerprint(): string {
+  return COMPILER_FINGERPRINT_CACHE.update((state): string => {
+    if (state.value !== "") return state.value.clone();
+    try {
+      state.value = createHash("sha256")
+        .update(readFileSync(process.execPath))
+        .digest("hex");
+    } catch (_e) {
+      state.value = process.execPath.clone();
+    }
+    return state.value.clone();
+  });
+}
 
 // Strips surrounding quotes from an LLVM symbol name (`@"foo"` -> `foo`).
 function symbolKey(name: string): string {
@@ -56,12 +90,27 @@ function symbolKey(name: string): string {
     : name;
 }
 
-// Whether a symbol is the executable's entry point, which reusable units never export.
-function isEntrySymbol(k: string): boolean {
-  return k === "main" || k === "fsh.main" || k === "fsh.main:ptr";
+// Symbols that belong strictly to a program's own entry/init/runtime glue and must never be
+// exported or reused from a prebuilt `.o` unit.
+function isNonReusableSymbol(k: string): boolean {
+  return (
+    k === "main" ||
+    k === "fsh.main" ||
+    k === "fsh.main:ptr" ||
+    k === "fsh.constants" ||
+    k === "fsh.constants.drop" ||
+    k === "fsh.init" ||
+    k === "fsh.hotpatch.register" ||
+    k.startsWith("llvm.")
+  );
 }
 
-// Non-`main` external `define` function and external global keys in a split IR unit.
+// Whether a split unit name is a program-level unit (`program` or `program-2`, ...).
+function isProgramUnitName(name: string): boolean {
+  return name === "program" || name.startsWith("program-");
+}
+
+// Non-entry external `define` function and external global keys in a split IR unit.
 export function unitDefinedFunctions(ir: string): string[] {
   let seen = new Set<string>();
   let out: string[] = [];
@@ -74,7 +123,7 @@ export function unitDefinedFunctions(ir: string): string[] {
       const raw = firstNameIn(line);
       if (raw === undefined) continue;
       const k = symbolKey(raw!);
-      if (k === "" || isEntrySymbol(k) || seen.has(k)) continue;
+      if (k === "" || isNonReusableSymbol(k) || seen.has(k)) continue;
       seen.add(k);
       out.push(k);
       continue;
@@ -89,7 +138,7 @@ export function unitDefinedFunctions(ir: string): string[] {
       const raw = firstNameIn(line);
       if (raw === undefined) continue;
       const k = symbolKey(raw!);
-      if (k === "" || isEntrySymbol(k) || seen.has(k)) continue;
+      if (k === "" || isNonReusableSymbol(k) || seen.has(k)) continue;
       seen.add(k);
       out.push(k);
     }
@@ -180,6 +229,8 @@ export function irPiecesDefinedSymbols(pieces: Ref<string[]>): Set<string> {
 }
 
 // Pre-extracts per-unit defines and declares before `linked()` consumes the split units.
+// Marks `program-*` units and any unit defining entry/init/`@llvm.*` symbols as excluded so they
+// are never reused as prebuilt units.
 /** @throws {IoError} */
 export function prepareManifestUnits(
   cached: Ref<Unit[]>,
@@ -187,17 +238,29 @@ export function prepareManifestUnits(
   let out: PreparedUnitInfo[] = [];
   for (const u of cached) {
     const text = unitText(u);
+    const allDefSet = irDefinedSymbols(text);
+    let allDefines: string[] = [];
+    let hasNonReusable = isProgramUnitName(u.name);
+    for (const k of allDefSet) {
+      allDefines.push(k.clone());
+      if (isNonReusableSymbol(k)) hasNonReusable = true;
+    }
+    let defines: string[] = [];
+    if (!hasNonReusable) defines = unitDefinedFunctions(text);
     out.push({
       name: u.name.clone(),
-      defines: unitDefinedFunctions(text),
+      defines,
       declares: unitDeclaredSymbols(text),
+      allDefines,
+      excluded: hasNonReusable,
     });
   }
   return out;
 }
 
 // Builds a `UnitManifest` from the pre-extracted unit metadata, compiled `.o` paths, source files,
-// and the entry `program` unit's defined symbols.
+// and the entry `program` unit's defined symbols. Any excluded unit's definitions are folded into
+// `programDefs` so reusable units depending on them check the test binary's own definitions.
 /** @throws {IoError} */
 export function finalizeUnitManifest(
   flags: UnitManifestFlags,
@@ -216,25 +279,31 @@ export function finalizeUnitManifest(
       .digest("hex");
     sources.push({ path: p.clone(), sha256 });
   }
+  let allProgramDefs = new Set<string>();
+  for (const p of programDefs) allProgramDefs.add(p.clone());
   let allUnitDefs = new Set<string>();
   for (const info of prepared) {
+    if (info.excluded) {
+      for (const d of info.allDefines) allProgramDefs.add(d.clone());
+      continue;
+    }
     if (info.defines.length === 0) continue;
     if (!objectByName.has(info.name)) continue;
-    for (const d of info.defines) allUnitDefs.add(d);
+    for (const d of info.defines) allUnitDefs.add(d.clone());
   }
   let units: UnitManifestEntry[] = [];
   for (const info of prepared) {
-    if (info.defines.length === 0) continue;
+    if (info.excluded || info.defines.length === 0) continue;
     const object = objectByName.get(info.name);
     if (object === undefined) continue;
     let ownDefs = new Set<string>();
-    for (const d of info.defines) ownDefs.add(d);
+    for (const d of info.defines) ownDefs.add(d.clone());
     let unitDeps: string[] = [];
     let programDeps: string[] = [];
     for (const dec of info.declares) {
       if (ownDefs.has(dec)) continue;
       if (allUnitDefs.has(dec)) unitDeps.push(dec.clone());
-      else if (programDefs.has(dec)) programDeps.push(dec.clone());
+      else if (allProgramDefs.has(dec)) programDeps.push(dec.clone());
     }
     units.push({
       name: info.name.clone(),
@@ -252,14 +321,16 @@ export function finalizeUnitManifest(
   };
 }
 
-// Writes `manifest` as JSON to `path`, creating parent directories if needed.
+// Writes `manifest` atomically as JSON to `path` via a sibling temp file and rename.
 /** @throws {IoError} */
 export function writeUnitManifest(
   path: string,
   manifest: Ref<UnitManifest>,
 ): void {
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(manifest)}\n`);
+  const tmp = `${path}.${randomUUID()}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(manifest)}\n`);
+  renameSync(tmp, path);
 }
 
 function flagsMatch(
@@ -276,7 +347,15 @@ function flagsMatch(
     a.cc === b.cc &&
     a.compileFlags === b.compileFlags &&
     a.layoutSeed === b.layoutSeed &&
-    a.runtimeUnits === b.runtimeUnits
+    a.runtimeUnits === b.runtimeUnits &&
+    a.profile === b.profile &&
+    a.hotPatch === b.hotPatch &&
+    a.overflowChecks === b.overflowChecks &&
+    a.opt === b.opt &&
+    a.size === b.size &&
+    a.ownership === b.ownership &&
+    a.buildFlags === b.buildFlags &&
+    a.compilerFingerprint === b.compilerFingerprint
   );
 }
 
@@ -309,8 +388,8 @@ export function loadUnitManifest(
   }
 }
 
-// Computes the set of manifest-defined function symbols that are link-safe for a test build whose
-// IR is `testIr`: every `programDep` of a selected manifest unit must exist in `testIr`, and every
+// Computes the set of manifest-defined symbols that are link-safe for a test build whose IR is
+// `testIr`: every `programDep` of a selected manifest unit must exist in `testIr`, and every
 // `unitDep` must also resolve to a link-safe manifest unit.
 export function linkableExternalSymbols(
   manifest: Ref<UnitManifest>,

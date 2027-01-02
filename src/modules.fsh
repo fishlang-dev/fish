@@ -3533,12 +3533,15 @@ function renamesIn(
     const d = local(all, li, name, new Set<string>());
     // A name another file declares, and this one neither declares nor imports, is this file's
     // own local or nothing at all here.
-    const unique =
-      d !== undefined
-        ? d.unique
-        : taken.has(name)
-          ? apart(name, all[li]!.path)
-          : name;
+    let unique = d !== undefined ? d.unique : name;
+    if (d === undefined && taken.has(name)) {
+      unique = apart(name, all[li]!.path);
+      if (taken.has(unique)) {
+        let probe: usize = 1;
+        while (taken.has(`${unique}${probe}`)) probe++;
+        unique = `${unique}${probe}`;
+      }
+    }
     if (unique !== name) to.set(name, unique);
   }
   return to;
@@ -3658,28 +3661,25 @@ function sameDecl(a: Ref<Decl | undefined>, b: Ref<Decl>): boolean {
   return a !== undefined && a.file === b.file && a.name === b.name;
 }
 
-// Canonical path key for deterministic module disambiguation: relative to the nearest repo
-// (.git) or package (fish.toml) root when inside one, else the normalized path.
+// Canonical path key for deterministic module disambiguation: relative to the outermost repo
+// (.git) or workspace (fish.toml) root when inside one, else the normalized path.
 export function canonicalModuleKey(path: string): string {
   if (path.startsWith("std:") || path.startsWith("npm:")) return path.clone();
   const norm = path.replaceAll("\\", "/");
   if (!norm.includes("/")) return norm;
   let dir = dirname(path);
+  let gitRoot: string | undefined = undefined;
   let pkgRoot: string | undefined = undefined;
   for (;;) {
-    if (existsSync(join(dir, ".git"))) {
-      const rel = relative(dir, path).replaceAll("\\", "/");
-      if (rel !== "" && !rel.startsWith("..")) return rel;
-      break;
-    }
-    if (pkgRoot === undefined && existsSync(join(dir, "fish.toml")))
-      pkgRoot = dir.clone();
+    if (existsSync(join(dir, ".git"))) gitRoot = dir.clone();
+    if (existsSync(join(dir, "fish.toml"))) pkgRoot = dir.clone();
     const parent = dirname(dir);
     if (parent === dir) break;
     dir = parent;
   }
-  if (pkgRoot !== undefined) {
-    const rel = relative(pkgRoot!, path).replaceAll("\\", "/");
+  const root = gitRoot !== undefined ? gitRoot : pkgRoot;
+  if (root !== undefined) {
+    const rel = relative(root!, path).replaceAll("\\", "/");
     if (rel !== "" && !rel.startsWith("..")) return rel;
   }
   return norm;

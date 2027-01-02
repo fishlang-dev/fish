@@ -31,6 +31,7 @@ import {
   symbolicateCrash,
 } from "./crash.fsh";
 import {
+  compilerFingerprint,
   finalizeUnitManifest,
   irDefinedSymbols,
   linkableExternalSymbols,
@@ -2696,17 +2697,41 @@ export function build(
   ).warnings;
 }
 
+function profileKey(profile: Profiling): string {
+  return profile === "heap" || profile === "trace" || profile === "copies"
+    ? profile
+    : profile
+      ? "cpu"
+      : "none";
+}
+
+function buildFlagsKey(build: Ref<BuildInfo | undefined>): string {
+  if (build === undefined || build!.flags.length === 0) return "";
+  let parts: string[] = [];
+  for (const f of build!.flags)
+    parts.push(f.value === null ? f.name.clone() : `${f.name}=${f.value!}`);
+  parts.sort();
+  return parts.join("\0");
+}
+
 // Manifest flags describing the ABI and compiler configuration for reusable split units.
 function manifestFlags(
   cc: string,
   layoutSeed: u64 | undefined,
   runtimeUnitsKey: string,
+  build: Ref<BuildInfo | undefined>,
   target: Ref<Target>,
   release: boolean,
   debug: boolean,
   leaks: boolean,
   panic: Panic,
+  profile: Profiling,
+  hotPatch: boolean,
 ): UnitManifestFlags {
+  const overflowChecks =
+    build !== undefined && build!.overflowChecks !== undefined
+      ? build!.overflowChecks!
+      : !release;
   return {
     target: target.triple.clone(),
     release,
@@ -2718,6 +2743,14 @@ function manifestFlags(
     compileFlags: target.compile.join(" "),
     layoutSeed: layoutSeed === undefined ? "" : `${layoutSeed!}`,
     runtimeUnits: runtimeUnitsKey.clone(),
+    profile: profileKey(profile),
+    hotPatch,
+    overflowChecks,
+    opt: target.opt === undefined ? "" : target.opt!.clone(),
+    size: target.size === true,
+    ownership: target.ownership === true,
+    buildFlags: buildFlagsKey(build),
+    compilerFingerprint: compilerFingerprint(),
   };
 }
 
@@ -2790,14 +2823,17 @@ export function built(
         ? ""
         : runtimeUnitCacheKey(building.runtimeUnits!);
     const flags = manifestFlags(
-      building.cc ?? "clang",
+      target.cc ?? building.cc ?? "clang",
       building.layoutSeed,
       rtKey,
+      building.build,
       target,
       release,
       debug,
       leaks,
       panic,
+      profile,
+      hotPatch,
     );
     const manifest = finalizeUnitManifest(
       flags,
@@ -2947,6 +2983,11 @@ function readied(
     profile,
     building.runtimeUnits ?? [],
   );
+  if (emitManifest) {
+    for (const p of looked) {
+      if (!p.startsWith("std:") && existsSync(p)) sourcePaths.push(p.clone());
+    }
+  }
   return {
     natives,
     split,
@@ -4390,6 +4431,8 @@ export function buildTests(
   let compilation = newCompilation(core);
   compilation.tests = true;
   const texts = expectingTexts(files, read);
+  const hasReadOverride = read !== undefined;
+  const hasTextOverride = texts.size > 0;
   const given = read;
   // The lines `// fish-expect-error` comments expect errors on are checked apart, by `expectedErrors`.
   const reading = move (path: string): string | undefined =>
@@ -4473,18 +4516,25 @@ export function buildTests(
       ? ""
       : runtimeUnitCacheKey(made.checked.tables.session.runtimeUnits!);
   const loadedManifest =
-    !coverage && !debug && manifestPath !== undefined
+    !coverage &&
+    !debug &&
+    !hasReadOverride &&
+    !hasTextOverride &&
+    manifestPath !== undefined
       ? loadUnitManifest(
           manifestPath!,
           manifestFlags(
             expectedCc,
             made.checked.tables.session.layoutSeed,
             expectedRtKey,
+            made.checked.tables.session.build,
             target,
             release,
             debug,
             false,
             "unwind",
+            false,
+            false,
           ),
         )
       : undefined;
