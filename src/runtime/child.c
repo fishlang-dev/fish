@@ -1264,10 +1264,11 @@ static void fsh_sim_deliver_event(fsh_sim_event ev) {
     if (!dst->closed && !dst->peer_reset && ev.len > 0) {
       const char *dh = dst->is_unix ? dst->unix_path : dst->host;
       const char *ph = dst->is_unix ? dst->unix_path : dst->peer_host;
-      if (fsh_sim_is_partitioned(ph, dst->peer_port, dh, dst->port)) {
+      int part = fsh_sim_is_partitioned(ph, dst->peer_port, dh, dst->port);
+      if (part == 1) {
         dst->peer_reset = 1;
         fsh_sim_wake_all(&dst->waiters);
-      } else if (dst->rx_len <= INT64_MAX - ev.len) {
+      } else if (part == 0 && dst->rx_len <= INT64_MAX - ev.len) {
         if (dst->rx_head > INT64_MAX - dst->rx_len || dst->rx_head + dst->rx_len > dst->rx_cap - ev.len) {
           if (dst->rx_head > 0 && dst->rx_len > 0) memmove(dst->rx, dst->rx + dst->rx_head, (size_t)dst->rx_len);
           dst->rx_head = 0;

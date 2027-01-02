@@ -293,6 +293,33 @@ async function main(): Promise<void> throws IoError {
   console.log(\`directional backGot=\${dirBackCount} frontGot=\${dirFrontItems}\`);
   c.heal("frontend", "backend", true);
 
+  // 5b. Directional partition with in-flight delayed TCP data:
+  // A -> B in-flight data is dropped silently without poisoning B -> A or post-heal A -> B.
+  const inflightListener = await TcpListener.bind("10.0.0.2", 9095);
+  const inflightServer = spawn(async (): Promise<string> throws IoError => {
+    const srv = await inflightListener.accept();
+    // Wait past the dropped in-flight packet's delivery time, then send B -> A.
+    await sleep(30);
+    await srv.write(new TextEncoder().encode("rev-ok"));
+    // Now read post-heal A -> B message on the same connection.
+    const got = await srv.read(64);
+    return new TextDecoder().decode(got);
+  });
+  const inflightClient = await TcpStream.connect("10.0.0.2", 9095);
+  const cliHost = inflightClient.localAddr().host.clone();
+  c.setLinkFaults(cliHost, "10.0.0.2", { delayMinMs: 20, delayMaxMs: 20 });
+  // Queue delayed A -> B data, then inject directional partition A -> B before delivery!
+  await inflightClient.write(new TextEncoder().encode("dropped-in-flight"));
+  c.partition(cliHost, "10.0.0.2", true);
+  // Reverse direction B -> A must still succeed without ECONNRESET!
+  const revGot = new TextDecoder().decode(await inflightClient.read(64));
+  // Heal directional partition and verify A -> B works again on the same connection!
+  c.heal(cliHost, "10.0.0.2", true);
+  c.clearLinkFaults(cliHost, "10.0.0.2");
+  await inflightClient.write(new TextEncoder().encode("post-heal-ok"));
+  const srvGot = await inflightServer;
+  console.log(\`inflight-dir rev=\${revGot} srv=\${srvGot}\`);
+
   // 6. Seeded per-link delay, drop rate, and UDP reorder between frontend and backend.
   st.backendUdpGot.update((arr) => { arr.length = 0; });
   c.setLinkFaults("frontend", "backend", { delayMinMs: 5, delayMaxMs: 25, dropRate: 0.35 });
@@ -325,6 +352,7 @@ async function main(): Promise<void> throws IoError {
   );
 
   await c.stopAll();
+  console.log(\`post-stop resolve=\${c.resolve("backend") ?? "none"}\`);
   console.log(\`events=\${c.events().length}\`);
   console.log(c.formatEvents());
 }
@@ -391,6 +419,14 @@ async function main(): Promise<void> throws IoError {
       assert(
         r1.out.includes("directional backGot=0 frontGot=10.0.0.2:from-backend"),
         `directional partition mismatch:\n${r1.out}`,
+      );
+      assert(
+        r1.out.includes("inflight-dir rev=rev-ok srv=post-heal-ok"),
+        `in-flight delayed TCP directional partition regression:\n${r1.out}`,
+      );
+      assert(
+        r1.out.includes("post-stop resolve=none"),
+        `expected stopAll() to clear SimCluster host map:\n${r1.out}`,
       );
       assert(
         r1.out.includes("lifecycle front=true back=false restarts=1 crashed=gw(err:ECONNREFUSED) restarted=gw(ack:after-restart#"),

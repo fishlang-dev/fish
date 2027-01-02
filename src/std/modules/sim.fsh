@@ -42,6 +42,10 @@ export function advance(ms: i64): void {
 
 // Injects a symmetric network partition between endpoints a and b (host, host:port, or "*").
 export function partition(a: string, b: string): void {
+  assert(
+    !a.startsWith("@") && !b.startsWith("@"),
+    "std:sim endpoint cannot start with '@'",
+  );
   unsafe {
     fsh_rt_sim_partition(cString(a), cString(b));
   }
@@ -49,6 +53,10 @@ export function partition(a: string, b: string): void {
 
 // Removes a symmetric network partition between endpoints a and b.
 export function heal(a: string, b: string): void {
+  assert(
+    !a.startsWith("@") && !b.startsWith("@"),
+    "std:sim endpoint cannot start with '@'",
+  );
   unsafe {
     fsh_rt_sim_heal(cString(a), cString(b));
   }
@@ -155,6 +163,10 @@ export function clearHosts(): void {
 // Injects a directional (asymmetric) partition blocking traffic from `from` to `to`,
 // while leaving traffic from `to` to `from` unblocked.
 export function partitionOneWay(from: string, to: string): void {
+  assert(
+    !from.startsWith("@") && !to.startsWith("@"),
+    "std:sim endpoint cannot start with '@'",
+  );
   unsafe {
     fsh_rt_sim_partition(cString(`@dir:${from}`), cString(to));
   }
@@ -162,6 +174,10 @@ export function partitionOneWay(from: string, to: string): void {
 
 // Removes a directional partition blocking traffic from `from` to `to`.
 export function healOneWay(from: string, to: string): void {
+  assert(
+    !from.startsWith("@") && !to.startsWith("@"),
+    "std:sim endpoint cannot start with '@'",
+  );
   unsafe {
     fsh_rt_sim_heal(cString(`@dir:${from}`), cString(to));
   }
@@ -182,6 +198,13 @@ export function setLinkFaults(
   to: string,
   options: LinkFaultOptions,
 ): void {
+  assert(
+    !from.startsWith("@") &&
+      !to.startsWith("@") &&
+      !from.includes("|") &&
+      !to.includes("|"),
+    "std:sim link endpoint cannot start with '@' or contain '|'",
+  );
   const dir = options.directional === true ? "1" : "0";
   if (options.delayMinMs !== undefined || options.delayMaxMs !== undefined) {
     const minMs: i64 = options.delayMinMs ?? options.delayMaxMs ?? 0;
@@ -213,6 +236,13 @@ export function clearLinkFaults(
   to: string,
   directional: boolean = false,
 ): void {
+  assert(
+    !from.startsWith("@") &&
+      !to.startsWith("@") &&
+      !from.includes("|") &&
+      !to.includes("|"),
+    "std:sim link endpoint cannot start with '@' or contain '|'",
+  );
   const dir = directional ? "1" : "0";
   const spec = `${from}|${to}|${dir}`;
   unsafe {
@@ -238,6 +268,7 @@ type __SimShared = {
   hosts: Lock<Map<string, string>>;
   eventLog: Lock<SimEvent[]>;
   running: Lock<Map<string, boolean>>;
+  stopping: Lock<Map<string, boolean>>;
 };
 
 export class SimNodeContext {
@@ -379,6 +410,37 @@ function __simAllocIp(inner: Mut<__SimClusterInner>): string {
 // virtual IPs and simulated DNS hostnames, injects symmetric/asymmetric partitions and per-link
 // faults, manages independent node start/crash/restart lifecycles, and records a deterministic
 // event log reproducible from FISH_SIM_SEED.
+function __simClearHosts(state: Ref<shared<__SimShared>>): void {
+  state.hosts.update((m) => {
+    m.clear();
+  });
+}
+
+async function __simFinishCrash(
+  name: string,
+  handle: JoinHandle<void>,
+  state: shared<__SimShared>,
+): Promise<void> {
+  try {
+    await sleep(0);
+    handle.abort();
+    try {
+      await handle.join();
+    } catch (_e) {
+      // Expected when the node task was aborted.
+    }
+  } finally {
+    const sk = name.clone();
+    state.stopping.update((m) => {
+      m.set(sk, false);
+    });
+    const rk = name.clone();
+    state.running.update((m) => {
+      m.set(rk, false);
+    });
+  }
+}
+
 export class SimCluster {
   private inner: Lock<__SimClusterInner> = new Lock<__SimClusterInner>({
     entries: [],
@@ -388,6 +450,7 @@ export class SimCluster {
     hosts: new Lock<Map<string, string>>(new Map<string, string>()),
     eventLog: new Lock<SimEvent[]>([]),
     running: new Lock<Map<string, boolean>>(new Map<string, boolean>()),
+    stopping: new Lock<Map<string, boolean>>(new Map<string, boolean>()),
   });
 
   // Registers a named service node with an explicit virtual IP and async handler.
@@ -477,9 +540,15 @@ export class SimCluster {
     return found;
   }
 
-  // Starts a registered service node if it is not already running.
+  // Starts a registered service node if it is not already running or stopping.
   async start(this: Ref<this>, name: string): Promise<void> {
     if (this.isRunning(name)) return;
+    let isStopping = false;
+    this.state.stopping.update((m) => {
+      const v = m.get(name);
+      if (v !== undefined) isStopping = v!;
+    });
+    if (isStopping) return;
     let startedDetail = "";
     let didStart = false;
     let ipCopy = "";
@@ -491,6 +560,8 @@ export class SimCluster {
       const idx = __simFindIndex(inner.entries, name);
       if (idx < 0) return;
       const i = idx as usize;
+      inner.entries[i]!.handles.length = 0;
+      inner.entries[i]!.controller = undefined;
       const ctrl = new AbortController();
       const sig = ctrl.signal;
       ctxRef = new SimNodeContext(
@@ -563,20 +634,20 @@ export class SimCluster {
     if (ctrl !== undefined) {
       ctrl!.abort();
     }
-    const runKey = name.clone();
-    this.state.running.update((m) => {
-      m.set(runKey, false);
-    });
     this.record(name, "node.crash", ipCopy);
-    if (handle !== undefined) {
-      await sleep(0);
-      handle!.abort();
-      try {
-        await handle!.join();
-      } catch (_e) {
-        // Expected when the node task was aborted.
-      }
+    if (handle === undefined) {
+      const rk = name.clone();
+      this.state.running.update((m) => {
+        m.set(rk, false);
+      });
+      return;
     }
+    const sk = name.clone();
+    this.state.stopping.update((m) => {
+      m.set(sk, true);
+    });
+    const stateClone = this.state.clone();
+    await __simFinishCrash(name.clone(), handle!, stateClone);
   }
 
   // Crashes (if running) and restarts a single service node with a fresh AbortController.
@@ -614,6 +685,7 @@ export class SimCluster {
       await this.crash(toStop[i]!.clone());
     }
     clearHosts();
+    __simClearHosts(this.state);
     resetFaults();
   }
 

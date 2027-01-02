@@ -686,7 +686,7 @@ static fsh_task *fsh_task_new(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn dr
   t->log = fsh_timeouts_starting ? 0 : fsh_current ? fsh_current->log : fsh_log_root;
   t->context = fsh_timeouts_starting ? 0 : fsh_current ? fsh_current->context : fsh_context_root;
   fsh_context_retain(t->context);
-  if (fsh_timeouts_starting) t->sim_node_ip[0] = '\0';
+  if (fsh_timeouts_starting) memset(t->sim_node_ip, 0, sizeof t->sim_node_ip);
   else memcpy(t->sim_node_ip, fsh_current ? fsh_current->sim_node_ip : fsh_sim_root_ip, sizeof t->sim_node_ip);
   t->budget = fsh_timeouts_starting ? NULL : fsh_budget_now;
   if (t->budget) fsh_budget_spawned(t->budget);
