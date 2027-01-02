@@ -2161,22 +2161,30 @@ class FshSymbolEntry {
 }
 
 type SymbolTableState = {
-  entries: MutPtr<u8>;
+  entriesAddr: usize;
   count: i64;
   cap: i64;
-  regSlots: MutPtr<i64>;
+  regSlotsAddr: usize;
   regCap: i64;
   regCount: i64;
 };
 
 const SYM_STATE: Lock<SymbolTableState> = new Lock<SymbolTableState>({
-  entries: unsafe { nullPtr<u8>() },
+  entriesAddr: 0,
   count: 0,
   cap: 0,
-  regSlots: unsafe { nullPtr<i64>() },
+  regSlotsAddr: 0,
   regCap: 0,
   regCount: 0,
 });
+
+function symEntriesPtr(addr: usize): MutPtr<u8> {
+  return unsafe { addr as MutPtr<u8> };
+}
+
+function symRegSlotsPtr(addr: usize): MutPtr<i64> {
+  return unsafe { addr as MutPtr<i64> };
+}
 
 function symEntrySize(): i64 {
   return sizeOf<FshSymbolEntry>() as i64;
@@ -2228,17 +2236,19 @@ function symAppendLocked(
       panicOverflow();
       return 0;
     }
-    const nextEntries = unsafe { realloc(st.entries, bytes! as usize) };
+    const nextEntries = unsafe {
+      realloc(symEntriesPtr(st.entriesAddr), bytes! as usize)
+    };
     if (unsafe { nextEntries.isNull() }) {
       panicOverflow();
       return 0;
     }
-    st.entries = nextEntries;
+    st.entriesAddr = unsafe { nextEntries as usize };
     st.cap = nextCap;
   }
   const idx = st.count;
   st.count += 1;
-  const e = symEntryPtr(st.entries, idx);
+  const e = symEntryPtr(symEntriesPtr(st.entriesAddr), idx);
   unsafe {
     (e as MutPtr<MutPtr<u8>>).write(desc);
     (e.offset(symOffLen()) as MutPtr<i64>).write(len);
@@ -2263,11 +2273,13 @@ function symRegGrowLocked(st: Mut<SymbolTableState>): void {
   unsafe {
     memset(slots as MutPtr<u8>, 0, bytes! as usize);
   }
+  const curEntries = symEntriesPtr(st.entriesAddr);
+  const curRegSlots = symRegSlotsPtr(st.regSlotsAddr);
   const mask = (nextCap - 1) as u64;
   for (let i: i64 = 0; i < st.regCap; i++) {
-    const id = unsafe { st.regSlots.offset(i).read() };
+    const id = unsafe { curRegSlots.offset(i).read() };
     if (id === 0) continue;
-    const e = unsafe { symEntryPtr(st.entries, id - 1) as Ptr<u8> };
+    const e = unsafe { symEntryPtr(curEntries, id - 1) as Ptr<u8> };
     const h = fnv1a64Bytes(unsafe { symReadDesc(e) as Ptr<u8> }, symReadLen(e));
     let slot = h & mask;
     while (unsafe { slots.offset(slot as i64).read() } !== 0) {
@@ -2277,12 +2289,12 @@ function symRegGrowLocked(st: Mut<SymbolTableState>): void {
       slots.offset(slot as i64).write(id);
     }
   }
-  if (!unsafe { st.regSlots.isNull() }) {
+  if (!unsafe { curRegSlots.isNull() }) {
     unsafe {
-      free(st.regSlots as MutPtr<u8>);
+      free(curRegSlots as MutPtr<u8>);
     }
   }
-  st.regSlots = slots;
+  st.regSlotsAddr = unsafe { slots as usize };
   st.regCap = nextCap;
 }
 
@@ -2327,12 +2339,14 @@ export function symbolFor(key: MutPtr<u8>): i64 {
   const viewLen = view.length;
   return SYM_STATE.update((st) => {
     if (st.regCap > 0) {
+      const regSlots = symRegSlotsPtr(st.regSlotsAddr);
+      const entries = symEntriesPtr(st.entriesAddr);
       const mask = (st.regCap - 1) as u64;
       let slot = hash & mask;
       while (true) {
-        const id = unsafe { st.regSlots.offset(slot as i64).read() };
+        const id = unsafe { regSlots.offset(slot as i64).read() };
         if (id === 0) break;
-        const e = unsafe { symEntryPtr(st.entries, id - 1) as Ptr<u8> };
+        const e = unsafe { symEntryPtr(entries, id - 1) as Ptr<u8> };
         if (
           symReadLen(e) === viewLen &&
           (viewLen === 0 ||
@@ -2363,13 +2377,14 @@ export function symbolFor(key: MutPtr<u8>): i64 {
       copy.offset(viewLen).write(0);
     }
     const id = symAppendLocked(st, copy, viewLen, 1, 1);
+    const regSlots = symRegSlotsPtr(st.regSlotsAddr);
     const mask = (st.regCap - 1) as u64;
     let slot = hash & mask;
-    while (unsafe { st.regSlots.offset(slot as i64).read() } !== 0) {
+    while (unsafe { regSlots.offset(slot as i64).read() } !== 0) {
       slot = (slot + 1) & mask;
     }
     unsafe {
-      st.regSlots.offset(slot as i64).write(id);
+      regSlots.offset(slot as i64).write(id);
     }
     st.regCount += 1;
     return id;
@@ -2379,7 +2394,7 @@ export function symbolFor(key: MutPtr<u8>): i64 {
 export function symbolDescription(id: i64): MutPtr<u8> {
   return SYM_STATE.update((st) => {
     if (id < 1 || id > st.count) return unsafe { nullPtr<u8>() };
-    const e = unsafe { symEntryPtr(st.entries, id - 1) as Ptr<u8> };
+    const e = unsafe { symEntryPtr(symEntriesPtr(st.entriesAddr), id - 1) as Ptr<u8> };
     if (symReadHasDesc(e) === 0) return unsafe { nullPtr<u8>() };
     return strOf(unsafe { symReadDesc(e) as Ptr<u8> }, symReadLen(e));
   });
@@ -2388,7 +2403,7 @@ export function symbolDescription(id: i64): MutPtr<u8> {
 export function symbolKeyFor(id: i64): MutPtr<u8> {
   return SYM_STATE.update((st) => {
     if (id < 1 || id > st.count) return unsafe { nullPtr<u8>() };
-    const e = unsafe { symEntryPtr(st.entries, id - 1) as Ptr<u8> };
+    const e = unsafe { symEntryPtr(symEntriesPtr(st.entriesAddr), id - 1) as Ptr<u8> };
     if (symReadIsGlobal(e) === 0) return unsafe { nullPtr<u8>() };
     return strOf(unsafe { symReadDesc(e) as Ptr<u8> }, symReadLen(e));
   });
@@ -2400,7 +2415,7 @@ export function symbolToString(id: i64): MutPtr<u8> {
     if (id < 1 || id > st.count) {
       return strOf(unsafe { ptrOf(symPrefix[0]) }, 8);
     }
-    const e = unsafe { symEntryPtr(st.entries, id - 1) as Ptr<u8> };
+    const e = unsafe { symEntryPtr(symEntriesPtr(st.entriesAddr), id - 1) as Ptr<u8> };
     if (symReadHasDesc(e) === 0) {
       return strOf(unsafe { ptrOf(symPrefix[0]) }, 8);
     }
