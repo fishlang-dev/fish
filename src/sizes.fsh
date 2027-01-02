@@ -211,6 +211,10 @@ export function boxMembers(typing: Mut<Typing>): void {
       let r = typing.rec(c);
       r.fieldSlots = padded.slots;
       typing.setRec(c, r);
+    } else if (typing.recClass(c).fieldSlots !== undefined) {
+      let r = typing.rec(c);
+      r.fieldSlots = undefined;
+      typing.setRec(c, r);
     }
   }
 }

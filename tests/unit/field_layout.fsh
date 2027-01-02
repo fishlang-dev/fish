@@ -10,9 +10,20 @@ import { CompileError, formatError } from "../../src/diag.fsh";
 import { build } from "../../src/main.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 import { partsOf } from "../../src/places.fsh";
-import { byteSize, placedParts, sizeOf } from "../../src/sizes.fsh";
+import {
+  boxMembers,
+  byteSize,
+  placedParts,
+  sizeOf,
+  unboxMembers,
+} from "../../src/sizes.fsh";
 import { hostTarget } from "../../src/target.fsh";
-import { Typing, type ClassType, type Field } from "../../src/typing.fsh";
+import {
+  Typing,
+  type ClassType,
+  type Field,
+  type ObjectType,
+} from "../../src/typing.fsh";
 import { same } from "./support.fsh";
 
 function text(bytes: Ref<u8[]>): string {
@@ -322,4 +333,78 @@ function main() {
       "42 1 88",
     ].join("\n"),
   );
+});
+
+test("forward-referenced class transitioning from padded to unpadded clears stale fieldSlots", () => {
+  const src = `
+@c
+@align(16)
+class Aligned16 {
+  x: u64 = 1;
+  y: u64 = 2;
+}
+
+class Holder {
+  tag: u8 = 7;
+  fwd: Forward15 = new Forward15();
+  aligned: Aligned16 = new Aligned16();
+}
+
+class Forward15 {
+  data: FixedArray<u8, 15> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+}
+
+function main() {
+  let h = new Holder();
+  h.tag = 99 as u8;
+  h.fwd.data[0] = 42 as u8;
+  h.fwd.data[14] = 77 as u8;
+  h.aligned.x = 1234;
+  h.aligned.y = 5678;
+  console.log(sizeOf<Holder>(), alignOf<Holder>());
+  console.log(h.tag, h.fwd.data[0], h.fwd.data[14], h.aligned.x, h.aligned.y);
+}
+`;
+  runs("forward-ref", src, ["32 16", "99 42 77 1234 5678"].join("\n"));
+});
+
+test("recursive large object union keeps identical storedFields before and after boxMembers", () => {
+  let typing = new Typing();
+  const recSlot = typing.recursiveType("BigNode", []);
+  const bigObj: ObjectType = typing.objectType([
+    { name: "a", type: "i64" },
+    { name: "b", type: "i64" },
+    { name: "c", type: "i64" },
+    { name: "d", type: "i64" },
+    { name: "e", type: "i64" },
+    { name: "f", type: "i64" },
+    { name: "g", type: "i64" },
+    { name: "label", type: "string" },
+    { name: "next", type: recSlot },
+  ]);
+  const union = typing.unionType([bigObj, "null"]);
+  let recRec = typing.rec(recSlot);
+  recRec.of = union;
+  typing.setRec(recSlot, recRec);
+
+  const arr = typing.arrayType("i64");
+  const outer = typing.objectType([
+    { name: "tag", type: "u8" },
+    { name: "node", type: union },
+    { name: "small", type: arr },
+  ]);
+
+  const before = typing
+    .storedFields(outer)
+    .map((f) => f.name)
+    .join(",");
+  boxMembers(typing);
+  const after = typing
+    .storedFields(outer)
+    .map((f) => f.name)
+    .join(",");
+  unboxMembers(typing);
+
+  same(before, "small,node,tag", "pre-boxMembers order");
+  same(after, before, "post-boxMembers order must match pre-boxMembers");
 });
