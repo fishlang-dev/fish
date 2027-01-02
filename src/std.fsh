@@ -674,6 +674,8 @@ const BUN_PASSWORD =
     : BUN_PASSWORD_RAW;
 
 export const STD_MODULES: Record<string, string> = {
+  // Pure-Fish distributed actors over local channel mailboxes or framed TCP connections, imported as std:actors.
+  actors: readText("src/std/modules/actors.fsh"),
   // A microcontroller's peripherals, imported as std:mcu.
   mcu: readText("src/std/modules/mcu.fsh"),
   grpc: readText("src/std/modules/grpc.fsh"),
@@ -1235,6 +1237,7 @@ export const STD_ONLY = new Set<string>([
   "updater",
   "admin",
   "acme",
+  "actors",
 ]);
 
 // Exports of a std module that Node's module of the same name lacks, as `<module>.<name>`: only
