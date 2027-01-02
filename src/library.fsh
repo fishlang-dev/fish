@@ -1,4 +1,5 @@
 import { shownName } from "./classes.fsh";
+import { SOA_ARRAY_METHODS, soaElementClass } from "./soa.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
 import {
@@ -734,6 +735,69 @@ export class Library<C extends Context> {
       const made = this.ctx.tables().rewrites.replace(e, joined);
       return this.receivers().callMade(made);
     }
+    const soaCls = soaElementClass(this.typing(), array);
+    if (soaCls !== undefined) {
+      if (callee.name === "col") {
+        if (e.args.length !== 1)
+          throw catalogued(
+            "E0504",
+            "expr.soaColArg",
+            [this.typing().show(soaCls)],
+            e.start,
+            e.end,
+          );
+        const arg0: Ref<Expr> = e.args[0]!;
+        if (arg0.kind !== "string")
+          throw catalogued(
+            "E0504",
+            "expr.soaColArg",
+            [this.typing().show(soaCls)],
+            e.start,
+            e.end,
+          );
+        const fieldName = arg0.value;
+        const field = this.typing().field(soaCls, fieldName);
+        if (field === undefined) {
+          const names = this.typing()
+            .storedFields(soaCls)
+            .map((f) => f.name);
+          throw catalogued(
+            "E0502",
+            "expr.noProperty",
+            [
+              fieldName,
+              this.typing().show(soaCls),
+              didYouMean(fieldName, names),
+            ],
+            e.args[0]!.start,
+            e.args[0]!.end,
+          );
+        }
+        const colArr = this.ctx.tables().typing.arrayType(field.type);
+        this.expecting().borrowsAt(e, [cloneExpr(callee.object)]);
+        return {
+          type: this.ctx.tables().typing.refType(colArr, false),
+          what: "'col'",
+        };
+      }
+      if (!SOA_ARRAY_METHODS.has(callee.name)) {
+        if (!ARRAY_METHODS.has(callee.name))
+          throw catalogued(
+            "E0502",
+            "expr.arrayNoMethod",
+            [callee.name, didYouMean(callee.name, [...SOA_ARRAY_METHODS])],
+            callee.start,
+            callee.end,
+          );
+        throw catalogued(
+          "E0801",
+          "expr.soaMethodUnsupported",
+          [callee.name, this.typing().show(array)],
+          callee.start,
+          callee.end,
+        );
+      }
+    }
     if (!ARRAY_METHODS.has(callee.name))
       throw catalogued(
         "E0502",
@@ -919,6 +983,14 @@ export class Library<C extends Context> {
       !isRefType(this.typing(), held) &&
       !this.ctx.place(callee.object)
     ) {
+      if (soaElementClass(this.typing(), array) !== undefined)
+        throw catalogued(
+          "E0212",
+          "expr.arrayChangePlace",
+          [callee.name],
+          callee.start,
+          callee.end,
+        );
       // So would sorting what a check left some members of, which is read as a copy.
       if (copy === undefined && namedPath(callee.object))
         this.expecting().throughUnion(
@@ -982,8 +1054,17 @@ export class Library<C extends Context> {
     if (
       (callee.name === "push" || callee.name === "unshift") &&
       this.spreading(e)
-    )
+    ) {
+      if (soaElementClass(this.typing(), array) !== undefined)
+        throw catalogued(
+          "E0801",
+          "expr.soaSpreadUnsupported",
+          [this.typing().show(array)],
+          e.start,
+          e.end,
+        );
       return this.spreadInto(e, callee, array);
+    }
     if (CHANGING_METHODS.has(callee.name))
       return this.changingCall(e, callee, array);
     const count: usize = callee.name === "push" ? 1 : 0;

@@ -1,5 +1,6 @@
 import { armReturns } from "./flow.fsh";
 import { rustClassOf } from "./rust.fsh";
+import { soaElementClass } from "./soa.fsh";
 import {
   accessorId,
   inheritedId,
@@ -838,6 +839,15 @@ export class Coercion<C extends Context> {
         e.start,
         e.end,
       );
+    const soaObj = this.soaArrayIndex(e);
+    if (soaObj !== undefined)
+      throw catalogued(
+        "E0206",
+        "expr.soaBorrowElement",
+        [this.typing().show(soaObj)],
+        e.start,
+        e.end,
+      );
     const unlocked = this.typing().rec(to).mutable
       ? this.ctx.tables().typing.unlocks(type, this.typing().refTo(to))
       : undefined;
@@ -953,6 +963,28 @@ export class Coercion<C extends Context> {
       this.ctx.tables().typing.typedName(this.typing().unfold(held)) ===
       "Float16Array"
     );
+  }
+
+  // Returns the `@soa` array type when `e` indexes into a `@soa` array, whose fields live in
+  // separate columns and cannot be borrowed as a single contiguous `Ref<T>` or `Mut<T>`.
+  soaArrayIndex(this: Mut<this>, e: Ref<Expr>): Type | undefined {
+    if (
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "nonNull" ||
+      e.kind === "unsafe"
+    )
+      return this.soaArrayIndex(e.expr);
+    if (e.kind !== "index") return undefined;
+    const obj = this.ctx.held().types.get(e.object);
+    if (obj === undefined) return undefined;
+    const held = isRefType(this.typing(), obj)
+      ? this.typing().rec(obj).to
+      : obj;
+    return soaElementClass(this.typing(), this.typing().unfold(held)) !==
+      undefined
+      ? held
+      : undefined;
   }
 
   // Whether `e` is a `Mut<unknown>` a check found to hold one of a union's members, `read`, each
@@ -3112,6 +3144,15 @@ export class Coercion<C extends Context> {
         target.end,
       );
     }
+    const soaObj = this.soaArrayIndex(target.object);
+    if (soaObj !== undefined)
+      throw catalogued(
+        "E0206",
+        "expr.soaBorrowElement",
+        [this.typing().show(soaObj)],
+        target.object.start,
+        target.object.end,
+      );
     this.ctx.changeable(target, "assign to", true);
     const instance = this.ctx.instanceOf(setter, undefined);
     this.ctx.setters().set(cloneExpr(target), instance);

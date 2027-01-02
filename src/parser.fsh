@@ -1626,6 +1626,7 @@ const MARKS = new Set([
   "warn",
   "budget",
   "align",
+  "soa",
   "constantTime",
   "signalSafe",
   "kernel",
@@ -1682,6 +1683,22 @@ export function alignExpr(
 ): Ref<Expr> | undefined {
   if (marks === undefined) return undefined;
   for (const d of marks) if (markName(d) === "align") return d;
+  return undefined;
+}
+
+// Whether `@soa` is among `marks`.
+export function hasSoaMark(marks: Ref<Expr[] | undefined>): boolean {
+  if (marks === undefined) return false;
+  for (const d of marks) if (markName(d) === "soa") return true;
+  return false;
+}
+
+// The first `@soa` mark in `marks`, for error spans.
+export function soaExpr(
+  marks: Ref<Expr[] | undefined>,
+): Ref<Expr> | undefined {
+  if (marks === undefined) return undefined;
+  for (const d of marks) if (markName(d) === "soa") return d;
   return undefined;
 }
 
@@ -1842,6 +1859,7 @@ export function splitMarks(
   let marks: Expr[] = [];
   let sawBudget = false;
   let sawAlign = false;
+  let sawSoa = false;
   let rest = decorators;
   rest.reverse();
   while (rest.length > 0) {
@@ -1864,6 +1882,15 @@ export function splitMarks(
         throw catalogued("E1104", "parser.alignDuplicate", [], d.start, d.end);
       parseAlignMark(d);
       sawAlign = true;
+      marks.push(d);
+      continue;
+    }
+    if (name === "soa") {
+      if (sawSoa)
+        throw catalogued("E1104", "parser.soaDuplicate", [], d.start, d.end);
+      if (d.kind === "call")
+        throw catalogued("E1104", "parser.soaArg", [], d.start, d.end);
+      sawSoa = true;
       marks.push(d);
       continue;
     }
@@ -2108,6 +2135,15 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
       [],
       badAlign.start,
       badAlign.end,
+    );
+  const badSoa = soaExpr(marks);
+  if (badSoa !== undefined)
+    throw catalogued(
+      "E1104",
+      "parser.soaTarget",
+      [],
+      badSoa.start,
+      badSoa.end,
     );
   const foreign = c.at("declare") && isToken(next, "function");
   const ambient =

@@ -1,4 +1,5 @@
 import { armReturns } from "./flow.fsh";
+import { soaElementClass } from "./soa.fsh";
 import {
   abstractIn,
   cloneSignature,
@@ -2715,6 +2716,14 @@ export class Expecting<C extends Context> {
             array = m as ArrayType;
         if (array === undefined || members.length > 1)
           throw this.neverMatches(p, type);
+        if (soaElementClass(this.typing(), array) !== undefined)
+          throw catalogued(
+            "E0801",
+            "expr.soaPatternUnsupported",
+            [this.typing().show(array)],
+            p.start,
+            p.end,
+          );
         const element = this.typing().rec(array).element;
         let items: Pattern[] = [];
         for (const item of p.elements) {

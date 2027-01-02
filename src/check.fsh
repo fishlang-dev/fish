@@ -1,4 +1,5 @@
 import { replace } from "std:mem";
+import { soaElementClass, soaFields } from "./soa.fsh";
 import { memberKey, type Replaced } from "./edits.fsh";
 import { didYouMean } from "./suggest.fsh";
 import {
@@ -771,6 +772,20 @@ function iterated(tables: Mut<Tables>, id: InstanceId, e: Ref<Expr>): Type {
       ? tables.typing.refType(type, false)
       : type;
   if (r.kind !== "array" || (!chosen && loopOwns(tables, id, e))) return type;
+  const soa = soaElementClass(tables.typing, type);
+  if (soa !== undefined) {
+    const byteRef = tables.typing.refType("u8", false);
+    const colObj = tables.typing.objectType([
+      { name: "a", type: byteRef },
+      { name: "b", type: "i64" },
+      { name: "c", type: "i64" },
+    ]);
+    let cols: Field[] = [];
+    const n = soaFields(tables.typing, soa).length;
+    for (let k: usize = 0; k < n; k++)
+      cols.push({ name: `c${k}`, type: colObj });
+    return tables.typing.objectType(cols);
+  }
   const element = tables.typing.refType(r.element, false);
   return tables.typing.objectType([
     { name: "a", type: element },
