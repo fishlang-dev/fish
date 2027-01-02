@@ -5,6 +5,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "std:fs";
@@ -50,7 +51,12 @@ function writeText(path: string, contents: string): void {
 test("compiler src/ partitions cleanly into 5 acyclic workspace packages with 100% file coverage", () => {
   try {
   const srcDir = resolve(process.cwd(), "../../src");
-  const report = checkCompilerPackageGraph(srcDir);
+  const verified = verifyCompilerSplit(srcDir);
+  assert(
+    verified.ok === true,
+    `verifyCompilerSplit failed: ${verified.errors.join("; ")}`,
+  );
+  const report = verified.report;
   assert(
     report.totalFiles >= 350,
     `expected at least 350 src/*.fsh files, got ${report.totalFiles}`,
@@ -97,24 +103,6 @@ test("compiler src/ partitions cleanly into 5 acyclic workspace packages with 10
   same(pkgOf.get("main.fsh") ?? "", "tools", "main.fsh is in tools");
   same(pkgOf.get("pkg_split.fsh") ?? "", "tools", "pkg_split.fsh is in tools");
 
-  const verified = verifyCompilerSplit(srcDir);
-  assert(
-    verified.ok === true,
-    `verifyCompilerSplit failed: ${verified.errors.join("; ")}`,
-  );
-
-  // Generated workspace manifests must validate cleanly.
-  const wsPlan = generateWorkspacePlan(srcDir);
-  assert(
-    wsPlan.ok === true,
-    `generateWorkspacePlan failed: ${wsPlan.errors.join("; ")}`,
-  );
-  assert(wsPlan.members.length === 5, "workspace plan has 5 members");
-  assert(
-    wsPlan.rootManifestToml.includes("[workspace]"),
-    "root manifest declares [workspace]",
-  );
-
   // Text and JSON formatters work without errors.
   const lines = formatCompilerPackageGraphText(report);
   assert(lines.length >= 6, "text report has summary + 5 packages + status");
@@ -129,24 +117,44 @@ test("compiler src/ partitions cleanly into 5 acyclic workspace packages with 10
   }
 });
 
-test("extractRelativeImports ignores comments and finds multiline imports", () => {
+test("generateWorkspacePlan builds and validates 5 compiler workspace manifests", () => {
+  try {
+    const srcDir = resolve(process.cwd(), "../../src");
+    const wsPlan = generateWorkspacePlan(srcDir);
+    assert(
+      wsPlan.ok === true,
+      `generateWorkspacePlan failed: ${wsPlan.errors.join("; ")}`,
+    );
+    assert(wsPlan.members.length === 5, "workspace plan has 5 members");
+    assert(
+      wsPlan.rootManifestToml.includes("[workspace]"),
+      "root manifest declares [workspace]",
+    );
+  } catch (e) {
+    assert(false, `unexpected error: ${(e as { message: string }).message}`);
+  }
+});
+
+test("extractRelativeImports uses AST to ignore strings/comments and handle ASI and parent paths", () => {
   const sample = [
     '// import { fake } from "./commented.fsh";',
     '/* import { block } from "./block.fsh"; */',
-    'import { a } from "./alpha.fsh";',
+    'import { a } from "./alpha.fsh"',
     "import {",
     "  b,",
     "  c,",
-    '} from "./beta.fsh";',
+    '} from "./beta.fsh"',
     'export { d } from "./gamma.fsh";',
+    'export * from "../shared/util.fsh";',
     'import { readFileSync } from "std:fs";',
     'const s = "import { x } from \'./in_string.fsh\';";',
+    'const rx = /\\/\\* not a comment/;',
   ].join("\n");
   const deps = extractRelativeImports(sample);
   same(
     deps.join(","),
-    "alpha.fsh,beta.fsh,gamma.fsh",
-    "only real relative .fsh imports extracted",
+    "../shared/util.fsh,alpha.fsh,beta.fsh,gamma.fsh",
+    "only real relative .fsh imports extracted via AST",
   );
 });
 
@@ -207,6 +215,120 @@ test("interface hash ignores body edits, comments, and private helpers but catch
     fp1.interfaceHash !== fp3.interfaceHash,
     "exported signature edit changes interfaceHash",
   );
+});
+
+test("interface hash catches private fields, @c/decorators, export { localFn }, default params, and export const values", () => {
+  // 1. Private fields affect struct layout/ABI -> must change interface hash.
+  const clsA = [
+    "export class Box {",
+    "  private hidden: i32 = 0;",
+    "  public val: i64 = 1;",
+    "  public getVal(): i64 { return this.val; }",
+    "}",
+  ].join("\n");
+  const clsB = [
+    "export class Box {",
+    "  private hidden: i64 = 0;",
+    "  public val: i64 = 1;",
+    "  public getVal(): i64 { return this.val; }",
+    "}",
+  ].join("\n");
+  const clsC = [
+    "@c",
+    "export class Box {",
+    "  private hidden: i32 = 0;",
+    "  public val: i64 = 1;",
+    "  public getVal(): i64 { return this.val; }",
+    "}",
+  ].join("\n");
+  assert(
+    computeFileInterfaceSignature(clsA) !== computeFileInterfaceSignature(clsB),
+    "private field type change alters interface signature",
+  );
+  assert(
+    computeFileInterfaceSignature(clsA) !== computeFileInterfaceSignature(clsC),
+    "@c decorator alters interface signature",
+  );
+
+  // 2. export { localFn } hashes target local declaration signature (ignoring body).
+  const locV1 = [
+    "function localFn(x: i64 = 1): i64 { return x + 1; }",
+    "export { localFn };",
+  ].join("\n");
+  const locBodyEdit = [
+    "function localFn(x: i64 = 1): i64 { return x + 999; }",
+    "export { localFn };",
+  ].join("\n");
+  const locDefaultEdit = [
+    "function localFn(x: i64 = 2): i64 { return x + 1; }",
+    "export { localFn };",
+  ].join("\n");
+  const locSigEdit = [
+    "function localFn(x: f64 = 1.0): f64 { return x + 1.0; }",
+    "export { localFn };",
+  ].join("\n");
+  same(
+    computeFileInterfaceSignature(locV1),
+    computeFileInterfaceSignature(locBodyEdit),
+    "body edit inside locally re-exported function keeps identical interface signature",
+  );
+  assert(
+    computeFileInterfaceSignature(locV1) !==
+      computeFileInterfaceSignature(locDefaultEdit),
+    "default parameter value change alters interface signature",
+  );
+  assert(
+    computeFileInterfaceSignature(locV1) !==
+      computeFileInterfaceSignature(locSigEdit),
+    "signature change on locally re-exported function alters interface signature",
+  );
+
+  // 3. Typed exported const value change alters interface signature.
+  const constA = "export const LIMIT: i64 = 10;\n";
+  const constB = "export const LIMIT: i64 = 20;\n";
+  assert(
+    computeFileInterfaceSignature(constA) !==
+      computeFileInterfaceSignature(constB),
+    "export const value change alters interface signature",
+  );
+});
+
+test("checkCompilerPackageGraph detects upward cross-package import violations", () => {
+  const root = scratch("fish-pkg-upward-");
+  try {
+    // parser.fsh is pinned to `frontend` (rank 0); check.fsh is pinned to `checker` (rank 2).
+    // Having parser.fsh import check.fsh must be reported as an upward violation.
+    writeText(
+      join(root, "parser.fsh"),
+      'import { checkAll } from "./check.fsh";\nexport function parseAll(): i64 { return checkAll(); }\n',
+    );
+    writeText(
+      join(root, "check.fsh"),
+      "export function checkAll(): i64 { return 1; }\n",
+    );
+    const report = checkCompilerPackageGraph(root);
+    assert(report.acyclic === false, "upward import marks graph non-acyclic");
+    assert(
+      report.violations.length === 1,
+      `expected 1 upward violation, got ${report.violations.length}`,
+    );
+    same(
+      report.violations[0]!.fromPackage,
+      "frontend",
+      "violation source package is frontend",
+    );
+    same(
+      report.violations[0]!.toPackage,
+      "checker",
+      "violation target package is checker",
+    );
+    const verified = verifyCompilerSplit(root);
+    assert(verified.ok === false, "verifyCompilerSplit rejects upward violation");
+  } catch (e) {
+    assert(false, `unexpected error: ${(e as { message: string }).message}`);
+  } finally {
+    removed(root);
+  }
 });
 
 test("planPackageRebuild skips downstream on body-only edit and rebuilds only transitive dependents on interface edit", () => {
@@ -561,6 +683,220 @@ test("end-to-end 3-package workspace (pkg-core -> pkg-mid -> pkg-app) skips down
       "exported signature edit in pkg-core invalidates pkg-core, pkg-mid, and pkg-app",
     );
     same(sigPlan.skipped.join(","), "", "no packages skipped on interface edit");
+  } catch (e) {
+    assert(false, `unexpected error: ${(e as { message: string }).message}`);
+  } finally {
+    removed(root);
+  }
+});
+
+test("static workspace build relinks pkg-app on pkg-core body-only edit and rebuilds on missing abi artifacts", () => {
+  const root = scratch("fish-pkg-split-static-");
+  try {
+    const coreDir = join(root, "pkg-core");
+    const midDir = join(root, "pkg-mid");
+    const appDir = join(root, "pkg-app");
+    const outDir = join(root, "dist");
+
+    const coreFile = join(coreDir, "lib.fsh");
+    const midFile = join(midDir, "lib.fsh");
+    const appFile = join(appDir, "main.fsh");
+
+    writeText(
+      coreFile,
+      "export function computeCore(x: i64): i64 {\n  return x + 1;\n}\n",
+    );
+    writeText(
+      midFile,
+      [
+        'import { computeCore, verifyAbiRuntime } from "../dist/pkg-core_abi.fsh";',
+        "export function computeMid(x: i64): i64 throws Error {",
+        "  verifyAbiRuntime();",
+        "  return computeCore(x) * 3;",
+        "}",
+        "",
+      ].join("\n"),
+    );
+    writeText(
+      appFile,
+      [
+        'import { computeMid, verifyAbiRuntime } from "../dist/pkg-mid_abi.fsh";',
+        "function main(): void throws Error {",
+        "  verifyAbiRuntime();",
+        "  console.log(`static=${computeMid(4)}`);",
+        "}",
+        "main();",
+        "",
+      ].join("\n"),
+    );
+
+    const members: WorkspaceBuildMember[] = [
+      {
+        name: "pkg-core",
+        kind: "lib",
+        dir: coreDir,
+        entryFile: "lib.fsh",
+        sourceFiles: ["lib.fsh"],
+        dependsOn: [],
+      },
+      {
+        name: "pkg-mid",
+        kind: "lib",
+        dir: midDir,
+        entryFile: "lib.fsh",
+        sourceFiles: ["lib.fsh"],
+        dependsOn: ["pkg-core"],
+      },
+      {
+        name: "pkg-app",
+        kind: "app",
+        dir: appDir,
+        entryFile: "main.fsh",
+        sourceFiles: ["main.fsh"],
+        dependsOn: ["pkg-mid"],
+      },
+    ];
+
+    // 1. Cold static build.
+    const cold = buildWorkspacePackages(
+      () => cachedSession(),
+      root,
+      members,
+      outDir,
+      "static",
+      hostTarget(),
+    );
+    same(cold.rebuilt.join(","), "pkg-core,pkg-mid,pkg-app", "cold static build");
+    const appBin = cold.artifacts.get("pkg-app")!;
+    const midLib = cold.artifacts.get("pkg-mid")!;
+    const midMtimeBefore = statSync(midLib).mtimeMs;
+
+    const r1 = spawnSync(appBin, [], {
+      env: { PATH: process.env.PATH ?? "", FISH_LEAKS: "1" },
+    });
+    assert(r1.status === 0, `static cold exited ${r1.status ?? -1}`);
+    same(text(r1.stderr), "", "zero leaks on static cold");
+    same(text(r1.stdout).trim(), "static=15", "static cold output (4+1)*3=15");
+
+    // 2. Body-only edit in pkg-core with linkKind="static":
+    //    pkg-mid is skipped, pkg-core rebuilds, and pkg-app relinks to pick up the new static archive.
+    writeText(
+      coreFile,
+      "export function computeCore(x: i64): i64 {\n  return x + 10;\n}\n",
+    );
+    const incr = buildWorkspacePackages(
+      () => cachedSession(),
+      root,
+      members,
+      outDir,
+      "static",
+      hostTarget(),
+    );
+    same(
+      incr.rebuilt.join(","),
+      "pkg-core,pkg-app",
+      "static body-only edit rebuilds pkg-core and relinks pkg-app",
+    );
+    same(
+      incr.skipped.join(","),
+      "pkg-mid",
+      "static body-only edit skips intermediate pkg-mid",
+    );
+    assert(
+      statSync(midLib).mtimeMs === midMtimeBefore,
+      "pkg-mid static archive untouched",
+    );
+
+    const r2 = spawnSync(appBin, [], {
+      env: { PATH: process.env.PATH ?? "", FISH_LEAKS: "1" },
+    });
+    assert(r2.status === 0, `static relinked exited ${r2.status ?? -1}`);
+    same(text(r2.stderr), "", "zero leaks on static relink");
+    same(text(r2.stdout).trim(), "static=42", "static relink picked up (4+10)*3=42");
+  } catch (e) {
+    assert(false, `unexpected error: ${(e as { message: string }).message}`);
+  } finally {
+    removed(root);
+  }
+});
+
+test("workspace cache invalidates when _abi.fsh or .fshabi.json is missing", () => {
+  const root = scratch("fish-pkg-cache-inv-");
+  try {
+    const coreDir = join(root, "pkg-core");
+    const outDir = join(root, "dist");
+    writeText(
+      join(coreDir, "lib.fsh"),
+      "export function ping(x: i64): i64 { return x + 1; }\n",
+    );
+    const members: WorkspaceBuildMember[] = [
+      {
+        name: "pkg-core",
+        kind: "lib",
+        dir: coreDir,
+        entryFile: "lib.fsh",
+        sourceFiles: ["lib.fsh"],
+        dependsOn: [],
+      },
+    ];
+
+    const cold = buildWorkspacePackages(
+      () => cachedSession(),
+      root,
+      members,
+      outDir,
+      "static",
+      hostTarget(),
+    );
+    same(cold.rebuilt.join(","), "pkg-core", "cold build compiles pkg-core");
+
+    // Warm build skips pkg-core.
+    const warm = buildWorkspacePackages(
+      () => cachedSession(),
+      root,
+      members,
+      outDir,
+      "static",
+      hostTarget(),
+    );
+    same(warm.skipped.join(","), "pkg-core", "warm build skips pkg-core");
+
+    // Deleting pkg-core_abi.fsh invalidates the cached library and restores it.
+    rmSync(join(outDir, "pkg-core_abi.fsh"));
+    const repairAbi = buildWorkspacePackages(
+      () => cachedSession(),
+      root,
+      members,
+      outDir,
+      "static",
+      hostTarget(),
+    );
+    same(
+      repairAbi.rebuilt.join(","),
+      "pkg-core",
+      "missing pkg-core_abi.fsh triggers rebuild",
+    );
+    assert(existsSync(join(outDir, "pkg-core_abi.fsh")), "pkg-core_abi.fsh restored");
+
+    // Deleting pkg-core.fshabi.json also invalidates the cached library and restores it.
+    rmSync(join(outDir, "pkg-core.fshabi.json"));
+    const repairManifest = buildWorkspacePackages(
+      () => cachedSession(),
+      root,
+      members,
+      outDir,
+      "static",
+      hostTarget(),
+    );
+    same(
+      repairManifest.rebuilt.join(","),
+      "pkg-core",
+      "missing pkg-core.fshabi.json triggers rebuild",
+    );
+    assert(
+      existsSync(join(outDir, "pkg-core.fshabi.json")),
+      "pkg-core.fshabi.json restored",
+    );
   } catch (e) {
     assert(false, `unexpected error: ${(e as { message: string }).message}`);
   } finally {

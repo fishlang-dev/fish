@@ -120,9 +120,9 @@ import {
   formatCompilerPackageGraphJson,
   formatCompilerPackageGraphText,
   generateWorkspacePlan,
-  parsePackageCache,
+  parseWorkspaceCache,
   planPackageRebuild,
-  serializePackageCache,
+  serializeWorkspaceCache,
   verifyCompilerSplit,
   type PackageCacheEntry,
   type PackageFingerprint,
@@ -2663,9 +2663,36 @@ export type WorkspaceBuildResult = {
   cachePath: string;
 };
 
+function hasTransitiveRebuiltLib(
+  pkgName: string,
+  byName: Ref<Map<string, usize>>,
+  members: Ref<WorkspaceBuildMember[]>,
+  rebuiltLibs: Ref<Set<string>>,
+): boolean {
+  let visited = new Set<string>();
+  let queue: string[] = [pkgName];
+  visited.add(pkgName);
+  let head: usize = 0;
+  while (head < queue.length) {
+    const curr = queue[head]!;
+    head++;
+    const idx = byName.get(curr);
+    if (idx === undefined) continue;
+    for (const dep of members[idx!]!.dependsOn) {
+      if (rebuiltLibs.has(dep)) return true;
+      if (!visited.has(dep)) {
+        visited.add(dep);
+        queue.push(dep);
+      }
+    }
+  }
+  return false;
+}
+
 // Incrementally builds a multi-package workspace in topological order using interface-hash
 // invalidation and stable-ABI prebuilt libraries. Body-only edits rebuild only the edited
-// package and skip unaffected downstream packages.
+// package and skip unaffected downstream libraries; static executables relink when a
+// transitive library dependency was rebuilt.
 /** @throws {CompileError | Error | IoError | JsonError} */
 export function buildWorkspacePackages(
   makeSession: () => BuildSession,
@@ -2675,19 +2702,35 @@ export function buildWorkspacePackages(
   linkKind: AbiLinkKind = "shared",
   target: Target = hostTarget(),
 ): WorkspaceBuildResult {
+  for (const m of members) {
+    if (!isSafePackageName(m.name)) {
+      throw new Error(
+        `workspace build: unsafe package name '${m.name}'`,
+      );
+    }
+  }
   mkdirSync(outDir, { recursive: true });
+  const triple = resolvedAbiTriple(target);
   const cachePath = join(outDir, ".fish-pkg-cache.json");
   let prevMap = new Map<string, PackageFingerprint>();
   let prevEntries = new Map<string, PackageCacheEntry>();
   if (existsSync(cachePath)) {
-    for (const entry of parsePackageCache(readFileSync(cachePath, "utf8"))) {
-      prevMap.set(entry.name, {
-        name: entry.name.clone(),
-        sourceHash: entry.sourceHash.clone(),
-        interfaceHash: entry.interfaceHash.clone(),
-        fileCount: entry.fileCount,
-      });
-      prevEntries.set(entry.name, entry.clone());
+    const cached = parseWorkspaceCache(readFileSync(cachePath, "utf8"));
+    if (
+      cached.ok &&
+      cached.schemaVersion === 1 &&
+      cached.linkKind === linkKind &&
+      cached.targetTriple === triple
+    ) {
+      for (const entry of cached.packages) {
+        prevMap.set(entry.name, {
+          name: entry.name.clone(),
+          sourceHash: entry.sourceHash.clone(),
+          interfaceHash: entry.interfaceHash.clone(),
+          fileCount: entry.fileCount,
+        });
+        prevEntries.set(entry.name, entry.clone());
+      }
     }
   }
 
@@ -2724,6 +2767,7 @@ export function buildWorkspacePackages(
 
   let rebuilt: string[] = [];
   let skipped: string[] = [];
+  let rebuiltLibs = new Set<string>();
   let artifacts = new Map<string, string>();
   let nextEntries: PackageCacheEntry[] = [];
 
@@ -2737,9 +2781,18 @@ export function buildWorkspacePackages(
     const hasCachedArtifact =
       prevEntry !== undefined &&
       prevEntry!.libraryPath !== "" &&
-      existsSync(prevEntry!.libraryPath);
+      existsSync(prevEntry!.libraryPath) &&
+      (m.kind !== "lib" ||
+        (prevEntry!.manifestPath !== "" &&
+          existsSync(prevEntry!.manifestPath) &&
+          existsSync(join(outDir, `${m.name}_abi.fsh`))));
 
-    if (!dec.rebuild && hasCachedArtifact) {
+    const needsStaticRelink =
+      m.kind === "app" &&
+      linkKind === "static" &&
+      hasTransitiveRebuiltLib(dec.name, byName, members, rebuiltLibs);
+
+    if (!dec.rebuild && !needsStaticRelink && hasCachedArtifact) {
       skipped.push(dec.name.clone());
       artifacts.set(dec.name, prevEntry!.libraryPath.clone());
       nextEntries.push(prevEntry!.clone());
@@ -2766,6 +2819,7 @@ export function buildWorkspacePackages(
         join(outDir, `${m.name}_abi.fsh`),
       );
       rebuilt.push(dec.name.clone());
+      rebuiltLibs.add(dec.name.clone());
       artifacts.set(dec.name, built.libraryPath.clone());
       nextEntries.push({
         name: dec.name.clone(),
@@ -2825,7 +2879,7 @@ export function buildWorkspacePackages(
     }
   }
 
-  writeFileSync(cachePath, serializePackageCache(nextEntries));
+  writeFileSync(cachePath, serializeWorkspaceCache(linkKind, triple, nextEntries));
   return {
     plan,
     rebuilt,
@@ -18165,7 +18219,6 @@ async function main(): Promise<void> {
       fail(usageOf("package-graph"));
     const targetDir = file ?? join(process.cwd(), "src");
     try {
-      const verified = verifyCompilerSplit(targetDir);
       if (values["emit-plan"] === true) {
         const plan = generateWorkspacePlan(targetDir);
         if (values.json === true) {
@@ -18190,6 +18243,7 @@ async function main(): Promise<void> {
         }
         process.exit(plan.ok ? 0 : 1);
       }
+      const verified = verifyCompilerSplit(targetDir);
       if (values.json === true) {
         console.log(formatCompilerPackageGraphJson(verified.report));
       } else {

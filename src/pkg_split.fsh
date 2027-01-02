@@ -11,6 +11,7 @@ import {
   type ClassNode,
   type Declarator,
   type EnumMember,
+  type Expr,
   type Func,
   type Interface,
   type Param,
@@ -96,42 +97,28 @@ export const COMPILER_PACKAGES: CompilerPackageSpec[] = [
   {
     name: "checker",
     description:
-      "Type checker, ownership and move analysis, generics, classes, interfaces, and boundaries",
+      "Type checker, move analysis, check cache, and declared module boundaries",
     dependsOn: ["frontend", "std"],
     seeds: [
       "check.fsh",
       "checkcache.fsh",
       "boundaries.fsh",
-      "ownership.fsh",
       "moves.fsh",
-      "generics.fsh",
-      "classes.fsh",
-      "interfaces.fsh",
     ],
   },
   {
     name: "codegen",
     description:
-      "HIR/MIR lowering, LLVM IR emission, native/JS/C/WASM/GPU backends, layout, runtime, and stable ABI",
+      "LLVM IR codegen, JS/C/native/WASM backends, linker, and stable ABI",
     dependsOn: ["frontend", "std", "checker"],
     seeds: [
       "codegen.fsh",
-      "emit.fsh",
-      "hir.fsh",
-      "mir.fsh",
       "jsgen.fsh",
       "cgen.fsh",
       "native.fsh",
-      "arm64.fsh",
-      "x86_64.fsh",
-      "macho.fsh",
       "macholink.fsh",
       "elf.fsh",
       "wasi.fsh",
-      "gpu.fsh",
-      "layout.fsh",
-      "runtime.fsh",
-      "debuginfo.fsh",
       "abi.fsh",
     ],
   },
@@ -261,141 +248,321 @@ function sortStrings(xs: Mut<string[]>): void {
   xs.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-// Strips `//` and `/* ... */` comments while preserving string literals so import scanning
-// never matches commented-out imports.
-function stripComments(src: string): string {
-  let out: string[] = [];
-  let i: usize = 0;
+function isIdentStartCode(c: i64): boolean {
+  return (
+    (c >= 65 && c <= 90) ||
+    (c >= 97 && c <= 122) ||
+    c === 95 ||
+    c === 36
+  );
+}
+
+function isIdentPartCode(c: i64): boolean {
+  return isIdentStartCode(c) || (c >= 48 && c <= 57);
+}
+
+function isRegexPrefixWord(word: string): boolean {
+  return (
+    word === "return" ||
+    word === "throw" ||
+    word === "case" ||
+    word === "in" ||
+    word === "of" ||
+    word === "typeof" ||
+    word === "void" ||
+    word === "delete" ||
+    word === "await" ||
+    word === "yield" ||
+    word === "new" ||
+    word === "else"
+  );
+}
+
+function recordRelativeModule(mod: string, seen: Mut<Set<string>>): void {
+  if (!mod.endsWith(".fsh")) return;
+  if (mod.startsWith("./")) {
+    seen.add(mod.slice(2));
+  } else if (mod.startsWith("../")) {
+    seen.add(mod);
+  }
+}
+
+// Extracts deduplicated, sorted relative (`./` or `../`) `.fsh` import/re-export targets
+// from Fish source using a zero-allocation lexical scanner that tracks comments, strings,
+// template literals, regex literals, brace depth, and ASI accurately.
+export function extractRelativeImports(src: string): string[] {
+  let seen = new Set<string>();
   const n = src.length;
-  let chunkStart: usize = 0;
+  let i: usize = 0;
+  let braceDepth: i64 = 0;
+  let parenDepth: i64 = 0;
+  let bracketDepth: i64 = 0;
+  let templateBraces: i64[] = [];
+  let prevCanPrecedeRegex = true;
+
+  // 0 = idle, 1 = saw top-level import/export, 2 = expecting string after `from`.
+  let state: i64 = 0;
+  let isImport = false;
+  let importJustStarted = false;
+  let exportSawStarOrBrace = false;
+
   while (i < n) {
-    const c = src.charCodeAt(i);
-    // Double or single quoted string literal: keep verbatim.
+    const c = src.charCodeAt(i) as i64;
+    // Whitespace
+    if (c === 32 || c === 9 || c === 13 || c === 10) {
+      i++;
+      continue;
+    }
+    // Line comment, block comment, or regex literal starting with `/`
+    if (c === 47) {
+      if (i + 1 < n) {
+        const next = src.charCodeAt(i + 1) as i64;
+        if (next === 47) {
+          i += 2;
+          while (i < n && (src.charCodeAt(i) as i64) !== 10) i++;
+          continue;
+        }
+        if (next === 42) {
+          i += 2;
+          while (i + 1 < n) {
+            if (
+              (src.charCodeAt(i) as i64) === 42 &&
+              (src.charCodeAt(i + 1) as i64) === 47
+            ) {
+              i += 2;
+              break;
+            }
+            i++;
+          }
+          continue;
+        }
+        if (prevCanPrecedeRegex) {
+          let j = i + 1;
+          let inClass = false;
+          let closed = false;
+          while (j < n) {
+            const rc = src.charCodeAt(j) as i64;
+            if (rc === 10 || rc === 13) break;
+            if (rc === 92) {
+              j += 2;
+              continue;
+            }
+            if (rc === 91) inClass = true;
+            else if (rc === 93) inClass = false;
+            else if (rc === 47 && !inClass) {
+              j++;
+              while (j < n && isIdentPartCode(src.charCodeAt(j) as i64)) j++;
+              closed = true;
+              break;
+            }
+            j++;
+          }
+          if (closed) {
+            i = j;
+            prevCanPrecedeRegex = false;
+            continue;
+          }
+        }
+      }
+      i++;
+      prevCanPrecedeRegex = true;
+      continue;
+    }
+    // Single or double quoted string literal
     if (c === 34 || c === 39) {
+      const startQ = i;
       i++;
       while (i < n) {
-        const sc = src.charCodeAt(i);
+        const sc = src.charCodeAt(i) as i64;
         if (sc === 92) {
           i += 2;
           continue;
         }
-        i++;
         if (sc === c) break;
+        i++;
       }
+      const endQ = i;
+      if (i < n) i++;
+      if (state === 2) {
+        recordRelativeModule(
+          src.slice((startQ + 1) as i64, endQ as i64),
+          seen,
+        );
+        state = 0;
+      } else if (state === 1 && importJustStarted && isImport) {
+        recordRelativeModule(
+          src.slice((startQ + 1) as i64, endQ as i64),
+          seen,
+        );
+        state = 0;
+      }
+      prevCanPrecedeRegex = false;
       continue;
     }
-    // Template literal: skip to closing backtick (good enough for top-level import scanning).
+    // Template literal
     if (c === 96) {
       i++;
       while (i < n) {
-        const sc = src.charCodeAt(i);
-        if (sc === 92) {
+        const tc = src.charCodeAt(i) as i64;
+        if (tc === 92) {
           i += 2;
           continue;
         }
+        if (tc === 96) {
+          i++;
+          break;
+        }
+        if (tc === 36 && i + 1 < n && (src.charCodeAt(i + 1) as i64) === 123) {
+          templateBraces.push(braceDepth);
+          braceDepth++;
+          i += 2;
+          break;
+        }
         i++;
-        if (sc === 96) break;
+      }
+      prevCanPrecedeRegex = false;
+      continue;
+    }
+    // Identifier / keyword
+    if (isIdentStartCode(c)) {
+      const start = i;
+      i++;
+      while (i < n && isIdentPartCode(src.charCodeAt(i) as i64)) i++;
+      const len = i - start;
+      const atTop =
+        braceDepth === 0 && parenDepth === 0 && bracketDepth === 0;
+      if (atTop) {
+        const word = src.slice(start as i64, i as i64);
+        if (state === 2) {
+          state = 0;
+        } else if (state === 1) {
+          if (word === "from") {
+            if (isImport || exportSawStarOrBrace) state = 2;
+            else state = 0;
+          } else if (!isImport && importJustStarted && word !== "type") {
+            state = 0;
+          }
+          if (word !== "type") importJustStarted = false;
+        }
+        if (state === 0 && (word === "import" || word === "export")) {
+          state = 1;
+          isImport = word === "import";
+          importJustStarted = true;
+          exportSawStarOrBrace = false;
+        }
+        prevCanPrecedeRegex = isRegexPrefixWord(word);
+      } else if (len >= 2 && len <= 6) {
+        prevCanPrecedeRegex = isRegexPrefixWord(
+          src.slice(start as i64, i as i64),
+        );
+      } else {
+        prevCanPrecedeRegex = false;
       }
       continue;
     }
-    if (c === 47 && i + 1 < n) {
-      const next = src.charCodeAt(i + 1);
-      if (next === 47) {
-        if (i > chunkStart) out.push(src.slice(chunkStart as i64, i as i64));
-        i += 2;
-        while (i < n && src.charCodeAt(i) !== 10) i++;
-        chunkStart = i;
-        continue;
-      }
-      if (next === 42) {
-        if (i > chunkStart) out.push(src.slice(chunkStart as i64, i as i64));
-        i += 2;
-        while (i + 1 < n) {
-          if (src.charCodeAt(i) === 42 && src.charCodeAt(i + 1) === 47) {
+    // Number literal
+    if (c >= 48 && c <= 57) {
+      i++;
+      while (i < n && isIdentPartCode(src.charCodeAt(i) as i64)) i++;
+      prevCanPrecedeRegex = false;
+      continue;
+    }
+    // Punctuation
+    if (c === 123) {
+      // `{`
+      if (state === 1 && !isImport) exportSawStarOrBrace = true;
+      importJustStarted = false;
+      braceDepth++;
+      prevCanPrecedeRegex = true;
+      i++;
+      continue;
+    }
+    if (c === 125) {
+      // `}`
+      if (braceDepth > 0) braceDepth--;
+      i++;
+      if (
+        templateBraces.length > 0 &&
+        templateBraces[templateBraces.length - 1]! === braceDepth
+      ) {
+        templateBraces.pop();
+        // Continue scanning enclosing template literal until next `${` or closing backtick.
+        while (i < n) {
+          const tc = src.charCodeAt(i) as i64;
+          if (tc === 92) {
+            i += 2;
+            continue;
+          }
+          if (tc === 96) {
+            i++;
+            break;
+          }
+          if (
+            tc === 36 &&
+            i + 1 < n &&
+            (src.charCodeAt(i + 1) as i64) === 123
+          ) {
+            templateBraces.push(braceDepth);
+            braceDepth++;
             i += 2;
             break;
           }
           i++;
         }
-        out.push(" ");
-        chunkStart = i;
-        continue;
+        prevCanPrecedeRegex = false;
+      } else {
+        prevCanPrecedeRegex = true;
       }
+      continue;
     }
+    if (c === 40) {
+      parenDepth++;
+      prevCanPrecedeRegex = true;
+      i++;
+      continue;
+    }
+    if (c === 41) {
+      if (parenDepth > 0) parenDepth--;
+      prevCanPrecedeRegex = false;
+      i++;
+      continue;
+    }
+    if (c === 91) {
+      bracketDepth++;
+      prevCanPrecedeRegex = true;
+      i++;
+      continue;
+    }
+    if (c === 93) {
+      if (bracketDepth > 0) bracketDepth--;
+      prevCanPrecedeRegex = false;
+      i++;
+      continue;
+    }
+    if (c === 59) {
+      // `;`
+      if (braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+        state = 0;
+      }
+      prevCanPrecedeRegex = true;
+      i++;
+      continue;
+    }
+    if (c === 42) {
+      // `*`
+      if (state === 1 && !isImport) exportSawStarOrBrace = true;
+      importJustStarted = false;
+      prevCanPrecedeRegex = true;
+      i++;
+      continue;
+    }
+    prevCanPrecedeRegex = true;
     i++;
   }
-  if (chunkStart < n) out.push(src.slice(chunkStart as i64, n as i64));
-  return out.join("");
-}
 
-// Extracts deduplicated, sorted relative `./*.fsh` import/re-export targets from Fish source.
-export function extractRelativeImports(src: string): string[] {
-  const cleaned = stripComments(src);
-  let seen = new Set<string>();
-  // Scan statement-by-statement for `from "./..."` or `import "./..."` to avoid greedy cross-statement matches.
-  const lines = cleaned.split("\n");
-  let buf = "";
-  let inStmt = false;
-  let stmts: string[] = [];
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (
-      !inStmt &&
-      (trimmed.startsWith("import ") ||
-        trimmed.startsWith("import{") ||
-        trimmed.startsWith("export ") ||
-        trimmed.startsWith("export{"))
-    ) {
-      inStmt = true;
-      buf = trimmed;
-      if (trimmed.includes(";")) {
-        stmts.push(buf);
-        buf = "";
-        inStmt = false;
-      }
-    } else if (inStmt) {
-      buf = `${buf} ${trimmed}`;
-      if (trimmed.includes(";")) {
-        stmts.push(buf);
-        buf = "";
-        inStmt = false;
-      }
-    }
-  }
-  if (inStmt && buf.length > 0) stmts.push(buf);
-
-  for (const st of stmts) {
-    const spec = extractRelativeSpecifier(st);
-    if (spec !== undefined) seen.add(spec!);
-  }
   let result = [...seen];
   sortStrings(result);
   return result;
-}
-
-function extractRelativeSpecifier(st: string): string | undefined {
-  let startIdx = st.indexOf("from ");
-  if (startIdx < 0) {
-    if (!st.startsWith("import ")) return undefined;
-    startIdx = 0;
-  }
-  let dq = st.indexOf('"./', startIdx);
-  let sq = st.indexOf("'./", startIdx);
-  let qIdx: i64 = -1;
-  let quote = '"';
-  if (dq >= 0 && (sq < 0 || dq < sq)) {
-    qIdx = dq;
-    quote = '"';
-  } else if (sq >= 0) {
-    qIdx = sq;
-    quote = "'";
-  }
-  if (qIdx < 0) return undefined;
-  const endIdx = st.indexOf(quote, qIdx + 3);
-  if (endIdx < 0) return undefined;
-  const target = st.slice(qIdx + 3, endIdx);
-  if (!target.endsWith(".fsh")) return undefined;
-  return target;
 }
 
 // --- Canonical AST interface signature serialization (bodies and private items ignored) ---
@@ -405,17 +572,17 @@ function canonicalPropName(name: Ref<PropertyName>): string {
   return `[expr:${name.kind}]`;
 }
 
-function canonicalTypeParams(tps: Ref<TypeParam[]>): string {
+function canonicalTypeParams(tps: Ref<TypeParam[]>, src: string): string {
   if (tps.length === 0) return "";
   let parts: string[] = [];
   for (const tp of tps) {
     let s = tp.modifiers.length > 0 ? `${tp.modifiers.join(" ")} ` : "";
     s += tp.name;
     if (tp.constraint !== undefined) {
-      s += ` extends ${canonicalType(tp.constraint!)}`;
+      s += ` extends ${canonicalType(tp.constraint!, src)}`;
     }
     if (tp.default !== undefined) {
-      s += ` = ${canonicalType(tp.default!)}`;
+      s += ` = ${canonicalType(tp.default!, src)}`;
     }
     parts.push(s);
   }
@@ -443,70 +610,93 @@ function canonicalPattern(pat: Ref<Pattern>): string {
   }
   if (pat.kind === "default") return `${canonicalPattern(pat.target)}=default`;
   if (pat.kind === "typed") {
-    return `${canonicalPattern(pat.target)}:${canonicalType(pat.type)}`;
+    return `${canonicalPattern(pat.target)}:${canonicalType(pat.type, "")}`;
   }
   return pat.kind;
 }
 
-function canonicalParams(params: Ref<Param[]>): string {
+function canonicalExprSlice(e: Ref<Expr>, src: string): string {
+  return src.slice(e.start as i64, e.end as i64).trim();
+}
+
+function canonicalExprList(
+  label: string,
+  exprs: Ref<Expr[] | undefined>,
+  src: string,
+): string {
+  if (exprs === undefined || exprs!.length === 0) return "";
+  let parts: string[] = [];
+  for (const e of exprs!) parts.push(canonicalExprSlice(e, src));
+  return `${label}[${parts.join(",")}] `;
+}
+
+function canonicalStringList(
+  label: string,
+  items: Ref<string[] | undefined>,
+): string {
+  if (items === undefined || items!.length === 0) return "";
+  return `${label}[${items!.join(",")}] `;
+}
+
+function canonicalParams(params: Ref<Param[]>, src: string): string {
   let parts: string[] = [];
   for (const p of params) {
-    let s = "";
+    let s = canonicalExprList("@", p.decorators, src);
     if (p.comptime) s += "comptime ";
     if (p.modifiers.length > 0) s += `${p.modifiers.join(" ")} `;
     if (p.rest) s += "...";
     s += canonicalPattern(p.pattern);
     if (p.optional) s += "?";
-    if (p.type !== undefined) s += `:${canonicalType(p.type!)}`;
-    if (p.default !== undefined) s += "=default";
+    if (p.type !== undefined) s += `:${canonicalType(p.type!, src)}`;
+    if (p.default !== undefined) s += `=${canonicalExprSlice(p.default!, src)}`;
     parts.push(s);
   }
   return `(${parts.join(",")})`;
 }
 
-function canonicalTypeMember(m: Ref<TypeMember>): string {
+function canonicalTypeMember(m: Ref<TypeMember>, src: string): string {
   if (m.kind === "property") {
     const ro = m.readonly ? "readonly " : "";
     const opt = m.optional ? "?" : "";
-    const ty = m.type !== undefined ? canonicalType(m.type!) : "any";
+    const ty = m.type !== undefined ? canonicalType(m.type!, src) : "any";
     return `${ro}${canonicalPropName(m.name)}${opt}:${ty}`;
   }
   if (m.kind === "method") {
     const st = m.static === true ? "static " : "";
     const opt = m.optional ? "?" : "";
-    const ret = m.returns !== undefined ? canonicalType(m.returns!) : "void";
+    const ret = m.returns !== undefined ? canonicalType(m.returns!, src) : "void";
     const thr =
-      m.throws !== undefined ? ` throws ${canonicalType(m.throws!)}` : "";
-    return `${st}${canonicalPropName(m.name)}${opt}${canonicalTypeParams(m.typeParams)}${canonicalParams(m.params)}:${ret}${thr}`;
+      m.throws !== undefined ? ` throws ${canonicalType(m.throws!, src)}` : "";
+    return `${st}${canonicalPropName(m.name)}${opt}${canonicalTypeParams(m.typeParams, src)}${canonicalParams(m.params, src)}:${ret}${thr}`;
   }
   if (m.kind === "call") {
-    const ret = m.returns !== undefined ? canonicalType(m.returns!) : "any";
-    return `call${canonicalTypeParams(m.typeParams)}${canonicalParams(m.params)}:${ret}`;
+    const ret = m.returns !== undefined ? canonicalType(m.returns!, src) : "any";
+    return `call${canonicalTypeParams(m.typeParams, src)}${canonicalParams(m.params, src)}:${ret}`;
   }
   if (m.kind === "construct") {
-    const ret = m.returns !== undefined ? canonicalType(m.returns!) : "any";
-    return `construct${canonicalTypeParams(m.typeParams)}${canonicalParams(m.params)}:${ret}`;
+    const ret = m.returns !== undefined ? canonicalType(m.returns!, src) : "any";
+    return `construct${canonicalTypeParams(m.typeParams, src)}${canonicalParams(m.params, src)}:${ret}`;
   }
   if (m.kind === "index") {
     const ro = m.readonly ? "readonly " : "";
-    return `${ro}[${canonicalParams(m.params)}]:${canonicalType(m.type)}`;
+    return `${ro}[${canonicalParams(m.params, src)}]:${canonicalType(m.type, src)}`;
   }
   if (m.kind === "get") {
-    const ret = m.returns !== undefined ? canonicalType(m.returns!) : "any";
-    return `get ${canonicalPropName(m.name)}${canonicalParams(m.params)}:${ret}`;
+    const ret = m.returns !== undefined ? canonicalType(m.returns!, src) : "any";
+    return `get ${canonicalPropName(m.name)}${canonicalParams(m.params, src)}:${ret}`;
   }
   if (m.kind === "set") {
-    const ret = m.returns !== undefined ? canonicalType(m.returns!) : "any";
-    return `set ${canonicalPropName(m.name)}${canonicalParams(m.params)}:${ret}`;
+    const ret = m.returns !== undefined ? canonicalType(m.returns!, src) : "any";
+    return `set ${canonicalPropName(m.name)}${canonicalParams(m.params, src)}:${ret}`;
   }
   return "member";
 }
 
-function canonicalType(t: Ref<TypeNode>): string {
+function canonicalType(t: Ref<TypeNode>, src: string): string {
   if (t.kind === "ref") {
     if (t.args.length === 0) return t.name;
     let args: string[] = [];
-    for (const a of t.args) args.push(canonicalType(a));
+    for (const a of t.args) args.push(canonicalType(a, src));
     return `${t.name}<${args.join(",")}>`;
   }
   if (t.kind === "literal") {
@@ -516,15 +706,15 @@ function canonicalType(t: Ref<TypeNode>): string {
     if (v.kind === "float") return `${v.value}`;
     if (v.kind === "bool") return v.value ? "true" : "false";
     if (v.kind === "null") return "null";
-    return `lit:${v.kind}`;
+    return `lit:${canonicalExprSlice(v, src)}`;
   }
-  if (t.kind === "array") return `${canonicalType(t.element)}[]`;
+  if (t.kind === "array") return `${canonicalType(t.element, src)}[]`;
   if (t.kind === "tuple") {
     let els: string[] = [];
     for (const e of t.elements) {
       let s = e.rest ? "..." : "";
       if (e.name !== undefined) s += `${e.name!}:`;
-      s += canonicalType(e.type);
+      s += canonicalType(e.type, src);
       if (e.optional) s += "?";
       els.push(s);
     }
@@ -532,65 +722,79 @@ function canonicalType(t: Ref<TypeNode>): string {
   }
   if (t.kind === "object") {
     let ms: string[] = [];
-    for (const m of t.members) ms.push(canonicalTypeMember(m));
+    for (const m of t.members) ms.push(canonicalTypeMember(m, src));
     return `{${ms.join(";")}}`;
   }
   if (t.kind === "function") {
     const prefix = t.construct ? "new " : "";
     const thr =
-      t.throws !== undefined ? ` throws ${canonicalType(t.throws!)}` : "";
-    return `${prefix}${canonicalTypeParams(t.typeParams)}${canonicalParams(t.params)}=>${canonicalType(t.returns)}${thr}`;
+      t.throws !== undefined ? ` throws ${canonicalType(t.throws!, src)}` : "";
+    return `${prefix}${canonicalTypeParams(t.typeParams, src)}${canonicalParams(t.params, src)}=>${canonicalType(t.returns, src)}${thr}`;
   }
   if (t.kind === "union" || t.kind === "intersection") {
     let parts: string[] = [];
-    for (const sub of t.types) parts.push(canonicalType(sub));
+    for (const sub of t.types) parts.push(canonicalType(sub, src));
     return `(${parts.join(t.kind === "union" ? "|" : "&")})`;
   }
-  if (t.kind === "operator") return `${t.op} ${canonicalType(t.type)}`;
+  if (t.kind === "operator") return `${t.op} ${canonicalType(t.type, src)}`;
   if (t.kind === "indexed") {
-    return `${canonicalType(t.object)}[${canonicalType(t.index)}]`;
+    return `${canonicalType(t.object, src)}[${canonicalType(t.index, src)}]`;
   }
-  if (t.kind === "query") return `typeof ${canonicalType(t.target)}`;
+  if (t.kind === "query") return `typeof ${canonicalType(t.target, src)}`;
   if (t.kind === "import") {
     const nm = t.name !== undefined ? `.${t.name!}` : "";
     return `import(${t.module})${nm}`;
   }
   if (t.kind === "conditional") {
-    return `${canonicalType(t.check)} extends ${canonicalType(t.extends)}?${canonicalType(t.then)}:${canonicalType(t.else)}`;
+    return `${canonicalType(t.check, src)} extends ${canonicalType(t.extends, src)}?${canonicalType(t.then, src)}:${canonicalType(t.else, src)}`;
   }
   if (t.kind === "infer") {
     const c =
-      t.constraint !== undefined ? ` extends ${canonicalType(t.constraint!)}` : "";
+      t.constraint !== undefined
+        ? ` extends ${canonicalType(t.constraint!, src)}`
+        : "";
     return `infer ${t.name}${c}`;
   }
   if (t.kind === "template") {
     let parts: string[] = [];
     for (let i: usize = 0; i < t.quasis.length; i++) {
       parts.push(t.quasis[i]!);
-      if (i < t.types.length) parts.push(`\${${canonicalType(t.types[i]!)}}`);
+      if (i < t.types.length) parts.push(`\${${canonicalType(t.types[i]!, src)}}`);
     }
     return `\`${parts.join("")}\``;
   }
   if (t.kind === "mapped") {
-    const ty = t.type !== undefined ? canonicalType(t.type!) : "any";
-    return `{[${t.name} in ${canonicalType(t.constraint)}]:${ty}}`;
+    const ty = t.type !== undefined ? canonicalType(t.type!, src) : "any";
+    return `{[${t.name} in ${canonicalType(t.constraint, src)}]:${ty}}`;
   }
   if (t.kind === "predicate") {
     const a = t.asserts ? "asserts " : "";
-    const ty = t.type !== undefined ? ` is ${canonicalType(t.type!)}` : "";
+    const ty = t.type !== undefined ? ` is ${canonicalType(t.type!, src)}` : "";
     return `${a}${t.name}${ty}`;
   }
   return "unknown";
 }
 
-function canonicalFuncSignature(fn: Ref<Func>): string {
-  const asyncTag = fn.async ? "async " : "";
-  const genTag = fn.generator ? "*" : "";
+function canonicalFuncSignature(fn: Ref<Func>, src: string): string {
+  let flags = "";
+  flags += canonicalExprList("@", fn.decorators, src);
+  flags += canonicalExprList("marks", fn.marks, src);
+  flags += canonicalStringList("hints", fn.hints);
+  if (fn.macro) flags += "macro ";
+  if (fn.lint === true) flags += "lint ";
+  if (fn.blocking === true) flags += "blocking ";
+  if (fn.noPanic === true) flags += "noPanic ";
+  if (fn.probe === true) flags += "probe ";
+  if (fn.weak === true) flags += "weak ";
+  if (fn.init === true) flags += "init ";
+  if (fn.tailcall === true) flags += "tailcall ";
+  if (fn.async) flags += "async ";
+  if (fn.generator) flags += "*";
   const ret =
-    fn.returnType !== undefined ? canonicalType(fn.returnType!) : "inferred";
+    fn.returnType !== undefined ? canonicalType(fn.returnType!, src) : "inferred";
   const thr =
-    fn.throws !== undefined ? ` throws ${canonicalType(fn.throws!)}` : "";
-  return `fn ${asyncTag}${genTag}${fn.name}${canonicalTypeParams(fn.typeParams)}${canonicalParams(fn.params)}:${ret}${thr}`;
+    fn.throws !== undefined ? ` throws ${canonicalType(fn.throws!, src)}` : "";
+  return `fn ${flags}${fn.name}${canonicalTypeParams(fn.typeParams, src)}${canonicalParams(fn.params, src)}:${ret}${thr}`;
 }
 
 function isPrivateMember(m: Ref<ClassMember>): boolean {
@@ -610,77 +814,90 @@ function isPrivateMember(m: Ref<ClassMember>): boolean {
   return false;
 }
 
-function canonicalClassMember(m: Ref<ClassMember>): string | undefined {
+function canonicalClassMember(
+  m: Ref<ClassMember>,
+  src: string,
+): string | undefined {
   if (m.kind === "staticBlock") return undefined;
-  if (isPrivateMember(m)) return undefined;
+  // Private fields affect class/struct layout and ABI size/offsets, so always hash fields.
+  if (m.kind !== "field" && isPrivateMember(m)) return undefined;
+  const decs = canonicalExprList("@", m.decorators, src);
+  const marks = canonicalExprList("marks", m.marks, src);
   const mods = m.modifiers.length > 0 ? `${m.modifiers.join(" ")} ` : "";
   if (m.kind === "field") {
     const opt = m.optional ? "?" : "";
-    const ty = m.type !== undefined ? canonicalType(m.type!) : "inferred";
-    return `${mods}field ${canonicalPropName(m.name)}${opt}:${ty}`;
+    const def = m.definite ? "!" : "";
+    const ty = m.type !== undefined ? canonicalType(m.type!, src) : "inferred";
+    return `${decs}${marks}${mods}field ${canonicalPropName(m.name)}${opt}${def}:${ty}`;
   }
   if (m.kind === "method") {
+    const gen = m.generator ? "*" : "";
     const opt = m.optional ? "?" : "";
     const ret =
-      m.returnType !== undefined ? canonicalType(m.returnType!) : "inferred";
+      m.returnType !== undefined ? canonicalType(m.returnType!, src) : "inferred";
     const thr =
-      m.throws !== undefined ? ` throws ${canonicalType(m.throws!)}` : "";
-    return `${mods}method ${canonicalPropName(m.name)}${opt}${canonicalTypeParams(m.typeParams)}${canonicalParams(m.params)}:${ret}${thr}`;
+      m.throws !== undefined ? ` throws ${canonicalType(m.throws!, src)}` : "";
+    return `${decs}${marks}${mods}method ${gen}${canonicalPropName(m.name)}${opt}${canonicalTypeParams(m.typeParams, src)}${canonicalParams(m.params, src)}:${ret}${thr}`;
   }
   if (m.kind === "constructor") {
     const thr =
-      m.throws !== undefined ? ` throws ${canonicalType(m.throws!)}` : "";
-    return `${mods}constructor${canonicalParams(m.params)}${thr}`;
+      m.throws !== undefined ? ` throws ${canonicalType(m.throws!, src)}` : "";
+    return `${decs}${marks}${mods}constructor${canonicalParams(m.params, src)}${thr}`;
   }
   if (m.kind === "get") {
     const ret =
-      m.returnType !== undefined ? canonicalType(m.returnType!) : "inferred";
+      m.returnType !== undefined ? canonicalType(m.returnType!, src) : "inferred";
     const thr =
-      m.throws !== undefined ? ` throws ${canonicalType(m.throws!)}` : "";
-    return `${mods}get ${canonicalPropName(m.name)}${canonicalParams(m.params)}:${ret}${thr}`;
+      m.throws !== undefined ? ` throws ${canonicalType(m.throws!, src)}` : "";
+    return `${decs}${marks}${mods}get ${canonicalPropName(m.name)}${canonicalParams(m.params, src)}:${ret}${thr}`;
   }
   if (m.kind === "set") {
     const ret =
-      m.returnType !== undefined ? canonicalType(m.returnType!) : "inferred";
+      m.returnType !== undefined ? canonicalType(m.returnType!, src) : "inferred";
     const thr =
-      m.throws !== undefined ? ` throws ${canonicalType(m.throws!)}` : "";
-    return `${mods}set ${canonicalPropName(m.name)}${canonicalParams(m.params)}:${ret}${thr}`;
+      m.throws !== undefined ? ` throws ${canonicalType(m.throws!, src)}` : "";
+    return `${decs}${marks}${mods}set ${canonicalPropName(m.name)}${canonicalParams(m.params, src)}:${ret}${thr}`;
   }
   if (m.kind === "index") {
-    return `${mods}index[${canonicalParams(m.params)}]:${canonicalType(m.type)}`;
+    return `${decs}${marks}${mods}index[${canonicalParams(m.params, src)}]:${canonicalType(m.type, src)}`;
   }
   return undefined;
 }
 
 function canonicalClassSignature(cls: Ref<ClassNode>, src: string): string {
+  const decs = canonicalExprList("@", cls.decorators, src);
+  const derives = canonicalStringList("derives", cls.derives);
+  const marks = canonicalExprList("marks", cls.marks, src);
   const abs = cls.abstract ? "abstract " : "";
   const nm = cls.name ?? "<default>";
   const ext =
     cls.extends !== undefined
-      ? ` extends ${src.slice(cls.extends!.start as i64, cls.extends!.end as i64).trim()}`
+      ? ` extends ${canonicalExprSlice(cls.extends!, src)}`
       : "";
   let impls: string[] = [];
-  for (const imp of cls.implements) impls.push(canonicalType(imp));
+  for (const imp of cls.implements) impls.push(canonicalType(imp, src));
   const implStr = impls.length > 0 ? ` implements ${impls.join(",")}` : "";
   let ms: string[] = [];
   for (const m of cls.members) {
-    const sig = canonicalClassMember(m);
+    const sig = canonicalClassMember(m, src);
     if (sig !== undefined) ms.push(sig!);
   }
-  return `class ${abs}${nm}${canonicalTypeParams(cls.typeParams)}${ext}${implStr}{${ms.join(";")}}`;
+  return `${decs}${derives}${marks}class ${abs}${nm}${canonicalTypeParams(cls.typeParams, src)}${ext}${implStr}{${ms.join(";")}}`;
 }
 
-function canonicalInterfaceSignature(iface: Ref<Interface>): string {
+function canonicalInterfaceSignature(iface: Ref<Interface>, src: string): string {
+  const decs = canonicalExprList("@", iface.decorators, src);
   let exts: string[] = [];
-  for (const e of iface.extends) exts.push(canonicalType(e));
+  for (const e of iface.extends) exts.push(canonicalType(e, src));
   const extStr = exts.length > 0 ? ` extends ${exts.join(",")}` : "";
   let ms: string[] = [];
-  for (const m of iface.members) ms.push(canonicalTypeMember(m));
-  return `interface ${iface.name}${canonicalTypeParams(iface.typeParams)}${extStr}{${ms.join(";")}}`;
+  for (const m of iface.members) ms.push(canonicalTypeMember(m, src));
+  return `${decs}interface ${iface.name}${canonicalTypeParams(iface.typeParams, src)}${extStr}{${ms.join(";")}}`;
 }
 
-function canonicalTypeAliasSignature(ta: Ref<TypeAlias>): string {
-  return `type ${ta.name}${canonicalTypeParams(ta.typeParams)}=${canonicalType(ta.type)}`;
+function canonicalTypeAliasSignature(ta: Ref<TypeAlias>, src: string): string {
+  const decs = canonicalExprList("@", ta.decorators, src);
+  return `${decs}type ${ta.name}${canonicalTypeParams(ta.typeParams, src)}=${canonicalType(ta.type, src)}`;
 }
 
 function canonicalEnumSignature(
@@ -688,38 +905,43 @@ function canonicalEnumSignature(
   isConst: boolean,
   typeParams: Ref<TypeParam[]>,
   members: Ref<EnumMember[]>,
+  decorators: Ref<Expr[] | undefined>,
+  derives: Ref<string[] | undefined>,
   src: string,
 ): string {
+  const decs = canonicalExprList("@", decorators, src);
+  const drv = canonicalStringList("derives", derives);
   let ms: string[] = [];
   for (const m of members) {
     let s = m.name;
     if (m.payload !== undefined && m.payload!.length > 0) {
       let ps: string[] = [];
-      for (const p of m.payload!) ps.push(canonicalType(p));
+      for (const p of m.payload!) ps.push(canonicalType(p, src));
       s += `(${ps.join(",")})`;
     }
     if (m.init !== undefined) {
-      s += `=${src.slice(m.init!.start as i64, m.init!.end as i64).trim()}`;
+      s += `=${canonicalExprSlice(m.init!, src)}`;
     }
     ms.push(s);
   }
-  return `${isConst ? "const " : ""}enum ${name}${canonicalTypeParams(typeParams)}{${ms.join(",")}}`;
+  return `${decs}${drv}${isConst ? "const " : ""}enum ${name}${canonicalTypeParams(typeParams, src)}{${ms.join(",")}}`;
 }
 
 function canonicalDeclarator(
   keyword: string,
+  threadLocal: boolean,
   d: Ref<Declarator>,
   src: string,
 ): string {
+  const tl = threadLocal ? "threadLocal " : "";
   const target = canonicalPattern(d.target);
-  if (d.type !== undefined) {
-    return `${keyword} ${target}:${canonicalType(d.type!)}`;
+  const tyPart = d.type !== undefined ? `:${canonicalType(d.type!, src)}` : "";
+  // Always include initializer for `const` (constant values may be folded across packages)
+  // and for untyped bindings.
+  if (d.init !== undefined && (keyword === "const" || d.type === undefined)) {
+    return `${tl}${keyword} ${target}${tyPart}=${canonicalExprSlice(d.init!, src)}`;
   }
-  if (d.init !== undefined) {
-    const val = src.slice(d.init!.start as i64, d.init!.end as i64).trim();
-    return `${keyword} ${target}=${val}`;
-  }
-  return `${keyword} ${target}`;
+  return `${tl}${keyword} ${target}${tyPart}`;
 }
 
 function canonicalSpecifier(sp: Ref<Specifier>): string {
@@ -734,7 +956,7 @@ function collectExportedDecl(
   out: Mut<string[]>,
 ): void {
   if (decl.kind === "function") {
-    out.push(canonicalFuncSignature(decl));
+    out.push(canonicalFuncSignature(decl, src));
     return;
   }
   if (decl.kind === "class") {
@@ -742,11 +964,11 @@ function collectExportedDecl(
     return;
   }
   if (decl.kind === "interface") {
-    out.push(canonicalInterfaceSignature(decl));
+    out.push(canonicalInterfaceSignature(decl, src));
     return;
   }
   if (decl.kind === "typeAlias") {
-    out.push(canonicalTypeAliasSignature(decl));
+    out.push(canonicalTypeAliasSignature(decl, src));
     return;
   }
   if (decl.kind === "enum") {
@@ -756,14 +978,17 @@ function collectExportedDecl(
         decl.const,
         decl.typeParams,
         decl.members,
+        decl.decorators,
+        decl.derives,
         src,
       ),
     );
     return;
   }
   if (decl.kind === "let") {
+    const tl = decl.threadLocal === true;
     for (const d of decl.declarations) {
-      out.push(canonicalDeclarator(decl.keyword, d, src));
+      out.push(canonicalDeclarator(decl.keyword, tl, d, src));
     }
     return;
   }
@@ -785,6 +1010,64 @@ function collectExportedDecl(
   }
 }
 
+function indexLocalDecl(
+  stmt: Ref<Stmt>,
+  src: string,
+  locals: Mut<Map<string, string>>,
+): void {
+  if (stmt.kind === "function") {
+    locals.set(stmt.name, canonicalFuncSignature(stmt, src));
+    return;
+  }
+  if (stmt.kind === "class" && stmt.name !== undefined) {
+    locals.set(stmt.name!, canonicalClassSignature(stmt, src));
+    return;
+  }
+  if (stmt.kind === "interface") {
+    locals.set(stmt.name, canonicalInterfaceSignature(stmt, src));
+    return;
+  }
+  if (stmt.kind === "typeAlias") {
+    locals.set(stmt.name, canonicalTypeAliasSignature(stmt, src));
+    return;
+  }
+  if (stmt.kind === "enum") {
+    locals.set(
+      stmt.name,
+      canonicalEnumSignature(
+        stmt.name,
+        stmt.const,
+        stmt.typeParams,
+        stmt.members,
+        stmt.decorators,
+        stmt.derives,
+        src,
+      ),
+    );
+    return;
+  }
+  if (stmt.kind === "let") {
+    const tl = stmt.threadLocal === true;
+    for (const d of stmt.declarations) {
+      if (d.target.kind === "ident") {
+        locals.set(d.target.name, canonicalDeclarator(stmt.keyword, tl, d, src));
+      }
+    }
+    return;
+  }
+  if (stmt.kind === "declare") {
+    let inner = new Map<string, string>();
+    indexLocalDecl(stmt.body, src, inner);
+    for (const [k, v] of inner) locals.set(k, `declare ${v}`);
+    return;
+  }
+  if (stmt.kind === "namespace") {
+    let inner: string[] = [];
+    collectExportedDecl(stmt, src, inner);
+    if (inner.length > 0) locals.set(stmt.name, inner.join(";"));
+  }
+}
+
 // Computes the canonical exported interface signature for a single Fish source file.
 // Function bodies, method bodies, comments, whitespace, and non-exported private items
 // are excluded so body-only edits produce an identical signature.
@@ -797,13 +1080,28 @@ export function computeFileInterfaceSignature(src: string): string {
     // If a file cannot be parsed, fall back to hashing raw source so invalidation is safe.
     return `raw:${sha256Text(src)}`;
   }
+  let locals = new Map<string, string>();
+  for (const s of program) {
+    if (s.kind === "export") {
+      indexLocalDecl(s.body, src, locals);
+    } else {
+      indexLocalDecl(s, src, locals);
+    }
+  }
   let sigs: string[] = [];
   for (const s of program) {
     if (s.kind === "export") {
       collectExportedDecl(s.body, src, sigs);
     } else if (s.kind === "exportNamed") {
       let sps: string[] = [];
-      for (const sp of s.specifiers) sps.push(canonicalSpecifier(sp));
+      for (const sp of s.specifiers) {
+        let entry = canonicalSpecifier(sp);
+        if (s.module === undefined) {
+          const targetSig = locals.get(sp.name);
+          if (targetSig !== undefined) entry = `${entry}=>${targetSig!}`;
+        }
+        sps.push(entry);
+      }
       sortStrings(sps);
       const ty = s.typeOnly ? "type " : "";
       const mod = s.module !== undefined ? ` from ${s.module!}` : "";
@@ -818,10 +1116,22 @@ export function computeFileInterfaceSignature(src: string): string {
         collectExportedDecl(s.declaration!, src, inner);
         sigs.push(`exportDefault ${inner.join(";")}`);
       } else if (s.value !== undefined) {
-        sigs.push(
-          `exportDefault ${src.slice(s.value!.start as i64, s.value!.end as i64).trim()}`,
-        );
+        const val = s.value!.clone();
+        if (val.kind === "ident") {
+          const targetSig = locals.get(val.name);
+          if (targetSig !== undefined) {
+            sigs.push(`exportDefault ${val.name}=>${targetSig!}`);
+          } else {
+            sigs.push(`exportDefault ${val.name}`);
+          }
+        } else {
+          sigs.push(`exportDefault ${canonicalExprSlice(val, src)}`);
+        }
       }
+    } else if (s.kind === "exportAssign") {
+      sigs.push(`exportAssign ${canonicalExprSlice(s.value, src)}`);
+    } else if (s.kind === "exportAsNamespace") {
+      sigs.push(`exportAsNamespace ${s.name}`);
     }
   }
   sortStrings(sigs);
@@ -1123,12 +1433,26 @@ export function checkCompilerPackageGraph(
     filesByPkg.set(name, []);
   }
 
-  // Partition lower four layers by transitive closure of their canonical seeds so every
-  // dependency of a lower layer stays in that layer or below.
+  // Step 1: Pin every declared layer's explicit seeds to their declared layer first so a
+  // lower layer importing a higher layer's seed is caught as an upward violation instead
+  // of silently absorbing the higher layer's seed.
+  for (const spec of COMPILER_PACKAGES) {
+    let pinned: string[] = [];
+    for (const seed of spec.seeds) {
+      if (fileSet.has(seed) && !pkgByFile.has(seed)) {
+        pkgByFile.set(seed, spec.name);
+        pinned.push(seed);
+      }
+    }
+    filesByPkg.set(spec.name, pinned);
+  }
+
+  // Step 2: Partition remaining non-seed files for the lower four layers by transitive
+  // closure of each layer's seeds without overwriting higher-layer pinned seeds.
   for (const spec of COMPILER_PACKAGES) {
     if (spec.name === "tools") continue;
     const reached = reachableFiles(spec.seeds, fileSet, edges);
-    let assigned: string[] = [];
+    let assigned: string[] = [...(filesByPkg.get(spec.name) ?? [])];
     for (const f of reached) {
       if (!pkgByFile.has(f)) {
         pkgByFile.set(f, spec.name);
@@ -1139,8 +1463,8 @@ export function checkCompilerPackageGraph(
     filesByPkg.set(spec.name, assigned);
   }
 
-  // Remaining files belong to `tools`.
-  let toolsFiles: string[] = [];
+  // Step 3: Remaining files belong to `tools`.
+  let toolsFiles: string[] = [...(filesByPkg.get("tools") ?? [])];
   for (const f of files) {
     if (!pkgByFile.has(f)) {
       pkgByFile.set(f, "tools");
@@ -1329,7 +1653,17 @@ export function generateWorkspacePlan(srcDir: string): WorkspacePlan {
 
 // --- Package fingerprint cache serialization ---
 
-export function serializePackageCache(
+export type WorkspaceCacheState = {
+  ok: boolean;
+  schemaVersion: i64;
+  linkKind: string;
+  targetTriple: string;
+  packages: PackageCacheEntry[];
+};
+
+export function serializeWorkspaceCache(
+  linkKind: string,
+  targetTriple: string,
   entries: Ref<PackageCacheEntry[]>,
 ): string {
   let parts: string[] = [];
@@ -1338,22 +1672,55 @@ export function serializePackageCache(
       `{"name":${JSON.stringify(e.name)},"sourceHash":${JSON.stringify(e.sourceHash)},"interfaceHash":${JSON.stringify(e.interfaceHash)},"fileCount":${e.fileCount},"abiFingerprint":${JSON.stringify(e.abiFingerprint)},"libraryPath":${JSON.stringify(e.libraryPath)},"manifestPath":${JSON.stringify(e.manifestPath)}}`,
     );
   }
-  return `{"schemaVersion":1,"packages":[${parts.join(",")}]}\n`;
+  return `{"schemaVersion":1,"linkKind":${JSON.stringify(linkKind)},"targetTriple":${JSON.stringify(targetTriple)},"packages":[${parts.join(",")}]}\n`;
+}
+
+export function serializePackageCache(
+  entries: Ref<PackageCacheEntry[]>,
+): string {
+  return serializeWorkspaceCache("", "", entries);
 }
 
 type RawCacheDoc = {
   schemaVersion?: i64;
+  linkKind?: string;
+  targetTriple?: string;
   packages?: PackageCacheEntry[];
 };
 
-export function parsePackageCache(text: string): PackageCacheEntry[] {
+export function parseWorkspaceCache(text: string): WorkspaceCacheState {
   try {
     const doc = JSON.parse<RawCacheDoc>(text);
-    if (doc.packages === undefined) return [];
-    return [...doc.packages!];
+    if (doc.schemaVersion !== 1 || doc.packages === undefined) {
+      return {
+        ok: false,
+        schemaVersion: doc.schemaVersion ?? 0,
+        linkKind: doc.linkKind ?? "",
+        targetTriple: doc.targetTriple ?? "",
+        packages: [],
+      };
+    }
+    return {
+      ok: true,
+      schemaVersion: 1,
+      linkKind: doc.linkKind ?? "",
+      targetTriple: doc.targetTriple ?? "",
+      packages: [...doc.packages!],
+    };
   } catch (_e) {
-    return [];
+    return {
+      ok: false,
+      schemaVersion: 0,
+      linkKind: "",
+      targetTriple: "",
+      packages: [],
+    };
   }
+}
+
+export function parsePackageCache(text: string): PackageCacheEntry[] {
+  const parsed = parseWorkspaceCache(text);
+  return parsed.ok ? parsed.packages : [];
 }
 
 // --- Text and JSON formatters ---
