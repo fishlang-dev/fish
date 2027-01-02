@@ -9592,6 +9592,7 @@ export function runtimeUnits(
   for (const spec of fishRuntimeUnits(activeOverrides)) {
     const needed =
       spec.group === "core" ||
+      spec.name === "executor" ||
       (spec.name === "unicode" && callsUnicode(ir)) ||
       (spec.name === "zones" && callsZones(ir)) ||
       (spec.name === "tls" && callsTls(ir)) ||
@@ -9607,6 +9608,10 @@ export function runtimeUnits(
       throw new IoError(
         `fishc: runtime unit '${spec.name}' has no Fish port at ${fishPath}`,
       );
+    let unitInputs: string[] = [fishPath];
+    if (spec.name === "executor") {
+      unitInputs.push(join(sourceRoot(), "src/runtime/fish/executor_core.fsh"));
+    }
     fishPorts.push({
       name: `runtime-fish-${spec.name}`,
       args: [
@@ -9615,7 +9620,7 @@ export function runtimeUnits(
         ...(release ? ["--release"] : none),
         ...(target.triple !== "" ? ["--target", target.triple] : none),
       ],
-      inputs: [fishPath],
+      inputs: unitInputs,
     });
   }
   const shim = cShimLines(ir);
