@@ -64,7 +64,18 @@ export function safeDiv(a: i64, b: i64): i64 throws Error {
 @pg
 export function boom(n: i64): i64 {
   if (n === 0) panic("pg panic test");
+  if (n < 0) panic("second pg panic");
   return n + 1;
+}
+
+@pg({ strict: false })
+export function nonStrictGreet(name: string): string {
+  return \`strictless: \${name}\`;
+}
+
+@pg
+export function pageSlice(order: i32, limit: i32): i32 {
+  return order + limit;
 }
 
 export function internalHelper(x: i64): i64 {
@@ -117,30 +128,36 @@ relocatable = true
   );
   assert(
     made.sql.includes(
-      "CREATE FUNCTION add32(a integer, b integer)\nRETURNS integer\nAS 'MODULE_PATHNAME', 'fishpg_add32'\nLANGUAGE C STRICT IMMUTABLE PARALLEL SAFE;",
+      'CREATE FUNCTION add32("a" integer, "b" integer)\nRETURNS integer\nAS \'MODULE_PATHNAME\', \'fishpg_add32\'\nLANGUAGE C STRICT IMMUTABLE PARALLEL SAFE;',
     ),
-    "add32 SQL includes STRICT IMMUTABLE PARALLEL SAFE",
+    "add32 SQL includes quoted params and STRICT IMMUTABLE PARALLEL SAFE",
   );
   assert(
     made.sql.includes(
-      "CREATE FUNCTION scale_val(x double precision, factor double precision)\nRETURNS double precision\nAS 'MODULE_PATHNAME', 'fishpg_scale'\nLANGUAGE C STRICT;",
+      'CREATE FUNCTION scale_val("x" double precision, "factor" double precision)\nRETURNS double precision\nAS \'MODULE_PATHNAME\', \'fishpg_scale\'\nLANGUAGE C STRICT;',
     ),
     "@pg custom SQL name maps to fishpg_scale",
   );
   assert(
     made.sql.includes(
-      "CREATE FUNCTION maybeDouble(n bigint)\nRETURNS bigint\nAS 'MODULE_PATHNAME', 'fishpg_maybeDouble'\nLANGUAGE C;",
+      'CREATE FUNCTION maybeDouble("n" bigint)\nRETURNS bigint\nAS \'MODULE_PATHNAME\', \'fishpg_maybeDouble\'\nLANGUAGE C;',
     ),
     "nullable parameter omits STRICT",
   );
   assert(
     made.sql.includes(
-      "CREATE FUNCTION greet(name text)\nRETURNS text\nAS 'MODULE_PATHNAME', 'fishpg_greet'\nLANGUAGE C STRICT;",
+      'CREATE FUNCTION greet("name" text)\nRETURNS text\nAS \'MODULE_PATHNAME\', \'fishpg_greet\'\nLANGUAGE C STRICT;',
     ),
     "string maps to text",
   );
+  assert(
+    made.sql.includes(
+      'CREATE FUNCTION pageSlice("order" integer, "limit" integer)\nRETURNS integer\nAS \'MODULE_PATHNAME\', \'fishpg_pageSlice\'\nLANGUAGE C STRICT;',
+    ),
+    "reserved SQL keyword parameter names are double-quoted",
+  );
 
-  // Verify C glue contains required Postgres V1 macros and panic hook.
+  // Verify C glue contains required Postgres V1 macros, memory context restore, PG_FREE_IF_COPY, and panic hook.
   assert(made.glue.includes("PG_MODULE_MAGIC;"), "glue emits PG_MODULE_MAGIC");
   assert(
     made.glue.includes("PG_FUNCTION_INFO_V1(fishpg_add32);"),
@@ -157,12 +174,24 @@ relocatable = true
   assert(
     made.glue.includes("void fishpg_panicked(void)") &&
       made.glue.includes("fsh_rt_unwinding()") &&
+      made.glue.includes("fsh_rt_unwind_clear();") &&
       made.glue.includes("ereport(ERROR,"),
-    "glue converts Fish panics to ereport(ERROR)",
+    "glue converts Fish panics to ereport(ERROR) and clears unwind state",
   );
   assert(
-    made.glue.includes("PG_TRY();") && made.glue.includes("PG_CATCH();"),
-    "glue guards cstring_to_text_with_len with PG_TRY/PG_CATCH",
+    made.glue.includes("PG_TRY();") &&
+      made.glue.includes("PG_CATCH();") &&
+      made.glue.includes("text *volatile res = NULL;") &&
+      made.glue.includes("MemoryContextSwitchTo(oldcontext);"),
+    "glue guards cstring_to_text_with_len with volatile res and MemoryContextSwitchTo",
+  );
+  assert(
+    made.glue.includes("PG_FREE_IF_COPY(t0, 0);"),
+    "glue frees detoasted text inputs with PG_FREE_IF_COPY",
+  );
+  assert(
+    made.glue.includes("ERRCODE_NULL_VALUE_NOT_ALLOWED"),
+    "glue guards non-nullable params in non-STRICT functions",
   );
 });
 
@@ -257,6 +286,11 @@ typedef struct {
 #define ERRCODE_INTERNAL_ERROR 1001
 #define ERRCODE_EXTERNAL_ROUTINE_EXCEPTION 1002
 #define ERRCODE_OUT_OF_MEMORY 1003
+#define ERRCODE_NULL_VALUE_NOT_ALLOWED 1004
+
+typedef void *MemoryContext;
+#define CurrentMemoryContext ((MemoryContext)0)
+static inline MemoryContext MemoryContextSwitchTo(MemoryContext ctx) { return ctx; }
 
 extern void mock_pg_ereport(int32_t code, const char *msg);
 
@@ -383,6 +417,7 @@ static inline Datum mock_f64_to_datum(double f) {
 #define PG_RETURN_TEXT_P(x) return (Datum)(uintptr_t)(x)
 #define PG_RETURN_NULL() do { fcinfo->isnull = true; return (Datum)0; } while (0)
 #define PG_RETURN_VOID() return (Datum)0
+#define PG_FREE_IF_COPY(ptr, n) ((void)(ptr), (void)(n))
 
 #endif
 `;
@@ -469,8 +504,12 @@ int main(int argc, char **argv) {
   V1Fn fn_maybeGreet = (V1Fn)dlsym(h, "fishpg_maybeGreet");
   V1Fn fn_safeDiv = (V1Fn)dlsym(h, "fishpg_safeDiv");
   V1Fn fn_boom = (V1Fn)dlsym(h, "fishpg_boom");
+  V1Fn fn_nonStrictGreet = (V1Fn)dlsym(h, "fishpg_nonStrictGreet");
+  typedef const char *(*UnwindingFn)(void);
+  UnwindingFn fn_unwinding = (UnwindingFn)dlsym(h, "fsh_rt_unwinding");
   check(fn_add32 && fn_add64 && fn_scale && fn_isEven && fn_greet &&
-        fn_maybeDouble && fn_maybeGreet && fn_safeDiv && fn_boom,
+        fn_maybeDouble && fn_maybeGreet && fn_safeDiv && fn_boom &&
+        fn_nonStrictGreet && fn_unwinding,
         "all V1 symbols resolved");
 
   FunctionCallInfoBaseData fc;
@@ -566,7 +605,7 @@ int main(int argc, char **argv) {
     check(strstr(g_last_errmsg, "division by zero") != NULL, "safeDiv errmsg");
   }
 
-  // 9. Fish panic -> fishpg_panicked -> ereport(ERROR), process survives
+  // 9. Fish panic -> fishpg_panicked -> ereport(ERROR), process survives and unwind state clears
   g_err_armed = 1;
   if (setjmp(g_err_jmp) == 0) {
     memset(&fc, 0, sizeof(fc));
@@ -578,8 +617,36 @@ int main(int argc, char **argv) {
     check(g_last_errcode == ERRCODE_INTERNAL_ERROR, "panic errcode");
     check(strstr(g_last_errmsg, "pg panic test") != NULL, "panic reason preserved");
   }
+  check(fn_unwinding() == NULL, "fsh_rt_unwinding() cleared after first caught panic");
 
-  // Verify the extension still works cleanly after catching a panic.
+  // Trigger a second distinct panic to verify unwind state is not poisoned.
+  g_err_armed = 1;
+  if (setjmp(g_err_jmp) == 0) {
+    memset(&fc, 0, sizeof(fc));
+    fc.nargs = 1;
+    fc.args[0].value = (Datum)(intptr_t)(-1);
+    (void)fn_boom(&fc);
+    check(0, "boom(-1) should have panicked into ereport");
+  } else {
+    check(g_last_errcode == ERRCODE_INTERNAL_ERROR, "second panic errcode");
+    check(strstr(g_last_errmsg, "second pg panic") != NULL, "second panic reason preserved");
+  }
+  check(fn_unwinding() == NULL, "fsh_rt_unwinding() cleared after second caught panic");
+
+  // 10. @pg({ strict: false }) with non-nullable string param rejects SQL NULL via ereport(ERROR)
+  g_err_armed = 1;
+  if (setjmp(g_err_jmp) == 0) {
+    memset(&fc, 0, sizeof(fc));
+    fc.nargs = 1;
+    fc.args[0].isnull = true;
+    (void)fn_nonStrictGreet(&fc);
+    check(0, "nonStrictGreet(NULL) should have raised ERRCODE_NULL_VALUE_NOT_ALLOWED");
+  } else {
+    check(g_last_errcode == ERRCODE_NULL_VALUE_NOT_ALLOWED, "non-strict null errcode");
+    check(strstr(g_last_errmsg, "argument 1 must not be null") != NULL, "non-strict null errmsg");
+  }
+
+  // Verify the extension still works cleanly after catching panics and errors.
   memset(&fc, 0, sizeof(fc));
   fc.nargs = 2;
   fc.args[0].value = (Datum)(intptr_t)7;

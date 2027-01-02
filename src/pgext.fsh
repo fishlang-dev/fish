@@ -357,6 +357,14 @@ function collectPgExports(program: Ref<Stmt[]>): PgExport[] {
       );
     }
 
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(f.name)) {
+      throw refuse(
+        `invalid Postgres extension function name '${f.name}'`,
+        f.start,
+        f.end,
+      );
+    }
+
     let params: PgParam[] = [];
     let anyNullableParam = false;
     for (const p of f.params) {
@@ -369,6 +377,13 @@ function collectPgExports(program: Ref<Stmt[]>): PgExport[] {
       ) {
         throw refuse(
           `Postgres extension function '${f.name}' parameters must be plain typed identifiers`,
+          p.start,
+          p.end,
+        );
+      }
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(p.pattern.name)) {
+        throw refuse(
+          `invalid Postgres SQL parameter name '${p.pattern.name}'`,
           p.start,
           p.end,
         );
@@ -664,6 +679,7 @@ function generateCGlue(exports: Ref<PgExport[]>): string {
     "PG_MODULE_MAGIC;",
     "",
     "extern const char *fsh_rt_unwinding(void);",
+    "extern void fsh_rt_unwind_clear(void);",
     "",
     "static _Thread_local char fishpg_errbuf[1024];",
     "static _Thread_local int32_t fishpg_errset = 0;",
@@ -688,20 +704,23 @@ function generateCGlue(exports: Ref<PgExport[]>): string {
     "  } else {",
     '    memcpy(msg, "fish panicked", 14);',
     "  }",
+    "  fsh_rt_unwind_clear();",
     "  ereport(ERROR,",
     "          (errcode(ERRCODE_INTERNAL_ERROR),",
     '           errmsg("%s", msg)));',
     "}",
     "",
     "void *fishpg_make_text(const uint8_t *data, int64_t len) {",
-    "  if (len < 0) len = 0;",
-    "  text *res = NULL;",
+    "  if (len < 0 || len > 2147483643) return NULL;",
+    "  MemoryContext oldcontext = CurrentMemoryContext;",
+    "  text *volatile res = NULL;",
     "  PG_TRY();",
     "  {",
     '    res = cstring_to_text_with_len(data != NULL ? (const char *)data : "", (int)len);',
     "  }",
     "  PG_CATCH();",
     "  {",
+    "    MemoryContextSwitchTo(oldcontext);",
     "    FlushErrorState();",
     "    res = NULL;",
     "  }",
@@ -736,9 +755,19 @@ function generateCGlue(exports: Ref<PgExport[]>): string {
     lines.push("  fishpg_errbuf[0] = '\\0';");
 
     let callArgs: string[] = [];
+    let freeTextLines: string[] = [];
     for (let i: usize = 0; i < e.params.length; i++) {
       const p: Ref<PgParam> = e.params[i]!;
       const idx = `${i}`;
+      if (!e.strict && !p.type.nullable) {
+        lines.push(`  if (PG_ARGISNULL(${idx})) {`);
+        lines.push("    ereport(ERROR,");
+        lines.push("            (errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED),");
+        lines.push(
+          `             errmsg("argument ${i + 1} must not be null")));`,
+        );
+        lines.push("  }");
+      }
       if (p.type.nullable) {
         lines.push(
           `  int32_t p${idx}_null = PG_ARGISNULL(${idx}) ? 1 : 0;`,
@@ -747,10 +776,11 @@ function generateCGlue(exports: Ref<PgExport[]>): string {
       }
       if (p.type.scalar === "string") {
         if (p.type.nullable) {
+          lines.push(`  text *t${idx} = NULL;`);
           lines.push(`  const uint8_t *p${idx}_ptr = NULL;`);
           lines.push(`  int64_t p${idx}_len = 0;`);
           lines.push(`  if (!p${idx}_null) {`);
-          lines.push(`    text *t${idx} = PG_GETARG_TEXT_PP(${idx});`);
+          lines.push(`    t${idx} = PG_GETARG_TEXT_PP(${idx});`);
           lines.push(
             `    p${idx}_ptr = (const uint8_t *)VARDATA_ANY(t${idx});`,
           );
@@ -758,6 +788,9 @@ function generateCGlue(exports: Ref<PgExport[]>): string {
             `    p${idx}_len = (int64_t)VARSIZE_ANY_EXHDR(t${idx});`,
           );
           lines.push("  }");
+          freeTextLines.push(
+            `  if (t${idx} != NULL) PG_FREE_IF_COPY(t${idx}, ${idx});`,
+          );
         } else {
           lines.push(`  text *t${idx} = PG_GETARG_TEXT_PP(${idx});`);
           lines.push(
@@ -766,6 +799,7 @@ function generateCGlue(exports: Ref<PgExport[]>): string {
           lines.push(
             `  int64_t p${idx}_len = (int64_t)VARSIZE_ANY_EXHDR(t${idx});`,
           );
+          freeTextLines.push(`  PG_FREE_IF_COPY(t${idx}, ${idx});`);
         }
         callArgs.push(`p${idx}_ptr`);
         callArgs.push(`p${idx}_len`);
@@ -804,6 +838,8 @@ function generateCGlue(exports: Ref<PgExport[]>): string {
     } else {
       lines.push(`  ${cAbiType(e.returns.scalar)} res = ${callLine};`);
     }
+
+    for (const fl of freeTextLines) lines.push(fl);
 
     lines.push("  if (fishpg_errset) {");
     lines.push("    fishpg_errset = 0;");
@@ -864,7 +900,7 @@ function generateSql(exports: Ref<PgExport[]>, extName: string): string {
   for (const e of exports) {
     let params: string[] = [];
     for (const p of e.params) {
-      params.push(`${p.name} ${pgSqlType(p.type.scalar)}`);
+      params.push(`"${p.name}" ${pgSqlType(p.type.scalar)}`);
     }
     let attrs: string[] = ["LANGUAGE C"];
     if (e.strict) attrs.push("STRICT");
@@ -888,10 +924,11 @@ function generateControl(
   comment: string,
 ): string {
   const escapedComment = comment.replaceAll("'", "''");
+  const escapedVersion = version.replaceAll("'", "''");
   return [
     `# ${extName} extension`,
     `comment = '${escapedComment}'`,
-    `default_version = '${version}'`,
+    `default_version = '${escapedVersion}'`,
     `module_pathname = '$libdir/${extName}'`,
     "relocatable = true",
     "",
