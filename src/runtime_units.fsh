@@ -94,6 +94,14 @@ export const RUNTIME_UNITS: RuntimeUnitSpec[] = [
   unitSpec("image", "optional"),
   unitSpec("wasm", "optional"),
   unitSpec("sqlite", "optional"),
+  {
+    name: "executor",
+    cSource: "src/runtime/tasks.c",
+    fishSource: "src/runtime/fish/executor.fsh",
+    group: "optional",
+    defaultBackend: "c",
+    fishReady: false,
+  },
 ];
 
 export function runtimeUnitNames(): string[] {
