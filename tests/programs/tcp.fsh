@@ -758,7 +758,7 @@ async function main(): Promise<void> throws IoError {
   console.log(`${one}, ${two}`);
 }
 // case: tcp_cancelled_read_simulated
-// env: FISH_SIM_SEED=1
+// mode: sim
 // expect: read 3, raced
 // The simulated network's waits are told apart no more than the system's, and are waited anew.
 async function read(conn: Ref<TcpStream>): Promise<string> throws IoError {

@@ -3010,8 +3010,9 @@ export class Transfers<H extends CodegenHost> {
   }
 
   // After a C function the program declared returns, its errno is kept for lastError(); std's
-  // own C calls leave it alone.
+  // own C calls and `@signalSafe` bodies leave it alone.
   errnoKept(this: Mut<this>, target: InstanceId): void {
+    if (this.host.bodyAt(this.host.current).signalSafe === true) return;
     const foreign = this.host.bodyAt(target).foreign === true;
     const start = this.host.bodyAt(target).start;
     if (

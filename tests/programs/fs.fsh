@@ -1025,6 +1025,7 @@ async function main(): Promise<void> throws IoError {
   rmSync(dir, { recursive: true });
 }
 // case: fs_handle_overlapping_writes_simulated
+// mode: sim
 // env: FISH_SIM_SEED=3
 // expect: aaaabbbbcccc
 // The simulation makes blocking calls on one thread in any order, and writes still land in theirs.

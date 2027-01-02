@@ -68,6 +68,7 @@ import { taint } from "./taint.fsh";
 import { declaringName, refuseUnstable, warnings } from "./warnings.fsh";
 import { checkNoPanic } from "./nopanic.fsh";
 import { checkConstantTime } from "./constant_time.fsh";
+import { checkSignalSafe } from "./signalsafe.fsh";
 import { refuseHandedOn } from "./handedon.fsh";
 import { message } from "./messages.fsh";
 import { refuseHeldCopies } from "./heldcopies.fsh";
@@ -106,7 +107,12 @@ import type {
   TypeNode,
   TypeParam,
 } from "./parser.fsh";
-import { budgetMark, hasConstantTimeMark, markNote } from "./parser.fsh";
+import {
+  budgetMark,
+  hasConstantTimeMark,
+  hasSignalSafeMark,
+  markNote,
+} from "./parser.fsh";
 import {
   allowsOf,
   commentOptIns,
@@ -499,7 +505,13 @@ import {
   standIn,
 } from "./bodies.fsh";
 import { Destructuring } from "./destructuring.fsh";
-import { START_UP, awaitsIn, partsObject, partsAwaited } from "./startup.fsh";
+import {
+  START_UP,
+  awaitsIn,
+  madeConst,
+  partsObject,
+  partsAwaited,
+} from "./startup.fsh";
 import { deprecation, unstability } from "./docs.fsh";
 import { Control } from "./control.fsh";
 
@@ -2914,12 +2926,14 @@ function addBodyTo(tables: Mut<Tables>, f: Func): BodyId {
   const mustUse = markNote(f.marks, "mustUse");
   const budget = budgetMark(f.marks);
   const constantTime = hasConstantTimeMark(f.marks);
+  const signalSafe = hasSignalSafeMark(f.marks);
   const unstable = unstability(f.name, f.doc);
   let body = tables.arenas.addBody(f);
   if (deprecated !== undefined) body.deprecated = deprecated;
   if (mustUse !== undefined) body.mustUse = mustUse;
   if (budget !== undefined) body.budget = budget;
   if (constantTime) body.constantTime = true;
+  if (signalSafe) body.signalSafe = true;
   if (unstable !== undefined) body.unstable = unstable;
   return body.bodyId;
 }
@@ -3581,6 +3595,8 @@ class Checker
   settling: ClassId | undefined = undefined;
   // The classes as declared, and generic classes' definitions, before any body is checked.
   declaredClasses = new Set<ClassId>();
+  // Classes already queued or settled in reachable-only build mode.
+  settledClasses = new Set<ClassId>();
 
   constructor(
     tables: Tables,
@@ -5670,7 +5686,8 @@ class Checker
       const type = this.resolver().enumInstance(name, [], at).type;
       this.enums.set(name, { ...e, type });
     }
-    for (const c of [...this.classes.values()]) this.implementsSignatures(c);
+    if (!this.isReachableOnly())
+      for (const c of [...this.classes.values()]) this.implementsSignatures(c);
     // An enum with computed members is settled when first read; one nothing reads still reports
     // a bad initializer.
     for (const name of [...this.enums.keys()]) settleEnum(this, name);
@@ -5678,20 +5695,26 @@ class Checker
     this.declaredClasses = new Set<ClassId>([...this.registryState.unsettled]);
     const declaredClasses = new Set<ClassId>([...this.declaredClasses]);
     // A class's `implements` claims are checked before any body uses the class, so a refused one is
-    // reported at the class rather than at each use.
-    for (const c of declaredClasses) {
-      try {
-        this.registry().claims(c);
-      } catch (e) {
-        if (!(e instanceof CompileError)) throw e;
-        this.claimErrors.push(e.clone());
-        this.recover(e);
+    // reported at the class rather than at each use. In reachable-only mode, claims run when each
+    // class is reached and settled.
+    if (!this.isReachableOnly()) {
+      for (const c of declaredClasses) {
+        try {
+          this.registry().claims(c);
+        } catch (e) {
+          if (!(e instanceof CompileError)) throw e;
+          this.claimErrors.push(e.clone());
+          this.recover(e);
+        }
       }
     }
     this.inferBorrows();
     this.checkVersionedTypes();
     if (this.tables.session.plain === true) this.dropWritten();
-    for (const id of [...this.funcs]) {
+    const reachableOnly = this.isReachableOnly();
+    if (reachableOnly) this.registryState.unsettled = [];
+    const toCheck = reachableOnly ? this.reachableRoots() : [...this.funcs];
+    for (const id of toCheck) {
       const reported = this.errors.length;
       try {
         this.definingGeneric = this.instancing().generic(id);
@@ -5737,10 +5760,72 @@ class Checker
         );
       }
     }
+    if (!reachableOnly) this.checkTypedArrows(false);
+    if (this.errors.length === 0) this.moduleValues();
+    this.drain();
+    if (reachableOnly) this.checkTypedArrows(true);
+    this.verifyVersionedMigrations();
+    if (this.tables.moduleValues.length > 0) this.handedMembers();
+  }
+
+  private isReachableOnly(): boolean {
+    return this.tables.session.reachableOnly === true && !this.macros;
+  }
+
+  reachClass(this: Mut<this>, body: BodyId): void {
+    const owner = this.tables.arenas.bodyOf(body).owner;
+    if (owner === undefined) return;
+    const c = this.registryState.infoOf.get(owner!);
+    if (c !== undefined) this.reachClassId(c);
+  }
+
+  private reachClassId(this: Mut<this>, c: ClassId): void {
+    if (this.settledClasses.has(c)) return;
+    this.settledClasses.add(c);
+    this.registryState.unsettled.push(c);
+    const base = this.tables.arenas.classOf(c).base;
+    if (base !== undefined) this.reachClassId(base);
+  }
+
+  private startUpMakings(): Set<string> {
+    let out = new Set<string>();
+    for (const id of this.funcs) {
+      const b = this.tables.arenas.bodyOf(id);
+      if (b.name !== START_UP || b.closure !== undefined) continue;
+      for (const s of this.tables.arenas.treeOf(b.tree)) {
+        const name = madeConst(s);
+        if (name !== undefined) out.add(name);
+      }
+    }
+    return out;
+  }
+
+  private reachableRoots(): BodyId[] {
+    const makings = this.startUpMakings();
+    let roots: BodyId[] = [];
+    for (const id of this.funcs) {
+      const b = this.tables.arenas.bodyOf(id);
+      if (
+        id === this.main ||
+        b.name === START_UP ||
+        b.init === true ||
+        b.comptime === "block" ||
+        b.name.startsWith("tls ") ||
+        (this.library && b.exported === true) ||
+        (b.comptime === "const" && makings.has(b.name))
+      )
+        roots.push(id);
+    }
+    return roots;
+  }
+
+  /** @throws {CompileError} */
+  private checkTypedArrows(this: Mut<this>, onlyReached: boolean): void {
     while (this.typedArrows.length > 0) {
       const arrows = this.typedArrows.splice(0);
       for (let ai: usize = 0; ai < arrows.length; ai++) {
         const { body, type, arrow, name } = arrows[ai]!.clone();
+        if (onlyReached && !this.instancingState.instances.has(body)) continue;
         try {
           const want = this.resolveType(type);
           const got = this.functionTypeOf(
@@ -5793,10 +5878,6 @@ class Checker
         }
       }
     }
-    if (this.errors.length === 0) this.moduleValues();
-    this.drain();
-    this.verifyVersionedMigrations();
-    if (this.tables.moduleValues.length > 0) this.handedMembers();
   }
 
   // Runs all deferred independent move checks across worker threads (when enough work is queued)
@@ -6252,6 +6333,9 @@ class Checker
   /** @throws {CompileError} */
   drain(this: Mut<this>): void {
     const declaredClasses = new Set<ClassId>([...this.declaredClasses]);
+    const reachableOnly = this.isReachableOnly();
+    let heldSeen = new TypeSet<Type>();
+    let heldScanned = new Set<InstanceId>();
     let unsettledQueue: ClassId[] = [];
     let unsettledAt: usize = 0;
     // Once a body has failed, a generic body's or class's instances aren't checked: their
@@ -6265,8 +6349,25 @@ class Checker
       if (
         unsettledAt >= unsettledQueue.length &&
         this.instancingState.pendingHead >= this.instancingState.pending.length
-      )
+      ) {
+        if (reachableOnly && this.errors.length === 0) {
+          let foundHeld = false;
+          for (const id of [...this.done]) {
+            if (heldScanned.has(id)) continue;
+            heldScanned.add(id);
+            if (!this.tables.arenas.instanceOf(id).concrete) continue;
+            for (const c of this.classesHeld(id, heldSeen)) {
+              const cid = (c - CLASS_ASKER) as ClassId;
+              if (!this.settledClasses.has(cid)) {
+                this.reachClassId(cid);
+                foundHeld = true;
+              }
+            }
+          }
+          if (foundHeld) continue;
+        }
         break;
+      }
       if (this.errors.length > 0) {
         this.instancingState.pending = [];
         this.instancingState.pendingHead = 0;
@@ -6294,6 +6395,7 @@ class Checker
             unsettledAt = 0;
           }
           this.settling = next;
+          this.settledClasses.add(next);
           // A generic class's definition, like a generic function's, leaves a member needing types
           // only each instance can compute to be checked in each instance of the class; so does an
           // instance of it made with a definition's placeholders.
@@ -6304,6 +6406,21 @@ class Checker
           const defining =
             placeholder ||
             [...this.genericClassesState.defined.values()].includes(next);
+          if (reachableOnly && defining) {
+            this.settling = undefined;
+            continue;
+          }
+          if (reachableOnly) {
+            try {
+              this.registry().claims(next);
+            } catch (e) {
+              if (!(e instanceof CompileError)) throw e;
+              this.claimErrors.push(e.clone());
+              this.recover(e);
+            }
+            const base = this.tables.arenas.classOf(next).base;
+            if (base !== undefined) this.reachClassId(base);
+          }
           const literal = this.tables.typing
             .rec(this.tables.arenas.classOf(next).type)
             .name.startsWith(OBJECT_CLASS);
@@ -6312,7 +6429,8 @@ class Checker
           // definition's and each concrete one's. One made with another body's placeholders
           // stands for no code.
           if (
-            this.tables.arenas.classOf(next).scope.size > 0 &&
+            (reachableOnly ||
+              this.tables.arenas.classOf(next).scope.size > 0) &&
             (!placeholder ||
               [...this.genericClassesState.defined.values()].includes(next))
           ) {
@@ -6326,7 +6444,9 @@ class Checker
             }
           }
           for (const f of members) {
-            if (!defining && this.calledOnly(next, f)) continue;
+            if (reachableOnly) {
+              if (!this.neededOnSettle(next, f)) continue;
+            } else if (!defining && this.calledOnly(next, f)) continue;
             const reported = this.errors.length;
             // An object literal's class has a field type only in each instance.
             if (defining && literal) {
@@ -6459,6 +6579,58 @@ class Checker
       info.methods.get(ASYNC_DISPOSE) !== f &&
       info.methods.get("__inspect") !== f
     );
+  }
+
+  // Members of a reached concrete class that must be checked when the class is settled in
+  // reachable-only mode even with no direct call site: lifecycle hooks, `@json.default` helpers,
+  // overrides of base members, and explicit `implements` members on user classes.
+  /** @throws {CompileError} */
+  private neededOnSettle(
+    this: Mut<this>,
+    c: ClassId,
+    f: BodyId,
+  ): boolean throws CompileError {
+    if (this.instancing().generic(f)) return false;
+    const info = this.tables.arenas.classOf(c);
+    if (
+      f === info.constructor ||
+      info.methods.get(DISPOSE) === f ||
+      info.methods.get(ASYNC_DISPOSE) === f ||
+      info.methods.get("__inspect") === f ||
+      info.methods.get("equals") === f
+    )
+      return true;
+    const json = this.tables.typing.rec(info.type).json;
+    if (json !== undefined) {
+      for (const a of json) {
+        if (a.computed !== undefined && info.statics.get(a.computed!) === f)
+          return true;
+      }
+    }
+    if (info.base !== undefined) {
+      const base = this.tables.arenas.classOf(info.base!);
+      const memberTables: ("methods" | "getters" | "setters")[] = [
+        "methods",
+        "getters",
+        "setters",
+      ];
+      for (const table of memberTables) {
+        for (const [name, memberId] of membersOf(info, table)) {
+          if (memberId !== f) continue;
+          if (inheritedId(this.tables.arenas, base, table, name) !== undefined)
+            return true;
+        }
+      }
+    }
+    const node = this.tables.arenas.classNodeOf(c);
+    if (node.implements.length > 0 && !this.inStd(node.start)) {
+      for (const table of ["methods", "getters", "setters"]) {
+        for (const [, memberId] of membersOf(info, table)) {
+          if (memberId === f) return true;
+        }
+      }
+    }
+    return false;
   }
 
   private inStd(at: usize): boolean {
@@ -6988,6 +7160,7 @@ class Checker
     this.tables.typing.layOutForCodegen();
     checkNoPanic(this.tables, compiledIds);
     checkConstantTime(this.tables, compiledIds);
+    checkSignalSafe(this.tables, compiledIds);
     refuseHandedOn(this.tables, compiledIds);
     refuseHeldCopies(this.tables, compiledIds);
     refuseCrossings(this.tables, this.closureBodies, compiledIds);
@@ -9524,6 +9697,7 @@ class Checker
       return;
     // Checked early, a definition is still one: what only an instance can compute isn't its error.
     const body = this.tables.arenas.instanceOf(written).body;
+    if (this.tables.arenas.bodyOf(body).js !== undefined) return;
     const reported = this.errors.length;
     const outer = this.definingGeneric;
     const seen = this.perInstanceSeen;
@@ -9664,6 +9838,27 @@ class Checker
     );
   }
 
+  // In reachable-only mode, generic definitions are not checked eagerly in `runBodies()`, so
+  // check an instance's generic definition before entering `checkBody(id)` to avoid nesting
+  // `asWritten` inside an active instance check and mutating its shared AST/tables mid-pass.
+  /** @throws {CompileError} */
+  private needsWritten(this: Mut<this>, id: InstanceId): boolean {
+    if (this.isReachableOnly()) {
+      const f = bodyOf(this.tables.arenas, this.tables.arenas.instanceOf(id));
+      if (f.closure !== undefined) return false;
+      const written = this.writtenOf(id);
+      if (
+        written !== undefined &&
+        written !== id &&
+        !this.done.has(written) &&
+        !this.inProgress.has(written)
+      )
+        return true;
+      return false;
+    }
+    return this.marksWait(id);
+  }
+
   // Checks an instance with its type arguments in scope.
   /** @throws {CompileError} */
   checkBody(this: Mut<this>, id: InstanceId): void {
@@ -9672,7 +9867,7 @@ class Checker
       this.tables.arenas.instanceOf(id).body,
     );
     checkStack(this.tables.checkFloor, bodySpan.start, bodySpan.end);
-    if (this.marksWait(id)) {
+    if (this.needsWritten(id)) {
       this.asWritten(id);
       if (this.done.has(id)) return;
     }
@@ -14639,6 +14834,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       blocking: marks?.blocking,
       noPanic: marks?.noPanic,
       constantTime: marks?.constantTime,
+      signalSafe: marks?.signalSafe,
       hints: marks?.hints?.slice(),
       mustUse: marks?.mustUse,
       budget: marks?.budget,

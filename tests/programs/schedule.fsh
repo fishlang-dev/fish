@@ -20,6 +20,7 @@ async function main() {
   }
 }
 // case: schedule_signal_stops
+// mode: sim
 // expect: stopped
 async function job(signal: AbortSignal) {
   console.log("ran");
