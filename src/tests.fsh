@@ -2,6 +2,21 @@ import { readFileSync, realpathSync } from "std:fs";
 import { availableParallelism } from "std:os";
 import { spawn, type ChildProcess } from "std:child_process";
 import { dirname, join, relative } from "std:path";
+import {
+  emptySimCacheStats,
+  hashBinary,
+  hashSnapshotDir,
+  hasPendingSnapshotWrites,
+  isSimCacheDisabled,
+  isSimCacheEligibleFile,
+  readSimTestResult,
+  SIM_TEST_CACHE_VERSION,
+  simTestKey,
+  writeSimTestResult,
+  type SimCacheStats,
+  type SimTestKeyInput,
+  type SimTestResult,
+} from "./simtestcache.fsh";
 import type { Reporter } from "./coverage.fsh";
 import {
   colorizeFailureOutput,
@@ -1853,6 +1868,8 @@ export type RunOptions = {
   sim: boolean;
   seed: u64;
   seeds: usize;
+  noCache?: boolean;
+  simCacheDir?: string;
   propSeed?: u64;
   docs: boolean;
   interpret: boolean;
@@ -2115,6 +2132,7 @@ export function runDefaults(): RunOptions {
     sim: false,
     seed: 1 as u64,
     seeds: 1,
+    noCache: false,
     docs: true,
     interpret: false,
     checkUnsafe: false,
@@ -2242,6 +2260,7 @@ export async function runTests(
   releaseRuns?: ReleaseRuns,
 ): Promise<i64> {
   let unused: string[] = [];
+  let stats = emptySimCacheStats();
   return await runTestsCore(
     running,
     binary,
@@ -2257,6 +2276,43 @@ export async function runTests(
     unused,
     false,
     releaseRuns,
+    stats,
+  );
+}
+
+// Like `runTests`, reporting simulation result cache hit/miss/write counts in `simStats`.
+export async function runTestsWithStats(
+  running: Mut<Set<i32>>,
+  binary: string,
+  tests: Ref<Test[]>,
+  first: Ref<usize[]>,
+  cwd: string,
+  options: Ref<RunOptions>,
+  known: Ref<Map<usize, Outcome>>,
+  times: Mut<Map<string, f64>>,
+  failing: Mut<Set<usize>>,
+  savedSeeds: Ref<Map<usize, u64>>,
+  failingSeeds: Mut<Map<usize, u64>>,
+  simStats: Mut<SimCacheStats>,
+  releaseRuns?: ReleaseRuns,
+): Promise<i64> {
+  let unused: string[] = [];
+  return await runTestsCore(
+    running,
+    binary,
+    tests,
+    first,
+    cwd,
+    options,
+    known,
+    times,
+    failing,
+    savedSeeds,
+    failingSeeds,
+    unused,
+    false,
+    releaseRuns,
+    simStats,
   );
 }
 
@@ -2276,6 +2332,7 @@ export async function runTestsCapturing(
   captured: Mut<string[]>,
   releaseRuns?: ReleaseRuns,
 ): Promise<i64> {
+  let stats = emptySimCacheStats();
   return await runTestsCore(
     running,
     binary,
@@ -2291,6 +2348,7 @@ export async function runTestsCapturing(
     captured,
     true,
     releaseRuns,
+    stats,
   );
 }
 
@@ -2311,6 +2369,7 @@ async function runTestsCore(
   captured: Mut<string[]>,
   capture: boolean,
   releaseRuns: Ref<ReleaseRuns | undefined>,
+  simStats: Mut<SimCacheStats>,
 ): Promise<i64> {
   const begun = performance.now();
   let order: usize[] = [];
@@ -2365,16 +2424,91 @@ async function runTestsCore(
   let done: (Outcome | undefined)[] = [];
   // How long each test started natively ran, in milliseconds.
   let took: (f64 | undefined)[] = [];
+  const useSimCache =
+    options.sim &&
+    !isSimCacheDisabled(options.noCache === true) &&
+    !options.update &&
+    options.coverage === undefined &&
+    options.repeat <= 1 &&
+    options.image === undefined;
+  const simCacheRoot = options.simCacheDir ?? "";
+  const primaryBinHash = useSimCache ? (hashBinary(binary) ?? "") : "";
+  const releaseBinHash =
+    useSimCache && releaseRuns !== undefined
+      ? (hashBinary(releaseRuns!.binary) ?? "")
+      : "";
+  let fileEligible = new Map<string, boolean>();
+  let caseSimKey: string[] = [];
+  let cachedHit: boolean[] = [];
+  let simHits: i64 = 0;
+  let simMisses: i64 = 0;
+  let simWrites: i64 = 0;
   for (let at: usize = 0; at < cases.length; at++) {
     took.push(undefined);
+    caseSimKey.push("");
+    cachedHit.push(false);
     const test: Ref<Test> = tests[cases[at]!.testAt]!;
     const o = cases[at]!.seed === undefined ? known.get(test.index) : undefined;
     // A skipped or todo test is never started.
-    if (test.mark !== undefined) done.push({ passed: true, output: "" });
-    else
-      done.push(
-        o === undefined ? undefined : { passed: o.passed, output: o.output },
-      );
+    if (test.mark !== undefined) {
+      done.push({ passed: true, output: "" });
+      continue;
+    }
+    if (o !== undefined) {
+      done.push({ passed: o.passed, output: o.output });
+      continue;
+    }
+    if (useSimCache && cases[at]!.seed !== undefined) {
+      const modPath = test.module.path;
+      let eligible = fileEligible.get(modPath);
+      if (eligible === undefined) {
+        eligible = isSimCacheEligibleFile(modPath);
+        fileEligible.set(modPath.clone(), eligible!);
+      }
+      const releaseIndex =
+        releaseRuns === undefined
+          ? undefined
+          : releaseRuns!.indices.get(test.index);
+      const runBinHash =
+        releaseIndex === undefined ? primaryBinHash : releaseBinHash;
+      const runIndex = releaseIndex === undefined ? test.index : releaseIndex!;
+      if (eligible! && runBinHash !== "") {
+        const snapDir = join(snapshotsOf(binary), String(test.index));
+        const keyInput: SimTestKeyInput = {
+          binaryHash: runBinHash.clone(),
+          testId: `${test.module.file}\0${test.name}\0${runIndex}`,
+          simSeed: String(cases[at]!.seed!),
+          propSeed:
+            options.propSeed === undefined ? "" : String(options.propSeed!),
+          leaks: test.leaks,
+          allocs: false,
+          budgetReport: true,
+          args: [String(runIndex)],
+          stdinHash: "",
+          env: [],
+          snapshotHash: hashSnapshotDir(snapDir),
+          os: process.platform,
+          arch: process.arch,
+        };
+        const key = simTestKey(keyInput);
+        caseSimKey[at] = key.clone();
+        const cached = readSimTestResult(key, simCacheRoot);
+        if (cached !== undefined) {
+          simHits++;
+          cachedHit[at] = true;
+          took[at] = 0;
+          done.push({
+            passed: true,
+            output: cached!.output,
+            skip: cached!.skip,
+            budgets: cached!.budgets,
+          });
+          continue;
+        }
+        simMisses++;
+      }
+    }
+    done.push(undefined);
   }
   let next: usize = 0;
   let shown: usize = 0;
@@ -2547,6 +2681,7 @@ async function runTestsCore(
         ownSkips++;
       }
       const seedTag = c.seed !== undefined ? ` (seed ${c.seed!})` : "";
+      const cachedTag = cachedHit[shown]! ? " (cached)" : "";
       const way = !options.interpret
         ? ""
         : c.seed === undefined && known.has(test.index)
@@ -2597,7 +2732,7 @@ async function runTestsCore(
         });
       else if (options.quiet !== true)
         process.stdout.write(
-          `${verdict} ${test.module.file} > ${test.name}${seedTag}${way}${timing}${why !== undefined && why !== "" ? `: ${why}` : ""}\n${output}`,
+          `${verdict} ${test.module.file} > ${test.name}${seedTag}${cachedTag}${way}${timing}${why !== undefined && why !== "" ? `: ${why}` : ""}\n${output}`,
         );
       shown++;
       bailed = options.bail && !o.passed;
@@ -2658,8 +2793,33 @@ async function runTestsCore(
         ? printed(both[0], ran.expect!)
         : o;
     if (split.budgets.length > 0) final.budgets = split.budgets;
+    if (
+      useSimCache &&
+      caseSimKey[event.at]! !== "" &&
+      final.passed &&
+      final.skip === undefined
+    ) {
+      const snapDir = join(snapshotsOf(binary), String(ran.index));
+      if (!hasPendingSnapshotWrites(snapDir)) {
+        const entry: SimTestResult = {
+          version: SIM_TEST_CACHE_VERSION,
+          key: caseSimKey[event.at]!.clone(),
+          passed: true,
+          stdout: both[0],
+          stderr: split.stderr,
+          exitCode: event.code,
+          output: final.output.clone(),
+          budgets:
+            final.budgets === undefined ? undefined : final.budgets!.clone(),
+        };
+        if (writeSimTestResult(entry, simCacheRoot)) simWrites++;
+      }
+    }
     done[event.at] = final;
   }
+  simStats.hits += simHits;
+  simStats.misses += simMisses;
+  simStats.writes += simWrites;
   const total = options.showOutput
     ? ` in ${Math.round(performance.now() - begun) as i64} ms`
     : "";
@@ -2686,8 +2846,9 @@ async function runTestsCore(
       options.since !== undefined && omitted > 0
         ? `, ${omitted} skipped (unchanged since ${options.since!})`
         : "";
+    const cachedSummary = simHits > 0 ? `, ${simHits} cached` : "";
     console.log(
-      `${reported - failed - skipped - flaky - todo} passed, ${failed} failed${flaky > 0 ? `, ${flaky} flaky` : ""}${skipped > 0 ? `, ${skipped} skipped` : ""}${sinceNote}${todo > 0 ? `, ${todo} todo` : ""}${unrun > 0 ? `, ${unrun} not run` : ""}${total}`,
+      `${reported - failed - skipped - flaky - todo} passed, ${failed} failed${flaky > 0 ? `, ${flaky} flaky` : ""}${skipped > 0 ? `, ${skipped} skipped` : ""}${sinceNote}${todo > 0 ? `, ${todo} todo` : ""}${unrun > 0 ? `, ${unrun} not run` : ""}${cachedSummary}${total}`,
     );
   }
   return failed > 0 || flaky > 0 || (options.failOnSkip && ownSkips > 0)

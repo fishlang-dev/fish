@@ -12790,6 +12790,7 @@ async function main(): Promise<void> {
           "explain-errors": { type: "boolean" },
           "deny-warnings": { type: "boolean" },
           "no-check-cache": { type: "boolean" },
+          "no-cache": { type: "boolean" },
           "comptime-steps": { type: "string" },
           "comptime-depth": { type: "string" },
           "layout-seed": { type: "string" },
@@ -14779,6 +14780,7 @@ async function main(): Promise<void> {
           k !== "seed" &&
           k !== "seeds" &&
           k !== "no-doc" &&
+          k !== "no-cache" &&
           k !== "flag" &&
           k !== "watch" &&
           k !== "interpret" &&
@@ -14934,6 +14936,7 @@ async function main(): Promise<void> {
         "fishc test: --mutate runs the tests against each mutant of the code; it can't be given with --watch, --interpret, --check-unsafe, --coverage, --sim, --repeat, --failed, --shard, --update or -g",
       );
     if (values["no-doc"] === true) options.docs = false;
+    if (values["no-cache"] === true) options.noCache = true;
     if (values.timeout !== undefined)
       options.timeout =
         wholeNumber(values.timeout) ??
