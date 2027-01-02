@@ -227,6 +227,7 @@ async function main(): Promise<void> throws IoError {
   }
   const dir = join(root, "tests", "programs");
   const tmp = mkdtempSync(join(tmpdir(), "fish-js-parity-"));
+  let failed = false;
   try {
     const started = performance.now();
     let entries = readdirSync(dir).filter((f) => f.endsWith(".fsh"));
@@ -312,10 +313,11 @@ async function main(): Promise<void> throws IoError {
         `js_parity (${nodeVersion}${release ? ", release" : ""}): ${identical} identical, ${diverged.length} diverged, ${refused} refused (E0803), ${nativeFailed} native-failed, in ${seconds.toFixed(1)}s`,
       );
     }
-    if (diverged.length > 0) process.exit(1);
+    if (diverged.length > 0) failed = true;
   } finally {
     try {
       rmSync(tmp, { recursive: true, force: true });
     } catch (_e) {}
   }
+  if (failed) process.exit(1);
 }

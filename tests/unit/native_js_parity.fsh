@@ -107,6 +107,13 @@ test("compareTargetRuns and extractPanicReason report matches and divergences", 
   );
   assert(!outDiff.matched, "stdout mismatch detected");
   same(outDiff.reason, "stdout mismatch", "stdout mismatch reason");
+
+  const errDiff = compareTargetRuns(
+    { code: 0, stdout: "ok\n", stderr: "warn\n" },
+    { code: 0, stdout: "ok\n", stderr: "" },
+  );
+  assert(!errDiff.matched, "stderr mismatch on exit 0 detected");
+  same(errDiff.reason, "stderr mismatch", "stderr mismatch reason");
 });
 
 test("portable-subset diagnostics flag non-portable forms with E0803", () => {
@@ -274,12 +281,17 @@ function main() {
     console.log(e.name, e.message, e.stack.startsWith("Error: boom"), e.stack.split("\\n").length > 1);
   }
   console.log(new Error("compact"));
+  console.log(new Error("line1\\nline2"));
 }
 `,
   );
   assert(
     nativeRun.stdout.startsWith("Error boom true true\n"),
     `Error.stack output:\n${nativeRun.stdout}`,
+  );
+  assert(
+    nativeRun.stdout.includes("line1\nline2"),
+    `multi-line Error.message preserved:\n${nativeRun.stdout}`,
   );
 });
 
@@ -323,11 +335,18 @@ test("native vs js parity: release i64 loop uses monomorphic safe-integer helper
   for (let i: i64 = 0; i < 10000; i++) {
     acc += (i * 3 + 1) - (i / 2);
   }
-  console.log(acc);
+  const neg: i64 = 0 - 5;
+  const zero: i64 = 0;
+  const prod: i64 = neg * zero;
+  console.log(acc, prod, 1.0 / (prod as f64) === Number.POSITIVE_INFINITY);
 }
 `,
     0,
     true,
+  );
+  assert(
+    rel.nativeRun.stdout.includes(" 0 true\n"),
+    `release negative zero normalized:\n${rel.nativeRun.stdout}`,
   );
   assert(
     rel.js.includes("$fsh.sadd(") && rel.js.includes("$fsh.smul("),

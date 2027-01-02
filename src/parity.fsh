@@ -61,12 +61,8 @@ export function compareTargetRuns(
     reason = "stdout mismatch";
   } else if (nativeRun.code === 101 && nativePanic !== jsPanic) {
     reason = `panic reason mismatch: native='${nativePanic}', js='${jsPanic}'`;
-  } else if (
-    nativeRun.code !== 0 &&
-    nativeRun.code !== 101 &&
-    nativeRun.stderr !== jsRun.stderr
-  ) {
-    reason = "stderr mismatch on non-zero exit";
+  } else if (nativeRun.code !== 101 && nativeRun.stderr !== jsRun.stderr) {
+    reason = "stderr mismatch";
   }
   return {
     matched: reason === "",
@@ -132,13 +128,21 @@ export function nodeAvailable(): boolean {
 }
 
 // Runs a compiled JS module string under Node in an isolated temporary directory and cleans up.
-export function runJsModuleText(js: string, args: string[] = []): TargetRun {
+export function runJsModuleText(
+  js: string,
+  args: string[] = [],
+  timeout: i64 = 15000,
+): TargetRun {
   let dir = "";
   try {
     dir = mkdtempSync(join(tmpdir(), "fish-js-run-"));
     const script = join(dir, "main.js");
     writeFileSync(script, js);
-    const run = spawnSync("node", [script, ...args], { cwd: dir });
+    const run = spawnSync("node", [script, ...args], { cwd: dir, timeout });
+    const failed = run.error;
+    if (failed !== null) {
+      return { code: -1, stdout: "", stderr: failed.message };
+    }
     const decoder = new TextDecoder();
     return {
       code: run.status ?? -1,

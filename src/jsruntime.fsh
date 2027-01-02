@@ -84,17 +84,17 @@ export function jsRuntime(
     '    return fits(op === "+" ? A + B : op === "-" ? A - B : op === "*" ? A * B : op === "**" ? A ** B : op === "/" ? A / B : A % B, t, v, at);',
     "  }",
     "  function sadd(a, b, at) {",
-    "    const r = a + b;",
+    "    const r = a + b + 0;",
     '    if (!G.Number.isSafeInteger(r)) return panic("attempt to add with overflow", at);',
     "    return r;",
     "  }",
     "  function ssub(a, b, at) {",
-    "    const r = a - b;",
+    "    const r = a - b + 0;",
     '    if (!G.Number.isSafeInteger(r)) return panic("attempt to subtract with overflow", at);',
     "    return r;",
     "  }",
     "  function smul(a, b, at) {",
-    "    const r = a * b;",
+    "    const r = a * b + 0;",
     '    if (!G.Number.isSafeInteger(r)) return panic("attempt to multiply with overflow", at);',
     "    return r;",
     "  }",
@@ -646,7 +646,7 @@ $fsh.show = (v, i, held, all, depth = 0) => {
   if (names.includes("message") && typeof v.stack === "string") {
     const e = G.Object.setPrototypeOf(new G.Error(), from);
     const put = (k, value, enumerable) => G.Object.defineProperty(e, k, { value, enumerable });
-    put("stack", v.stack.split("\\n")[0], false);
+    put("stack", v.message === "" ? v.name : v.name + ": " + v.message, false);
     for (const k of names)
       if (k !== "cause" || v.cause !== null) put(k, part(k), !["name", "message", "cause"].includes(k) && !(k === "errors" && name === "AggregateError"));
     return e;
@@ -723,11 +723,11 @@ const METHODS: [string, string][] = [
   ],
   [
     "asIntN",
-    '(b, n, at) => (b < 0 || b > 9007199254740991 ? $fsh.panic("Invalid value: not (convertible to) a safe integer", at) : globalThis.BigInt.asIntN(globalThis.Number(b), n))',
+    '(b, n, at) => { if (!(b >= 0 && b <= 9007199254740991)) return $fsh.panic("Invalid value: not (convertible to) a safe integer", at); try { return globalThis.BigInt.asIntN(globalThis.Number(b), n); } catch (e) { return $fsh.panic(e instanceof globalThis.Error ? e.message : globalThis.String(e), at); } }',
   ],
   [
     "asUintN",
-    '(b, n, at) => (b < 0 || b > 9007199254740991 ? $fsh.panic("Invalid value: not (convertible to) a safe integer", at) : globalThis.BigInt.asUintN(globalThis.Number(b), n))',
+    '(b, n, at) => { if (!(b >= 0 && b <= 9007199254740991)) return $fsh.panic("Invalid value: not (convertible to) a safe integer", at); try { return globalThis.BigInt.asUintN(globalThis.Number(b), n); } catch (e) { return $fsh.panic(e instanceof globalThis.Error ? e.message : globalThis.String(e), at); } }',
   ],
   [
     "stack",
