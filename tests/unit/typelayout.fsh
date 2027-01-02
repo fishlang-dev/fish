@@ -59,12 +59,12 @@ test("a class's fields at their offsets, with the padding between them", () => {
   const ps = layouts("Point");
   const p: Ref<Layout> = ps[0]!;
   assert(
-    p.llvm === '%"<Point>"' && p.body === "{ double, i8, i64 }",
+    p.llvm === '%"<Point>"' && p.body === "{ double, i64, i8 }",
     `${p.llvm} = ${p.body}`,
   );
   assert(p.size === 24 && p.align === 8, `${p.size} ${p.align}`);
   const parts = p.parts.map((f) => `${f.name}@${f.offset}:${f.size}`).join(" ");
-  assert(parts === "x@0:8 y@8:1 z@16:8", parts);
+  assert(parts === "x@0:8 z@8:8 y@16:1", parts);
   const text = formatLayouts(ps);
   assert(
     text.includes("7 bytes of padding") && text.includes("(padding)"),

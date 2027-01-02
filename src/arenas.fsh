@@ -694,6 +694,8 @@ export type Body = Span &
     constantTime?: true;
     // Whether `@signalSafe` marks it, so the checker enforces async-signal safety.
     signalSafe?: true;
+    // Whether `@noalloc` marks it, so the effect system forbids heap allocation transitively.
+    noAlloc?: true;
     // `@requires(...)`, `@ensures(...)`, and class `@invariant(...)` clauses attached to this body.
     contracts?: ContractClause[];
     // The LLVM attributes its `@inline` and `@cold` marks ask for.
@@ -804,6 +806,7 @@ export type Marks = {
   noPanic?: true;
   constantTime?: true;
   signalSafe?: true;
+  noAlloc?: true;
   contracts?: ContractClause[];
   hints?: string[];
   mustUse?: string;

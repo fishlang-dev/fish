@@ -878,6 +878,36 @@ function main() {
   E0612: {
     title: "a verified contract could not be proved or was refuted by the SMT solver",
   },
+  E0613: {
+    title: "a '@noalloc' function allocates on the heap",
+    long: {
+      text: `A function marked '@noalloc' must not perform heap allocation directly or through any
+function it calls. Heap allocations include heap-backed 'new' expressions (such as 'Map', 'Set',
+or 'Array'), dynamic array literals, string concatenation or interpolation, growing collection
+methods such as 'push', closures, bigint operations, and 'Dyn' boxing. Stack-allocated value types
+such as plain object literals, tuples, 'FixedArray', 'Atomic', 'Cell', and plain value classes
+with non-allocating constructors are permitted.
+
+To fix it, keep data in stack primitives, tuples, plain value objects, or 'FixedArray', or move
+allocation out of the '@noalloc' function and pass pre-allocated buffers by 'Ref' or 'Mut'.`,
+      example: `@noalloc
+function build(n: i64): i64[] {
+  return [n, n + 1];
+}
+
+function main() {
+  console.log(build(1).length);
+}`,
+      fixed: `@noalloc
+function sum(a: i64, b: i64): i64 {
+  return a + b;
+}
+
+function main() {
+  console.log(sum(1, 2));
+}`,
+    },
+  },
   E0609: {
     title: "a '@noPanic' function may panic",
     long: {
@@ -1682,6 +1712,69 @@ To run them together, pass them to 'Promise.all([...])' or start the call eagerl
 }`,
       fixed: `async function pair(): Promise<i64[]> {
   return await Promise.all([load(1), load(2)]);
+}`,
+    },
+  },
+  W0029: {
+    title: "a value mutated through one name while still used through another",
+    long: {
+      text: `Two names point to the same object or collection, and one of them mutates it while the other
+name is still read or mutated afterwards. In TypeScript this creates hidden shared-state bugs;
+in Fish, assignment moves ownership so the same code is rejected.
+
+To fix it, copy the value before mutating (with spread syntax, '.slice()', 'structuredClone()',
+or '.clone()'), or finish reading through the first name before handing ownership to the second.`,
+      example: `function bump(items: number[]): number {
+  const alias = items;
+  alias.push(1);
+  return items.length;
+}`,
+      fixed: `function bump(items: number[]): number {
+  const copy = items.slice();
+  copy.push(1);
+  return items.length + copy.length;
+}`,
+    },
+  },
+  W0030: {
+    title: "a value used or mutated after being handed off or transferred",
+    long: {
+      text: `A resource or value is read or mutated after being closed, disposed, destroyed, released,
+transferred (such as via 'postMessage(..., [buf])'), sent, or stored into a container and then
+mutated through the old name. After a handoff the value may be detached, closed, or owned by
+the receiver.
+
+To fix it, stop using the variable after handing it off, clone it before storing or sending it,
+or reassign the variable to a fresh value before reusing it.`,
+      example: `function sendBuf(worker: Worker, buf: ArrayBuffer): number {
+  worker.postMessage(buf, [buf]);
+  return buf.byteLength;
+}`,
+      fixed: `function sendBuf(worker: Worker, buf: ArrayBuffer): number {
+  const len = buf.byteLength;
+  worker.postMessage(buf, [buf]);
+  return len;
+}`,
+    },
+  },
+  W0031: {
+    title: "a collection mutated while being iterated over",
+    long: {
+      text: `A collection is mutated inside a 'for...of', 'for...in', or array callback ('forEach', 'map',
+'filter', etc.) that is iterating over the same collection (or an alias of it). Mutating while
+iterating can skip elements, loop forever, or violate borrow rules when ported to Fish.
+
+To fix it, iterate over a shallow copy ('items.slice()' or '[...items]'), or collect changes into
+a separate array and apply them after the loop.`,
+      example: `function duplicate(items: number[]) {
+  for (const x of items) {
+    items.push(x);
+  }
+}`,
+      fixed: `function duplicate(items: number[]) {
+  for (const x of items.slice()) {
+    items.push(x);
+  }
 }`,
     },
   },

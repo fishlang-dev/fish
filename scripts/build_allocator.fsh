@@ -16,7 +16,30 @@ export type BuildPlan = {
   allocatorSource: string;
   allocatorExplicit: boolean;
   useMimalloc: boolean;
+  pgoProfile?: string;
+  pgoInstrument: boolean;
 };
+
+// Parses --pgo <path> or --pgo=<path> from CLI arguments.
+export function parsePgoFlag(
+  args: Ref<string[]>,
+): string | undefined throws Error {
+  let found: string | undefined = undefined;
+  for (let i: usize = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--pgo") {
+      if (i + 1 >= args.length || args[i + 1]!.startsWith("-"))
+        throw new Error("--pgo requires a profile path");
+      found = args[i + 1]!.clone();
+      i++;
+    } else if (arg.startsWith("--pgo=")) {
+      const value = arg.slice("--pgo=".length as i64);
+      if (value === "") throw new Error("--pgo requires a profile path");
+      found = value;
+    }
+  }
+  return found;
+}
 
 function optionValue(args: Ref<string[]>, flag: string): string | undefined {
   for (let i: usize = 0; i + 1 < args.length; i++)
@@ -110,7 +133,8 @@ export function resolveBuildPlan(
   envAllocator: string | undefined,
   stage0SupportsMimalloc: boolean = true,
 ): BuildPlan throws Error {
-  let flags = args.includes("--debug") ? ["-g"] : ["--release"];
+  const debug = args.includes("--debug");
+  let flags = debug ? ["-g"] : ["--release"];
   const leaks = args.includes("--leaks");
   if (leaks) flags.push("--leaks");
   const hasSanitize = args.includes("--sanitize");
@@ -120,6 +144,23 @@ export function resolveBuildPlan(
       throw new Error(`--sanitize takes address or thread, not '${kind}'`);
     flags.push("--sanitize");
     flags.push(kind);
+  }
+
+  const pgoInstrument = args.includes("--pgo-instrument");
+  const pgoProfile = parsePgoFlag(args);
+  if (pgoInstrument && pgoProfile !== undefined) {
+    throw new Error("--pgo-instrument cannot be combined with --pgo");
+  }
+  if (pgoProfile !== undefined && debug) {
+    throw new Error("--pgo requires a release build and cannot be combined with --debug");
+  }
+  if (pgoInstrument && debug) {
+    throw new Error(
+      "--pgo-instrument requires a release build and cannot be combined with --debug",
+    );
+  }
+  if ((pgoInstrument || pgoProfile !== undefined) && hasSanitize) {
+    throw new Error("PGO flags cannot be combined with --sanitize");
   }
 
   const choice = resolveBuildAllocator(args, envAllocator);
@@ -152,6 +193,13 @@ export function resolveBuildPlan(
   if (useMimalloc) {
     flags.push("--allocator=mimalloc");
   }
+  if (pgoInstrument) {
+    flags.push("--pgo-instrument");
+  }
+  if (pgoProfile !== undefined) {
+    flags.push("--pgo");
+    flags.push(pgoProfile!);
+  }
 
   return {
     flags,
@@ -159,5 +207,7 @@ export function resolveBuildPlan(
     allocatorSource,
     allocatorExplicit: choice.explicit,
     useMimalloc,
+    pgoProfile,
+    pgoInstrument,
   };
 }

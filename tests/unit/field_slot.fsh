@@ -19,15 +19,19 @@ test("fieldSlot and fieldPath agree for objects", () => {
     { name: "a", type: "string" },
     { name: "m", type: "boolean" },
   ]);
+  const logical = typing.fieldsOf(obj);
   const stored = typing.storedFields(obj);
   assert(stored.length === 3, `expected 3 fields, got ${stored.length}`);
   assert(stored[0]!.name === "a", stored[0]!.name);
-  assert(stored[1]!.name === "m", stored[1]!.name);
-  assert(stored[2]!.name === "z", stored[2]!.name);
-  for (let i: usize = 0; i < stored.length; i++) {
+  assert(stored[1]!.name === "z", stored[1]!.name);
+  assert(stored[2]!.name === "m", stored[2]!.name);
+  for (let i: usize = 0; i < logical.length; i++) {
     const slot = typing.fieldSlot(obj, i);
-    const path = typing.fieldPath(obj, stored[i]!.name);
-    assert(slot === i, `slot ${slot} !== ${i}`);
+    const path = typing.fieldPath(obj, logical[i]!.name);
+    assert(
+      stored[slot]!.name === logical[i]!.name,
+      `slot ${slot} holds ${stored[slot]!.name}, expected ${logical[i]!.name}`,
+    );
     assert(
       path.length === 1 && path[0] === slot,
       `path ${path.join(",")} !== ${slot}`,

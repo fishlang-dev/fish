@@ -10,7 +10,7 @@
 // The fishc that runs scripts/build.fsh is FISHC when set, as the workflow sets it to stage 0, and
 // build/fishc otherwise.
 // `<version> --dry-run` prints the version bump and the changelog section, writing nothing.
-//   fishc run scripts/release.fsh -- <version> [--dry-run] | --nightly | --pack <version> | --check-libs <binary>
+//   fishc run scripts/release.fsh -- <version> [--dry-run] | --nightly [--pgo <profile>] [--pgo-sha256 <hex>] | --pack <version> [--pgo <profile>] [--pgo-sha256 <hex>] | --check-libs <binary>
 import { spawn, spawnSync } from "std:child_process";
 import {
   existsSync,
@@ -21,13 +21,17 @@ import {
   writeFileSync,
 } from "std:fs";
 import { tmpdir } from "std:os";
-import { join, resolve } from "std:path";
+import { basename, join, resolve } from "std:path";
 import { createHash } from "std:crypto";
 import {
   BUNDLED_RUNTIME_REL,
   writeBundledObject,
 } from "../src/runtimeseed.fsh";
 import { checkLinkedLibs } from "./linkcheck.fsh";
+import {
+  verifyProfileAgainstManifest,
+  verifyProfileSha256,
+} from "./pgo_release_lib.fsh";
 import { hostKey, unpacked } from "./stage0.fsh";
 
 const ROOT = resolve(import.meta.dir, "..");
@@ -230,12 +234,52 @@ function bundleRuntimeObjects(
   return count;
 }
 
+function parsePackPgoFlags(
+  args: Ref<string[]>,
+  startIndex: usize,
+): { pgoProfile?: string; pgoSha256?: string } {
+  let pgoProfile: string | undefined = undefined;
+  let pgoSha256: string | undefined = undefined;
+  for (let i: usize = startIndex; i < args.length; i++) {
+    const arg = args[i]!;
+    if (arg === "--pgo") {
+      if (i + 1 >= args.length || args[i + 1]!.startsWith("--")) {
+        fail("--pgo requires a profile path");
+      }
+      pgoProfile = args[i + 1]!.clone();
+      i += 1;
+    } else if (arg.startsWith("--pgo=")) {
+      const value = arg.slice("--pgo=".length as i64);
+      if (value === "") fail("--pgo requires a profile path");
+      pgoProfile = value;
+    } else if (arg === "--pgo-sha256") {
+      if (i + 1 >= args.length || args[i + 1]!.startsWith("--")) {
+        fail("--pgo-sha256 requires a 64-character hex sha256");
+      }
+      pgoSha256 = args[i + 1]!.clone();
+      i += 1;
+    } else if (arg.startsWith("--pgo-sha256=")) {
+      const value = arg.slice("--pgo-sha256=".length as i64);
+      if (value === "") fail("--pgo-sha256 requires a 64-character hex sha256");
+      pgoSha256 = value;
+    } else {
+      fail(`unknown pack argument '${arg}'`);
+    }
+  }
+  if (pgoSha256 !== undefined && pgoProfile === undefined) {
+    fail("--pgo-sha256 requires --pgo <profile>");
+  }
+  return { pgoProfile, pgoSha256 };
+}
+
 // Builds fishc from this checkout and packs it with the sources it reads as it runs and its
 // prebuilt C runtime objects, as `bin/fishc`, `share/fishc/` and `lib/fish/runtime/`, into
 // dist/<name>.tar.gz beside its sha256.
 async function pack(
   name: string,
   commit: string,
+  pgoProfile: string | undefined = undefined,
+  pgoSha256: string | undefined = undefined,
 ): Promise<string> throws IoError | Error {
   const tree = unpacked(commit, ROOT);
   const dist = join(ROOT, "dist");
@@ -243,7 +287,7 @@ async function pack(
   rmSync(stage, { recursive: true, force: true });
   mkdirSync(join(stage, "bin"), { recursive: true });
   const packedBin = join(stage, "bin", "fishc");
-  await shown([
+  let buildCmd: string[] = [
     fishc(),
     "run",
     "scripts/build.fsh",
@@ -252,7 +296,26 @@ async function pack(
     packedBin,
     "--source",
     tree,
-  ]);
+  ];
+  if (pgoProfile !== undefined) {
+    const absProfile = resolve(pgoProfile!);
+    if (pgoSha256 !== undefined) {
+      const verified = verifyProfileSha256(absProfile, pgoSha256!);
+      console.log(`verified PGO profile ${absProfile} (sha256 ${verified})`);
+    } else if (existsSync(`${absProfile}.sha256`)) {
+      const verified = verifyProfileAgainstManifest(
+        absProfile,
+        `${absProfile}.sha256`,
+        basename(absProfile),
+      );
+      console.log(`verified PGO profile ${absProfile} (sha256 ${verified})`);
+    } else if (!existsSync(absProfile)) {
+      fail(`PGO profile not found at ${absProfile}`);
+    }
+    buildCmd.push("--pgo");
+    buildCmd.push(absProfile);
+  }
+  await shown(buildCmd);
   const badLibs = checkLinkedLibs(packedBin, ROOT);
   if (badLibs.length > 0)
     fail(
@@ -333,16 +396,25 @@ function verifyTarball(tarball: string, name: string): void throws IoError {
 async function main(): Promise<void> throws IoError | Error {
   const args = process.argv.slice(2);
   const date = new Date().toISOString().slice(0, 10);
-  if (args.length === 1 && args[0]! === "--nightly") {
+  if (args.length >= 1 && args[0]! === "--nightly") {
+    const pgoOpts = parsePackPgoFlags(args, 1);
     await pack(
       `fishc-nightly-${date}-${hostKey()}`,
       run("git", ["rev-parse", "HEAD"]),
+      pgoOpts.pgoProfile,
+      pgoOpts.pgoSha256,
     );
     return;
   }
-  if (args.length === 2 && args[0]! === "--pack") {
+  if (args.length >= 2 && args[0]! === "--pack") {
+    const pgoOpts = parsePackPgoFlags(args, 2);
     const tagged = run("git", ["rev-parse", `v${args[1]!}^{commit}`]);
-    await pack(`fishc-${args[1]!}-${hostKey()}`, tagged);
+    await pack(
+      `fishc-${args[1]!}-${hostKey()}`,
+      tagged,
+      pgoOpts.pgoProfile,
+      pgoOpts.pgoSha256,
+    );
     return;
   }
   if (args.length === 2 && args[0]! === "--check-libs") {

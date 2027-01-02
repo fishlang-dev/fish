@@ -18,6 +18,7 @@ import { basename, dirname, join, relative, resolve, sep } from "std:path";
 import { parseArgs } from "std:util";
 import { bodyOf, type Arenas, type Instance } from "./arenas.fsh";
 import { C_KEYWORDS } from "./check.fsh";
+import { formatEffectsReport, inferEffects } from "./effects.fsh";
 import { linkMachOFiles, validateFishLinkerFlags } from "./macholink.fsh";
 import { codegenChecked } from "./codegen.fsh";
 import {
@@ -482,6 +483,13 @@ import { RULES } from "./suppress.fsh";
 import { explainRule, ruleList } from "./lintrules.fsh";
 import { needlessIn, withEdits } from "./needless.fsh";
 import { rewriteTruthinessInText, truthinessHits } from "./port_truthiness.fsh";
+import {
+  analyzeTsOwnershipFile,
+  collectTsOwnershipFiles,
+  formatOwnershipHuman,
+  formatOwnershipJson,
+  type OwnershipHit,
+} from "./ts_ownership.fsh";
 import {
   keepCompiler,
   keepFailed,
@@ -1656,12 +1664,18 @@ function checkedFile(
 async function checkedFileAsync(
   session: Session,
   file: string,
-): Promise<{ warnings: CompileError[]; session: Session }> {
+  emitEffects = false,
+  asJson = false,
+): Promise<{
+  warnings: CompileError[];
+  session: Session;
+  effectsReport?: string;
+}> {
   let looked: string[] = [];
   let queries = new Queries(file, undefined, new Map<string, string>());
   let prepared = queries.prepared(session, looked);
   const found =
-    prepared.key === ""
+    emitEffects || prepared.key === ""
       ? undefined
       : readCheck(checkPath(prepared.key), prepared.key);
   const replayed = found === undefined ? undefined : readWarnings(found!.state);
@@ -1677,7 +1691,21 @@ async function checkedFileAsync(
   }
   const kept = await queries.checkedPreparedAsync(prepared);
   let { checked } = kept;
-  return { warnings: checked.warnings, session: checked.tables.session };
+  const effectsReport = emitEffects
+    ? formatEffectsReport(
+        checked.tables,
+        checked.instances,
+        checked.effects !== undefined
+          ? checked.effects!
+          : inferEffects(checked.tables, checked.instances),
+        asJson,
+      )
+    : undefined;
+  return {
+    warnings: checked.warnings,
+    session: checked.tables.session,
+    effectsReport,
+  };
 }
 
 // `fishc check --portable`: prints each form in the program's own files that Bun can't run, and
@@ -7884,6 +7912,46 @@ function rangeOf(range: string, paths: Ref<string[]>): [i64, i64] {
 // one JSON object and every other line goes to stderr. With `diff`, the fixes are printed as a
 // unified diff `git apply` takes, a move included, instead of written, and every other line goes to
 // stderr.
+// `fishc lint --ownership`: runs the TypeScript ownership and aliasing lint over plain `.ts`/`.tsx`
+// files (or directories of them) without requiring Fish type-checking to succeed.
+function lintOwnership(paths: Ref<string[]>, json: boolean): i64 {
+  const collected = collectTsOwnershipFiles(paths);
+  let code: i64 = 0;
+  for (const msg of collected.problems) {
+    console.error(msg);
+    code = 1;
+  }
+  let entries: { file: string; src: string; hits: OwnershipHit[] }[] = [];
+  let totalHits: usize = 0;
+  let hitFiles: usize = 0;
+  for (const path of collected.files) {
+    const shown = fromHere(path);
+    try {
+      const report = analyzeTsOwnershipFile(path);
+      totalHits += report.hits.length;
+      if (report.hits.length > 0) hitFiles++;
+      if (json) {
+        entries.push({ file: shown, src: report.src, hits: report.hits });
+      } else if (report.hits.length > 0) {
+        console.log(formatOwnershipHuman(shown, report.src, report.hits));
+      }
+    } catch (e) {
+      console.error(
+        `fishc lint --ownership: can't read '${shown}': ${(e as { message: string }).message}`,
+      );
+      code = 1;
+    }
+  }
+  if (json) {
+    console.log(formatOwnershipJson(entries));
+  } else {
+    console.log(
+      `${totalHits} ownership warning${totalHits === 1 ? "" : "s"} in ${hitFiles} file${hitFiles === 1 ? "" : "s"}`,
+    );
+  }
+  return totalHits > 0 ? 1 : code;
+}
+
 /** @throws {IoError} */
 function lintPaths(
   paths: string[],
@@ -14459,6 +14527,7 @@ async function main(): Promise<void> {
           opt: { type: "string" },
           "overflow-checks": { type: "boolean" },
           "verify-contracts": { type: "boolean" },
+          effects: { type: "boolean" },
           panic: { type: "string", default: "unwind" },
           link: { type: "string", multiple: true },
           prebuilt: { type: "string", multiple: true },
@@ -16391,6 +16460,16 @@ async function main(): Promise<void> {
   if (command === "lint") {
     let paths = positionals.slice(1);
     if (values.panic !== "unwind") fail(usageOf("lint"));
+    if (values.ownership === true) {
+      if (
+        flags.some(
+          (k) => k !== "panic" && k !== "ownership" && k !== "json",
+        )
+      )
+        fail(usageOf("lint"));
+      if (paths.length === 0) paths.push(".");
+      process.exit(lintOwnership(paths, values.json === true));
+    }
     if (values.list === true || values.explain !== undefined) {
       if (
         paths.length > 0 ||
@@ -19098,6 +19177,7 @@ async function main(): Promise<void> {
       "runtime-unit",
       "overflow-checks",
       "verify-contracts",
+      "effects",
       "trace-comptime",
       "trace-format",
       "trace-filter",
@@ -19126,9 +19206,20 @@ async function main(): Promise<void> {
     try {
       const start = performance.now();
       // Nothing but the warnings is read once the check ends, so it keeps what a plain build keeps.
-      const made = await checkedFileAsync(plain(sessionFor()), target);
+      const emitEffects = values.effects === true;
+      const made = await checkedFileAsync(
+        plain(sessionFor()),
+        target,
+        emitEffects,
+        asJson,
+      );
       reportTimings(made.session, FRONT_END, start);
-      reportWarnings(made.warnings, target, asJson, deny);
+      if (emitEffects && made.effectsReport !== undefined) {
+        console.log(made.effectsReport!);
+        if (!asJson || deny) reportWarnings(made.warnings, target, false, deny);
+      } else {
+        reportWarnings(made.warnings, target, asJson, deny);
+      }
       if (values.portable === true && !portableReported(target))
         process.exit(1);
     } catch (e) {
