@@ -1681,6 +1681,69 @@ To run them together, pass them to 'Promise.all([...])' or start the call eagerl
 }`,
     },
   },
+  W0029: {
+    title: "a value mutated through one name while still used through another",
+    long: {
+      text: `Two names point to the same object or collection, and one of them mutates it while the other
+name is still read or mutated afterwards. In TypeScript this creates hidden shared-state bugs;
+in Fish, assignment moves ownership so the same code is rejected.
+
+To fix it, copy the value before mutating (with spread syntax, '.slice()', 'structuredClone()',
+or '.clone()'), or finish reading through the first name before handing ownership to the second.`,
+      example: `function bump(items: number[]): number {
+  const alias = items;
+  alias.push(1);
+  return items.length;
+}`,
+      fixed: `function bump(items: number[]): number {
+  const copy = items.slice();
+  copy.push(1);
+  return items.length + copy.length;
+}`,
+    },
+  },
+  W0030: {
+    title: "a value used or mutated after being handed off or transferred",
+    long: {
+      text: `A resource or value is read or mutated after being closed, disposed, destroyed, released,
+transferred (such as via 'postMessage(..., [buf])'), sent, or stored into a container and then
+mutated through the old name. After a handoff the value may be detached, closed, or owned by
+the receiver.
+
+To fix it, stop using the variable after handing it off, clone it before storing or sending it,
+or reassign the variable to a fresh value before reusing it.`,
+      example: `function sendBuf(worker: Worker, buf: ArrayBuffer): number {
+  worker.postMessage(buf, [buf]);
+  return buf.byteLength;
+}`,
+      fixed: `function sendBuf(worker: Worker, buf: ArrayBuffer): number {
+  const len = buf.byteLength;
+  worker.postMessage(buf, [buf]);
+  return len;
+}`,
+    },
+  },
+  W0031: {
+    title: "a collection mutated while being iterated over",
+    long: {
+      text: `A collection is mutated inside a 'for...of', 'for...in', or array callback ('forEach', 'map',
+'filter', etc.) that is iterating over the same collection (or an alias of it). Mutating while
+iterating can skip elements, loop forever, or violate borrow rules when ported to Fish.
+
+To fix it, iterate over a shallow copy ('items.slice()' or '[...items]'), or collect changes into
+a separate array and apply them after the loop.`,
+      example: `function duplicate(items: number[]) {
+  for (const x of items) {
+    items.push(x);
+  }
+}`,
+      fixed: `function duplicate(items: number[]) {
+  for (const x of items.slice()) {
+    items.push(x);
+  }
+}`,
+    },
+  },
   W0020: {
     title: "a database query inside a loop over query results",
     long: {

@@ -483,6 +483,13 @@ import { explainRule, ruleList } from "./lintrules.fsh";
 import { needlessIn, withEdits } from "./needless.fsh";
 import { rewriteTruthinessInText, truthinessHits } from "./port_truthiness.fsh";
 import {
+  analyzeTsOwnershipFile,
+  collectTsOwnershipFiles,
+  formatOwnershipHuman,
+  formatOwnershipJson,
+  type OwnershipHit,
+} from "./ts_ownership.fsh";
+import {
   keepCompiler,
   keepFailed,
   keepShardTimes,
@@ -7883,6 +7890,46 @@ function rangeOf(range: string, paths: Ref<string[]>): [i64, i64] {
 // one JSON object and every other line goes to stderr. With `diff`, the fixes are printed as a
 // unified diff `git apply` takes, a move included, instead of written, and every other line goes to
 // stderr.
+// `fishc lint --ownership`: runs the TypeScript ownership and aliasing lint over plain `.ts`/`.tsx`
+// files (or directories of them) without requiring Fish type-checking to succeed.
+function lintOwnership(paths: Ref<string[]>, json: boolean): i64 {
+  const collected = collectTsOwnershipFiles(paths);
+  let code: i64 = 0;
+  for (const msg of collected.problems) {
+    console.error(msg);
+    code = 1;
+  }
+  let entries: { file: string; src: string; hits: OwnershipHit[] }[] = [];
+  let totalHits: usize = 0;
+  let hitFiles: usize = 0;
+  for (const path of collected.files) {
+    const shown = fromHere(path);
+    try {
+      const report = analyzeTsOwnershipFile(path);
+      totalHits += report.hits.length;
+      if (report.hits.length > 0) hitFiles++;
+      if (json) {
+        entries.push({ file: shown, src: report.src, hits: report.hits });
+      } else if (report.hits.length > 0) {
+        console.log(formatOwnershipHuman(shown, report.src, report.hits));
+      }
+    } catch (e) {
+      console.error(
+        `fishc lint --ownership: can't read '${shown}': ${(e as { message: string }).message}`,
+      );
+      code = 1;
+    }
+  }
+  if (json) {
+    console.log(formatOwnershipJson(entries));
+  } else {
+    console.log(
+      `${totalHits} ownership warning${totalHits === 1 ? "" : "s"} in ${hitFiles} file${hitFiles === 1 ? "" : "s"}`,
+    );
+  }
+  return totalHits > 0 ? 1 : code;
+}
+
 /** @throws {IoError} */
 function lintPaths(
   paths: string[],
@@ -16311,6 +16358,16 @@ async function main(): Promise<void> {
   if (command === "lint") {
     let paths = positionals.slice(1);
     if (values.panic !== "unwind") fail(usageOf("lint"));
+    if (values.ownership === true) {
+      if (
+        flags.some(
+          (k) => k !== "panic" && k !== "ownership" && k !== "json",
+        )
+      )
+        fail(usageOf("lint"));
+      if (paths.length === 0) paths.push(".");
+      process.exit(lintOwnership(paths, values.json === true));
+    }
     if (values.list === true || values.explain !== undefined) {
       if (
         paths.length > 0 ||

@@ -217,9 +217,10 @@ export const COMMANDS: Command[] = [
   {
     name: "lint",
     summary:
-      "report TypeScript habits that mean something else in Fish, and needless clones and borrows",
+      "report TypeScript habits that mean something else in Fish, needless clones and borrows, and ownership hazards in plain TypeScript",
     usage: [
       "fishc lint [<path>...] [--fix [--diff]] [--rule <id>]... [--json]",
+      "fishc lint --ownership [<path>...] [--json]",
       "fishc lint --list",
       "fishc lint --explain <rule>",
     ],
