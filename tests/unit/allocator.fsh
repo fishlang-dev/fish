@@ -40,11 +40,11 @@ test(
     const checks: [string[], string][] = [
       [
         ["build", "main.fsh", "--allocator=tcmalloc"],
-        "2 fishc build: '--allocator' takes mimalloc or jemalloc, not 'tcmalloc'; leave it out for the system allocator\n",
+        "2 fishc build: '--allocator' takes mimalloc, jemalloc or fish, not 'tcmalloc'; leave it out for the system allocator\n",
       ],
       [
         ["run", "main.fsh", "--allocator=mimalloc"],
-        "2 fishc run: '--allocator' chooses the allocator a built binary links; build with 'fishc build --allocator=mimalloc|jemalloc', then run the binary it writes\n",
+        "2 fishc run: '--allocator' chooses the allocator a built binary links; build with 'fishc build --allocator=mimalloc|jemalloc|fish', then run the binary it writes\n",
       ],
     ];
     for (const [args, want] of checks) {

@@ -1,7 +1,7 @@
 import { closeSync, fstatSync, openSync } from "std:fs";
 
-declare function fsh_rt_mmap_map(fd: i64, length: i64): i64;
-declare function fsh_rt_mmap_unmap(at: i64, length: i64): void;
+export declare function fsh_rt_mmap_map(fd: i64, length: i64): i64;
+export declare function fsh_rt_mmap_unmap(at: i64, length: i64): void;
 declare function fsh_rt_errno_words(
   number: i64,
   code: MutPtr<u8>,

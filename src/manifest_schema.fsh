@@ -106,6 +106,19 @@ export const PROFILE_PANIC_VALUES: ManifestValueSpec[] = [
   },
 ];
 
+export const PREBUILT_KIND_VALUES: ManifestValueSpec[] = [
+  {
+    value: "static",
+    doc: "Static archive (.a) without embedded runtime objects, linked into the host executable.",
+    kind: "string",
+  },
+  {
+    value: "shared",
+    doc: "Shared library (.dylib or .so) dynamically resolved against the host runtime.",
+    kind: "string",
+  },
+];
+
 export const DIST_TARGET_VALUES: ManifestValueSpec[] = [
   {
     value: "aarch64-apple-darwin",
@@ -607,6 +620,23 @@ export const MANIFEST_SECTIONS: ManifestSectionSpec[] = [
         name: "icon",
         doc: "Relative path to an application icon file inside the package.",
         valueType: "string",
+      },
+    ],
+  },
+  {
+    name: "prebuilt",
+    doc: "Stable ABI prebuilt package settings for `fishc build --lib=prebuilt`.",
+    keys: [
+      {
+        name: "abi",
+        doc: "Target stable ABI version (currently `1`).",
+        valueType: "integer",
+      },
+      {
+        name: "kind",
+        doc: "Prebuilt library archive format (`\"static\"` or `\"shared\"`).",
+        valueType: "string",
+        values: PREBUILT_KIND_VALUES.clone(),
       },
     ],
   },

@@ -674,6 +674,8 @@ const BUN_PASSWORD =
     : BUN_PASSWORD_RAW;
 
 export const STD_MODULES: Record<string, string> = {
+  // Pure-Fish distributed actors over local channel mailboxes or framed TCP connections, imported as std:actors.
+  actors: readText("src/std/modules/actors.fsh"),
   // A microcontroller's peripherals, imported as std:mcu.
   mcu: readText("src/std/modules/mcu.fsh"),
   grpc: readText("src/std/modules/grpc.fsh"),
@@ -894,6 +896,9 @@ export const STD_MODULES: Record<string, string> = {
   // TLS client streams as a global module: tls.connect gives a TcpStream whose bytes are
   // encrypted, once the handshake has verified the server's certificate.
   tls: readText("src/std/modules/tls.fsh"),
+  // Pure-Fish TLS 1.3 (RFC 8446) client and server, X.509 DER chain verification, ALPN, and PSK
+  // session resumption over std:crypto_fish, imported as std:tls13.
+  tls13: readText("src/std/modules/tls13.fsh"),
   // Automatic HTTPS certificates via ACME v2 (RFC 8555 / RFC 8737), imported as std:acme.
   acme: readText("src/std/modules/acme.fsh"),
   // Postgres over its wire protocol: a pool of connections, statements with parameters sent apart from
@@ -1195,6 +1200,7 @@ export const STD_ONLY = new Set<string>([
   "secret",
   "crypto_intrinsics",
   "crypto_fish",
+  "tls13",
   "pprof",
   "sentry",
   "health",
@@ -1235,6 +1241,7 @@ export const STD_ONLY = new Set<string>([
   "updater",
   "admin",
   "acme",
+  "actors",
 ]);
 
 // Exports of a std module that Node's module of the same name lacks, as `<module>.<name>`: only

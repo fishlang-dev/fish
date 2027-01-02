@@ -18,6 +18,7 @@ import { basename, dirname, join, relative, resolve, sep } from "std:path";
 import { parseArgs } from "std:util";
 import { bodyOf, type Arenas, type Instance } from "./arenas.fsh";
 import { C_KEYWORDS } from "./check.fsh";
+import { linkMachOFiles, validateFishLinkerFlags } from "./macholink.fsh";
 import { codegenChecked } from "./codegen.fsh";
 import {
   demangled,
@@ -232,6 +233,7 @@ import {
 import { pythonOf, PYTHON_SHIM_C } from "./python.fsh";
 import { PG_PANIC_HOOK, pgExtensionOf } from "./pgext.fsh";
 import { componentOf } from "./component.fsh";
+import { wasmUiOf } from "./wasm_ui.fsh";
 import { JNI_SHIM_C, mobileOf, typeName, type Mobile } from "./mobile.fsh";
 import { desktopBundleOf, resolveAppSpec } from "./desktop.fsh";
 import {
@@ -240,6 +242,13 @@ import {
   linkerScript,
   startupShim,
 } from "./mcu.fsh";
+import {
+  DEFAULT_UNIKERNEL_ARENA,
+  unikernelBoardSource,
+  unikernelLinkerScript,
+  unikernelRefusal,
+  unikernelStartupShim,
+} from "./unikernel.fsh";
 import { bundleKept, NPM_MARK, npmPartsIn, type NpmPart } from "./bundle.fsh";
 import { JS_NATIVE } from "./js_native.fsh";
 import {
@@ -297,6 +306,7 @@ import {
   copyTarget,
   dockerfile,
   isBareMetal,
+  isUnikernel,
   dockerfilePath,
   findAllocator,
   findBrotli,
@@ -609,6 +619,21 @@ import { bindCrate } from "./bindrust.fsh";
 import { compareC, portCFile, portNotes } from "./portc.fsh";
 import { doctor } from "./doctor.fsh";
 import { cmakeConfig, pkgConfig } from "./libfiles.fsh";
+import {
+  ABI_MANIFEST_EXT,
+  createAbiManifest,
+  extractAbiSurface,
+  generateConsumerBinding,
+  generateLibraryShim,
+  isSafePackageName,
+  resolvedAbiTriple,
+  serializeAbiManifest,
+  sha256File,
+  validateAbiPackage,
+  validatePrebuiltBuildFlags,
+  type AbiLinkKind,
+  type AbiManifest,
+} from "./abi.fsh";
 import { heapDiffFiles } from "./heap.fsh";
 import { toolchainBinary, upgrade } from "./upgrade.fsh";
 import {
@@ -722,6 +747,7 @@ import {
 } from "./debug.fsh";
 import { coverageReport, parseMinCoverage, withCoverage } from "./coverage.fsh";
 import { mutantsIn, mutated } from "./mutate.fsh";
+import { emitC } from "./cgen.fsh";
 import { jsModule, type JsModule } from "./jsgen.fsh";
 import {
   listening,
@@ -2352,6 +2378,203 @@ export function buildLibrary(
   return { warnings: made.checked.warnings, looked };
 }
 
+// Builds `file` into a versioned stable-ABI prebuilt Fish package at `out`'s directory:
+// a runtime-free `lib<name>.a` (or shared `.dylib`/`.so`), `<name>.fshabi.json` interface
+// manifest with SHA-256 checksums, and `<name>.abi.fsh` consumer bindings.
+/** @throws {CompileError | Error | IoError | JsonError} */
+export function buildPrebuiltPackage(
+  session: BuildSession,
+  file: string,
+  out: string,
+  kind: AbiLinkKind = "static",
+  release = false,
+  panic: Panic = "unwind",
+  links: string[] = [],
+  target: Target = hostTarget(),
+  debug = false,
+  pkgName?: string,
+  pkgVersion?: string,
+): {
+  manifest: AbiManifest;
+  manifestPath: string;
+  libraryPath: string;
+  bindingPath: string;
+  warnings: CompileError[];
+} {
+  const absFile = resolve(file);
+  const src = readFileSync(absFile, "utf8");
+  const outDir = dirname(out);
+  if (!existsSync(outDir))
+    throw new Error(
+      `can't write the prebuilt package: the directory '${outDir}' doesn't exist`,
+    );
+  const name =
+    pkgName !== undefined && pkgName !== ""
+      ? pkgName!
+      : basename(out)
+          .replace(/^lib/, "")
+          .replace(/\.(a|so|dylib)$/, "");
+  const version =
+    pkgVersion !== undefined && pkgVersion !== ""
+      ? pkgVersion!
+      : packageVersion(absFile);
+  const triple = resolvedAbiTriple(target);
+  const darwin =
+    target.triple === ""
+      ? process.platform === "darwin"
+      : target.triple.includes("-apple-");
+  const libraryFile =
+    kind === "static"
+      ? `lib${name}.a`
+      : `lib${name}.${darwin ? "dylib" : "so"}`;
+  const libraryPath = join(outDir, libraryFile);
+  const manifestPath = join(outDir, `${name}${ABI_MANIFEST_EXT}`);
+  const bindingPath = join(outDir, `${name}.abi.fsh`);
+
+  const surface = extractAbiSurface(src, name, triple);
+  const prelim = createAbiManifest(
+    name,
+    version,
+    triple,
+    kind,
+    libraryFile,
+    "",
+    surface,
+  );
+
+  let { core } = apart(session);
+  core.build = buildFor(core.build, target.triple, release);
+  const dir = scratchDir("fishc-abi-");
+  const optimize =
+    target.opt !== undefined ? `-O${target.opt!}` : release ? "-O2" : "-O0";
+  const none: string[] = [];
+  const g = debug ? ["-g"] : [...none];
+  try {
+    const shimPath = join(dir, "__abi_shim.fsh");
+    const shimSrc = generateLibraryShim(absFile, dir, prelim, surface.origins);
+    writeFileSync(shimPath, shimSrc);
+    let looked: string[] = [];
+    const made = compiledIn(
+      newCompilation(core),
+      shimSrc,
+      shimPath,
+      release,
+      panic,
+      true,
+      false,
+      debug,
+      looked,
+    );
+    const ir = made.ir.join("\n");
+    const fishObj = join(dir, "fish.o");
+    run(
+      [
+        target.cc ?? "clang",
+        ...target.compile,
+        "-c",
+        "-fPIC",
+        "-x",
+        "ir",
+        "-",
+        "-o",
+        fishObj,
+        optimize,
+        ...g,
+      ],
+      ir,
+    );
+
+    if (kind === "shared") {
+      if (target.linker === "fish")
+        throw new Error(
+          "fishc build: '--lib=prebuilt-shared' cannot be combined with '--linker fish'; omit '--linker fish' to link a shared prebuilt library",
+        );
+      const chosen = linkerFlags(target);
+      const wanted = packageLinks(made.loaded.fish, links);
+      run([
+        target.cc ?? "clang",
+        ...target.compile,
+        ...target.link,
+        ...chosen,
+        ...reproducibleFlags(target, chosen),
+        "-shared",
+        "-fPIC",
+        ...(darwin ? ["-undefined", "dynamic_lookup"] : none),
+        fishObj,
+        "-o",
+        libraryPath,
+        optimize,
+        ...g,
+        "-lm",
+        ...wanted.map((l) => `-l${l}`),
+      ]);
+    } else {
+      if (target.ar !== "ar" && which(target.ar) === null)
+        throw new Error(
+          `fishc build: a static library for ${target.triple} is archived with llvm-ar, which isn't on PATH; install LLVM and put its bin directory on PATH, or build with --lib=prebuilt-shared`,
+        );
+      const apple = process.platform === "darwin" && target.ar === "ar";
+      // Prebuilt Fish archives contain only package objects so host and packages share one runtime.
+      run(
+        apple
+          ? ["env", "ZERO_AR_DATE=1", "ar", "rcs", libraryPath, fishObj]
+          : [target.ar, "rcsD", libraryPath, fishObj],
+      );
+    }
+
+    const digest = sha256File(libraryPath);
+    const manifest = createAbiManifest(
+      name,
+      version,
+      triple,
+      kind,
+      libraryFile,
+      digest,
+      surface,
+    );
+    writeFileSync(manifestPath, serializeAbiManifest(manifest));
+    writeFileSync(bindingPath, generateConsumerBinding(manifest));
+    return {
+      manifest,
+      manifestPath,
+      libraryPath,
+      bindingPath,
+      warnings: made.checked.warnings,
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// Validates a prebuilt package manifest and compiled object for `target`, and writes its
+// consumer Fish binding module. Throws on any ABI version, target, signature, or checksum mismatch.
+/** @throws {Error | IoError} */
+export function consumePrebuiltPackage(
+  manifestPath: string,
+  target: Target = hostTarget(),
+  bindingOutPath?: string,
+): { manifest: AbiManifest; libraryPath: string; bindingPath: string } {
+  const checked = validateAbiPackage(manifestPath, resolvedAbiTriple(target));
+  if (checked.ok === false) {
+    throw new Error(`${checked.code}: ${checked.message}`);
+  }
+  if (!isSafePackageName(checked.manifest.packageName)) {
+    throw new Error(
+      `E_ABI_MANIFEST_INVALID: unsafe packageName '${checked.manifest.packageName}'`,
+    );
+  }
+  const outPath =
+    bindingOutPath !== undefined
+      ? bindingOutPath!
+      : join(dirname(manifestPath), `${checked.manifest.packageName}.abi.fsh`);
+  writeFileSync(outPath, generateConsumerBinding(checked.manifest));
+  return {
+    manifest: checked.manifest,
+    libraryPath: checked.libraryPath,
+    bindingPath: outPath,
+  };
+}
+
 // `fishc dev`'s builds: with `handlers`, the program as a shared library its host loads, its serve
 // answering through the host; else the host, an executable. `glue` is the C half it links. Gives
 // the warnings, and the shapes of the state the handlers keep and their routes, as "GET /path";
@@ -2604,6 +2827,110 @@ function buildBareMetal(
   return made.checked.warnings;
 }
 
+// A unikernel build: the program's IR, the pure-Fish unikernel board library, and the hardware
+// boot shim linked by lld at `out` as a single 64-bit bare-metal ELF image for QEMU or Firecracker.
+/** @throws {CompileError | Error | IoError | JsonError} */
+function buildUnikernel(
+  session: BuildSession,
+  file: string,
+  out: string,
+  release: boolean,
+  target: Target,
+  arena: usize | undefined,
+  debug: boolean,
+): CompileError[] {
+  const src = readFileSync(file, "utf8");
+  let { core } = apart(session);
+  core.build = buildFor(core.build, target.triple, release);
+  let looked: string[] = [];
+  const made = compiledIn(
+    newCompilation(core),
+    src,
+    file,
+    release,
+    "abort",
+    false,
+    false,
+    debug,
+    looked,
+  );
+  // A unikernel runs single-core with no TLS; replace thread_local frame chain with a plain global.
+  const ir = made.ir
+    .join("\n")
+    .replace(
+      "@fsh_rt_frames = external thread_local global ptr",
+      "@fsh_rt_frames = global ptr null",
+    );
+  const arenaSize = arena ?? DEFAULT_UNIKERNEL_ARENA;
+  const dir = scratchDir("fishc-unikernel-");
+  try {
+    const boardFsh = join(dir, "board.fsh");
+    const boardIr = join(dir, "board.ll");
+    const startup = join(dir, "startup.c");
+    const script = join(dir, "link.ld");
+    const boardText = unikernelBoardSource(arenaSize);
+    writeFileSync(boardFsh, boardText);
+    let boardCore = newSession();
+    boardCore.build = buildFor(boardCore.build, target.triple, release);
+    let boardLooked: string[] = [];
+    const boardMade = compiledIn(
+      newCompilation(boardCore),
+      boardText,
+      boardFsh,
+      release,
+      "abort",
+      true,
+      false,
+      debug,
+      boardLooked,
+    );
+    writeFileSync(
+      boardIr,
+      boardMade.ir
+        .join("\n")
+        .replace(
+          "@fsh_rt_frames = external thread_local global ptr",
+          "@fsh_rt_frames = global ptr null",
+        ),
+    );
+    writeFileSync(startup, unikernelStartupShim(arenaSize));
+    writeFileSync(script, unikernelLinkerScript(target.triple));
+    const none: string[] = [];
+    const args = [
+      target.cc ?? "clang",
+      ...target.compile,
+      "-x",
+      "ir",
+      "-",
+      boardIr,
+      "-x",
+      "c",
+      startup,
+      "-x",
+      "none",
+      `-Wl,-T,${script}`,
+      ...target.link,
+      "-o",
+      out,
+      release ? "-O2" : "-O0",
+      ...(debug ? ["-g"] : none),
+    ];
+    const done = spawnSync(args[0]!, args.slice(1), { input: ir });
+    if (done.status !== 0) {
+      const err = new TextDecoder().decode(done.stderr);
+      let missing: string[] = [];
+      for (const m of err.matchAll(/undefined symbol: ([\w.$]+)/g))
+        missing.push(m[1]!);
+      if (missing.length > 0)
+        throw new Error(unikernelRefusal(target.triple, missing));
+      throw new Error(`clang failed:\n${err}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  return made.checked.warnings;
+}
+
 // Runs a command to its end with `stdin` as its input when given, throwing its stderr if it fails.
 /** @throws {Error | IoError} */
 function run(args: string[], stdin?: string): void {
@@ -2801,6 +3128,7 @@ export function build(
   debug = false,
   profile: Profiling = false,
   sim = false,
+  extraObjects: string[] = [],
 ): CompileError[] {
   let looked: string[] = [];
   return built(
@@ -2817,6 +3145,10 @@ export function build(
     profile,
     false,
     sim,
+    undefined,
+    false,
+    undefined,
+    extraObjects,
   ).warnings;
 }
 
@@ -2918,6 +3250,7 @@ export function built(
   samplePgo: SamplePgoInput | undefined = undefined,
   fnReach: boolean = false,
   emitManifest?: string,
+  extraObjects: string[] = [],
 ): {
   warnings: CompileError[];
   session: BuildSession;
@@ -2976,7 +3309,7 @@ export function built(
     leaks,
     debug,
     undefined,
-    [],
+    extraObjects,
     emitManifest !== undefined,
   );
   if (emitManifest !== undefined) {
@@ -3886,6 +4219,66 @@ function refuseForeignRust(target: Ref<Target>) {
     );
 }
 
+// The flags `--emit-c` goes with: it emits portable C11 instead of LLVM IR, so flags
+// for linking, native targets, bundles, or other emit modes do not apply.
+const EMIT_C_FLAGS = [
+  "emit-c",
+  "out",
+  "release",
+  "overflow-checks",
+  "deny-warnings",
+  "panic",
+  "locked",
+  "offline",
+  "flag",
+  "move-workers",
+];
+
+// `fishc build --emit-c`: checks `file` and writes portable C11 to `written`. Gives the exit code.
+/** @throws {Error | IoError} */
+function emitCFile(
+  sessionFor: () => BuildSession,
+  file: string,
+  written: string,
+  release: boolean,
+  overflowChecks: boolean,
+  denyWarnings: boolean,
+): i64 {
+  const src = readFileSync(file, "utf8");
+  try {
+    let compilation = newCompilation(plain(sessionFor()));
+    let looked: string[] = [];
+    let made = checkedSource(compilation, file, src, false, looked);
+    const sources = [...made.loaded.sources];
+    const names = copyNames(made.checked.tables.names);
+    let warnings = [...made.checked.warnings];
+    const checkOverflow =
+      made.checked.tables.session.build?.overflowChecks ?? overflowChecks;
+    let mod: { c: string; warnings: CompileError[] };
+    try {
+      mod = emitC(made.checked, {
+        src,
+        file,
+        sources: [...sources],
+        release,
+        overflowChecks: checkOverflow,
+      });
+    } catch (e) {
+      throw sourced(e, names, sources);
+    }
+    for (const w of mod.warnings) warnings.push(w.clone());
+    for (const w of warnings)
+      console.error(painted(w, file, src, "warning"));
+    if (denyWarnings && warnings.length > 0) return 1;
+    writeFileSync(written, mod.c);
+    return 0;
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, src));
+    else console.error((e as { message: string }).message);
+    return 1;
+  }
+}
+
 // The flags `--emit-asm` and `--emit-obj` go with: they compile the program's IR alone, as
 // `--emit-llvm` prints it, so nothing that links or instruments applies.
 const EMIT_FLAGS = [
@@ -4249,6 +4642,61 @@ function linked(
   const g = debug ? ["-g"] : none;
   const tls = [...natives.links];
   const cc = session.cc ?? "clang";
+  if (target.linker === "fish") {
+    let extraFlags: string[] = [];
+    for (const f of target.link) extraFlags.push(f);
+    for (const f of tls) extraFlags.push(f);
+    if (shim !== undefined) {
+      for (const f of shim.links) extraFlags.push(f);
+    }
+    const sysroot = validateFishLinkerFlags(links, extraFlags, target.compile);
+    const linkInputs =
+      shim !== undefined ? [...objects, shim.lib] : [...objects];
+    if (alongside) {
+      const linking = stageStart(session);
+      linkMachOFiles(linkInputs, out, { sysroot });
+      stageEnd(session, "link", linking);
+      return collected;
+    }
+    const dir = scratchDir("fishc-");
+    try {
+      const object = join(dir, "program.o");
+      const compiling = stageStart(session);
+      if (nativeBuild(session, release, leaks, target)) {
+        writeFileSync(
+          object,
+          nativeObjectForTarget(
+            new TextEncoder().encode(program),
+            target.triple === "" ? undefined : target.triple,
+          ),
+        );
+      } else {
+        clang(
+          [
+            cc,
+            ...target.compile,
+            "-c",
+            "-x",
+            "ir",
+            "-",
+            "-o",
+            object,
+            "-funwind-tables",
+            ...optimization(release, target),
+            ...g,
+          ],
+          program,
+        );
+      }
+      stageEnd(session, "compile", compiling);
+      const linking = stageStart(session);
+      linkMachOFiles([object, ...linkInputs], out, { sysroot });
+      stageEnd(session, "link", linking);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    return collected;
+  }
   if (alongside) {
     const linking = stageStart(session);
     clang([
@@ -8508,7 +8956,13 @@ function wasmUnits(target: Ref<Target>, flags: Ref<string[]>): Unit[] {
       : triple.startsWith("x86_64")
         ? "X86_64"
         : "";
-  if (cpu === "" || isWasm(triple) || isWindows(triple) || isBareMetal(triple))
+  if (
+    cpu === "" ||
+    isWasm(triple) ||
+    isWindows(triple) ||
+    isBareMetal(triple) ||
+    isUnikernel(triple)
+  )
     throw new IoError(
       `fishc build: std:wasm's plugin runtime isn't built for ${triple === "" ? "this machine" : triple}; build for macOS or Linux on ARM64 or x86-64`,
     );
@@ -8887,6 +9341,27 @@ export function runtimeUnits(
       ? wasmUnits(target, flags)
       : [];
   let fishPorts: Unit[] = [];
+  if (target.allocator === "fish") {
+    const fishAllocPath = join(sourceRoot(), "src/runtime/fish/alloc.fsh");
+    const fishAllocCorePath = join(
+      sourceRoot(),
+      "src/runtime/fish/alloc_core.fsh",
+    );
+    if (!existsSync(fishAllocPath))
+      throw new IoError(
+        `fishc: Fish allocator source missing at ${fishAllocPath}`,
+      );
+    fishPorts.push({
+      name: "runtime-fish-alloc",
+      args: [
+        FISH_RUNTIME_UNIT,
+        fishAllocPath,
+        ...(release ? ["--release"] : none),
+        ...(target.triple !== "" ? ["--target", target.triple] : none),
+      ],
+      inputs: [fishAllocPath, fishAllocCorePath],
+    });
+  }
   for (const spec of fishRuntimeUnits(activeOverrides)) {
     const needed =
       spec.group === "core" ||
@@ -12621,6 +13096,70 @@ function buildPgExtension(
   }
 }
 
+// `fishc build --wasm-ui`: compiles a Fish UI / JSX component into a WebAssembly reactor `.wasm`
+// module paired with a browser ES module DOM bridge, TypeScript declarations, and an HTML host.
+/** @throws {IoError} */
+export function buildWasmUi(
+  session: BuildSession,
+  file: string,
+  out: string | undefined,
+  release: boolean,
+  size: boolean,
+  debug: boolean,
+  sysroot: string | undefined,
+): i64 {
+  const src = readFileSync(file, "utf8");
+  const name = basename(file, ".fsh");
+  const outDir = resolve(out ?? join(dirname(resolve(file)), `${name}-ui`));
+  const dir = scratchDir("fishc-wasm-ui-");
+  const entry = join(dir, "component.fsh");
+  try {
+    let target = resolveTarget("wasm32-wasip1", sysroot);
+    target.size = size;
+    const from = relative(dir, resolve(file));
+    const made = wasmUiOf(
+      src,
+      from.startsWith(".") ? from : `./${from}`,
+      packageName(file),
+      name,
+    );
+    writeFileSync(entry, made.component.fish);
+    const glue = join(dir, "glue.fsh");
+    writeFileSync(glue, made.component.glue);
+    const shim = join(dir, "shim.c");
+    writeFileSync(shim, made.component.shim);
+    mkdirSync(outDir, { recursive: true });
+    const wasmOut = join(outDir, made.wasmFile);
+    const warnings = linkedReactor(
+      session,
+      entry,
+      wasmOut,
+      glue,
+      shim,
+      release,
+      target,
+      debug,
+    );
+    writeFileSync(join(outDir, made.jsFile), made.js);
+    writeFileSync(join(outDir, made.dtsFile), made.dts);
+    writeFileSync(join(outDir, made.htmlFile), made.html);
+    for (const w of warnings) console.error(painted(w, file, src, "warning"));
+    console.log(outDir);
+    return 0;
+  } catch (e) {
+    if (e instanceof CompileError)
+      console.error(
+        existsSync(entry)
+          ? painted(e, entry, readFileSync(entry, "utf8"))
+          : painted(e, file, src),
+      );
+    else console.error((e as { message: string }).message);
+    return 1;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // `fishc build --target wasm32-wasip2`: the file's `@component.export` classes as a WebAssembly
 // component, importing its `@component.import` interfaces, `<name>.wasm` unless `out` says where,
 // with the WIT it is typed by beside it, `.wit` in place of `.wasm`. The file's exports are a
@@ -13812,6 +14351,7 @@ async function main(): Promise<void> {
           "emit-llvm": { type: "boolean" },
           "emit-asm": { type: "boolean" },
           "emit-obj": { type: "boolean" },
+          "emit-c": { type: "boolean" },
           "emit-unit-manifest": { type: "string" },
           "link-units": { type: "string" },
           "runtime-unit-obj": { type: "boolean" },
@@ -13837,6 +14377,7 @@ async function main(): Promise<void> {
           "verify-contracts": { type: "boolean" },
           panic: { type: "string", default: "unwind" },
           link: { type: "string", multiple: true },
+          prebuilt: { type: "string", multiple: true },
           lib: { type: "string" },
           target: { type: "string" },
           sysroot: { type: "string" },
@@ -13852,6 +14393,7 @@ async function main(): Promise<void> {
           "npm-platform-pkg": { type: "boolean" },
           python: { type: "boolean" },
           "pg-extension": { type: "boolean" },
+          "wasm-ui": { type: "boolean" },
           mobile: { type: "string" },
           arena: { type: "string" },
           types: { type: "boolean" },
@@ -14339,6 +14881,14 @@ async function main(): Promise<void> {
       values.out!,
       nativeObjectForTarget(readFileSync(0), values.target),
     );
+    return;
+  }
+  if (command === "macho-link") {
+    if (values.out === undefined || positionals.length < 2)
+      fail("usage: fishc macho-link -o <out> <input.o|archive.a>...");
+    linkMachOFiles(positionals.slice(1), values.out!, {
+      sysroot: values.sysroot,
+    });
     return;
   }
   throughWorkspace(
@@ -17833,11 +18383,11 @@ async function main(): Promise<void> {
   const allocator = values.allocator;
   if (allocator !== undefined && command !== "build")
     fail(
-      `fishc ${command ?? ""}: '--allocator' chooses the allocator a built binary links; build with 'fishc build --allocator=mimalloc|jemalloc', then run the binary it writes`,
+      `fishc ${command ?? ""}: '--allocator' chooses the allocator a built binary links; build with 'fishc build --allocator=mimalloc|jemalloc|fish', then run the binary it writes`,
     );
   if (allocator !== undefined && !ALLOCATORS.includes(allocator))
     fail(
-      `fishc build: '--allocator' takes mimalloc or jemalloc, not '${allocator}'; leave it out for the system allocator`,
+      `fishc build: '--allocator' takes mimalloc, jemalloc or fish, not '${allocator}'; leave it out for the system allocator`,
     );
   if (values.sanitize !== undefined && command !== "build")
     fail(
@@ -17997,12 +18547,14 @@ async function main(): Promise<void> {
     asJson &&
     command === "build" &&
     (llvm ||
+      values["emit-c"] === true ||
       values.mobile !== undefined ||
       values.app !== undefined ||
       values.addon === true ||
       values.npm === true ||
       values.python === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
       values.target === "js")
   )
     fail(
@@ -18016,12 +18568,14 @@ async function main(): Promise<void> {
     values.sbom === true &&
     (command !== "build" ||
       llvm ||
+      values["emit-c"] === true ||
       values.mobile !== undefined ||
       values.app !== undefined ||
       values.addon === true ||
       values.npm === true ||
       values.python === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
       values.target === "js")
   )
     fail(
@@ -18039,6 +18593,7 @@ async function main(): Promise<void> {
       llvm ||
       values["emit-asm"] === true ||
       values["emit-obj"] === true ||
+      values["emit-c"] === true ||
       values["emit-ast"] === true ||
       values["emit-types"] === true ||
       values.mobile !== undefined ||
@@ -18047,6 +18602,7 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
       values.target === "js" ||
       values.target === "wasm32-wasip2")
   )
@@ -18070,6 +18626,7 @@ async function main(): Promise<void> {
       llvm ||
       values["emit-asm"] === true ||
       values["emit-obj"] === true ||
+      values["emit-c"] === true ||
       values["emit-ast"] === true ||
       values["emit-types"] === true ||
       values.mobile !== undefined ||
@@ -18078,6 +18635,7 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
       values.target === "js" ||
       values.target === "wasm32-wasip2")
   )
@@ -18104,6 +18662,7 @@ async function main(): Promise<void> {
     tracing &&
     (asm ||
       values["emit-obj"] === true ||
+      values["emit-c"] === true ||
       values["emit-ast"] === true ||
       values["emit-types"] === true ||
       values.mobile !== undefined ||
@@ -18112,6 +18671,7 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
       values.target === "js" ||
       values.target === "wasm32-wasip2")
   )
@@ -18132,6 +18692,7 @@ async function main(): Promise<void> {
       "panic",
       "link",
       "linker",
+      "prebuilt",
       "leaks",
       "copies",
       "sim",
@@ -18161,6 +18722,7 @@ async function main(): Promise<void> {
       "emit-llvm",
       "emit-asm",
       "emit-obj",
+      "emit-c",
       "emit-unit-manifest",
       "runtime-unit-obj",
       "emit-ast",
@@ -18169,6 +18731,7 @@ async function main(): Promise<void> {
       "app",
       "python",
       "pg-extension",
+      "wasm-ui",
       "addon",
       "cache",
       "npm",
@@ -18205,12 +18768,29 @@ async function main(): Promise<void> {
     ]);
     if (flags.some((k) => !buildAllowed.has(k))) fail(usageOf("build"));
   }
+  if (command === "build" && values["emit-c"] === true) {
+    if (
+      target === undefined ||
+      !flags.every((k) => EMIT_C_FLAGS.includes(k))
+    ) {
+      fail(
+        "fishc build: '--emit-c' writes portable C11 for a Fish program; give a file and no more than -o, --release, --overflow-checks, --deny-warnings, --locked, --offline and --flag",
+      );
+    }
+    const written = values.out ?? `${out ?? stem(target!)}.c`;
+    const overflowOn =
+      values["overflow-checks"] === true ? true : !release;
+    process.exit(
+      emitCFile(sessionFor, target!, written, release, overflowOn, deny),
+    );
+  }
   if (command === "build" && (asm || values["emit-obj"] === true)) {
     const triple = values.target;
     const special =
       triple !== undefined &&
       (isWasm(triple) ||
         isBareMetal(triple) ||
+        isUnikernel(triple) ||
         isLambda(triple) ||
         isWindows(triple) ||
         triple === "js");
@@ -18786,6 +19366,22 @@ async function main(): Promise<void> {
       },
     });
   }
+  if (command === "build") {
+    const prebuiltCheckPaths: string[] =
+      values.prebuilt === undefined ? [] : [...values.prebuilt];
+    const prebuiltErr = validatePrebuiltBuildFlags(
+      libName,
+      prebuiltCheckPaths,
+      values.target,
+      values.app !== undefined,
+      values.mobile !== undefined,
+      values.python === true,
+      values["pg-extension"] === true,
+      values.npm === true,
+      values.addon === true,
+    );
+    if (prebuiltErr !== undefined) fail(prebuiltErr!);
+  }
   if (command === "build" && values.app !== undefined) {
     let entryFile = file;
     let appManifest: Manifest | undefined = undefined;
@@ -18819,6 +19415,10 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
+      values.prebuilt !== undefined ||
+      allocator !== undefined ||
+      values.linker !== undefined ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
@@ -18855,6 +19455,10 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
+      values.prebuilt !== undefined ||
+      allocator !== undefined ||
+      values.linker !== undefined ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
@@ -18888,6 +19492,10 @@ async function main(): Promise<void> {
       values.addon === true ||
       values.npm === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
+      values.prebuilt !== undefined ||
+      allocator !== undefined ||
+      values.linker !== undefined ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
@@ -18911,6 +19519,10 @@ async function main(): Promise<void> {
       values.addon === true ||
       values.npm === true ||
       values.python === true ||
+      values["wasm-ui"] === true ||
+      values.prebuilt !== undefined ||
+      allocator !== undefined ||
+      values.linker !== undefined ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
@@ -18926,6 +19538,45 @@ async function main(): Promise<void> {
       fail(usageOf("build"));
     process.exit(
       buildPgExtension(sessionFor(), file!, values.out, release, debugInfo),
+    );
+  }
+  if (command === "build" && values["wasm-ui"] === true) {
+    if (
+      file === undefined ||
+      values.addon === true ||
+      values.npm === true ||
+      values.python === true ||
+      values["pg-extension"] === true ||
+      values.mobile !== undefined ||
+      values.app !== undefined ||
+      values.prebuilt !== undefined ||
+      allocator !== undefined ||
+      values.linker !== undefined ||
+      lib !== undefined ||
+      llvm ||
+      values.static === true ||
+      values.target !== undefined ||
+      values.sanitize !== undefined ||
+      values["pgo-instrument"] === true ||
+      values.pgo !== undefined ||
+      values["pgo-from"] !== undefined ||
+      cpu !== undefined ||
+      leaks ||
+      profile !== false ||
+      links.length > 0
+    )
+      fail(usageOf("build"));
+    const fromEnv = process.env.FISH_SYSROOT ?? "";
+    process.exit(
+      buildWasmUi(
+        sessionFor(),
+        file!,
+        values.out,
+        release,
+        size,
+        debugInfo,
+        values.sysroot ?? (fromEnv !== "" ? fromEnv : undefined),
+      ),
     );
   }
   if (
@@ -19030,7 +19681,11 @@ async function main(): Promise<void> {
     fuzzFlag ||
     (panicName !== "unwind" && panicName !== "abort") ||
     links.some((l) => l.trim() === "") ||
-    (libName !== undefined && libName !== "static" && libName !== "shared")
+    (libName !== undefined &&
+      libName !== "static" &&
+      libName !== "shared" &&
+      libName !== "prebuilt" &&
+      libName !== "prebuilt-shared")
   ) {
     if (command !== undefined && command!.endsWith(".fsh"))
       fail(`fishc: can't find '${command!}'`);
@@ -19192,6 +19847,10 @@ async function main(): Promise<void> {
       fail(
         `${what}, and clang has no sanitizer runtimes for wasm32; leave out '--sanitize'`,
       );
+    if (allocator !== undefined)
+      fail(
+        `${what}, which uses wasi-libc's allocator; leave out '--allocator'`,
+      );
     if (instrumenting || profiles.length > 0 || pgoFrom !== undefined)
       fail(
         `${what}, and clang has no profile runtime for wasm32; leave out '${pgo}'`,
@@ -19236,13 +19895,14 @@ async function main(): Promise<void> {
     );
   }
   const bare = values.target !== undefined && isBareMetal(values.target);
-  if (cpu !== undefined && (llvm || values.target === "js" || bare))
+  const unikernel = values.target !== undefined && isUnikernel(values.target);
+  if (cpu !== undefined && (llvm || values.target === "js" || bare || unikernel))
     fail(
-      "fishc build: '--target-cpu' tunes the code clang writes for a CPU, so it doesn't go with '--emit-llvm', a js build or a microcontroller target, which names its own CPU",
+      "fishc build: '--target-cpu' tunes the code clang writes for a CPU, so it doesn't go with '--emit-llvm', a js build or a bare-metal/unikernel target, which names its own CPU",
     );
-  if (values.arena !== undefined && !bare)
+  if (values.arena !== undefined && !bare && !unikernel)
     fail(
-      "fishc build: '--arena' declares a microcontroller build's heap; build with '--target thumbv7em-none-eabihf' or '--target riscv32imc-unknown-none-elf'",
+      "fishc build: '--arena' declares a bare-metal or unikernel build's heap; build with '--target thumbv7em-none-eabihf', '--target riscv32imc-unknown-none-elf', or '--target unikernel'",
     );
   const arenaBytes =
     values.arena === undefined
@@ -19251,8 +19911,8 @@ async function main(): Promise<void> {
         fail(
           `fishc build: '--arena' takes the arena's size in bytes, a whole number above 0, not '${values.arena}'`,
         ));
-  if (bare) {
-    const what = `fishc build: a ${values.target ?? ""} build has no runtime`;
+  if (bare || unikernel) {
+    const what = `fishc build: a ${values.target ?? ""} build has no OS runtime`;
     if (lib !== undefined)
       fail(
         `${what}; it is an image for the board, not a library, so leave out '--lib'`,
@@ -19274,6 +19934,10 @@ async function main(): Promise<void> {
       );
     if (links.length > 0)
       fail(`${what} and links no C libraries; leave out '--link'`);
+    if (allocator !== undefined)
+      fail(`${what} and uses its arena allocator; leave out '--allocator'`);
+    if (values.prebuilt !== undefined)
+      fail(`${what} and cannot link prebuilt packages; leave out '--prebuilt'`);
     if (Bun.argv.some((a) => a === "--panic" || a.startsWith("--panic=")))
       fail(`${what}, and a panic there halts; leave out '--panic'`);
   }
@@ -19317,6 +19981,10 @@ async function main(): Promise<void> {
   const panicking: Panic = wasm ? "abort" : panic;
   try {
     if (llvm) {
+      if (values.prebuilt !== undefined)
+        fail(
+          "fishc build: '--emit-llvm' cannot be combined with '--prebuilt'; leave out '--prebuilt'",
+        );
       const start = performance.now();
       let looked: string[] = [];
       const made = compiledIn(
@@ -19460,7 +20128,21 @@ async function main(): Promise<void> {
       try {
         let warnings: CompileError[];
         let npm: NpmPart[] = [];
-        if (lib !== undefined)
+        if (libName === "prebuilt" || libName === "prebuilt-shared") {
+          const prebuiltKind: AbiLinkKind =
+            libName === "prebuilt-shared" ? "shared" : "static";
+          warnings = buildPrebuiltPackage(
+            sessionFor(),
+            target!,
+            binary,
+            prebuiltKind,
+            release,
+            panic,
+            [...links],
+            copyTarget(platform),
+            debug,
+          ).warnings;
+        } else if (lib !== undefined)
           warnings = buildLibrary(
             sessionFor(),
             target!,
@@ -19482,7 +20164,36 @@ async function main(): Promise<void> {
             arenaBytes,
             debug,
           );
+        else if (unikernel)
+          warnings = buildUnikernel(
+            sessionFor(),
+            target!,
+            binary,
+            release,
+            copyTarget(platform),
+            arenaBytes,
+            debug,
+          );
         else {
+          const prebuiltPaths: string[] =
+            values.prebuilt === undefined ? [] : [...values.prebuilt];
+          let prebuiltObjects: string[] = [];
+          for (const manifestPath of prebuiltPaths) {
+            const checkedAbi = validateAbiPackage(
+              manifestPath,
+              resolvedAbiTriple(platform),
+            );
+            if (checkedAbi.ok === false) {
+              fail(`fishc build: ${checkedAbi.code}: ${checkedAbi.message}`);
+            }
+            prebuiltObjects.push(checkedAbi.libraryPath);
+            if (checkedAbi.manifest.linkKind === "shared") {
+              platform.link.push("-Xlinker");
+              platform.link.push("-rpath");
+              platform.link.push("-Xlinker");
+              platform.link.push(dirname(resolve(checkedAbi.libraryPath)));
+            }
+          }
           const start = performance.now();
           let looked: string[] = [];
           let session = sessionFor();
@@ -19504,6 +20215,7 @@ async function main(): Promise<void> {
             samplePgo,
             values["fn-reach"] === true,
             values["emit-unit-manifest"],
+            prebuiltObjects,
           );
           reportTimings(
             made.session,
