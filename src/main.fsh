@@ -615,10 +615,12 @@ import {
   extractAbiSurface,
   generateConsumerBinding,
   generateLibraryShim,
+  isSafePackageName,
   resolvedAbiTriple,
   serializeAbiManifest,
   sha256File,
   validateAbiPackage,
+  validatePrebuiltBuildFlags,
   type AbiLinkKind,
   type AbiManifest,
 } from "./abi.fsh";
@@ -2540,6 +2542,11 @@ export function consumePrebuiltPackage(
   const checked = validateAbiPackage(manifestPath, resolvedAbiTriple(target));
   if (checked.ok === false) {
     throw new Error(`${checked.code}: ${checked.message}`);
+  }
+  if (!isSafePackageName(checked.manifest.packageName)) {
+    throw new Error(
+      `E_ABI_MANIFEST_INVALID: unsafe packageName '${checked.manifest.packageName}'`,
+    );
   }
   const outPath =
     bindingOutPath !== undefined
@@ -18994,6 +19001,22 @@ async function main(): Promise<void> {
       },
     });
   }
+  if (command === "build") {
+    const prebuiltCheckPaths: string[] =
+      values.prebuilt === undefined ? [] : [...values.prebuilt];
+    const prebuiltErr = validatePrebuiltBuildFlags(
+      libName,
+      prebuiltCheckPaths,
+      values.target,
+      values.app !== undefined,
+      values.mobile !== undefined,
+      values.python === true,
+      values["pg-extension"] === true,
+      values.npm === true,
+      values.addon === true,
+    );
+    if (prebuiltErr !== undefined) fail(prebuiltErr!);
+  }
   if (command === "build" && values.app !== undefined) {
     let entryFile = file;
     let appManifest: Manifest | undefined = undefined;
@@ -19722,9 +19745,10 @@ async function main(): Promise<void> {
             }
             prebuiltObjects.push(checkedAbi.libraryPath);
             if (checkedAbi.manifest.linkKind === "shared") {
-              platform.link.push(
-                `-Wl,-rpath,${dirname(resolve(checkedAbi.libraryPath))}`,
-              );
+              platform.link.push("-Xlinker");
+              platform.link.push("-rpath");
+              platform.link.push("-Xlinker");
+              platform.link.push(dirname(resolve(checkedAbi.libraryPath)));
             }
           }
           const start = performance.now();

@@ -14,7 +14,13 @@ import {
   type TypeMember,
   type TypeNode,
 } from "./parser.fsh";
-import { hostTriple, isBareMetal, isWasm, type Target } from "./target.fsh";
+import {
+  hostTriple,
+  isBareMetal,
+  isWasm,
+  isWindows,
+  type Target,
+} from "./target.fsh";
 
 export const ABI_VERSION: u32 = 1;
 export const ABI_FORMAT: string = "fish-abi-v1";
@@ -110,39 +116,79 @@ const SCALAR_TYPES: string[] = [
   "f64",
 ];
 
-// Sanitizes a package name into a C/ABI-safe identifier segment.
-export function sanitizePackageIdent(name: string): string {
+// Validates that a package name is safe for paths, symbols, and generated Fish code.
+export function isSafePackageName(name: string): boolean {
+  if (name.length === 0 || name.length > 128) return false;
+  if (name.includes("..")) return false;
+  return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name);
+}
+
+// Validates that a package version string contains only safe semver-like characters.
+export function isSafePackageVersion(ver: string): boolean {
+  if (ver.length === 0 || ver.length > 64) return false;
+  return /^[A-Za-z0-9][A-Za-z0-9._+-]*$/.test(ver);
+}
+
+// Validates that a libraryFile entry is a bare filename with no path traversal or flags.
+export function isSafeLibraryFilename(name: string): boolean {
+  if (name.length === 0 || name.length > 255) return false;
+  if (name.includes("..")) return false;
+  return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name);
+}
+
+// Validates a strict ASCII identifier for types, fields, functions, and parameters.
+export function isSafeAsciiIdent(name: string): boolean {
+  if (name.length === 0 || name.length > 128) return false;
+  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name);
+}
+
+function isSafeHex64(s: string): boolean {
+  return /^[0-9a-f]{64}$/.test(s);
+}
+
+function isSafeFingerprintHex(s: string): boolean {
+  return /^[0-7][0-9a-f]{15}$/.test(s);
+}
+
+function hexByte(code: i64): string {
+  const digits = "0123456789abcdef";
+  const hi = (code >> 4) & 15;
+  const lo = code & 15;
+  return `${digits.slice(hi, hi + 1)}${digits.slice(lo, lo + 1)}`;
+}
+
+// Injectively encodes an ASCII string into [A-Za-z0-9]+ using 'Z' as an escape prefix.
+// The output never contains '_', so '_' is an unambiguous delimiter in mangled symbols.
+export function encodeManglePart(name: string): string {
   let out = "";
   for (let i: usize = 0; i < name.length; i++) {
     const c = name.charCodeAt(i);
-    const isAlpha = (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+    const isUpper = c >= 65 && c <= 89; // A-Y (Z = 90 is reserved as escape)
+    const isLower = c >= 97 && c <= 122;
     const isDigit = c >= 48 && c <= 57;
-    if (isAlpha || isDigit || c === 95) {
+    if (isUpper || isLower || isDigit) {
       out += name.slice(i as i64, (i + 1) as i64);
     } else {
-      out += "_";
+      out += `Z${hexByte(c as i64)}`;
     }
   }
-  if (out.length === 0) return "pkg";
-  const first = out.charCodeAt(0);
-  if (first >= 48 && first <= 57) return `p_${out}`;
   return out;
 }
 
-export function mangleAbiSymbol(pkgIdent: string, itemName: string): string {
-  return `${ABI_SYMBOL_PREFIX}${pkgIdent}_${itemName}`;
+export function mangleAbiSymbol(pkgName: string, itemName: string): string {
+  return `${ABI_SYMBOL_PREFIX}fn_${encodeManglePart(pkgName)}_${encodeManglePart(itemName)}`;
 }
 
-export function mangleVersionSymbol(pkgIdent: string): string {
-  return `${ABI_SYMBOL_PREFIX}${pkgIdent}__version`;
+export function mangleVersionSymbol(pkgName: string): string {
+  return `${ABI_SYMBOL_PREFIX}meta_${encodeManglePart(pkgName)}_version`;
 }
 
-export function mangleFingerprintSymbol(pkgIdent: string): string {
-  return `${ABI_SYMBOL_PREFIX}${pkgIdent}__fingerprint`;
+export function mangleFingerprintSymbol(pkgName: string): string {
+  return `${ABI_SYMBOL_PREFIX}meta_${encodeManglePart(pkgName)}_fingerprint`;
 }
 
-export function mangleFreeSymbol(pkgIdent: string): string {
-  return `${ABI_SYMBOL_PREFIX}${pkgIdent}__free`;
+export function mangleFreeSymbol(pkgName: string): string {
+  return `${ABI_SYMBOL_PREFIX}meta_${encodeManglePart(pkgName)}_free`;
 }
 
 // Resolves a target's canonical triple, falling back to the current host triple.
@@ -156,6 +202,57 @@ export function pointerWidthForTriple(triple: string): usize {
   if (isWasm(triple) || isBareMetal(triple)) return 4;
   if (triple.startsWith("i686-") || triple.startsWith("armv7")) return 4;
   return 8;
+}
+
+// Validates mutual-exclusion rules for `--prebuilt` and `--lib=prebuilt|prebuilt-shared`.
+export function validatePrebuiltBuildFlags(
+  libName: string | undefined,
+  prebuiltPaths: Ref<string[]>,
+  targetName: string | undefined,
+  appMode: boolean,
+  mobileMode: boolean,
+  pythonMode: boolean,
+  pgExtMode: boolean,
+  npmMode: boolean,
+  addonMode: boolean,
+): string | undefined {
+  const isPrebuiltLib =
+    libName === "prebuilt" || libName === "prebuilt-shared";
+  if (prebuiltPaths.length > 0) {
+    if (appMode)
+      return "fishc build: '--prebuilt' cannot be combined with '--app'";
+    if (mobileMode)
+      return "fishc build: '--prebuilt' cannot be combined with '--mobile'";
+    if (pythonMode)
+      return "fishc build: '--prebuilt' cannot be combined with '--python'";
+    if (pgExtMode)
+      return "fishc build: '--prebuilt' cannot be combined with '--pg-extension'";
+    if (npmMode)
+      return "fishc build: '--prebuilt' cannot be combined with '--npm'";
+    if (addonMode)
+      return "fishc build: '--prebuilt' cannot be combined with '--addon'";
+    if (libName !== undefined)
+      return "fishc build: '--prebuilt' cannot be combined with '--lib'";
+    if (targetName !== undefined) {
+      if (targetName === "js")
+        return "fishc build: '--prebuilt' cannot be combined with '--target js'";
+      if (isWasm(targetName))
+        return `fishc build: '--prebuilt' cannot be combined with '--target ${targetName}'`;
+      if (isBareMetal(targetName))
+        return `fishc build: '--prebuilt' cannot be combined with bare-metal target '${targetName}'`;
+    }
+  }
+  if (isPrebuiltLib && targetName !== undefined) {
+    if (targetName === "js")
+      return `fishc build: '--lib=${libName!}' cannot be combined with '--target js'`;
+    if (isWasm(targetName))
+      return `fishc build: '--lib=${libName!}' cannot be combined with '--target ${targetName}'`;
+    if (isBareMetal(targetName))
+      return `fishc build: '--lib=${libName!}' cannot be combined with bare-metal target '${targetName}'`;
+    if (isWindows(targetName))
+      return `fishc build: '--lib=${libName!}' is not supported for Windows target '${targetName}' yet`;
+  }
+  return undefined;
 }
 
 // Computes SHA-256 hex digest of a UTF-8 string.
@@ -292,11 +389,15 @@ export function computeSignatureHash(
   return sha256Text(parts.join("|")).slice(0, 16);
 }
 
-// Builds a deterministic canonical string over ABI version, target, package, types, and functions.
+// Builds a deterministic canonical string over ABI metadata, symbols, types, and functions.
 export function canonicalInterfaceString(
   abiVersion: u32,
   target: string,
   packageName: string,
+  linkKind: string,
+  versionSymbol: string,
+  fingerprintSymbol: string,
+  freeSymbol: string,
   types: Ref<AbiStructLayout[]>,
   functions: Ref<AbiFunctionSpec[]>,
 ): string {
@@ -305,6 +406,10 @@ export function canonicalInterfaceString(
     `abi=${abiVersion}`,
     `target=${target}`,
     `pkg=${packageName}`,
+    `kind=${linkKind}`,
+    `vsym=${versionSymbol}`,
+    `fsym=${fingerprintSymbol}`,
+    `freesym=${freeSymbol}`,
   ];
   for (const st of types) {
     lines.push(
@@ -349,9 +454,15 @@ function memberPropName(m: Ref<TypeMember>): string | undefined {
 }
 
 type RawDecl =
-  | { kind: "alias"; name: string; node: TypeNode }
-  | { kind: "interface"; name: string; members: TypeMember[] }
-  | { kind: "class"; name: string; frozen: boolean; members: ClassMember[] };
+  | { kind: "alias"; name: string; exported: boolean; node: TypeNode }
+  | { kind: "interface"; name: string; exported: boolean; members: TypeMember[] }
+  | {
+      kind: "class";
+      name: string;
+      exported: boolean;
+      frozen: boolean;
+      members: ClassMember[];
+    };
 
 class AbiSurfaceExtractor {
   ptrSize: usize;
@@ -383,14 +494,34 @@ class AbiSurfaceExtractor {
       }
       if (decl.kind === "alias") {
         if (decl.node.kind === "object") {
-          this.ensureStructFromMembers(decl.name, decl.node.members, false, false);
+          if (!decl.exported) {
+            throw new Error(
+              `stable ABI: struct '${decl.name}' must be exported to cross the ABI boundary`,
+            );
+          }
+          this.ensureStructFromMembers(
+            decl.name,
+            decl.node.members,
+            false,
+            false,
+          );
           return `struct:${decl.name}`;
         }
         return this.resolveType(decl.node, allowNullable);
       }
       if (decl.kind === "interface") {
+        if (!decl.exported) {
+          throw new Error(
+            `stable ABI: interface '${decl.name}' must be exported to cross the ABI boundary`,
+          );
+        }
         this.ensureStructFromMembers(decl.name, decl.members, false, false);
         return `struct:${decl.name}`;
+      }
+      if (!decl.exported) {
+        throw new Error(
+          `stable ABI: class '${decl.name}' must be exported to cross the ABI boundary`,
+        );
       }
       this.ensureStructFromClass(decl.name, decl.members, decl.frozen);
       return `struct:${decl.name}`;
@@ -476,6 +607,11 @@ class AbiSurfaceExtractor {
       if (fName === undefined || m.type === undefined) {
         throw new Error(`stable ABI: invalid field in struct '${name}'`);
       }
+      if (!isSafeAsciiIdent(fName)) {
+        throw new Error(
+          `stable ABI: field name '${fName}' in struct '${name}' is not a valid ASCII identifier`,
+        );
+      }
       const fType = this.resolveType(m.type!, false);
       if (fType === "void") {
         throw new Error(
@@ -512,11 +648,21 @@ class AbiSurfaceExtractor {
     this.visiting.add(name);
     let fields: { name: string; type: string }[] = [];
     for (const m of members) {
+      if (m.kind === "constructor" && m.params.length > 0) {
+        throw new Error(
+          `stable ABI: class '${name}' with constructor parameters cannot cross the value ABI; use a type/interface or a parameterless class`,
+        );
+      }
       if (m.kind !== "field") continue;
       const fName = fieldNameOf(m);
       if (fName === undefined || m.type === undefined) {
         throw new Error(
           `stable ABI: class '${name}' field must have an explicit type annotation`,
+        );
+      }
+      if (!isSafeAsciiIdent(fName)) {
+        throw new Error(
+          `stable ABI: field name '${fName}' in class '${name}' is not a valid ASCII identifier`,
         );
       }
       const fType = this.resolveType(m.type!, false);
@@ -548,31 +694,40 @@ export function extractAbiSurface(
   pkgName: string,
   targetTriple: string,
 ): AbiExtractedSurface {
+  if (!isSafePackageName(pkgName)) {
+    throw new Error(
+      `stable ABI: invalid package name '${pkgName}' (must match [A-Za-z0-9][A-Za-z0-9._-]*)`,
+    );
+  }
   let ids: Ids = { last: 0 };
   let program: Stmt[];
   try {
     program = parse(src, ids);
   } catch (e) {
-    throw new Error(`stable ABI: parse error: ${(e as { message: string }).message}`);
+    throw new Error(
+      `stable ABI: parse error: ${(e as { message: string }).message}`,
+    );
   }
   const ptrSize = pointerWidthForTriple(targetTriple);
-  const pkgIdent = sanitizePackageIdent(pkgName);
 
   let decls = new Map<string, RawDecl>();
   let exportedFuncs: Func[] = [];
 
   for (const stmt of program) {
+    const isExported = stmt.kind === "export";
     const inner: Ref<Stmt> = stmt.kind === "export" ? stmt.body : stmt;
     if (inner.kind === "typeAlias" && inner.typeParams.length === 0) {
       decls.set(inner.name, {
         kind: "alias",
         name: inner.name.clone(),
+        exported: isExported,
         node: inner.type.clone(),
       });
     } else if (inner.kind === "interface" && inner.typeParams.length === 0) {
       decls.set(inner.name, {
         kind: "interface",
         name: inner.name.clone(),
+        exported: isExported,
         members: inner.members.clone(),
       });
     } else if (
@@ -583,6 +738,7 @@ export function extractAbiSurface(
       decls.set(inner.name!, {
         kind: "class",
         name: inner.name!.clone(),
+        exported: isExported,
         frozen: hasCDecorator(inner),
         members: inner.members.clone(),
       });
@@ -602,6 +758,11 @@ export function extractAbiSurface(
 
   let functions: AbiFunctionSpec[] = [];
   for (const fn of exportedFuncs) {
+    if (!isSafeAsciiIdent(fn.name)) {
+      throw new Error(
+        `stable ABI: exported function name '${fn.name}' is not a valid ASCII identifier`,
+      );
+    }
     if (fn.typeParams.length > 0) {
       throw new Error(
         `stable ABI: generic export '${fn.name}' is not supported yet`,
@@ -622,6 +783,11 @@ export function extractAbiSurface(
       if (p.pattern.kind !== "ident") {
         throw new Error(
           `stable ABI: destructured parameter in '${fn.name}' is not supported`,
+        );
+      }
+      if (!isSafeAsciiIdent(p.pattern.name)) {
+        throw new Error(
+          `stable ABI: parameter name '${p.pattern.name}' of '${fn.name}' is not a valid ASCII identifier`,
         );
       }
       if (p.type === undefined) {
@@ -645,11 +811,14 @@ export function extractAbiSurface(
     let errorType = "";
     if (throws) {
       const tn: Ref<TypeNode> = fn.throws!;
-      errorType = tn.kind === "ref" ? tn.name.clone() : "Error";
+      errorType =
+        tn.kind === "ref" && isSafeAsciiIdent(tn.name)
+          ? tn.name.clone()
+          : "Error";
     }
     functions.push({
       name: fn.name.clone(),
-      symbol: mangleAbiSymbol(pkgIdent, fn.name),
+      symbol: mangleAbiSymbol(pkgName, fn.name),
       params,
       returns,
       throws,
@@ -683,11 +852,17 @@ export function createAbiManifest(
   librarySha256: string,
   surface: Ref<AbiExtractedSurface>,
 ): AbiManifest {
-  const pkgIdent = sanitizePackageIdent(pkgName);
+  const versionSymbol = mangleVersionSymbol(pkgName);
+  const fingerprintSymbol = mangleFingerprintSymbol(pkgName);
+  const freeSymbol = mangleFreeSymbol(pkgName);
   const canonical = canonicalInterfaceString(
     ABI_VERSION,
     targetTriple,
     pkgName,
+    linkKind,
+    versionSymbol,
+    fingerprintSymbol,
+    freeSymbol,
     surface.types,
     surface.functions,
   );
@@ -702,9 +877,9 @@ export function createAbiManifest(
     target: targetTriple.clone(),
     linkKind,
     libraryFile: libraryFile.clone(),
-    versionSymbol: mangleVersionSymbol(pkgIdent),
-    fingerprintSymbol: mangleFingerprintSymbol(pkgIdent),
-    freeSymbol: mangleFreeSymbol(pkgIdent),
+    versionSymbol,
+    fingerprintSymbol,
+    freeSymbol,
     interfaceFingerprint: fingerprint,
     types: surface.types.clone(),
     functions: surface.functions.clone(),
@@ -751,8 +926,123 @@ export function parseAbiManifest(
   }
 }
 
+function isValidAbiTypeDesc(
+  typeDesc: string,
+  definedStructs: Ref<Set<string>>,
+  allowVoid: boolean,
+  allowNullable: boolean,
+): boolean {
+  if (allowVoid && typeDesc === "void") return true;
+  if (typeDesc === "string" || isScalar(typeDesc)) return true;
+  if (typeDesc.startsWith("struct:")) {
+    return definedStructs.has(typeDesc.slice(7));
+  }
+  if (allowNullable && typeDesc.startsWith("nullable:")) {
+    return isValidAbiTypeDesc(
+      typeDesc.slice(9),
+      definedStructs,
+      false,
+      false,
+    );
+  }
+  return false;
+}
+
+// Strictly validates all identifiers, filenames, type descriptors, and hex digests in a manifest.
+function validateAbiManifestFields(manifest: Ref<AbiManifest>): string | undefined {
+  if (!isSafePackageName(manifest.packageName)) {
+    return `invalid packageName '${manifest.packageName}' in ABI manifest`;
+  }
+  if (!isSafePackageVersion(manifest.packageVersion)) {
+    return `invalid packageVersion '${manifest.packageVersion}' in ABI manifest`;
+  }
+  if (!isSafeLibraryFilename(manifest.libraryFile)) {
+    return `invalid libraryFile '${manifest.libraryFile}' in ABI manifest (must be a bare filename)`;
+  }
+  if (manifest.linkKind !== "static" && manifest.linkKind !== "shared") {
+    return `invalid linkKind '${manifest.linkKind}' in ABI manifest (must be 'static' or 'shared')`;
+  }
+  if (!isSafeAsciiIdent(manifest.versionSymbol)) {
+    return `invalid versionSymbol '${manifest.versionSymbol}' in ABI manifest`;
+  }
+  if (!isSafeAsciiIdent(manifest.fingerprintSymbol)) {
+    return `invalid fingerprintSymbol '${manifest.fingerprintSymbol}' in ABI manifest`;
+  }
+  if (!isSafeAsciiIdent(manifest.freeSymbol)) {
+    return `invalid freeSymbol '${manifest.freeSymbol}' in ABI manifest`;
+  }
+  if (!isSafeFingerprintHex(manifest.interfaceFingerprint)) {
+    return `invalid interfaceFingerprint '${manifest.interfaceFingerprint}' in ABI manifest`;
+  }
+  if (!isSafeHex64(manifest.checksums.interface)) {
+    return `invalid interface checksum digest in ABI manifest`;
+  }
+  if (!isSafeHex64(manifest.checksums.library)) {
+    return `invalid library checksum digest in ABI manifest`;
+  }
+
+  let definedStructs = new Set<string>();
+  for (const st of manifest.types) {
+    if (!isSafeAsciiIdent(st.name)) {
+      return `invalid struct name '${st.name}' in ABI manifest`;
+    }
+    if (definedStructs.has(st.name)) {
+      return `duplicate struct name '${st.name}' in ABI manifest`;
+    }
+    let seenFields = new Set<string>();
+    for (const f of st.fields) {
+      if (!isSafeAsciiIdent(f.name)) {
+        return `invalid field name '${f.name}' in struct '${st.name}'`;
+      }
+      if (seenFields.has(f.name)) {
+        return `duplicate field name '${f.name}' in struct '${st.name}'`;
+      }
+      seenFields.add(f.name);
+      if (!isValidAbiTypeDesc(f.type, definedStructs, false, false)) {
+        return `invalid field type '${f.type}' for '${st.name}.${f.name}'`;
+      }
+    }
+    definedStructs.add(st.name);
+  }
+
+  let seenFns = new Set<string>();
+  for (const fn of manifest.functions) {
+    if (!isSafeAsciiIdent(fn.name)) {
+      return `invalid function name '${fn.name}' in ABI manifest`;
+    }
+    if (seenFns.has(fn.name)) {
+      return `duplicate function name '${fn.name}' in ABI manifest`;
+    }
+    seenFns.add(fn.name);
+    if (!isSafeAsciiIdent(fn.symbol)) {
+      return `invalid symbol name '${fn.symbol}' for function '${fn.name}'`;
+    }
+    if (!isValidAbiTypeDesc(fn.returns, definedStructs, true, true)) {
+      return `invalid return type '${fn.returns}' for function '${fn.name}'`;
+    }
+    if (fn.throws && fn.errorType !== "" && !isSafeAsciiIdent(fn.errorType)) {
+      return `invalid errorType '${fn.errorType}' for function '${fn.name}'`;
+    }
+    let seenParams = new Set<string>();
+    for (const p of fn.params) {
+      if (!isSafeAsciiIdent(p.name)) {
+        return `invalid parameter name '${p.name}' in function '${fn.name}'`;
+      }
+      if (seenParams.has(p.name)) {
+        return `duplicate parameter name '${p.name}' in function '${fn.name}'`;
+      }
+      seenParams.add(p.name);
+      if (!isValidAbiTypeDesc(p.type, definedStructs, false, true)) {
+        return `invalid parameter type '${p.type}' for '${fn.name}(${p.name})'`;
+      }
+    }
+  }
+  return undefined;
+}
+
 // Validates a prebuilt package manifest and its compiled artifact against target, ABI version,
-// interface/signature hashes, SHA-256 checksum, and optional expected function signatures.
+// identifiers, struct layouts, mangled symbols, interface/signature hashes, SHA-256 checksum,
+// and optional expected function signatures.
 export function validateAbiPackage(
   manifestPath: string,
   expectedTarget?: string,
@@ -787,6 +1077,15 @@ export function validateAbiPackage(
     };
   }
 
+  const fieldProblem = validateAbiManifestFields(manifest);
+  if (fieldProblem !== undefined) {
+    return {
+      ok: false,
+      code: "E_ABI_MANIFEST_INVALID",
+      message: `${fieldProblem} in '${manifestPath}'`,
+    };
+  }
+
   const wantedTarget =
     expectedTarget !== undefined && expectedTarget !== ""
       ? expectedTarget!
@@ -807,11 +1106,81 @@ export function validateAbiPackage(
     };
   }
 
+  // Verify expected mangled metadata and function symbols.
+  const expectedVerSym = mangleVersionSymbol(manifest.packageName);
+  const expectedFpSym = mangleFingerprintSymbol(manifest.packageName);
+  const expectedFreeSym = mangleFreeSymbol(manifest.packageName);
+  if (
+    manifest.versionSymbol !== expectedVerSym ||
+    manifest.fingerprintSymbol !== expectedFpSym ||
+    manifest.freeSymbol !== expectedFreeSym
+  ) {
+    return {
+      ok: false,
+      code: "E_ABI_INTERFACE_MISMATCH",
+      message: `metadata symbol mismatch in '${manifestPath}': manifest symbols do not match canonical mangling for '${manifest.packageName}'`,
+    };
+  }
+  for (const fn of manifest.functions) {
+    const expectedSym = mangleAbiSymbol(manifest.packageName, fn.name);
+    if (fn.symbol !== expectedSym) {
+      return {
+        ok: false,
+        code: "E_ABI_INTERFACE_MISMATCH",
+        message: `symbol mismatch for function '${fn.name}' in '${manifestPath}': expected '${expectedSym}', found '${fn.symbol}'`,
+      };
+    }
+  }
+
+  // Recompute canonical C/ABI struct layouts and verify every size, align, and field offset.
+  const ptrSize = pointerWidthForTriple(manifest.target);
+  let verifiedStructs = new Map<string, AbiStructLayout>();
+  for (const st of manifest.types) {
+    let rawFields: { name: string; type: string }[] = [];
+    for (const f of st.fields) {
+      rawFields.push({ name: f.name.clone(), type: f.type.clone() });
+    }
+    const recomputed = computeStructLayout(
+      st.name,
+      rawFields,
+      verifiedStructs,
+      st.frozen,
+      ptrSize,
+    );
+    if (st.size !== recomputed.size || st.align !== recomputed.align) {
+      return {
+        ok: false,
+        code: "E_ABI_INTERFACE_MISMATCH",
+        message: `struct layout mismatch for '${st.name}' in '${manifestPath}': expected size=${recomputed.size} align=${recomputed.align}, found size=${st.size} align=${st.align}`,
+      };
+    }
+    for (let i: usize = 0; i < st.fields.length; i++) {
+      const got: Ref<AbiFieldLayout> = st.fields[i]!;
+      const exp: Ref<AbiFieldLayout> = recomputed.fields[i]!;
+      if (
+        got.offset !== exp.offset ||
+        got.size !== exp.size ||
+        got.align !== exp.align
+      ) {
+        return {
+          ok: false,
+          code: "E_ABI_INTERFACE_MISMATCH",
+          message: `field layout mismatch for '${st.name}.${got.name}' in '${manifestPath}': expected offset=${exp.offset} size=${exp.size} align=${exp.align}, found offset=${got.offset} size=${got.size} align=${got.align}`,
+        };
+      }
+    }
+    verifiedStructs.set(st.name, recomputed);
+  }
+
   // Recompute canonical interface digest and verify every function signatureHash.
   const canonical = canonicalInterfaceString(
     manifest.abiVersion,
     manifest.target,
     manifest.packageName,
+    manifest.linkKind,
+    manifest.versionSymbol,
+    manifest.fingerprintSymbol,
+    manifest.freeSymbol,
     manifest.types,
     manifest.functions,
   );
@@ -925,7 +1294,8 @@ function abiStructTypeName(name: string): string {
 
 function cFieldType(typeDesc: string): string {
   if (typeDesc === "string") return "__AbiStr";
-  if (typeDesc.startsWith("struct:")) return abiStructTypeName(typeDesc.slice(7));
+  if (typeDesc.startsWith("struct:"))
+    return abiStructTypeName(typeDesc.slice(7));
   return typeDesc;
 }
 
@@ -935,7 +1305,8 @@ function defaultValForType(typeDesc: string): string {
   if (typeDesc === "f64") return "0.0";
   if (isScalar(typeDesc)) return `0 as ${typeDesc}`;
   if (typeDesc === "string") return "new __AbiStr()";
-  if (typeDesc.startsWith("struct:")) return `new ${abiStructTypeName(typeDesc.slice(7))}()`;
+  if (typeDesc.startsWith("struct:"))
+    return `new ${abiStructTypeName(typeDesc.slice(7))}()`;
   return "0";
 }
 
@@ -959,10 +1330,15 @@ function emitAbiStructClasses(types: Ref<AbiStructLayout[]>): string[] {
   for (const st of types) {
     lines.push("@c");
     lines.push(`class ${abiStructTypeName(st.name)} {`);
-    for (const f of st.fields) {
-      lines.push(
-        `  ${f.name}: ${cFieldType(f.type)} = ${defaultValForType(f.type)};`,
-      );
+    if (st.fields.length === 0) {
+      // Explicit 1-byte padding so LLVM layout matches computeStructLayout's 1-byte empty size.
+      lines.push("  _pad: u8 = 0 as u8;");
+    } else {
+      for (const f of st.fields) {
+        lines.push(
+          `  ${f.name}: ${cFieldType(f.type)} = ${defaultValForType(f.type)};`,
+        );
+      }
     }
     lines.push("}");
     lines.push("");
@@ -975,49 +1351,54 @@ function abiParamListForFn(fn: Ref<AbiFunctionSpec>): string[] {
   for (let i: usize = 0; i < fn.params.length; i++) {
     const p: Ref<AbiParamSpec> = fn.params[i]!;
     if (p.type === "string") {
-      params.push(`p${i}_ptr: Ptr<u8>`);
-      params.push(`p${i}_len: usize`);
+      params.push(`__fsh_abi_p${i}_ptr: Ptr<u8>`);
+      params.push(`__fsh_abi_p${i}_len: usize`);
     } else if (p.type.startsWith("struct:")) {
-      params.push(`p${i}_ptr: Ptr<${abiStructTypeName(p.type.slice(7))}>`);
+      params.push(
+        `__fsh_abi_p${i}_ptr: Ptr<${abiStructTypeName(p.type.slice(7))}>`,
+      );
     } else if (p.type.startsWith("nullable:")) {
       const inner = p.type.slice(9);
-      params.push(`p${i}_present: u8`);
+      params.push(`__fsh_abi_p${i}_present: u8`);
       if (inner === "string") {
-        params.push(`p${i}_ptr: Ptr<u8>`);
-        params.push(`p${i}_len: usize`);
+        params.push(`__fsh_abi_p${i}_ptr: Ptr<u8>`);
+        params.push(`__fsh_abi_p${i}_len: usize`);
       } else if (inner.startsWith("struct:")) {
-        params.push(`p${i}_ptr: Ptr<${abiStructTypeName(inner.slice(7))}>`);
+        params.push(
+          `__fsh_abi_p${i}_ptr: Ptr<${abiStructTypeName(inner.slice(7))}>`,
+        );
       } else {
-        params.push(`p${i}_val: ${inner}`);
+        params.push(`__fsh_abi_p${i}_val: ${inner}`);
       }
     } else {
-      params.push(`p${i}: ${p.type}`);
+      params.push(`__fsh_abi_p${i}: ${p.type}`);
     }
   }
-  // Return out-params when return is string, struct, nullable, or when function throws.
   const ret = fn.returns;
   if (ret.startsWith("nullable:")) {
     const inner = ret.slice(9);
-    params.push("_out_present: MutPtr<u8>");
+    params.push("__fsh_abi_out_present: MutPtr<u8>");
     if (inner === "string") {
-      params.push("_out_ptr: MutPtr<MutPtr<u8>>");
-      params.push("_out_len: MutPtr<usize>");
+      params.push("__fsh_abi_out_ptr: MutPtr<MutPtr<u8>>");
+      params.push("__fsh_abi_out_len: MutPtr<usize>");
     } else if (inner.startsWith("struct:")) {
-      params.push(`_out: MutPtr<${abiStructTypeName(inner.slice(7))}>`);
+      params.push(
+        `__fsh_abi_out: MutPtr<${abiStructTypeName(inner.slice(7))}>`,
+      );
     } else {
-      params.push(`_out: MutPtr<${inner}>`);
+      params.push(`__fsh_abi_out: MutPtr<${inner}>`);
     }
   } else if (ret === "string") {
-    params.push("_out_ptr: MutPtr<MutPtr<u8>>");
-    params.push("_out_len: MutPtr<usize>");
+    params.push("__fsh_abi_out_ptr: MutPtr<MutPtr<u8>>");
+    params.push("__fsh_abi_out_len: MutPtr<usize>");
   } else if (ret.startsWith("struct:")) {
-    params.push(`_out: MutPtr<${abiStructTypeName(ret.slice(7))}>`);
+    params.push(`__fsh_abi_out: MutPtr<${abiStructTypeName(ret.slice(7))}>`);
   } else if (fn.throws && ret !== "void") {
-    params.push(`_out: MutPtr<${ret}>`);
+    params.push(`__fsh_abi_out: MutPtr<${ret}>`);
   }
   if (fn.throws) {
-    params.push("_err_ptr: MutPtr<MutPtr<u8>>");
-    params.push("_err_len: MutPtr<usize>");
+    params.push("__fsh_abi_err_ptr: MutPtr<MutPtr<u8>>");
+    params.push("__fsh_abi_err_len: MutPtr<usize>");
   }
   return params;
 }
@@ -1067,8 +1448,11 @@ export function generateLibraryShim(
     "",
     ...emitAbiStructClasses(manifest.types),
     "function _abi_read_str(ptr: Ptr<u8>, len: usize): string {",
-    "  if (len === 0 || unsafe { ptr as usize } === 0) return \"\";",
+    '  if (len === (0 as usize)) return "";',
+    '  if (unsafe { ptr as usize } === (0 as usize)) panic("stable ABI null pointer with non-zero length");',
+    '  if (len > (0x3fffffff as usize)) panic("stable ABI string length exceeds limit");',
     "  let bytes: u8[] = new Array(len as i64).fill(0 as u8);",
+    '  if (bytes.length !== len) panic("stable ABI buffer allocation mismatch");',
     "  unsafe { memcpy(mutPtrOf(bytes[0]), ptr, len); }",
     "  return new TextDecoder().decode(bytes);",
     "}",
@@ -1078,11 +1462,12 @@ export function generateLibraryShim(
     "  const n: usize = encoded.length;",
     "  let out = new __AbiStr();",
     "  out.len = n;",
-    "  if (n === 0) {",
+    "  if (n === (0 as usize)) {",
     "    out.ptr = unsafe { nullPtr<u8>() };",
     "    return out;",
     "  }",
     "  const buf = unsafe { malloc(n) };",
+    '  if (unsafe { buf as usize } === (0 as usize)) panic("stable ABI allocation failed");',
     "  unsafe { memcpy(buf, ptrOf(encoded[0]), n); }",
     "  out.ptr = buf;",
     "  return out;",
@@ -1104,7 +1489,9 @@ export function generateLibraryShim(
     const origin = originByName.get(st.name);
     const isClass = origin !== undefined && origin!.isClass;
 
-    lines.push(`function _abi_pack_${st.name}(v: Ref<${st.name}>): ${abiName} {`);
+    lines.push(
+      `function _abi_pack_${st.name}(v: Ref<${st.name}>): ${abiName} {`,
+    );
     lines.push(`  let out = new ${abiName}();`);
     for (const f of st.fields) {
       if (f.type === "string") {
@@ -1171,7 +1558,7 @@ export function generateLibraryShim(
   lines.push("}");
   lines.push("");
   lines.push(`export function ${manifest.freeSymbol}(ptr: MutPtr<u8>): void {`);
-  lines.push("  if (unsafe { ptr as usize } !== 0) unsafe { free(ptr); }");
+  lines.push("  if (unsafe { ptr as usize } !== (0 as usize)) unsafe { free(ptr); }");
   lines.push("}");
   lines.push("");
 
@@ -1189,45 +1576,51 @@ export function generateLibraryShim(
     for (let i: usize = 0; i < fn.params.length; i++) {
       const p: Ref<AbiParamSpec> = fn.params[i]!;
       if (p.type === "string") {
-        lines.push(`${indent}const _a${i} = _abi_read_str(p${i}_ptr, p${i}_len);`);
-        callArgs.push(`_a${i}`);
+        lines.push(
+          `${indent}const __fsh_abi_a${i} = _abi_read_str(__fsh_abi_p${i}_ptr, __fsh_abi_p${i}_len);`,
+        );
+        callArgs.push(`__fsh_abi_a${i}`);
       } else if (p.type.startsWith("struct:")) {
         const sName = p.type.slice(7);
         const sSize = structSizeByName.get(sName) ?? (1 as usize);
-        lines.push(`${indent}let _raw${i} = new ${abiStructTypeName(sName)}();`);
         lines.push(
-          `${indent}unsafe { memcpy(mutPtrOf(_raw${i}) as MutPtr<u8>, p${i}_ptr as Ptr<u8>, ${sSize} as usize); }`,
+          `${indent}let __fsh_abi_raw${i} = new ${abiStructTypeName(sName)}();`,
         );
-        lines.push(`${indent}const _a${i} = _abi_unpack_${sName}(_raw${i});`);
-        callArgs.push(`_a${i}`);
+        lines.push(
+          `${indent}unsafe { memcpy(mutPtrOf(__fsh_abi_raw${i}) as MutPtr<u8>, __fsh_abi_p${i}_ptr as Ptr<u8>, ${sSize} as usize); }`,
+        );
+        lines.push(
+          `${indent}const __fsh_abi_a${i} = _abi_unpack_${sName}(__fsh_abi_raw${i});`,
+        );
+        callArgs.push(`__fsh_abi_a${i}`);
       } else if (p.type.startsWith("nullable:")) {
         const inner = p.type.slice(9);
         const fType = fishTypeOf(p.type);
-        lines.push(`${indent}let _a${i}: ${fType} = null;`);
-        lines.push(`${indent}if (p${i}_present !== (0 as u8)) {`);
+        lines.push(`${indent}let __fsh_abi_a${i}: ${fType} = null;`);
+        lines.push(`${indent}if (__fsh_abi_p${i}_present !== (0 as u8)) {`);
         if (inner === "string") {
           lines.push(
-            `${indent}  _a${i} = _abi_read_str(p${i}_ptr, p${i}_len);`,
+            `${indent}  __fsh_abi_a${i} = _abi_read_str(__fsh_abi_p${i}_ptr, __fsh_abi_p${i}_len);`,
           );
         } else if (inner.startsWith("struct:")) {
           const sName = inner.slice(7);
           const sSize = structSizeByName.get(sName) ?? (1 as usize);
           lines.push(
-            `${indent}  let _raw${i} = new ${abiStructTypeName(sName)}();`,
+            `${indent}  let __fsh_abi_raw${i} = new ${abiStructTypeName(sName)}();`,
           );
           lines.push(
-            `${indent}  unsafe { memcpy(mutPtrOf(_raw${i}) as MutPtr<u8>, p${i}_ptr as Ptr<u8>, ${sSize} as usize); }`,
+            `${indent}  unsafe { memcpy(mutPtrOf(__fsh_abi_raw${i}) as MutPtr<u8>, __fsh_abi_p${i}_ptr as Ptr<u8>, ${sSize} as usize); }`,
           );
           lines.push(
-            `${indent}  _a${i} = _abi_unpack_${sName}(_raw${i});`,
+            `${indent}  __fsh_abi_a${i} = _abi_unpack_${sName}(__fsh_abi_raw${i});`,
           );
         } else {
-          lines.push(`${indent}  _a${i} = p${i}_val;`);
+          lines.push(`${indent}  __fsh_abi_a${i} = __fsh_abi_p${i}_val;`);
         }
         lines.push(`${indent}}`);
-        callArgs.push(`_a${i}`);
+        callArgs.push(`__fsh_abi_a${i}`);
       } else {
-        callArgs.push(`p${i}`);
+        callArgs.push(`__fsh_abi_p${i}`);
       }
     }
 
@@ -1238,49 +1631,59 @@ export function generateLibraryShim(
       if (fn.throws) lines.push(`${indent}return 0 as u8;`);
     } else if (ret.startsWith("nullable:")) {
       const inner = ret.slice(9);
-      lines.push(`${indent}const _res = ${callExpr};`);
-      lines.push(`${indent}if (_res === null) {`);
-      lines.push(`${indent}  unsafe { _out_present.write(0 as u8); }`);
+      lines.push(`${indent}const __fsh_abi_res = ${callExpr};`);
+      lines.push(`${indent}if (__fsh_abi_res === null) {`);
+      lines.push(`${indent}  unsafe { __fsh_abi_out_present.write(0 as u8); }`);
       lines.push(`${indent}} else {`);
-      lines.push(`${indent}  unsafe { _out_present.write(1 as u8); }`);
+      lines.push(`${indent}  unsafe { __fsh_abi_out_present.write(1 as u8); }`);
       if (inner === "string") {
-        lines.push(`${indent}  _abi_write_str(_res, _out_ptr, _out_len);`);
+        lines.push(
+          `${indent}  _abi_write_str(__fsh_abi_res, __fsh_abi_out_ptr, __fsh_abi_out_len);`,
+        );
       } else if (inner.startsWith("struct:")) {
         const sName = inner.slice(7);
         const sSize = structSizeByName.get(sName) ?? (1 as usize);
-        lines.push(`${indent}  const _packed = _abi_pack_${sName}(_res);`);
         lines.push(
-          `${indent}  unsafe { memcpy(_out as MutPtr<u8>, ptrOf(_packed) as Ptr<u8>, ${sSize} as usize); }`,
+          `${indent}  const __fsh_abi_packed = _abi_pack_${sName}(__fsh_abi_res);`,
+        );
+        lines.push(
+          `${indent}  unsafe { memcpy(__fsh_abi_out as MutPtr<u8>, ptrOf(__fsh_abi_packed) as Ptr<u8>, ${sSize} as usize); }`,
         );
       } else {
-        lines.push(`${indent}  unsafe { _out.write(_res); }`);
+        lines.push(`${indent}  unsafe { __fsh_abi_out.write(__fsh_abi_res); }`);
       }
       lines.push(`${indent}}`);
       if (fn.throws) lines.push(`${indent}return 0 as u8;`);
     } else if (ret === "string") {
-      lines.push(`${indent}const _res = ${callExpr};`);
-      lines.push(`${indent}_abi_write_str(_res, _out_ptr, _out_len);`);
+      lines.push(`${indent}const __fsh_abi_res = ${callExpr};`);
+      lines.push(
+        `${indent}_abi_write_str(__fsh_abi_res, __fsh_abi_out_ptr, __fsh_abi_out_len);`,
+      );
       if (fn.throws) lines.push(`${indent}return 0 as u8;`);
     } else if (ret.startsWith("struct:")) {
       const sName = ret.slice(7);
       const sSize = structSizeByName.get(sName) ?? (1 as usize);
-      lines.push(`${indent}const _res = ${callExpr};`);
-      lines.push(`${indent}const _packed = _abi_pack_${sName}(_res);`);
+      lines.push(`${indent}const __fsh_abi_res = ${callExpr};`);
       lines.push(
-        `${indent}unsafe { memcpy(_out as MutPtr<u8>, ptrOf(_packed) as Ptr<u8>, ${sSize} as usize); }`,
+        `${indent}const __fsh_abi_packed = _abi_pack_${sName}(__fsh_abi_res);`,
+      );
+      lines.push(
+        `${indent}unsafe { memcpy(__fsh_abi_out as MutPtr<u8>, ptrOf(__fsh_abi_packed) as Ptr<u8>, ${sSize} as usize); }`,
       );
       if (fn.throws) lines.push(`${indent}return 0 as u8;`);
     } else if (fn.throws) {
-      lines.push(`${indent}const _res = ${callExpr};`);
-      lines.push(`${indent}unsafe { _out.write(_res); }`);
+      lines.push(`${indent}const __fsh_abi_res = ${callExpr};`);
+      lines.push(`${indent}unsafe { __fsh_abi_out.write(__fsh_abi_res); }`);
       lines.push(`${indent}return 0 as u8;`);
     } else {
       lines.push(`${indent}return ${callExpr};`);
     }
 
     if (fn.throws) {
-      lines.push("  } catch (_e) {");
-      lines.push("    _abi_write_str(_e.message, _err_ptr, _err_len);");
+      lines.push("  } catch (__fsh_abi_e) {");
+      lines.push(
+        "    _abi_write_str(__fsh_abi_e.message, __fsh_abi_err_ptr, __fsh_abi_err_len);",
+      );
       lines.push("    return 1 as u8;");
       lines.push("  }");
     }
@@ -1292,9 +1695,17 @@ export function generateLibraryShim(
 }
 
 // Generates the pure-Fish consumer binding module imported by downstream Fish programs.
+/** @throws {Error} */
 export function generateConsumerBinding(manifest: Ref<AbiManifest>): string {
+  const fieldProblem = validateAbiManifestFields(manifest);
+  if (fieldProblem !== undefined) {
+    throw new Error(`E_ABI_MANIFEST_INVALID: ${fieldProblem}`);
+  }
+  const safePkgJson = JSON.stringify(manifest.packageName);
+  const safeVerJson = JSON.stringify(manifest.packageVersion);
+
   let lines: string[] = [
-    `// Generated stable ABI v1 consumer bindings for package '${manifest.packageName}' (${manifest.packageVersion}).`,
+    `// Generated stable ABI v1 consumer bindings for package ${safePkgJson} (${safeVerJson}).`,
     "",
     'declare function memcpy(dst: MutPtr<u8>, src: Ptr<u8>, n: usize): MutPtr<u8>;',
     `declare function ${manifest.versionSymbol}(): u32;`,
@@ -1326,92 +1737,155 @@ export function generateConsumerBinding(manifest: Ref<AbiManifest>): string {
   }
   lines.push("");
 
-  // String marshaling + cleanup helpers (zero leaks).
+  // Non-freeing string decode helper (with bounds and null-pointer checks).
   lines.push(
-    "function _abi_take_str(ptr: MutPtr<u8>, len: usize): string {",
+    "function _abi_peek_str(__fsh_abi_ptr: MutPtr<u8>, __fsh_abi_len: usize): string {",
+  );
+  lines.push('  if (__fsh_abi_len === (0 as usize)) return "";');
+  lines.push(
+    '  if (unsafe { __fsh_abi_ptr as usize } === (0 as usize)) panic("stable ABI null pointer with non-zero length");',
+  );
+  lines.push(
+    '  if (__fsh_abi_len > (0x3fffffff as usize)) panic("stable ABI string length exceeds limit");',
+  );
+  lines.push(
+    "  let __fsh_abi_bytes: u8[] = new Array(__fsh_abi_len as i64).fill(0 as u8);",
+  );
+  lines.push(
+    '  if (__fsh_abi_bytes.length !== __fsh_abi_len) panic("stable ABI buffer allocation mismatch");',
+  );
+  lines.push(
+    "  unsafe { memcpy(mutPtrOf(__fsh_abi_bytes[0]), __fsh_abi_ptr as Ptr<u8>, __fsh_abi_len); }",
+  );
+  lines.push("  return new TextDecoder().decode(__fsh_abi_bytes);");
+  lines.push("}");
+  lines.push("");
+
+  // Owning string decode helper (always frees buffer in finally).
+  lines.push(
+    "function _abi_take_str(__fsh_abi_ptr: MutPtr<u8>, __fsh_abi_len: usize): string {",
   );
   lines.push("  try {");
-  lines.push('    if (len === 0 || unsafe { ptr as usize } === 0) return "";');
-  lines.push("    let bytes: u8[] = new Array(len as i64).fill(0 as u8);");
-  lines.push("    unsafe { memcpy(mutPtrOf(bytes[0]), ptr as Ptr<u8>, len); }");
-  lines.push("    return new TextDecoder().decode(bytes);");
+  lines.push("    return _abi_peek_str(__fsh_abi_ptr, __fsh_abi_len);");
   lines.push("  } finally {");
   lines.push(
-    `    if (unsafe { ptr as usize } !== 0) unsafe { ${manifest.freeSymbol}(ptr); }`,
+    `    if (unsafe { __fsh_abi_ptr as usize } !== (0 as usize)) unsafe { ${manifest.freeSymbol}(__fsh_abi_ptr); }`,
   );
   lines.push("  }");
   lines.push("}");
   lines.push("");
 
-  // Struct pack/unpack helpers on consumer side.
+  // Struct pack/unpack/free helpers on consumer side.
   for (const st of manifest.types) {
     const abiName = abiStructTypeName(st.name);
-    // Unpack returned ABI struct and free any owned string buffers inside it.
+
+    // Recursively free every string buffer inside an ABI struct.
     lines.push(
-      `function _abi_take_${st.name}(raw: Ref<${abiName}>): ${st.name} {`,
+      `function _abi_free_fields_${st.name}(__fsh_abi_raw: Ref<${abiName}>): void {`,
+    );
+    for (const f of st.fields) {
+      if (f.type === "string") {
+        lines.push(
+          `  if (unsafe { __fsh_abi_raw.${f.name}.ptr as usize } !== (0 as usize)) unsafe { ${manifest.freeSymbol}(__fsh_abi_raw.${f.name}.ptr); }`,
+        );
+      } else if (f.type.startsWith("struct:")) {
+        lines.push(
+          `  _abi_free_fields_${f.type.slice(7)}(__fsh_abi_raw.${f.name});`,
+        );
+      }
+    }
+    lines.push("}");
+    lines.push("");
+
+    // Decode struct fields without freeing (used inside try/finally).
+    lines.push(
+      `function _abi_peek_${st.name}(__fsh_abi_raw: Ref<${abiName}>): ${st.name} {`,
     );
     let inits: string[] = [];
     for (const f of st.fields) {
       if (f.type === "string") {
         inits.push(
-          `${f.name}: _abi_take_str(raw.${f.name}.ptr, raw.${f.name}.len)`,
+          `${f.name}: _abi_peek_str(__fsh_abi_raw.${f.name}.ptr, __fsh_abi_raw.${f.name}.len)`,
         );
       } else if (f.type.startsWith("struct:")) {
         inits.push(
-          `${f.name}: _abi_take_${f.type.slice(7)}(raw.${f.name})`,
+          `${f.name}: _abi_peek_${f.type.slice(7)}(__fsh_abi_raw.${f.name})`,
         );
       } else {
-        inits.push(`${f.name}: raw.${f.name}`);
+        inits.push(`${f.name}: __fsh_abi_raw.${f.name}`);
       }
     }
     lines.push(`  return { ${inits.join(", ")} };`);
     lines.push("}");
     lines.push("");
 
-    // Pack consumer struct into ABI struct for passing as Ptr<__Abi_Struct>.
-    // Any string fields borrow temporary UTF-8 byte arrays kept alive in `pin`.
+    // Take ownership of returned ABI struct, guaranteeing all string buffers are freed even if decoding throws.
     lines.push(
-      `function _abi_put_${st.name}(v: Ref<${st.name}>, pin: Mut<u8[][]>): ${abiName} {`,
+      `function _abi_take_${st.name}(__fsh_abi_raw: Ref<${abiName}>): ${st.name} {`,
     );
-    lines.push(`  let out = new ${abiName}();`);
+    lines.push("  try {");
+    lines.push(`    return _abi_peek_${st.name}(__fsh_abi_raw);`);
+    lines.push("  } finally {");
+    lines.push(`    _abi_free_fields_${st.name}(__fsh_abi_raw);`);
+    lines.push("  }");
+    lines.push("}");
+    lines.push("");
+
+    // Pack consumer struct into ABI struct for passing as Ptr<__Abi_Struct>.
+    lines.push(
+      `function _abi_put_${st.name}(__fsh_abi_v: Ref<${st.name}>, __fsh_abi_pin: Mut<u8[][]>): ${abiName} {`,
+    );
+    lines.push(`  let __fsh_abi_out = new ${abiName}();`);
     for (const f of st.fields) {
       if (f.type === "string") {
-        lines.push(`  const _enc_${f.name} = new TextEncoder().encode(v.${f.name});`);
-        lines.push(`  const _len_${f.name}: usize = _enc_${f.name}.length;`);
-        lines.push(`  pin.push(_enc_${f.name});`);
-        lines.push(`  const _idx_${f.name}: usize = pin.length - 1;`);
-        lines.push(`  let _s_${f.name} = new __AbiStr();`);
-        lines.push(`  _s_${f.name}.len = _len_${f.name};`);
         lines.push(
-          `  _s_${f.name}.ptr = _len_${f.name} === 0 ? unsafe { nullPtr<u8>() } : unsafe { ptrOf(pin[_idx_${f.name}]![0]) as MutPtr<u8> };`,
+          `  const __fsh_abi_enc_${f.name} = new TextEncoder().encode(__fsh_abi_v.${f.name});`,
         );
-        lines.push(`  out.${f.name} = _s_${f.name};`);
+        lines.push(
+          `  const __fsh_abi_len_${f.name}: usize = __fsh_abi_enc_${f.name}.length;`,
+        );
+        lines.push(`  __fsh_abi_pin.push(__fsh_abi_enc_${f.name});`);
+        lines.push(
+          `  const __fsh_abi_idx_${f.name}: usize = __fsh_abi_pin.length - 1;`,
+        );
+        lines.push(`  let __fsh_abi_s_${f.name} = new __AbiStr();`);
+        lines.push(`  __fsh_abi_s_${f.name}.len = __fsh_abi_len_${f.name};`);
+        lines.push(
+          `  __fsh_abi_s_${f.name}.ptr = __fsh_abi_len_${f.name} === (0 as usize) ? unsafe { nullPtr<u8>() } : unsafe { ptrOf(__fsh_abi_pin[__fsh_abi_idx_${f.name}]![0]) as MutPtr<u8> };`,
+        );
+        lines.push(`  __fsh_abi_out.${f.name} = __fsh_abi_s_${f.name};`);
       } else if (f.type.startsWith("struct:")) {
         lines.push(
-          `  out.${f.name} = _abi_put_${f.type.slice(7)}(v.${f.name}, pin);`,
+          `  __fsh_abi_out.${f.name} = _abi_put_${f.type.slice(7)}(__fsh_abi_v.${f.name}, __fsh_abi_pin);`,
         );
       } else {
-        lines.push(`  out.${f.name} = v.${f.name};`);
+        lines.push(`  __fsh_abi_out.${f.name} = __fsh_abi_v.${f.name};`);
       }
     }
-    lines.push("  return out;");
+    lines.push("  return __fsh_abi_out;");
     lines.push("}");
     lines.push("");
   }
 
   // Runtime ABI version and fingerprint check.
+  const verErrPrefix = JSON.stringify(
+    `stable ABI version mismatch for '${manifest.packageName}': expected ${manifest.abiVersion}, linked binary reported `,
+  );
+  const fpErrMsg = JSON.stringify(
+    `stable ABI interface fingerprint mismatch for '${manifest.packageName}'`,
+  );
   lines.push("export function verifyAbiRuntime(): void throws Error {");
-  lines.push(`  const ver = unsafe { ${manifest.versionSymbol}() };`);
-  lines.push(`  if (ver !== (${manifest.abiVersion} as u32)) {`);
-  lines.push(
-    `    throw new Error(\`stable ABI version mismatch for '${manifest.packageName}': expected ${manifest.abiVersion}, linked binary reported \${ver}\`);`,
-  );
+  lines.push(`  const __fsh_abi_ver = unsafe { ${manifest.versionSymbol}() };`);
+  lines.push(`  if (__fsh_abi_ver !== (${manifest.abiVersion} as u32)) {`);
+  lines.push(`    throw new Error(${verErrPrefix} + \`\${__fsh_abi_ver}\`);`);
   lines.push("  }");
-  lines.push(`  const fp = unsafe { ${manifest.fingerprintSymbol}() };`);
-  lines.push(`  if (fp !== (0x${manifest.interfaceFingerprint} as u64)) {`);
   lines.push(
-    `    throw new Error("stable ABI interface fingerprint mismatch for '${manifest.packageName}'");`,
+    `  const __fsh_abi_fp = unsafe { ${manifest.fingerprintSymbol}() };`,
   );
+  lines.push(
+    `  if (__fsh_abi_fp !== (0x${manifest.interfaceFingerprint} as u64)) {`,
+  );
+  lines.push(`    throw new Error(${fpErrMsg});`);
   lines.push("  }");
   lines.push("}");
   lines.push("");
@@ -1428,103 +1902,113 @@ export function generateConsumerBinding(manifest: Ref<AbiManifest>): string {
       `export function ${fn.name}(${fParams.join(", ")}): ${retFish}${throwsClause} {`,
     );
 
-    // Prepare arguments.
     let needsPin = false;
     for (const p of fn.params) {
       const inner = p.type.startsWith("nullable:") ? p.type.slice(9) : p.type;
       if (inner.startsWith("struct:")) needsPin = true;
     }
-    if (needsPin) lines.push("  let _pin: u8[][] = [];");
+    if (needsPin) lines.push("  let __fsh_abi_pin: u8[][] = [];");
 
     let callArgs: string[] = [];
     for (let i: usize = 0; i < fn.params.length; i++) {
       const p: Ref<AbiParamSpec> = fn.params[i]!;
       if (p.type === "string") {
-        lines.push(`  const _b${i} = new TextEncoder().encode(${p.name});`);
-        callArgs.push(
-          `_b${i}.length === 0 ? unsafe { nullPtr<u8>() as Ptr<u8> } : ptrOf(_b${i}[0])`,
+        lines.push(
+          `  const __fsh_abi_b${i} = new TextEncoder().encode(${p.name});`,
         );
-        callArgs.push(`_b${i}.length`);
+        callArgs.push(
+          `__fsh_abi_b${i}.length === (0 as usize) ? unsafe { nullPtr<u8>() as Ptr<u8> } : ptrOf(__fsh_abi_b${i}[0])`,
+        );
+        callArgs.push(`__fsh_abi_b${i}.length`);
       } else if (p.type.startsWith("struct:")) {
         lines.push(
-          `  const _s${i} = _abi_put_${p.type.slice(7)}(${p.name}, _pin);`,
+          `  const __fsh_abi_s${i} = _abi_put_${p.type.slice(7)}(${p.name}, __fsh_abi_pin);`,
         );
-        callArgs.push(`ptrOf(_s${i})`);
+        callArgs.push(`ptrOf(__fsh_abi_s${i})`);
       } else if (p.type.startsWith("nullable:")) {
         const inner = p.type.slice(9);
         lines.push(
-          `  const _has${i}: u8 = ${p.name} === null ? (0 as u8) : (1 as u8);`,
+          `  const __fsh_abi_has${i}: u8 = ${p.name} === null ? (0 as u8) : (1 as u8);`,
         );
-        callArgs.push(`_has${i}`);
+        callArgs.push(`__fsh_abi_has${i}`);
         if (inner === "string") {
           lines.push(
-            `  const _b${i} = ${p.name} === null ? ([] as u8[]) : new TextEncoder().encode(${p.name});`,
+            `  const __fsh_abi_b${i}: u8[] = ${p.name} === null ? [] : new TextEncoder().encode(${p.name});`,
           );
           callArgs.push(
-            `_b${i}.length === 0 ? unsafe { nullPtr<u8>() as Ptr<u8> } : ptrOf(_b${i}[0])`,
+            `__fsh_abi_b${i}.length === (0 as usize) ? unsafe { nullPtr<u8>() as Ptr<u8> } : ptrOf(__fsh_abi_b${i}[0])`,
           );
-          callArgs.push(`_b${i}.length`);
+          callArgs.push(`__fsh_abi_b${i}.length`);
         } else if (inner.startsWith("struct:")) {
           const abiName = abiStructTypeName(inner.slice(7));
           lines.push(
-            `  const _s${i} = ${p.name} === null ? new ${abiName}() : _abi_put_${inner.slice(7)}(${p.name}, _pin);`,
+            `  const __fsh_abi_s${i} = ${p.name} === null ? new ${abiName}() : _abi_put_${inner.slice(7)}(${p.name}, __fsh_abi_pin);`,
           );
-          callArgs.push(`ptrOf(_s${i})`);
+          callArgs.push(`ptrOf(__fsh_abi_s${i})`);
         } else {
           lines.push(
-            `  const _v${i}: ${inner} = ${p.name} === null ? (${defaultValForType(inner)}) : ${p.name};`,
+            `  const __fsh_abi_v${i}: ${inner} = ${p.name} === null ? (${defaultValForType(inner)}) : ${p.name};`,
           );
-          callArgs.push(`_v${i}`);
+          callArgs.push(`__fsh_abi_v${i}`);
         }
       } else {
         callArgs.push(p.name.clone());
       }
     }
 
-    // Prepare out-params.
     const ret = fn.returns;
     if (ret.startsWith("nullable:")) {
       const inner = ret.slice(9);
-      lines.push("  let _out_present: u8 = 0 as u8;");
-      callArgs.push("mutPtrOf(_out_present)");
+      lines.push("  let __fsh_abi_out_present: u8 = 0 as u8;");
+      callArgs.push("mutPtrOf(__fsh_abi_out_present)");
       if (inner === "string") {
-        lines.push("  let _out_ptr: MutPtr<u8> = unsafe { nullPtr<u8>() };");
-        lines.push("  let _out_len: usize = 0;");
-        callArgs.push("mutPtrOf(_out_ptr)");
-        callArgs.push("mutPtrOf(_out_len)");
+        lines.push(
+          "  let __fsh_abi_out_ptr: MutPtr<u8> = unsafe { nullPtr<u8>() };",
+        );
+        lines.push("  let __fsh_abi_out_len: usize = 0;");
+        callArgs.push("mutPtrOf(__fsh_abi_out_ptr)");
+        callArgs.push("mutPtrOf(__fsh_abi_out_len)");
       } else if (inner.startsWith("struct:")) {
         const abiName = abiStructTypeName(inner.slice(7));
-        lines.push(`  let _out = new ${abiName}();`);
-        callArgs.push("mutPtrOf(_out)");
+        lines.push(`  let __fsh_abi_out = new ${abiName}();`);
+        callArgs.push("mutPtrOf(__fsh_abi_out)");
       } else {
-        lines.push(`  let _out: ${inner} = ${defaultValForType(inner)};`);
-        callArgs.push("mutPtrOf(_out)");
+        lines.push(
+          `  let __fsh_abi_out: ${inner} = ${defaultValForType(inner)};`,
+        );
+        callArgs.push("mutPtrOf(__fsh_abi_out)");
       }
     } else if (ret === "string") {
-      lines.push("  let _out_ptr: MutPtr<u8> = unsafe { nullPtr<u8>() };");
-      lines.push("  let _out_len: usize = 0;");
-      callArgs.push("mutPtrOf(_out_ptr)");
-      callArgs.push("mutPtrOf(_out_len)");
+      lines.push(
+        "  let __fsh_abi_out_ptr: MutPtr<u8> = unsafe { nullPtr<u8>() };",
+      );
+      lines.push("  let __fsh_abi_out_len: usize = 0;");
+      callArgs.push("mutPtrOf(__fsh_abi_out_ptr)");
+      callArgs.push("mutPtrOf(__fsh_abi_out_len)");
     } else if (ret.startsWith("struct:")) {
       const abiName = abiStructTypeName(ret.slice(7));
-      lines.push(`  let _out = new ${abiName}();`);
-      callArgs.push("mutPtrOf(_out)");
+      lines.push(`  let __fsh_abi_out = new ${abiName}();`);
+      callArgs.push("mutPtrOf(__fsh_abi_out)");
     } else if (fn.throws && ret !== "void") {
-      lines.push(`  let _out: ${ret} = ${defaultValForType(ret)};`);
-      callArgs.push("mutPtrOf(_out)");
+      lines.push(`  let __fsh_abi_out: ${ret} = ${defaultValForType(ret)};`);
+      callArgs.push("mutPtrOf(__fsh_abi_out)");
     }
 
     if (fn.throws) {
-      lines.push("  let _err_ptr: MutPtr<u8> = unsafe { nullPtr<u8>() };");
-      lines.push("  let _err_len: usize = 0;");
-      callArgs.push("mutPtrOf(_err_ptr)");
-      callArgs.push("mutPtrOf(_err_len)");
       lines.push(
-        `  const _status = unsafe { ${fn.symbol}(${callArgs.join(", ")}) };`,
+        "  let __fsh_abi_err_ptr: MutPtr<u8> = unsafe { nullPtr<u8>() };",
       );
-      lines.push("  if (_status !== (0 as u8)) {");
-      lines.push("    const _msg = _abi_take_str(_err_ptr, _err_len);");
-      lines.push("    throw new Error(_msg);");
+      lines.push("  let __fsh_abi_err_len: usize = 0;");
+      callArgs.push("mutPtrOf(__fsh_abi_err_ptr)");
+      callArgs.push("mutPtrOf(__fsh_abi_err_len)");
+      lines.push(
+        `  const __fsh_abi_status = unsafe { ${fn.symbol}(${callArgs.join(", ")}) };`,
+      );
+      lines.push("  if (__fsh_abi_status !== (0 as u8)) {");
+      lines.push(
+        "    const __fsh_abi_msg = _abi_take_str(__fsh_abi_err_ptr, __fsh_abi_err_len);",
+      );
+      lines.push("    throw new Error(__fsh_abi_msg);");
       lines.push("  }");
     } else if (
       ret === "void" ||
@@ -1539,25 +2023,28 @@ export function generateConsumerBinding(manifest: Ref<AbiManifest>): string {
       );
     }
 
-    // Read return value from out-params.
     if (ret === "void") {
       // nothing to return
     } else if (ret.startsWith("nullable:")) {
       const inner = ret.slice(9);
-      lines.push("  if (_out_present === (0 as u8)) return null;");
+      lines.push("  if (__fsh_abi_out_present === (0 as u8)) return null;");
       if (inner === "string") {
-        lines.push("  return _abi_take_str(_out_ptr, _out_len);");
+        lines.push(
+          "  return _abi_take_str(__fsh_abi_out_ptr, __fsh_abi_out_len);",
+        );
       } else if (inner.startsWith("struct:")) {
-        lines.push(`  return _abi_take_${inner.slice(7)}(_out);`);
+        lines.push(`  return _abi_take_${inner.slice(7)}(__fsh_abi_out);`);
       } else {
-        lines.push("  return _out;");
+        lines.push("  return __fsh_abi_out;");
       }
     } else if (ret === "string") {
-      lines.push("  return _abi_take_str(_out_ptr, _out_len);");
+      lines.push(
+        "  return _abi_take_str(__fsh_abi_out_ptr, __fsh_abi_out_len);",
+      );
     } else if (ret.startsWith("struct:")) {
-      lines.push(`  return _abi_take_${ret.slice(7)}(_out);`);
+      lines.push(`  return _abi_take_${ret.slice(7)}(__fsh_abi_out);`);
     } else if (fn.throws) {
-      lines.push("  return _out;");
+      lines.push("  return __fsh_abi_out;");
     }
 
     lines.push("}");

@@ -505,21 +505,20 @@ export function readManifest(src: string, dir: string): Manifest {
       if (typeof abiEntry.value.value !== "number") {
         throw new CompileError(
           "E0905",
-          "`[prebuilt] abi` must be an integer ABI version (currently 1)",
+          "unsupported '[prebuilt] abi' version; must be integer 1",
           abiEntry.value.start,
           abiEntry.value.end,
         );
       }
-      const ver = abiEntry.value.value as i64;
-      if (ver !== 1) {
+      if (abiEntry.value.value !== 1) {
         throw new CompileError(
           "E0905",
-          `unsupported '[prebuilt] abi' version ${ver}; supported stable ABI version is 1`,
+          `unsupported '[prebuilt] abi' version ${abiEntry.value.value}; supported stable ABI version is 1`,
           abiEntry.value.start,
           abiEntry.value.end,
         );
       }
-      cfg.abi = ver;
+      cfg.abi = 1;
     }
     const kindEntry = textIn(prebuiltTable.keys, "kind", false);
     if (kindEntry !== undefined) {

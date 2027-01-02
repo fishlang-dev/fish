@@ -15,11 +15,15 @@ import { dirname, join, resolve } from "std:path";
 import {
   ABI_FORMAT,
   ABI_VERSION,
+  extractAbiSurface,
+  mangleAbiSymbol,
+  mangleVersionSymbol,
   parseAbiManifest,
   resolvedAbiTriple,
   serializeAbiManifest,
   sha256File,
   validateAbiPackage,
+  validatePrebuiltBuildFlags,
   type AbiFunctionSpec,
   type AbiManifest,
 } from "../../src/abi.fsh";
@@ -67,6 +71,19 @@ function sampleLibrarySource(): string {
     "  y: f64;",
     "};",
     "",
+    "export type Empty = {};",
+    "",
+    "export type Padded = {",
+    "  tag: u8;",
+    "  big: i64;",
+    "  tail: u8;",
+    "};",
+    "",
+    "export type Pair = {",
+    "  first: string;",
+    "  second: string;",
+    "};",
+    "",
     "export type User = {",
     "  id: i64;",
     "  name: string;",
@@ -94,12 +111,30 @@ function sampleLibrarySource(): string {
     "  return p.x * p.x + p.y * p.y;",
     "}",
     "",
+    "export function roundTripEmpty(e: Empty): Empty {",
+    "  return e;",
+    "}",
+    "",
+    "export function sumPadded(p: Padded): i64 {",
+    "  return (p.tag as i64) + p.big + (p.tail as i64);",
+    "}",
+    "",
+    "export function swapPair(p: Pair): Pair {",
+    "  return { first: p.second, second: p.first };",
+    "}",
+    "",
     "export function makeUser(id: i64, name: string, x: f64, y: f64): User {",
     "  return { id, name, origin: { x, y } };",
     "}",
     "",
     "export function describeUser(u: User): string {",
     "  return `${u.id}:${u.name}@(${u.origin.x},${u.origin.y})`;",
+    "}",
+    "",
+    "export function formatOptional(label: string | null, pt: Point | null): string {",
+    '  const l = label === null ? "none" : label;',
+    '  const p = pt === null ? "no-pt" : `${pt.x},${pt.y}`;',
+    "  return `${l}:${p}`;",
     "}",
     "",
     "export function findLabel(id: i64): string | null {",
@@ -127,12 +162,16 @@ function consumerProgramSource(): string {
     "  describeUser,",
     "  distanceSq,",
     "  findLabel,",
+    "  formatOptional,",
     "  greet,",
     "  isPositive,",
     "  makeUser,",
     "  maybePoint,",
+    "  roundTripEmpty,",
     "  safeDivide,",
     "  scale,",
+    "  sumPadded,",
+    "  swapPair,",
     "  verifyAbiRuntime,",
     '} from "./mathpkg_abi.fsh";',
     "",
@@ -146,13 +185,16 @@ function consumerProgramSource(): string {
     "",
     '  const g1 = greet("Fish");',
     '  const g2 = greet("");',
-    '  const g3 = greet("cafe");',
+    '  const g3 = greet("caf\\u00e9 \\u65e5\\u672c\\u8a9e");',
     "  console.log(`strings=${g1}|${g2}|${g3}`);",
     "",
     "  const d = distanceSq({ x: 3.0, y: 4.0 });",
     '  const u = makeUser(42, "Ada", 1.5, 2.5);',
     "  const desc = describeUser(u);",
-    "  console.log(`structs=${d}|${desc}`);",
+    "  const _empty = roundTripEmpty({});",
+    "  const padSum = sumPadded({ tag: 5 as u8, big: 1000, tail: 7 as u8 });",
+    '  const swapped = swapPair({ first: "alpha", second: "beta" });',
+    "  console.log(`structs=${d}|${desc}|${padSum}|${swapped.first},${swapped.second}`);",
     "",
     "  const l1 = findLabel(1);",
     "  const l2 = findLabel(99);",
@@ -160,7 +202,9 @@ function consumerProgramSource(): string {
     "  const p2 = maybePoint(false);",
     '  const p1Text = p1 === null ? "null" : `${p1.x},${p1.y}`;',
     '  const p2Text = p2 === null ? "null" : `${p2.x},${p2.y}`;',
-    '  console.log(`nullable=${l1 ?? "null"}|${l2 ?? "null"}|${p1Text}|${p2Text}`);',
+    '  const opt1 = formatOptional("tag", { x: 7.0, y: 8.0 });',
+    "  const opt2 = formatOptional(null, null);",
+    '  console.log(`nullable=${l1 ?? "null"}|${l2 ?? "null"}|${p1Text}|${p2Text}|${opt1}|${opt2}`);',
     "",
     "  const q = safeDivide(84, 2);",
     '  let errMsg = "none";',
@@ -180,9 +224,9 @@ function consumerProgramSource(): string {
 function expectedConsumerOutput(): string {
   return [
     "scalars=42,10,true,false",
-    "strings=hello, Fish!|hello stranger|hello, cafe!",
-    "structs=25|42:Ada@(1.5,2.5)",
-    "nullable=primary|null|3,4|null",
+    "strings=hello, Fish!|hello stranger|hello, caf\u00e9 \u65e5\u672c\u8a9e!",
+    "structs=25|42:Ada@(1.5,2.5)|1012|beta,alpha",
+    "nullable=primary|null|3,4|null|tag:7,8|none:no-pt",
     "errors=42|division by zero",
     "",
   ].join("\n");
@@ -237,13 +281,18 @@ test("static prebuilt package builds runtime-free archive + .fshabi.json, links 
       sha256File(builtPkg.libraryPath),
       "library sha256 matches archive bytes",
     );
-    assert(m.types.length === 2, "two struct layouts recorded");
-    same(m.types[0]!.name, "Point", "Point layout recorded first");
-    assert(m.types[0]!.size === 16, "Point size is 16 bytes");
-    assert(m.types[0]!.align === 8, "Point align is 8 bytes");
-    same(m.types[1]!.name, "User", "User layout recorded second");
-    assert(m.types[1]!.size === 40, "User size is 40 bytes on 64-bit");
-    assert(m.types[1]!.align === 8, "User align is 8 bytes");
+    assert(m.types.length === 5, "five struct layouts recorded");
+    let layoutByName = new Map<string, [usize, usize]>();
+    for (const st of m.types) layoutByName.set(st.name, [st.size, st.align]);
+    assert(layoutByName.get("Point")![0] === 16, "Point size is 16 bytes");
+    assert(layoutByName.get("Point")![1] === 8, "Point align is 8 bytes");
+    assert(layoutByName.get("Empty")![0] === 1, "Empty size is 1 byte");
+    assert(layoutByName.get("Empty")![1] === 1, "Empty align is 1 byte");
+    assert(layoutByName.get("Padded")![0] === 24, "Padded size is 24 bytes");
+    assert(layoutByName.get("Padded")![1] === 8, "Padded align is 8 bytes");
+    assert(layoutByName.get("Pair")![0] === 32, "Pair size is 32 bytes");
+    assert(layoutByName.get("User")![0] === 40, "User size is 40 bytes on 64-bit");
+    assert(layoutByName.get("User")![1] === 8, "User align is 8 bytes");
 
     // Verify archive does not embed runtime-*.o so host and packages share one runtime.
     const arList = spawnSync("ar", ["-t", builtPkg.libraryPath]);
@@ -339,7 +388,10 @@ test("shared prebuilt package (.dylib/.so) links and runs across stable ABI with
     writeText(appFile, consumerProgramSource());
 
     let t = copyTarget(hostTarget());
-    t.link.push(`-Wl,-rpath,${dirname(resolve(consumed.libraryPath))}`);
+    t.link.push("-Xlinker");
+    t.link.push("-rpath");
+    t.link.push("-Xlinker");
+    t.link.push(dirname(resolve(consumed.libraryPath)));
     build(
       cachedSession(),
       appFile,
@@ -426,7 +478,7 @@ test("validateAbiPackage rejects ABI version, target, signature, checksum, and m
     const wrongExpected: AbiFunctionSpec[] = [
       {
         name: "add",
-        symbol: "fishabi1_tiny_add",
+        symbol: mangleAbiSymbol("tiny", "add"),
         params: [
           { name: "a", type: "i32" },
           { name: "b", type: "i32" },
@@ -528,7 +580,123 @@ test("validateAbiPackage rejects ABI version, target, signature, checksum, and m
   }
 });
 
-test("fish.toml [prebuilt] section validates ABI version/kind and build help lists prebuilt flags", () => {
+test("validateAbiPackage rejects path traversal, code injection, tampered struct layouts, and symbol collisions", () => {
+  const root = scratch("fish-stable-abi-security-");
+  try {
+    const pkgDir = join(root, "pkg");
+    const outDir = join(root, "dist");
+    makeDir(pkgDir);
+    makeDir(outDir);
+
+    const libPath = join(pkgDir, "lib.fsh");
+    writeText(
+      libPath,
+      [
+        "export type Box = { v: i64 };",
+        "export function unwrap(b: Box): i64 { return b.v; }",
+      ].join("\n") + "\n",
+    );
+
+    const builtPkg = buildPrebuiltPackage(
+      cachedSession(),
+      libPath,
+      join(outDir, "secpkg"),
+      "static",
+      false,
+      "unwind",
+      [],
+      hostTarget(),
+      false,
+      "secpkg",
+      "0.1.0",
+    );
+
+    // Path traversal in libraryFile.
+    let travLib = builtPkg.manifest.clone();
+    travLib.libraryFile = "../../etc/passwd";
+    const travLibPath = join(outDir, "trav_lib.fshabi.json");
+    writeText(travLibPath, serializeAbiManifest(travLib));
+    const r1 = validateAbiPackage(travLibPath, resolvedAbiTriple(hostTarget()));
+    assert(r1.ok === false, "path traversal in libraryFile rejected");
+    if (r1.ok === false) same(r1.code, "E_ABI_MANIFEST_INVALID", "libraryFile traversal code");
+
+    // Path traversal / injection in packageName.
+    let travPkg = builtPkg.manifest.clone();
+    travPkg.packageName = "../evil";
+    const travPkgPath = join(outDir, "trav_pkg.fshabi.json");
+    writeText(travPkgPath, serializeAbiManifest(travPkg));
+    const r2 = validateAbiPackage(travPkgPath, resolvedAbiTriple(hostTarget()));
+    assert(r2.ok === false, "path traversal in packageName rejected");
+    if (r2.ok === false) same(r2.code, "E_ABI_MANIFEST_INVALID", "packageName traversal code");
+
+    // Code injection in symbol / function / param fields.
+    let injSym = builtPkg.manifest.clone();
+    injSym.versionSymbol = "foo(): void { panic(\"pwn\"); } //";
+    const injSymPath = join(outDir, "inj_sym.fshabi.json");
+    writeText(injSymPath, serializeAbiManifest(injSym));
+    const r3 = validateAbiPackage(injSymPath, resolvedAbiTriple(hostTarget()));
+    assert(r3.ok === false, "code injection in versionSymbol rejected");
+    if (r3.ok === false) same(r3.code, "E_ABI_MANIFEST_INVALID", "versionSymbol injection code");
+
+    let injFn = builtPkg.manifest.clone();
+    injFn.functions[0]!.symbol = "evil_other_symbol";
+    const injFnPath = join(outDir, "inj_fn.fshabi.json");
+    writeText(injFnPath, serializeAbiManifest(injFn));
+    const r4 = validateAbiPackage(injFnPath, resolvedAbiTriple(hostTarget()));
+    assert(r4.ok === false, "mismatched mangled fn.symbol rejected");
+    if (r4.ok === false) same(r4.code, "E_ABI_INTERFACE_MISMATCH", "fn.symbol mismatch code");
+
+    // Tampered struct layout size.
+    let badLayout = builtPkg.manifest.clone();
+    badLayout.types[0]!.size = 64 as usize;
+    const badLayoutPath = join(outDir, "bad_layout.fshabi.json");
+    writeText(badLayoutPath, serializeAbiManifest(badLayout));
+    const r5 = validateAbiPackage(badLayoutPath, resolvedAbiTriple(hostTarget()));
+    assert(r5.ok === false, "tampered struct layout rejected");
+    if (r5.ok === false) same(r5.code, "E_ABI_INTERFACE_MISMATCH", "struct layout mismatch code");
+
+    // Injective mangling prevents collisions.
+    assert(
+      mangleAbiSymbol("a_b", "c") !== mangleAbiSymbol("a", "b_c"),
+      "mangling separates package and item boundaries injectively",
+    );
+    assert(
+      mangleAbiSymbol("pkg", "_version") !== mangleVersionSymbol("pkg"),
+      "user function named _version cannot collide with metadata version symbol",
+    );
+
+    // Non-exported struct and class with constructor params rejected in extractAbiSurface.
+    let nonExpRejected = false;
+    try {
+      extractAbiSurface(
+        "type Hidden = { x: i64 };\nexport function f(h: Hidden): i64 { return h.x; }\n",
+        "p",
+        resolvedAbiTriple(hostTarget()),
+      );
+    } catch (e) {
+      nonExpRejected = (e as { message: string }).message.includes("must be exported");
+    }
+    assert(nonExpRejected, "non-exported struct rejected by extractAbiSurface");
+
+    let ctorClassRejected = false;
+    try {
+      extractAbiSurface(
+        "export class WithCtor { x: i64; constructor(x: i64) { this.x = x; } }\nexport function f(c: WithCtor): i64 { return c.x; }\n",
+        "p",
+        resolvedAbiTriple(hostTarget()),
+      );
+    } catch (e) {
+      ctorClassRejected = (e as { message: string }).message.includes("constructor parameters");
+    }
+    assert(ctorClassRejected, "class with constructor params rejected by extractAbiSurface");
+  } catch (e) {
+    assert(false, `unexpected error: ${(e as { message: string }).message}`);
+  } finally {
+    removed(root);
+  }
+});
+
+test("fish.toml [prebuilt] section rejects fractional abi and invalid kind, and build flags enforce mutual exclusion", () => {
   try {
     const m = readManifest(
       [
@@ -562,6 +730,60 @@ test("fish.toml [prebuilt] section validates ABI version/kind and build help lis
     );
   }
   assert(badAbi, "unsupported [prebuilt] abi version rejected");
+
+  let fracAbi = false;
+  try {
+    readManifest(
+      '[package]\nname = "demo"\nversion = "0.1.0"\n\n[prebuilt]\nabi = 1.5\n',
+      "/tmp",
+    );
+  } catch (e) {
+    fracAbi = (e as { message: string }).message.includes(
+      "unsupported '[prebuilt] abi' version",
+    );
+  }
+  assert(fracAbi, "fractional [prebuilt] abi = 1.5 rejected");
+
+  let badKind = false;
+  try {
+    readManifest(
+      '[package]\nname = "demo"\nversion = "0.1.0"\n\n[prebuilt]\nkind = "bogus"\n',
+      "/tmp",
+    );
+  } catch (e) {
+    badKind = (e as { message: string }).message.includes("'[prebuilt] kind'");
+  }
+  assert(badKind, "invalid [prebuilt] kind rejected");
+
+  // CLI mutual-exclusion checks.
+  assert(
+    validatePrebuiltBuildFlags(undefined, ["a.fshabi.json"], undefined, true, false, false, false, false, false) !== undefined,
+    "--prebuilt with --app rejected",
+  );
+  assert(
+    validatePrebuiltBuildFlags("static", ["a.fshabi.json"], undefined, false, false, false, false, false, false) !== undefined,
+    "--prebuilt with --lib rejected",
+  );
+  assert(
+    validatePrebuiltBuildFlags(undefined, ["a.fshabi.json"], "js", false, false, false, false, false, false) !== undefined,
+    "--prebuilt with --target js rejected",
+  );
+  assert(
+    validatePrebuiltBuildFlags(undefined, ["a.fshabi.json"], "wasm32-wasip2", false, false, false, false, false, false) !== undefined,
+    "--prebuilt with --target wasm32-wasip2 rejected",
+  );
+  assert(
+    validatePrebuiltBuildFlags("prebuilt", [], "js", false, false, false, false, false, false) !== undefined,
+    "--lib=prebuilt with --target js rejected",
+  );
+  assert(
+    validatePrebuiltBuildFlags("prebuilt", [], undefined, false, false, false, false, false, false) === undefined,
+    "--lib=prebuilt on host target allowed",
+  );
+  assert(
+    validatePrebuiltBuildFlags(undefined, ["a.fshabi.json"], undefined, false, false, false, false, false, false) === undefined,
+    "--prebuilt on host target allowed",
+  );
 
   const help = helpOf("build") ?? "";
   assert(help.includes("--prebuilt"), "build help documents --prebuilt");
