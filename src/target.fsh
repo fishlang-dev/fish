@@ -15,7 +15,7 @@ import {
   unikernelArch,
   unikernelToolchain,
 } from "./unikernel.fsh";
-import { homedir, tmpdir } from "std:os";
+import { availableParallelism, homedir, tmpdir } from "std:os";
 
 // Build targets: the four v1 platforms and Linux over musl for static binaries, named by their
 // Rust triples, and the clang flags that build for one from the host fishc runs on.
@@ -82,6 +82,7 @@ export const isUnikernel = (triple: string) =>
 // `opt` is `--opt`'s level, which replaces the one `--release` or a dev build would choose.
 // `ownership` builds the runtime checking that each value it owns is dropped exactly once and
 // that a value read through a borrow hasn't been dropped, `--sanitize ownership`.
+// `lto` is `--lto`'s mode (`"thin"` when ThinLTO is enabled for multi-unit release builds).
 export type Target = {
   triple: string;
   compile: string[];
@@ -95,6 +96,7 @@ export type Target = {
   package?: string;
   opt?: string;
   ownership?: boolean;
+  lto?: string;
 };
 
 export const HOST_TARGET: Target = {
@@ -124,6 +126,7 @@ export function copyTarget(target: Ref<Target>): Target {
     package: target.package,
     opt: target.opt,
     ownership: target.ownership,
+    lto: target.lto,
   };
 }
 
@@ -237,6 +240,143 @@ export function icfFlags(
   if (fuse === "-fuse-ld=lld" || fuse === "-fuse-ld=mold")
     return ["-Wl,--icf=safe"];
   return [];
+}
+
+export const LTO_MODES = ["off", "thin"];
+export type LtoMode = "off" | "thin";
+
+// Parses `--lto` (`thin` or `off`). Omitted defaults to `"off"` so standard release builds stay
+// within peak-memory and incremental-link budgets.
+/** @throws {Error} */
+export function parseLtoMode(raw: string | undefined): LtoMode {
+  if (raw === undefined || raw === "" || raw === "off") return "off";
+  if (raw === "thin") return "thin";
+  throw new Error(
+    `fishc build: unknown LTO mode '${raw}'; use 'thin' or 'off'`,
+  );
+}
+
+export type ThinLtoCheck = {
+  lto: LtoMode;
+  release: boolean;
+  size: boolean;
+  linker?: string;
+  target?: string;
+  emitC: boolean;
+  emitLlvm: boolean;
+  emitAsm: boolean;
+  emitObj: boolean;
+  lib?: string;
+};
+
+// Rejects incompatible `--lto=thin` flag combinations before any compilation starts.
+/** @throws {Error} */
+export function validateThinLto(opts: Ref<ThinLtoCheck>): void {
+  if (opts.lto !== "thin") return;
+  if (opts.emitC)
+    throw new Error(
+      "fishc build: '--lto=thin' links LLVM bitcode objects and cannot be combined with '--emit-c'",
+    );
+  if (opts.emitLlvm)
+    throw new Error(
+      "fishc build: '--lto=thin' links LLVM bitcode objects and cannot be combined with '--emit-llvm'",
+    );
+  if (opts.emitAsm || opts.emitObj)
+    throw new Error(
+      `fishc build: '--lto=thin' links LLVM bitcode objects and cannot be combined with '${opts.emitAsm ? "--emit-asm" : "--emit-obj"}'`,
+    );
+  if (opts.linker === "fish")
+    throw new Error(
+      "fishc build: '--lto=thin' produces LLVM bitcode objects, which '--linker fish' cannot link; omit '--linker fish' or pass '--lto=off'",
+    );
+  if (opts.target !== undefined) {
+    if (opts.target === "js")
+      throw new Error(
+        "fishc build: '--lto=thin' cannot be combined with '--target js'",
+      );
+    if (isWasm(opts.target!))
+      throw new Error(
+        `fishc build: '--lto=thin' cannot be combined with WebAssembly target '${opts.target!}'`,
+      );
+    if (isUnikernel(opts.target!))
+      throw new Error(
+        `fishc build: '--lto=thin' cannot be combined with unikernel target '${opts.target!}'`,
+      );
+    if (isBareMetal(opts.target!))
+      throw new Error(
+        `fishc build: '--lto=thin' cannot be combined with bare-metal target '${opts.target!}'`,
+      );
+  }
+  if (opts.size)
+    throw new Error(
+      "fishc build: '--lto=thin' cannot be combined with '--release=size', which already enables full LTO",
+    );
+  if (opts.lib !== undefined)
+    throw new Error(
+      "fishc build: '--lto=thin' applies to an executable clang links, so it doesn't go with '--lib'",
+    );
+  if (!opts.release)
+    throw new Error(
+      "fishc build: '--lto=thin' optimizes a release build; add '--release'",
+    );
+}
+
+// Directory where ThinLTO incremental linker caches are stored.
+export function thinLtoCacheDir(base?: string): string {
+  return join(base ?? cacheDir(), "thinlto");
+}
+
+// Bounded ThinLTO link thread count to keep peak RSS in check on linkers that support `--thinlto-jobs`.
+export function thinLtoJobs(cores?: usize): usize {
+  const avail = cores ?? (availableParallelism() as usize);
+  if (avail <= 1) return 1;
+  return avail > 4 ? 4 : avail;
+}
+
+// Compile-time flags for Fish IR units when ThinLTO is active on a release build.
+export function thinLtoCompileFlags(
+  release: boolean,
+  target: Ref<Target>,
+): string[] {
+  return release && target.lto === "thin" ? ["-flto=thin"] : [];
+}
+
+// Link-time ThinLTO flags: `-flto=thin` plus the linker's ThinLTO incremental cache directory
+// (`-cache_path_lto` for macOS ld64, `--thinlto-cache-dir` for lld) and a bounded thread cap
+// (`--thinlto-jobs` for lld).
+export function thinLtoLinkFlags(
+  target: Ref<Target>,
+  chosen: Ref<string[]>,
+  release = true,
+  given?: string,
+  cachePath?: string,
+  jobs?: usize,
+): string[] {
+  if (!release || target.lto !== "thin") return [];
+  const triple = target.triple !== "" ? target.triple : (given ?? hostTriple());
+  const fromChosen = chosen.find((f) => f.startsWith("-fuse-ld="));
+  const fromLink = target.link.find((f) => f.startsWith("-fuse-ld="));
+  const fuse = fromChosen ?? fromLink;
+  const isMac =
+    triple !== undefined ? osOf(triple) === "macOS" : process.platform === "darwin";
+  const dir = cachePath ?? thinLtoCacheDir();
+  if (fuse === "-fuse-ld=lld") {
+    const jobCount = thinLtoJobs(jobs);
+    return isMac
+      ? [
+          "-flto=thin",
+          `-Wl,-cache_path_lto,${dir}`,
+          `-Wl,--thinlto-jobs=${jobCount}`,
+        ]
+      : [
+          "-flto=thin",
+          `-Wl,--thinlto-cache-dir=${dir}`,
+          `-Wl,--thinlto-jobs=${jobCount}`,
+        ];
+  }
+  if (isMac && fuse === undefined)
+    return ["-flto=thin", `-Wl,-cache_path_lto,${dir}`];
+  return ["-flto=thin"];
 }
 
 const osOf = (triple: string) =>
