@@ -114,6 +114,8 @@ export const ENGLISH: Record<string, string> = {
   "parser.constantTimeArg": "'@constantTime' takes no arguments",
   "parser.signalSafe": "'@signalSafe' marks a function, method, or 'declare function'",
   "parser.signalSafeArg": "'@signalSafe' takes no arguments",
+  "parser.kernel": "'@kernel' marks a top-level non-async function with a body",
+  "parser.kernelArg": "'@kernel' takes no arguments",
   "parser.noalloc": "'@noalloc' marks a function or method with a body",
   "parser.noallocArg": "'@noalloc' takes no arguments",
   "parser.contractArg": "'@{0}' takes one boolean expression, as in '@{0}(x > 0)'",
@@ -5226,6 +5228,40 @@ export const ENGLISH: Record<string, string> = {
     "'@signalSafe' function '{0}' may panic here ({1}); panics allocate, lock stderr, and unwind",
   "ss.lazy":
     "'@signalSafe' function '{0}' cannot read lazy or runtime-initialized const '{1}'",
+  "gpu.noKernels": "no '@kernel' functions found to compile for GPU",
+  "gpu.async":
+    "'@kernel' function '{0}' cannot be async or a generator, or use '{1}'",
+  "gpu.exception":
+    "'@kernel' function '{0}' cannot throw or catch exceptions ('{1}')",
+  "gpu.topLevel":
+    "'@kernel' function '{0}' must be a top-level function, not a method or closure",
+  "gpu.generic":
+    "'@kernel' function '{0}' cannot have generic type parameters",
+  "gpu.main": "'@kernel' cannot mark 'main'",
+  "gpu.returnType":
+    "'@kernel' function '{0}' must return 'void', not '{1}'",
+  "gpu.paramType":
+    "'@kernel' function '{0}' parameter '{1}' has unsupported GPU type '{2}'; use a scalar number/boolean or 'GpuBuffer<Scalar>'",
+  "gpu.string":
+    "'@kernel' function '{0}' cannot use strings or template literals on the GPU",
+  "gpu.heapAlloc":
+    "'@kernel' function '{0}' cannot allocate on the heap ({1})",
+  "gpu.heapType":
+    "'@kernel' function '{0}' local '{1}' has unsupported GPU type '{2}'; use scalar numbers/booleans or 'GpuBuffer<Scalar>'",
+  "gpu.closure":
+    "'@kernel' function '{0}' cannot create or call closures or dynamic function values",
+  "gpu.syscall":
+    "'@kernel' function '{0}' cannot perform syscalls or host I/O ('{1}')",
+  "gpu.hostCall":
+    "'@kernel' function '{0}' cannot call host function '{1}'",
+  "gpu.recursion":
+    "'@kernel' function '{0}' cannot use recursion (cycle through '{1}')",
+  "gpu.global":
+    "'@kernel' function '{0}' cannot access module-level or global variable '{1}'",
+  "gpu.kernelCall":
+    "'@kernel' function '{0}' cannot call another '@kernel' function '{1}'",
+  "gpu.unsupported":
+    "'@kernel' function '{0}' uses '{1}', which is not supported in GPU kernels",
   "effects.noallocDirect":
     "'@noalloc' function '{0}' allocates on the heap here ({1})",
   "effects.noallocTransitive":

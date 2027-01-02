@@ -773,6 +773,12 @@ import {
 import { coverageReport, parseMinCoverage, withCoverage } from "./coverage.fsh";
 import { mutantsIn, mutated } from "./mutate.fsh";
 import { emitC } from "./cgen.fsh";
+import {
+  compileGpuIrToPtx,
+  compileGpuIrToSpirvObj,
+  emitGpuModule,
+  type GpuTarget,
+} from "./gpu.fsh";
 import { jsModule, type JsModule } from "./jsgen.fsh";
 import { islandsBundleOf } from "./islands.fsh";
 import {
@@ -4326,6 +4332,82 @@ function emitCFile(
       console.error(painted(w, file, src, "warning"));
     if (denyWarnings && warnings.length > 0) return 1;
     writeFileSync(written, mod.c);
+    return 0;
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, src));
+    else console.error((e as { message: string }).message);
+    return 1;
+  }
+}
+
+// The flags `--emit-ptx` and `--emit-spirv` go with: they compile `@kernel` functions to
+// NVPTX or SPIR-V LLVM IR (and PTX assembly or SPIR-V binary when `llc` is installed).
+const EMIT_GPU_FLAGS = [
+  "emit-ptx",
+  "emit-spirv",
+  "out",
+  "release",
+  "deny-warnings",
+  "locked",
+  "offline",
+  "flag",
+  "move-workers",
+];
+
+// `fishc build --emit-ptx` / `--emit-spirv`: checks `file` and emits GPU kernel IR or assembly.
+/** @throws {Error | IoError} */
+function emitGpuFile(
+  sessionFor: () => BuildSession,
+  file: string,
+  written: string,
+  gpuTarget: GpuTarget,
+  denyWarnings: boolean,
+): i64 {
+  const src = readFileSync(file, "utf8");
+  try {
+    let compilation = newCompilation(plain(sessionFor()));
+    let looked: string[] = [];
+    let made = checkedSource(compilation, file, src, false, looked);
+    const sources = [...made.loaded.sources];
+    const names = copyNames(made.checked.tables.names);
+    let warnings = [...made.checked.warnings];
+    let mod: { ir: string; warnings: CompileError[] };
+    try {
+      const emitted = emitGpuModule(made.checked, { target: gpuTarget });
+      mod = { ir: emitted.ir, warnings: emitted.warnings };
+    } catch (e) {
+      throw sourced(e, names, sources);
+    }
+    for (const w of mod.warnings) warnings.push(w.clone());
+    for (const w of warnings)
+      console.error(painted(w, file, src, "warning"));
+    if (denyWarnings && warnings.length > 0) return 1;
+    if (gpuTarget === "ptx" && !written.endsWith(".ll")) {
+      const compiled = compileGpuIrToPtx(mod.ir);
+      if (compiled.ok) {
+        writeFileSync(written, compiled.output);
+        return 0;
+      }
+      if (compiled.tool !== "") {
+        console.error(
+          `fishc build: '--emit-ptx' could not compile PTX: ${compiled.error}`,
+        );
+        return 1;
+      }
+      writeFileSync(written, mod.ir);
+      return 0;
+    }
+    if (gpuTarget === "spirv" && written.endsWith(".spv")) {
+      const compiled = compileGpuIrToSpirvObj(mod.ir, written);
+      if (!compiled.ok) {
+        console.error(
+          `fishc build: '--emit-spirv' could not compile SPIR-V binary: ${compiled.error}`,
+        );
+        return 1;
+      }
+      return 0;
+    }
+    writeFileSync(written, mod.ir);
     return 0;
   } catch (e) {
     if (e instanceof CompileError) console.error(painted(e, file, src));
@@ -14556,6 +14638,8 @@ async function main(): Promise<void> {
           "emit-asm": { type: "boolean" },
           "emit-obj": { type: "boolean" },
           "emit-c": { type: "boolean" },
+          "emit-ptx": { type: "boolean" },
+          "emit-spirv": { type: "boolean" },
           "emit-unit-manifest": { type: "string" },
           "link-units": { type: "string" },
           "runtime-unit-obj": { type: "boolean" },
@@ -18852,6 +18936,8 @@ async function main(): Promise<void> {
     command === "build" &&
     (llvm ||
       values["emit-c"] === true ||
+      values["emit-ptx"] === true ||
+      values["emit-spirv"] === true ||
       values.mobile !== undefined ||
       values.app !== undefined ||
       values.addon === true ||
@@ -18874,6 +18960,8 @@ async function main(): Promise<void> {
     (command !== "build" ||
       llvm ||
       values["emit-c"] === true ||
+      values["emit-ptx"] === true ||
+      values["emit-spirv"] === true ||
       values.mobile !== undefined ||
       values.app !== undefined ||
       values.addon === true ||
@@ -18900,6 +18988,8 @@ async function main(): Promise<void> {
       values["emit-asm"] === true ||
       values["emit-obj"] === true ||
       values["emit-c"] === true ||
+      values["emit-ptx"] === true ||
+      values["emit-spirv"] === true ||
       values["emit-ast"] === true ||
       values["emit-types"] === true ||
       values.mobile !== undefined ||
@@ -18934,6 +19024,8 @@ async function main(): Promise<void> {
       values["emit-asm"] === true ||
       values["emit-obj"] === true ||
       values["emit-c"] === true ||
+      values["emit-ptx"] === true ||
+      values["emit-spirv"] === true ||
       values["emit-ast"] === true ||
       values["emit-types"] === true ||
       values.mobile !== undefined ||
@@ -18971,6 +19063,8 @@ async function main(): Promise<void> {
     (asm ||
       values["emit-obj"] === true ||
       values["emit-c"] === true ||
+      values["emit-ptx"] === true ||
+      values["emit-spirv"] === true ||
       values["emit-ast"] === true ||
       values["emit-types"] === true ||
       values.mobile !== undefined ||
@@ -19033,6 +19127,8 @@ async function main(): Promise<void> {
       "emit-asm",
       "emit-obj",
       "emit-c",
+      "emit-ptx",
+      "emit-spirv",
       "emit-unit-manifest",
       "runtime-unit-obj",
       "emit-ast",
@@ -19127,6 +19223,27 @@ async function main(): Promise<void> {
     process.exit(
       emitCFile(sessionFor, target!, written, release, overflowOn, deny),
     );
+  }
+  if (
+    command === "build" &&
+    (values["emit-ptx"] === true || values["emit-spirv"] === true)
+  ) {
+    const emitPtx = values["emit-ptx"] === true;
+    const emitSpirv = values["emit-spirv"] === true;
+    if (
+      target === undefined ||
+      (emitPtx && emitSpirv) ||
+      !flags.every((k) => EMIT_GPU_FLAGS.includes(k))
+    ) {
+      fail(
+        "fishc build: '--emit-ptx' and '--emit-spirv' compile '@kernel' functions for GPU; give one of them, a file, and no more than -o, --release, --deny-warnings, --locked, --offline and --flag",
+      );
+    }
+    const gpuTarget: GpuTarget = emitPtx ? "ptx" : "spirv";
+    const written =
+      values.out ??
+      `${out ?? stem(target!)}.${emitPtx ? "ptx" : "spirv.ll"}`;
+    process.exit(emitGpuFile(sessionFor, target!, written, gpuTarget, deny));
   }
   if (command === "build" && (asm || values["emit-obj"] === true)) {
     const triple = values.target;
