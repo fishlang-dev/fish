@@ -694,6 +694,8 @@ export type Body = Span &
     constantTime?: true;
     // Whether `@signalSafe` marks it, so the checker enforces async-signal safety.
     signalSafe?: true;
+    // Whether `@kernel` marks it, so the checker enforces GPU kernel rules and GPU codegen emits it.
+    kernel?: true;
     // `@requires(...)`, `@ensures(...)`, and class `@invariant(...)` clauses attached to this body.
     contracts?: ContractClause[];
     // The LLVM attributes its `@inline` and `@cold` marks ask for.

@@ -678,6 +678,8 @@ export const STD_MODULES: Record<string, string> = {
   actors: readText("src/std/modules/actors.fsh"),
   // A microcontroller's peripherals, imported as std:mcu.
   mcu: readText("src/std/modules/mcu.fsh"),
+  // GPU kernels: typed device buffers, thread/block/grid intrinsics, and CPU fallback launchers.
+  gpu: readText("src/std/modules/gpu.fsh"),
   grpc: readText("src/std/modules/grpc.fsh"),
   // GraphQL over @objectType classes, imported as std:graphql: the document parser, validation,
   // DataLoader, execution, introspection, the graphql-ws protocol, then the macro, Schema and its
@@ -1180,6 +1182,7 @@ export const STD_ONLY = new Set<string>([
   "metrics",
   "durable",
   "mcu",
+  "gpu",
   "comptime",
   "mmap",
   "mem",

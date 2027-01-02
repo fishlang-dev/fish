@@ -69,6 +69,7 @@ import { declaringName, refuseUnstable, warnings } from "./warnings.fsh";
 import { checkNoPanic } from "./nopanic.fsh";
 import { checkConstantTime } from "./constant_time.fsh";
 import { checkSignalSafe } from "./signalsafe.fsh";
+import { checkGpuKernels } from "./gpu.fsh";
 import {
   cloneContracts,
   extractContracts,
@@ -116,6 +117,7 @@ import {
   budgetMark,
   hasConstantTimeMark,
   hasSignalSafeMark,
+  hasKernelMark,
   markNote,
 } from "./parser.fsh";
 import {
@@ -2933,6 +2935,7 @@ function addBodyTo(tables: Mut<Tables>, f: Func): BodyId {
   const budget = budgetMark(f.marks);
   const constantTime = hasConstantTimeMark(f.marks);
   const signalSafe = hasSignalSafeMark(f.marks);
+  const kernel = hasKernelMark(f.marks);
   const contracts = extractContracts(tables.ids, f.marks);
   const unstable = unstability(f.name, f.doc);
   let body = tables.arenas.addBody(f);
@@ -2941,6 +2944,7 @@ function addBodyTo(tables: Mut<Tables>, f: Func): BodyId {
   if (budget !== undefined) body.budget = budget;
   if (constantTime) body.constantTime = true;
   if (signalSafe) body.signalSafe = true;
+  if (kernel) body.kernel = true;
   if (contracts !== undefined) body.contracts = contracts;
   if (unstable !== undefined) body.unstable = unstable;
   return body.bodyId;
@@ -5817,6 +5821,7 @@ class Checker
         id === this.main ||
         b.name === START_UP ||
         b.init === true ||
+        b.kernel === true ||
         b.comptime === "block" ||
         b.name.startsWith("tls ") ||
         (this.library && b.exported === true) ||
@@ -6875,6 +6880,34 @@ class Checker
     let initFallback: InstanceId[] = [];
     for (const id of [...this.funcs]) {
       const b = this.tables.arenas.bodyOf(id);
+      if (b.kernel !== true) continue;
+      const f = cloneSignature(b);
+      if (id === mainId || f.name === "main")
+        throw catalogued("E1127", "gpu.main", [], f.start, f.end);
+      if (f.typeParams !== undefined && f.typeParams!.length > 0)
+        throw catalogued("E1127", "gpu.generic", [f.name], f.start, f.end);
+      if (f.async === true)
+        throw catalogued("E1127", "gpu.async", [f.name, "async"], f.start, f.end);
+      if (f.generator === true)
+        throw catalogued(
+          "E1127",
+          "gpu.async",
+          [f.name, "generator"],
+          f.start,
+          f.end,
+        );
+      if (f.throws !== undefined)
+        throw catalogued(
+          "E1127",
+          "gpu.exception",
+          [f.name, "throws"],
+          f.start,
+          f.end,
+        );
+      this.instanceOf(id);
+    }
+    for (const id of [...this.funcs]) {
+      const b = this.tables.arenas.bodyOf(id);
       if (b.init !== true) continue;
       const f = cloneSignature(b);
       if (id === mainId || f.name === "main")
@@ -7169,6 +7202,7 @@ class Checker
     checkNoPanic(this.tables, compiledIds);
     checkConstantTime(this.tables, compiledIds);
     checkSignalSafe(this.tables, compiledIds);
+    checkGpuKernels(this.tables, compiledIds);
     verifyContracts(this.tables, compiledIds);
     refuseHandedOn(this.tables, compiledIds);
     refuseHeldCopies(this.tables, compiledIds);
