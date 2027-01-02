@@ -177,6 +177,12 @@ export const COMMANDS: Command[] = [
     usage: ["fishc licenses [<dir>] [--json] [--check]"],
   },
   {
+    name: "boundaries",
+    summary:
+      "inspect the resolved module import graph and check [boundaries] rules in fish.toml",
+    usage: ["fishc boundaries [<file.fsh>] [--json] [--locked] [--offline]"],
+  },
+  {
     name: "publish",
     summary: "pack a package and submit it to the registry",
     usage: [
@@ -211,9 +217,10 @@ export const COMMANDS: Command[] = [
   {
     name: "lint",
     summary:
-      "report TypeScript habits that mean something else in Fish, and needless clones and borrows",
+      "report TypeScript habits that mean something else in Fish, needless clones and borrows, and ownership hazards in plain TypeScript",
     usage: [
       "fishc lint [<path>...] [--fix [--diff]] [--rule <id>]... [--json]",
+      "fishc lint --ownership [<path>...] [--json]",
       "fishc lint --list",
       "fishc lint --explain <rule>",
     ],

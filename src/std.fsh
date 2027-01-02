@@ -1010,6 +1010,9 @@ export const STD_MODULES: Record<string, string> = {
   // A pure-Fish durable page-based B-tree with SQLite-format write-ahead log and read-only
   // SQLite3 database and WAL reader, imported as std:embedded_store.
   embedded_store: readText("src/std/modules/embedded_store.fsh"),
+  // A pure-Fish SQLite-compatible embedded relational database engine supporting the SQLite 3
+  // binary file format and core SQLite SQL dialect, imported as std:sqlite_fish.
+  sqlite_fish: readText("src/std/modules/sqlite_fish.fsh"),
   // Full-text search, imported as std:search: an inverted index ranked by BM25, changed a document
   // at a time, in memory or kept in a std:kv store.
   search: readText("src/std/modules/search.fsh"),
@@ -1067,6 +1070,8 @@ export const STD_MODULES: Record<string, string> = {
   compiler: readText("src/std/modules/compiler.fsh"),
   // Deterministic simulation controls, imported as std:sim. Active when FISH_SIM_SEED is set.
   sim: readText("src/std/modules/sim.fsh"),
+  // Pure-Fish bounded exhaustive interleaving model checker, imported as std:interleave.
+  interleave: readText("src/std/modules/interleave.fsh"),
   // Standard input as a global module, stdin.lines() and the rest, reading through readLine's
   // buffer so readers can be mixed.
   stdin: readText("src/std/modules/stdin.fsh"),
@@ -1226,6 +1231,7 @@ export const STD_ONLY = new Set<string>([
   "site",
   "kv",
   "embedded_store",
+  "sqlite_fish",
   "cassette",
   "crdt",
   "load",
@@ -1242,6 +1248,7 @@ export const STD_ONLY = new Set<string>([
   "admin",
   "acme",
   "actors",
+  "interleave",
 ]);
 
 // Exports of a std module that Node's module of the same name lacks, as `<module>.<name>`: only

@@ -1085,6 +1085,16 @@ To fix it, grant the capability if the package should have it, have the macro ke
 To fix it, pass any needed authority explicitly as typed capability parameters (such as interfaces or closures from the host), or explicitly grant the capability with '--allow-cap <name>' or in fish.toml.`,
     },
   },
+  E0915: {
+    title: "an import that violates a declared module boundary in fish.toml",
+    long: {
+      text: `A package's fish.toml declares module boundaries under [boundaries] that restrict which layers may reach which other layers, directly or transitively. An import in this package crosses a forbidden boundary.
+
+The error names the source layer, the target layer, the violated rule, and the exact import chain from the source file to the forbidden target.
+
+To fix it, remove or invert the offending import, move shared types or helpers into an allowed lower layer, or update the [boundaries] rules in fish.toml.`,
+    },
+  },
 
   E1001: { title: "an operation that needs 'unsafe'" },
   E1002: { title: "invalid C function declaration" },
@@ -1698,6 +1708,69 @@ To run them together, pass them to 'Promise.all([...])' or start the call eagerl
 }`,
       fixed: `async function pair(): Promise<i64[]> {
   return await Promise.all([load(1), load(2)]);
+}`,
+    },
+  },
+  W0029: {
+    title: "a value mutated through one name while still used through another",
+    long: {
+      text: `Two names point to the same object or collection, and one of them mutates it while the other
+name is still read or mutated afterwards. In TypeScript this creates hidden shared-state bugs;
+in Fish, assignment moves ownership so the same code is rejected.
+
+To fix it, copy the value before mutating (with spread syntax, '.slice()', 'structuredClone()',
+or '.clone()'), or finish reading through the first name before handing ownership to the second.`,
+      example: `function bump(items: number[]): number {
+  const alias = items;
+  alias.push(1);
+  return items.length;
+}`,
+      fixed: `function bump(items: number[]): number {
+  const copy = items.slice();
+  copy.push(1);
+  return items.length + copy.length;
+}`,
+    },
+  },
+  W0030: {
+    title: "a value used or mutated after being handed off or transferred",
+    long: {
+      text: `A resource or value is read or mutated after being closed, disposed, destroyed, released,
+transferred (such as via 'postMessage(..., [buf])'), sent, or stored into a container and then
+mutated through the old name. After a handoff the value may be detached, closed, or owned by
+the receiver.
+
+To fix it, stop using the variable after handing it off, clone it before storing or sending it,
+or reassign the variable to a fresh value before reusing it.`,
+      example: `function sendBuf(worker: Worker, buf: ArrayBuffer): number {
+  worker.postMessage(buf, [buf]);
+  return buf.byteLength;
+}`,
+      fixed: `function sendBuf(worker: Worker, buf: ArrayBuffer): number {
+  const len = buf.byteLength;
+  worker.postMessage(buf, [buf]);
+  return len;
+}`,
+    },
+  },
+  W0031: {
+    title: "a collection mutated while being iterated over",
+    long: {
+      text: `A collection is mutated inside a 'for...of', 'for...in', or array callback ('forEach', 'map',
+'filter', etc.) that is iterating over the same collection (or an alias of it). Mutating while
+iterating can skip elements, loop forever, or violate borrow rules when ported to Fish.
+
+To fix it, iterate over a shallow copy ('items.slice()' or '[...items]'), or collect changes into
+a separate array and apply them after the loop.`,
+      example: `function duplicate(items: number[]) {
+  for (const x of items) {
+    items.push(x);
+  }
+}`,
+      fixed: `function duplicate(items: number[]) {
+  for (const x of items.slice()) {
+    items.push(x);
+  }
 }`,
     },
   },

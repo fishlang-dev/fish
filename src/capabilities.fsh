@@ -68,7 +68,7 @@ type Row = [Capability[], string];
 const MODULES: Row[] = [
   [
     ["fs"],
-    "fs fs/promises bun:sqlite embedded_store frame tar zip sim kv mmap migrations cassette test flags",
+    "fs fs/promises bun:sqlite embedded_store sqlite_fish frame tar zip sim kv mmap migrations cassette test flags",
   ],
   [["fs", "net"], "site sqlite smtp acme"],
   [["net", "spawn"], "jsonrpc mcp"],
@@ -79,7 +79,7 @@ const MODULES: Row[] = [
   ],
   [
     [],
-    "mcu graphql query build i18n assert mem buffer os crypto util path zlib compress cors logger ratelimit cache httpcache pool io idempotency timers/promises timeout faults async etag events problem zod decimal random math encoding text diff ulid secret date csv toml yaml ffi email peg xml xlsx markdown sanitize session csrf security async_hooks perf_hooks diagnostics_channel auth db admin jobs comptime log metrics pprof health collections webauthn search intl testclient load image qr chart wasm interp inspect compiler stdin readline punycode querystring string_decoder url",
+    "mcu graphql query build i18n assert mem buffer os crypto util path zlib compress cors logger ratelimit cache httpcache pool io idempotency timers/promises timeout faults async etag events problem zod decimal random math encoding text diff ulid secret date csv toml yaml ffi email peg xml xlsx markdown sanitize session csrf security async_hooks perf_hooks diagnostics_channel auth db admin jobs comptime log metrics pprof health collections webauthn search intl testclient load image qr chart wasm interp inspect compiler stdin readline punycode querystring string_decoder url interleave",
   ],
 ];
 
