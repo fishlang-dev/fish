@@ -190,6 +190,31 @@ test("1a. Live OS pipe read/write readiness, modify, oneshot, and deregister", (
       afterDereg.length === 0,
       `expected 0 events after oneshot removal, got ${String(afterDereg.length)}`,
     );
+
+    // Re-registering the same FD after oneshot fired must succeed and deliver readiness again.
+    assert(
+      reactor.register(rfd, INTEREST_READ | INTEREST_ONESHOT, 4004),
+      "re-registering rfd after oneshot must succeed",
+    );
+    assert(reactor.registeredCount() === 1, "registeredCount must be 1 after re-register");
+    const reEvents = reactor.poll(500);
+    let sawReReg = false;
+    for (let i: usize = 0; i < reEvents.length; i += 1) {
+      if (
+        reEvents[i]!.kind === "io" &&
+        reEvents[i]!.fd === rfd &&
+        reEvents[i]!.token === 4004 &&
+        (reEvents[i]!.flags & EVENT_READABLE) !== 0
+      ) {
+        sawReReg = true;
+      }
+    }
+    assert(sawReReg, "re-registered oneshot FD must fire with token 4004");
+    assert(
+      reactor.registeredCount() === 0,
+      "re-registered oneshot FD must be removed after firing",
+    );
+    unsafe { read(rfd, mutPtrOf(recv[0]), 8); }
   } finally {
     reactor.close();
     reactor.close(); // Idempotent double-close.
@@ -315,6 +340,27 @@ test("3a. Background task wakes a blocking reactor.poll() via ReactorWaker", asy
     );
   } finally {
     reactor.close();
+  }
+});
+
+test("3b. Concurrent ReactorWaker.wake() vs FishReactor.close() never races on closed FD", async () => {
+  for (let iter: i32 = 0; iter < 16; iter += 1) {
+    const reactor = new FishReactor(16);
+    const waker = reactor.waker();
+    const taskWaker = waker.clone();
+    const wakerTask = spawn(async () => {
+      for (let i: i32 = 0; i < 32; i += 1) {
+        taskWaker.wake();
+      }
+    });
+    reactor.close();
+    try {
+      await wakerTask.join();
+    } catch (_e) {
+      assert(false, "concurrent waker task panicked");
+    }
+    assert(waker.isClosed(), "waker must report closed after reactor.close()");
+    assert(!waker.wake(), "wake() after close() must return false");
   }
 });
 
@@ -493,6 +539,41 @@ test("6a. Flat C-ABI exports and invalid handle / bounds rejection", () => {
       "poll cap=0 must return -1",
     );
 
+    // Null output pointer guards.
+    assert(
+      fsh_fish_reactor_poll(
+        h,
+        0,
+        unsafe { nullPtr<i32>() as MutPtr<i32> },
+        mutPtrOf(outTokens[0]),
+        mutPtrOf(outFlags[0]),
+        4,
+      ) === -1,
+      "null outFds must return -1",
+    );
+    assert(
+      fsh_fish_reactor_poll(
+        h,
+        0,
+        mutPtrOf(outFds[0]),
+        unsafe { nullPtr<i64>() as MutPtr<i64> },
+        mutPtrOf(outFlags[0]),
+        4,
+      ) === -1,
+      "null outTokens must return -1",
+    );
+    assert(
+      fsh_fish_reactor_poll(
+        h,
+        0,
+        mutPtrOf(outFds[0]),
+        mutPtrOf(outTokens[0]),
+        unsafe { nullPtr<i32>() as MutPtr<i32> },
+        4,
+      ) === -1,
+      "null outFlags must return -1",
+    );
+
     assert(fsh_fish_reactor_register(h, rfd, INTEREST_READ, 4242) === 1, "C-ABI register");
     assert(fsh_fish_reactor_modify(h, rfd, INTEREST_READ, 4343) === 1, "C-ABI modify");
 
@@ -524,6 +605,30 @@ test("6a. Flat C-ABI exports and invalid handle / bounds rejection", () => {
     );
     assert(fsh_fish_reactor_signal_unregister(h, u2) === 1, "C-ABI signal_unregister");
     assert(fsh_fish_reactor_deregister(h, rfd) === 1, "C-ABI deregister");
+
+    // Verify overflow buffering when cap=1 and multiple events fire together (zero dropped).
+    assert(fsh_fish_reactor_timer_add(h, 0, 0, 7001) > 0, "timer 7001");
+    assert(fsh_fish_reactor_timer_add(h, 0, 0, 7002) > 0, "timer 7002");
+    assert(fsh_fish_reactor_wake(h) === 1, "wake before cap=1 polls");
+    let got7001 = false;
+    let got7002 = false;
+    let gotWake = false;
+    for (let step: i32 = 0; step < 5; step += 1) {
+      const cnt = fsh_fish_reactor_poll(
+        h,
+        20,
+        mutPtrOf(outFds[0]),
+        mutPtrOf(outTokens[0]),
+        mutPtrOf(outFlags[0]),
+        1,
+      );
+      if (cnt <= 0) break;
+      assert(cnt === 1, `cap=1 poll must return at most 1 event, got ${String(cnt)}`);
+      if (outTokens[0]! === 7001 && (outFlags[0]! & EVENT_TIMER) !== 0) got7001 = true;
+      if (outTokens[0]! === 7002 && (outFlags[0]! & EVENT_TIMER) !== 0) got7002 = true;
+      if ((outFlags[0]! & EVENT_WAKE) !== 0) gotWake = true;
+    }
+    assert(got7001 && got7002 && gotWake, "cap=1 overflow buffering must deliver all events");
   } finally {
     fsh_fish_reactor_close(h);
     fsh_fish_reactor_close(h); // Idempotent close.

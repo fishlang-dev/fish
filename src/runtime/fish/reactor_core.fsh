@@ -385,11 +385,21 @@ type SignalEntry = {
   sfd: i32;
 };
 
+type WakeFds = {
+  pollerFd: i32;
+  wakeFd: i32;
+  closed: boolean;
+  woken: boolean;
+};
+
 type WakeInner = {
   pollerFd: Atomic<i32>;
   wakeFd: Atomic<i32>;
   closed: Atomic<boolean>;
   woken: Atomic<boolean>;
+  // Serializes non-blocking wake syscalls against close() so wake() can never
+  // operate on a closed or OS-reused file descriptor.
+  fdLock: Lock<WakeFds>;
 };
 
 type ReactorState = {
@@ -398,6 +408,7 @@ type ReactorState = {
   nextTimerId: i64;
   signals: Map<i32, SignalEntry>;
   signalFds: Map<i32, i32>;
+  pendingEvents: ReactorEvent[];
   maxEvents: i32;
 };
 
@@ -408,26 +419,27 @@ type ReactorInner = {
 
 function triggerOsWake(wake: Ref<shared<WakeInner>>): boolean {
   if (wake.closed.load("acquire")) return false;
-  const pfd = wake.pollerFd.load("acquire");
-  if (pfd < 0) return false;
-  wake.woken.store(true, "release");
-  if (comptime target.os === "macos") {
-    let ch: u8[] = new Array<u8>(KEVENT_SIZE).fill(0 as u8);
-    packKevent(ch, 0, 0 as u64, EVFILT_USER, 0 as u16, NOTE_TRIGGER, 0, 0);
-    const r = unsafe {
-      kevent(pfd, ptrOf(ch[0]), 1, nullPtr<u8>() as MutPtr<u8>, 0, nullPtr<u8>())
-    };
-    return r >= 0;
-  } else if (comptime target.os === "linux") {
-    const wfd = wake.wakeFd.load("acquire");
-    if (wfd < 0) return false;
-    let one: u8[] = new Array<u8>(8).fill(0 as u8);
-    writeU64LE(one, 0, 1 as u64);
-    const r = unsafe { write(wfd, ptrOf(one[0]), 8) };
-    return r >= (0 as isize);
-  } else {
-    return false;
-  }
+  return wake.fdLock.update((wf: Mut<WakeFds>): boolean => {
+    if (wf.closed || wf.pollerFd < 0) return false;
+    wf.woken = true;
+    wake.woken.store(true, "release");
+    if (comptime target.os === "macos") {
+      let ch: u8[] = new Array<u8>(KEVENT_SIZE).fill(0 as u8);
+      packKevent(ch, 0, 0 as u64, EVFILT_USER, 0 as u16, NOTE_TRIGGER, 0, 0);
+      const r = unsafe {
+        kevent(wf.pollerFd, ptrOf(ch[0]), 1, nullPtr<u8>() as MutPtr<u8>, 0, nullPtr<u8>())
+      };
+      return r >= 0;
+    } else if (comptime target.os === "linux") {
+      if (wf.wakeFd < 0) return false;
+      let one: u8[] = new Array<u8>(8).fill(0 as u8);
+      writeU64LE(one, 0, 1 as u64);
+      const r = unsafe { write(wf.wakeFd, ptrOf(one[0]), 8) };
+      return r >= (0 as isize);
+    } else {
+      return false;
+    }
+  });
 }
 
 // Lightweight thread-safe waker handle that can be cloned and sent to background threads
@@ -539,6 +551,12 @@ export class FishReactor {
       wakeFd: new Atomic<i32>(wfd),
       closed: new Atomic<boolean>(closed),
       woken: new Atomic<boolean>(false),
+      fdLock: new Lock<WakeFds>({
+        pollerFd: pfd,
+        wakeFd: wfd,
+        closed,
+        woken: false,
+      }),
     });
 
     this.#inner = shared<ReactorInner>({
@@ -549,6 +567,7 @@ export class FishReactor {
         nextTimerId: 1,
         signals: new Map<i32, SignalEntry>(),
         signalFds: new Map<i32, i32>(),
+        pendingEvents: [],
         maxEvents: clamped,
       }),
     });
@@ -631,7 +650,12 @@ export class FishReactor {
         const r = unsafe {
           kevent(pfd, ptrOf(ch[0]), nchanges, nullPtr<u8>() as MutPtr<u8>, 0, nullPtr<u8>())
         };
-        if (r < 0) return false;
+        if (r < 0) {
+          if (existing !== undefined && prevOneshot !== oneshot) {
+            st.registrations.delete(fd);
+          }
+          return false;
+        }
       } else if (comptime target.os === "linux") {
         let mask: u32 = 0 as u32;
         if (wantRead) mask = mask | EPOLLIN;
@@ -710,7 +734,12 @@ export class FishReactor {
         const r = unsafe {
           kevent(pfd, ptrOf(ch[0]), nchanges, nullPtr<u8>() as MutPtr<u8>, 0, nullPtr<u8>())
         };
-        if (r < 0) return false;
+        if (r < 0) {
+          if (prevOneshot !== oneshot) {
+            st.registrations.delete(fd);
+          }
+          return false;
+        }
       } else if (comptime target.os === "linux") {
         let mask: u32 = 0 as u32;
         if (wantRead) mask = mask | EPOLLIN;
@@ -957,7 +986,7 @@ export class FishReactor {
   // `timeoutMs < 0` waits indefinitely (until an event, wake, or timer deadline);
   // `timeoutMs === 0` polls without blocking; `timeoutMs > 0` waits up to `timeoutMs`.
   poll(this: Ref<this>, timeoutMs: i64): ReactorEvent[] {
-    return pollReactorInner(this.#inner, timeoutMs);
+    return pollReactorInner(this.#inner, timeoutMs, 0);
   }
 
   // Closes the reactor, restores all registered signal handlers, and closes OS descriptors.
@@ -970,9 +999,29 @@ export class FishReactor {
 function pollReactorInner(
   inner: Ref<shared<ReactorInner>>,
   timeoutMs: i64,
+  maxOut: i32,
 ): ReactorEvent[] {
   let out: ReactorEvent[] = [];
   if (inner.wake.closed.load("acquire")) return out;
+
+  // Drain buffered overflow events from a prior capped poll before touching the kernel.
+  const drained = inner.state.update((st: Mut<ReactorState>): boolean => {
+    if (st.pendingEvents.length === 0) return false;
+    const take: usize =
+      maxOut > 0 && (maxOut as usize) < st.pendingEvents.length
+        ? (maxOut as usize)
+        : st.pendingEvents.length;
+    for (let i: usize = 0; i < take; i += 1) {
+      out.push(st.pendingEvents[i]!.clone());
+    }
+    let rest: ReactorEvent[] = [];
+    for (let i: usize = take; i < st.pendingEvents.length; i += 1) {
+      rest.push(st.pendingEvents[i]!.clone());
+    }
+    st.pendingEvents = rest;
+    return true;
+  });
+  if (drained) return out;
 
   const pfd = inner.wake.pollerFd.load("acquire");
   if (pfd < 0) return out;
@@ -997,7 +1046,10 @@ function pollReactorInner(
     }
   }
 
-  const cap = waitInfo.maxEvents;
+  let cap = waitInfo.maxEvents;
+  if (maxOut > 0 && maxOut < cap) {
+    cap = maxOut;
+  }
 
   if (comptime target.os === "macos") {
     let evBuf: u8[] = new Array<u8>((cap as usize) * KEVENT_SIZE).fill(0 as u8);
@@ -1173,6 +1225,9 @@ function pollReactorInner(
           if (reg !== undefined) {
             token = reg!.token;
             if ((reg!.interests & INTEREST_ONESHOT) !== 0) {
+              // Remove disabled EPOLLONESHOT descriptor from epoll so a subsequent
+              // register(fd, ...) succeeds cleanly (matching kqueue EV_ONESHOT semantics).
+              unsafe { epoll_ctl(pfd, EPOLL_CTL_DEL, fd, nullPtr<u8>()); }
               st.registrations.delete(fd);
             }
           }
@@ -1236,15 +1291,47 @@ function pollReactorInner(
     }
   });
 
+  // If caller passed a cap smaller than collected events, buffer the overflow so no
+  // fired timer, signal, wake, or oneshot I/O event is silently dropped.
+  if (maxOut > 0 && (out.length as i32) > maxOut) {
+    const limit = maxOut as usize;
+    let head: ReactorEvent[] = [];
+    for (let i: usize = 0; i < limit; i += 1) {
+      head.push(out[i]!.clone());
+    }
+    inner.state.update((st: Mut<ReactorState>) => {
+      for (let i: usize = limit; i < out.length; i += 1) {
+        st.pendingEvents.push(out[i]!.clone());
+      }
+    });
+    return head;
+  }
+
   return out;
 }
 
 function closeReactorInner(inner: Ref<shared<ReactorInner>>): void {
-  const prevClosed = inner.wake.closed.exchange(true, "acq_rel");
-  if (prevClosed) return;
-
-  const pfd = inner.wake.pollerFd.exchange(-1, "acq_rel");
-  const wfd = inner.wake.wakeFd.exchange(-1, "acq_rel");
+  // Serialize closing OS descriptors against concurrent ReactorWaker.wake() calls so
+  // wake() can never write to or trigger a closed or OS-reused file descriptor.
+  const closedNow = inner.wake.fdLock.update((wf: Mut<WakeFds>): boolean => {
+    if (wf.closed) return false;
+    wf.closed = true;
+    inner.wake.closed.store(true, "release");
+    const pfd = wf.pollerFd;
+    const wfd = wf.wakeFd;
+    wf.pollerFd = -1;
+    wf.wakeFd = -1;
+    inner.wake.pollerFd.store(-1, "release");
+    inner.wake.wakeFd.store(-1, "release");
+    if (wfd >= 0) {
+      unsafe { close(wfd); }
+    }
+    if (pfd >= 0) {
+      unsafe { close(pfd); }
+    }
+    return true;
+  });
+  if (!closedNow) return;
 
   inner.state.update((st: Mut<ReactorState>) => {
     // Restore all registered OS signal handlers and close any Linux signalfds.
@@ -1273,14 +1360,8 @@ function closeReactorInner(inner: Ref<shared<ReactorInner>>): void {
 
     st.registrations.clear();
     st.timers = [];
+    st.pendingEvents = [];
   });
-
-  if (wfd >= 0) {
-    unsafe { close(wfd); }
-  }
-  if (pfd >= 0) {
-    unsafe { close(pfd); }
-  }
 }
 
 // ============================================================================
@@ -1449,13 +1530,16 @@ export function rtReactorPoll(
   cap: i32,
 ): i32 {
   if (handle <= 0 || cap <= 0 || cap > MAX_EVENTS_CAP) return -1;
+  if (unsafe { outFds.isNull() || outTokens.isNull() || outFlags.isNull() }) {
+    return -1;
+  }
   const inner = gReactorTable.update((tbl: Mut<ReactorTable>) => {
     const found = tbl.reactors.get(handle);
     if (found === undefined) return undefined;
     return found!.cloneInner();
   });
   if (inner === undefined) return -1;
-  const events = pollReactorInner(inner!, timeoutMs);
+  const events = pollReactorInner(inner!, timeoutMs, cap);
   const count = (events.length as i32) < cap ? (events.length as i32) : cap;
   for (let i: i32 = 0; i < count; i += 1) {
     const idx = i as usize;
