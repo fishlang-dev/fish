@@ -3,7 +3,7 @@ import type { Arenas, InstanceId, LocalId } from "./arenas.fsh";
 import { statementsOf } from "./arenas.fsh";
 import type { Hir } from "./hir.fsh";
 import { ARRAY, Conversions } from "./layout.fsh";
-import { byteSize } from "./sizes.fsh";
+import { byteSize, nullPointerMember } from "./sizes.fsh";
 import { forEachChild, type AnyNode } from "./walk.fsh";
 import { madeConst } from "./startup.fsh";
 import { made } from "./match.fsh";
@@ -220,6 +220,26 @@ export class Arrays<H extends CodegenHost> {
     }
     const r = this.host.tables.typing.rec(t);
     if (r.kind === "union") {
+      const other = nullPointerMember(this.host.tables.typing, t);
+      if (other !== undefined) {
+        if (this.host.needsDrop(other)) {
+          const [p, some] = [this.host.temp(), this.host.temp()];
+          const [nonNull, end] = [this.host.label(), this.host.label()];
+          this.host.emit(`${p} = load ptr, ptr ${at}`);
+          this.host.emit(`${some} = icmp ne ptr ${p}, null`);
+          this.host.emit(`br i1 ${some}, label %${nonNull}, label %${end}`);
+          this.host.startBlock(nonNull);
+          if (this.hasTailSelf(other, target, depth + 1)) {
+            this.dropTailAt(at, other, target, nextSlot, depth + 1);
+          } else {
+            const old = this.host.temp();
+            this.host.droppedAt(at, old, other);
+          }
+          this.host.emit(`br label %${end}`);
+          this.host.startBlock(end);
+        }
+        return;
+      }
       const ll = this.host.llvm(t);
       const [tag, held] = [this.host.temp(), this.host.temp()];
       this.host.emit(`${tag} = load i32, ptr ${at}`);
@@ -703,8 +723,7 @@ export class Arrays<H extends CodegenHost> {
     const cases = members.map(() => this.host.label());
     if (record?.kind !== "union") this.host.emit(`br label %${cases[0]!}`);
     else {
-      const tag = this.host.temp();
-      this.host.emit(`${tag} = extractvalue ${this.host.llvm(whole)} ${v}, 0`);
+      const tag = new Conversions(this.host).unionTag(v, whole as UnionType);
       this.host.emit(
         `switch i32 ${tag}, label %${cases[0]!} [ ${cases.map((c, i) => `i32 ${i}, label %${c}`).join(" ")} ]`,
       );

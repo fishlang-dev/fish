@@ -1,6 +1,7 @@
 import type { Expr } from "./parser.fsh";
 import type { VersionInfo } from "./compilation.fsh";
 import { ARRAY, DYN, Conversions } from "./layout.fsh";
+import { nullPointerMember } from "./sizes.fsh";
 import { made } from "./match.fsh";
 import { STD_BASE } from "./std.fsh";
 import { sourceOf, type Source } from "./diag.fsh";
@@ -136,8 +137,7 @@ export class Rendering<H extends CodegenHost> {
     };
     if (r?.kind === "union") {
       const members = this.glueCode().writtenMembers(type, t as UnionType);
-      const tag = this.host.temp();
-      this.host.emit(`${tag} = extractvalue ${this.host.llvm(t)} ${v}, 0`);
+      const tag = new Conversions(this.host).unionTag(v, t as UnionType);
       const cases = r.members.map(() => this.host.label());
       const end = this.host.label();
       this.host.emit(
@@ -320,8 +320,7 @@ export class Rendering<H extends CodegenHost> {
     if (typeof t === "string") return;
     const r = this.host.tables.typing.rec(t);
     if (r.kind === "union") {
-      const tag = this.host.temp();
-      this.host.emit(`${tag} = extractvalue ${this.host.llvm(t)} ${v}, 0`);
+      const tag = new Conversions(this.host).unionTag(v, t as UnionType);
       const cases = r.members.map(() => this.host.label());
       const end = this.host.label();
       this.host.emit(
@@ -763,9 +762,9 @@ export class Rendering<H extends CodegenHost> {
     }
     if (r.kind === "union") {
       const members = this.glueCode().writtenMembers(written, t as UnionType);
+      const niche = nullPointerMember(this.host.tables.typing, t) !== undefined;
       const result = this.host.alloca("ptr");
-      const tag = this.host.temp();
-      this.host.emit(`${tag} = extractvalue ${this.host.llvm(t)} ${v}, 0`);
+      const tag = new Conversions(this.host).unionTag(v, t as UnionType);
       const done = this.host.label();
       const cases = r.members.map(() => this.host.label());
       this.host.emit(
@@ -781,16 +780,20 @@ export class Rendering<H extends CodegenHost> {
         const inner = this.host.tables.typing.unboxed(m);
         if (inner !== m) x = this.host.convert(v, t, inner);
         else if (this.host.kindOf(member) !== "literal" && member !== "null") {
-          const slot = this.host.alloca(this.host.llvm(t));
-          this.host.emit(`store ${this.host.llvm(t)} ${v}, ptr ${slot}`);
-          const at = this.host.temp();
-          x = this.host.temp();
-          this.host.emit(
-            `${at} = getelementptr ${this.host.llvm(t)}, ptr ${slot}, i32 0, i32 1`,
-          );
-          this.host.emit(
-            `${x} = load ${this.host.llvm(member)}, ptr ${at}, align 8`,
-          );
+          if (niche) {
+            x = v;
+          } else {
+            const slot = this.host.alloca(this.host.llvm(t));
+            this.host.emit(`store ${this.host.llvm(t)} ${v}, ptr ${slot}`);
+            const at = this.host.temp();
+            x = this.host.temp();
+            this.host.emit(
+              `${at} = getelementptr ${this.host.llvm(t)}, ptr ${slot}, i32 0, i32 1`,
+            );
+            this.host.emit(
+              `${x} = load ${this.host.llvm(member)}, ptr ${at}, align 8`,
+            );
+          }
         }
         const line5 = `store ptr ${this.inspectTree(x, members[i as usize]!, "%d")}, ptr ${result}`;
         this.host.emit(line5);
@@ -3145,8 +3148,8 @@ export class Rendering<H extends CodegenHost> {
     t: UnionType,
     written: Ref<Type[]>,
   ): void {
-    const tag = this.host.temp();
-    this.host.emit(`${tag} = extractvalue ${this.host.llvm(t)} ${v}, 0`);
+    const niche = nullPointerMember(this.host.tables.typing, t) !== undefined;
+    const tag = new Conversions(this.host).unionTag(v, t);
     const done = this.host.label();
     const cases = this.host.tables.typing
       .rec(t)
@@ -3171,6 +3174,8 @@ export class Rendering<H extends CodegenHost> {
       else if (this.host.tables.typing.unboxed(m) !== m) {
         const x = this.host.convert(v, t, this.host.tables.typing.unboxed(m));
         this.glueCode().jsonWrite(w, x, written[i as usize]!);
+      } else if (niche) {
+        this.glueCode().jsonWrite(w, v, written[i as usize]!);
       } else {
         const slot = this.host.alloca(this.host.llvm(t));
         this.host.emit(`store ${this.host.llvm(t)} ${v}, ptr ${slot}`);

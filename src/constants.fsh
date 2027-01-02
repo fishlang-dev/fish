@@ -8,6 +8,7 @@ import { CompileError } from "./diag.fsh";
 import { memberOf } from "./comptime.fsh";
 import type { Expr } from "./parser.fsh";
 import { ARRAY } from "./layout.fsh";
+import { nullPointerMember } from "./sizes.fsh";
 import { made } from "./match.fsh";
 import {
   isLock,
@@ -630,12 +631,13 @@ export class Constants<H extends CodegenHost> {
       result = v;
     } else if (name === "split") {
       const out = this.host.alloca(ARRAY);
-      const element = this.host.recOf(
-        this.host.tables.typing.rec(type as ArrayType).element,
-      );
-      const tagged = element?.kind === "union";
+      const elementType = this.host.tables.typing.rec(type as ArrayType).element;
+      const element = this.host.recOf(elementType);
+      const tagged =
+        element?.kind === "union" &&
+        nullPointerMember(this.host.tables.typing, elementType) === undefined;
       const tags =
-        element !== undefined && element.kind === "union"
+        tagged && element !== undefined && element.kind === "union"
           ? [element.members.indexOf("null"), element.members.indexOf("string")]
           : [0, 0];
       const limit =

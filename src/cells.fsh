@@ -830,8 +830,8 @@ export class Cells<H extends CodegenHost> {
       // member: a literal as the value it stands for, and every number as an i128.
       const apart = !loose && new Conversions(this.host).apart(t as UnionType);
       if (apart) {
-        const [tag, wide] = [this.host.temp(), this.host.temp()];
-        this.host.emit(`${tag} = extractvalue ${ll} ${v}, 0`);
+        const tag = new Conversions(this.host).unionTag(v, t as UnionType);
+        const wide = this.host.temp();
         this.host.emit(`${wide} = zext i32 ${tag} to i64`);
         this.mixed(wide);
       }
