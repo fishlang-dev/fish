@@ -878,6 +878,36 @@ function main() {
   E0612: {
     title: "a verified contract could not be proved or was refuted by the SMT solver",
   },
+  E0613: {
+    title: "a '@noalloc' function allocates on the heap",
+    long: {
+      text: `A function marked '@noalloc' must not perform heap allocation directly or through any
+function it calls. Heap allocations include heap-backed 'new' expressions (such as 'Map', 'Set',
+or 'Array'), dynamic array literals, string concatenation or interpolation, growing collection
+methods such as 'push', closures, bigint operations, and 'Dyn' boxing. Stack-allocated value types
+such as plain object literals, tuples, 'FixedArray', 'Atomic', 'Cell', and plain value classes
+with non-allocating constructors are permitted.
+
+To fix it, keep data in stack primitives, tuples, plain value objects, or 'FixedArray', or move
+allocation out of the '@noalloc' function and pass pre-allocated buffers by 'Ref' or 'Mut'.`,
+      example: `@noalloc
+function build(n: i64): i64[] {
+  return [n, n + 1];
+}
+
+function main() {
+  console.log(build(1).length);
+}`,
+      fixed: `@noalloc
+function sum(a: i64, b: i64): i64 {
+  return a + b;
+}
+
+function main() {
+  console.log(sum(1, 2));
+}`,
+    },
+  },
   E0609: {
     title: "a '@noPanic' function may panic",
     long: {
@@ -1118,6 +1148,10 @@ To fix it, remove or invert the offending import, move shared types or helpers i
   E1126: {
     title:
       "an invalid @states union: one that isn't a type alias of a union of classes its file declares",
+  },
+  E1127: {
+    title:
+      "an invalid @client island: must decorate a non-generic synchronous component function with JSON-serializable props",
   },
 
   W0001: {

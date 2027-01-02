@@ -85,10 +85,46 @@ jobs:
           "$fishc" run scripts/release.fsh -- "$VERSION"
           git push origin HEAD:refs/heads/main
           git push origin "v$VERSION"
-  # Each target's tarball, built on its own runner by its own stage 0. Another target joins here
-  # and in promote once stage0.toml has a released stage 0 for it.
-  pack:
+  # Trains one instrumented fishc on checking and building src, merges the .profraw files into a
+  # single .profdata profile, and pins its sha256 so every target's pack job and promote.fsh build
+  # with the exact same profile rather than training again.
+  pgo-profile:
     needs: cut
+    if: needs.cut.outputs.published == 'no'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    outputs:
+      sha256: ${{ steps.train.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Libraries and LLVM tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libssl-dev zlib1g-dev llvm
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/fish/stage0
+          key: stage0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('stage0.toml') }}
+      - name: Train PGO profile
+        id: train
+        env:
+          VERSION: ${{ needs.cut.outputs.version }}
+        run: |
+          fishc=$(sh scripts/bootstrap.sh --stage0 | tail -n 1)
+          FISHC="$fishc" "$fishc" run scripts/pgo_release.fsh -- train "$VERSION" --out-dir dist
+          "$fishc" run scripts/pgo_release.fsh -- verify "dist/fishc-pgo-$VERSION.profdata" --manifest "dist/fishc-pgo-$VERSION.profdata.sha256"
+          sha=$(awk '{print $1}' "dist/fishc-pgo-$VERSION.profdata.sha256")
+          echo "sha256=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pgo-profile
+          path: dist/fishc-pgo-*.profdata*
+          if-no-files-found: error
+  # Each target's tarball, built on its own runner by its own stage 0 with the pinned PGO profile.
+  # Another target joins here and in promote once stage0.toml has a released stage 0 for it.
+  pack:
+    needs: [cut, pgo-profile]
     if: needs.cut.outputs.published == 'no'
     strategy:
       matrix:
@@ -102,24 +138,29 @@ jobs:
           fetch-depth: 0
       - name: Libraries fishc links
         if: runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libssl-dev zlib1g-dev
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libssl-dev zlib1g-dev llvm
       - uses: actions/cache@v4
         with:
           path: ~/.cache/fish/stage0
           key: stage0-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('stage0.toml') }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: pgo-profile
+          path: pgo-dist
       - name: Pack
         env:
           VERSION: ${{ needs.cut.outputs.version }}
+          PGO_SHA256: ${{ needs.pgo-profile.outputs.sha256 }}
         run: |
           fishc=$(sh scripts/bootstrap.sh --stage0 | tail -n 1)
-          FISHC="$fishc" "$fishc" run scripts/release.fsh -- --pack "$VERSION"
+          FISHC="$fishc" "$fishc" run scripts/release.fsh -- --pack "$VERSION" --pgo "pgo-dist/fishc-pgo-$VERSION.profdata" --pgo-sha256 "$PGO_SHA256"
       - uses: actions/upload-artifact@v4
         with:
           name: tarball-${{ matrix.os }}
           path: dist/*.tar.gz*
           if-no-files-found: error
   publish:
-    needs: [cut, pack]
+    needs: [cut, pgo-profile, pack]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -135,6 +176,10 @@ jobs:
           pattern: tarball-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: pgo-profile
+          path: dist
       # The tarballs' sha256s exist only now, after the release commit, so the Homebrew formula is
       # pointed at them in a commit of its own, pushed before the release it names is created so a
       # run made again redoes both.
@@ -155,9 +200,10 @@ jobs:
           VERSION: ${{ needs.cut.outputs.version }}
         run: |
           awk -v v="$VERSION" '$0 ~ "^## " v " " {on=1; next} /^## / {on=0} on' CHANGELOG.md > notes.md
-          gh release create "v$VERSION" dist/*.tar.gz dist/*.tar.gz.sha256 --title "fishc $VERSION" --notes-file notes.md
+          gh release create "v$VERSION" dist/*.tar.gz dist/*.tar.gz.sha256 dist/fishc-pgo-*.profdata dist/fishc-pgo-*.profdata.sha256 --title "fishc $VERSION" --notes-file notes.md
   # Last, and only for a release that is out: on each target, the published tarball's fishc must
-  # be the very binary its runner builds from the tag, and reach the bootstrap fixpoint.
+  # be the very binary its runner builds from the tag with the published PGO profile, and reach the
+  # bootstrap fixpoint.
   promote:
     needs: [cut, publish]
     if: ${{ !failure() && !cancelled() && needs.cut.result == 'success' && needs.cut.outputs.promoted == 'no' }}
@@ -173,7 +219,7 @@ jobs:
           fetch-depth: 0
       - name: Libraries fishc links
         if: runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libssl-dev zlib1g-dev
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libssl-dev zlib1g-dev llvm
       - uses: actions/cache@v4
         with:
           path: ~/.cache/fish/stage0
