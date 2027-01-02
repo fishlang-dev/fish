@@ -1622,8 +1622,10 @@ function shuffledOrder(seed: u64, fields: Ref<Field[]>): usize[] {
 }
 
 export class Typing {
-  // Optional seed for shuffled-layout test mode; undefined keeps canonical field order.
+  // Optional seed for shuffled-layout test mode; undefined uses size/alignment optimal order.
   layoutSeed?: u64;
+  // Cached physical-to-logical field orders populated before codegen (empty during checking).
+  layoutOrders = new TypeMap<Exclude<Type, string>, usize[]>();
   // Whether a generic definition that each instance can check instead is being checked, where a
   // type parameter bounded by values, as `K extends "a" | "b"`, is left open for type functions
   // rather than read as its bound's union.
@@ -2761,9 +2763,10 @@ export class Typing {
       : undefined;
   }
 
-  // Whether `r`'s own fields are eligible for layout shuffling. `@c` structs, `@c union`s,
-  // over-aligned classes and Rust FFI classes keep their declared order for ABI compatibility.
-  private shouldShuffle(r: Ref<TypeRecord>): boolean {
+  // Whether `r`'s own fields are eligible for layout reordering (size/alignment packing or
+  // `--layout-seed` shuffling). `@c` structs, `@c union`s, over-aligned classes and Rust FFI
+  // classes keep their declared order for ABI compatibility.
+  private shouldReorder(r: Ref<TypeRecord>): boolean {
     return (
       (r.kind === "object" && r.fields.length > 1) ||
       (r.kind === "class" &&
@@ -2776,14 +2779,402 @@ export class Typing {
     );
   }
 
+  private layoutIsNonNullPointer(t: Type): boolean {
+    if (typeof t === "string") return t === "string" || t === "bigint";
+    const r = this.recRef(t);
+    if (r.kind === "brand") return this.layoutIsNonNullPointer(r.base);
+    if (r.kind === "param" && r.concrete !== undefined && r.within !== true)
+      return this.layoutIsNonNullPointer(r.concrete);
+    if (r.kind === "pattern") return true;
+    if (r.kind === "pointer" || r.kind === "class") return false;
+    if (
+      r.kind === "ref" ||
+      r.kind === "handle" ||
+      r.kind === "shared" ||
+      r.kind === "block" ||
+      r.kind === "map" ||
+      r.kind === "regex" ||
+      r.kind === "recursive"
+    )
+      return true;
+    return this.heldFrame(t);
+  }
+
+  private layoutNeedsDrop(t: Type, seen: Mut<TypeSet<Type>>): boolean {
+    if (t === "string" || t === "bigint") return true;
+    if (typeof t === "string") return false;
+    const r = this.recRef(t);
+    if (r.kind === "class" && r.rust !== undefined) return true;
+    if (r.kind === "handle" || r.kind === "pattern" || r.kind === "regex")
+      return true;
+    if (r.kind === "brand") return this.layoutNeedsDrop(r.base, seen);
+    if (
+      r.kind === "array" ||
+      r.kind === "map" ||
+      r.kind === "shared" ||
+      r.kind === "block" ||
+      r.kind === "dyn" ||
+      r.kind === "recursive"
+    )
+      return true;
+    if (r.kind === "fixed")
+      return r.size > 0 && this.layoutNeedsDrop(r.element, seen);
+    if (r.kind === "interior") return this.layoutNeedsDrop(r.of, seen);
+    if (r.kind === "class" && r.disposes === true) return true;
+    if (r.kind === "generator" && (r.async === true || r.finalizes === true))
+      return true;
+    if (seen.has(t)) return false;
+    seen.add(t);
+    let drop = false;
+    if (r.kind === "union") {
+      for (const m of r.members) {
+        if (
+          this.layoutNeedsDrop(m, seen) ||
+          (r.unknown !== true && this.keptWhole(m))
+        ) {
+          drop = true;
+          break;
+        }
+      }
+    } else if (r.kind === "generator" || r.kind === "future") {
+      for (const f of r.frame) {
+        if (this.layoutNeedsDrop(f.type, seen)) {
+          drop = true;
+          break;
+        }
+      }
+    } else if (
+      r.kind === "object" ||
+      r.kind === "class" ||
+      r.kind === "closure" ||
+      r.kind === "variant"
+    ) {
+      if (r.kind === "class" && r.base !== undefined) {
+        if (this.layoutNeedsDrop(r.base, seen)) drop = true;
+      }
+      if (!drop) {
+        for (const f of r.fields) {
+          if (this.layoutNeedsDrop(f.type, seen)) {
+            drop = true;
+            break;
+          }
+        }
+      }
+    }
+    seen.delete(t);
+    return drop;
+  }
+
+  private layoutIsBoxedMember(
+    m: Type,
+    recursive: boolean,
+    unknown: boolean,
+    memo: Mut<TypeMap<Type, [usize, usize]>>,
+    visiting: Mut<TypeSet<Type>>,
+    cycle: Mut<{ hit: boolean }>,
+  ): boolean {
+    if (unknown) return false;
+    const held = this.unboxed(m);
+    if (this.keptWhole(held)) return true;
+    if (!recursive || typeof held === "string") return false;
+    const o = this.recRef(held);
+    if (o.kind !== "object" || o.tuple === true || o.match === true)
+      return false;
+    return (
+      this.layoutSizeAlign(held, memo, visiting, cycle)[0] > 56 &&
+      this.layoutNeedsDrop(held, new TypeSet<Type>())
+    );
+  }
+
+  private layoutSizeAlign(
+    t: Type,
+    memo: Mut<TypeMap<Type, [usize, usize]>>,
+    visiting: Mut<TypeSet<Type>>,
+    cycle: Mut<{ hit: boolean }>,
+  ): [usize, usize] {
+    const known = memo.get(t);
+    if (known !== undefined) return known;
+    let innerCycle = { hit: false };
+    const found = this.measureLayoutSizeAlign(t, memo, visiting, innerCycle);
+    if (innerCycle.hit) {
+      cycle.hit = true;
+    } else if (!visiting.has(t)) {
+      memo.set(t, found);
+    }
+    return found;
+  }
+
+  private measureLayoutSizeAlign(
+    t: Type,
+    memo: Mut<TypeMap<Type, [usize, usize]>>,
+    visiting: Mut<TypeSet<Type>>,
+    cycle: Mut<{ hit: boolean }>,
+  ): [usize, usize] {
+    if (typeof t === "string") {
+      if (isInteger(t)) {
+        const b = integerInfo(t).bits / 8;
+        return [b, b];
+      }
+      if (t === "f32") return [4, 4];
+      if (t === "f64") return [8, 8];
+      if (t === "boolean") return [1, 1];
+      if (t === "null" || t === "never" || t === "void") return [0, 1];
+      if (t === "string" || t === "bigint" || t === "symbol") return [8, 8];
+      return [0, 1];
+    }
+    const r = this.recRef(t);
+    if (r.kind === "brand")
+      return this.layoutSizeAlign(r.base, memo, visiting, cycle);
+    if (r.kind === "param" && r.concrete !== undefined && r.within !== true)
+      return this.layoutSizeAlign(r.concrete, memo, visiting, cycle);
+    if (r.kind === "pattern") return [8, 8];
+    if (r.kind === "array") return [24, 8];
+    if (r.kind === "fixed") {
+      const [bytes, align] = this.layoutSizeAlign(
+        r.element,
+        memo,
+        visiting,
+        cycle,
+      );
+      return [
+        (Math.ceil((bytes as f64) / (align as f64)) as usize) * align * r.size,
+        align,
+      ];
+    }
+    if (r.kind === "dyn") return [16, 8];
+    if (
+      r.kind === "ref" ||
+      r.kind === "pointer" ||
+      r.kind === "handle" ||
+      r.kind === "shared" ||
+      r.kind === "block" ||
+      r.kind === "map" ||
+      r.kind === "regex" ||
+      r.kind === "recursive" ||
+      this.heldFrame(t)
+    )
+      return [8, 8];
+    if (r.kind === "class" && r.rust !== undefined) return [8, 8];
+    if (r.kind === "union") {
+      if (r.unknown !== true && r.members.length === 2) {
+        const a = r.members[0]!;
+        const b = r.members[1]!;
+        const other = a === "null" ? b : b === "null" ? a : undefined;
+        if (other !== undefined && this.layoutIsNonNullPointer(other))
+          return [8, 8];
+      }
+      const knownWords = this.unionWords.get(t as UnionType);
+      if (knownWords !== undefined) return [8 + 8 * knownWords, 8];
+      if (visiting.has(t)) {
+        cycle.hit = true;
+        return [16, 8];
+      }
+      visiting.add(t);
+      const unknown = r.unknown === true;
+      const recursive = !unknown && this.holdsRecursive(t);
+      if (
+        !this.boxing &&
+        !unknown &&
+        r.members.length === 2 &&
+        r.members.includes("null")
+      ) {
+        const other = r.members[0]! === "null" ? r.members[1]! : r.members[0]!;
+        if (
+          this.layoutIsBoxedMember(other, recursive, unknown, memo, visiting, cycle)
+        ) {
+          visiting.delete(t);
+          return [8, 8];
+        }
+      }
+      let max: usize = 0;
+      for (const m of r.members) {
+        const bytes: usize = this.layoutIsBoxedMember(
+          m,
+          recursive,
+          unknown,
+          memo,
+          visiting,
+          cycle,
+        )
+          ? 8
+          : this.layoutSizeAlign(m, memo, visiting, cycle)[0];
+        if (bytes > max) max = bytes;
+      }
+      visiting.delete(t);
+      const w = Math.ceil((max as f64) / 8.0) as usize;
+      return [8 + 8 * w, 8];
+    }
+    if (r.kind === "interior") {
+      if (!isLock(r)) return this.layoutSizeAlign(r.of, memo, visiting, cycle);
+      const [n, a] = this.layoutSizeAlign(r.of, memo, visiting, cycle);
+      const align: usize = a > 4 ? a : 4;
+      const at = (Math.ceil(4.0 / (a as f64)) as usize) * a + n;
+      return [
+        (Math.ceil((at as f64) / (align as f64)) as usize) * align,
+        align,
+      ];
+    }
+    if (r.kind === "class" && r.cUnion === true) {
+      let align: usize = r.align ?? 1;
+      let maxBytes: usize = 0;
+      for (const f of r.fields) {
+        const [n, a] = this.layoutSizeAlign(f.type, memo, visiting, cycle);
+        const eff: usize = f.align !== undefined && f.align! > a ? f.align! : a;
+        if (eff > align) align = eff;
+        if (n > maxBytes) maxBytes = n;
+      }
+      return [
+        (Math.ceil((maxBytes as f64) / (align as f64)) as usize) * align,
+        align,
+      ];
+    }
+    if (
+      r.kind !== "object" &&
+      r.kind !== "class" &&
+      r.kind !== "variant" &&
+      r.kind !== "closure" &&
+      r.kind !== "generator" &&
+      r.kind !== "future"
+    )
+      return [0, 1];
+    if (visiting.has(t)) {
+      cycle.hit = true;
+      return [8, 8];
+    }
+    visiting.add(t);
+    let align: usize = r.kind === "class" ? (r.align ?? 1) : 1;
+    let bytes: usize = 0;
+    if (r.kind === "class" && r.base !== undefined) {
+      const [bn, ba] = this.layoutSizeAlign(r.base, memo, visiting, cycle);
+      if (ba > align) align = ba;
+      bytes = bn;
+    }
+    if (r.kind === "generator" || r.kind === "future") {
+      for (const f of r.frame) {
+        const [n, a] = this.layoutSizeAlign(f.type, memo, visiting, cycle);
+        const eff: usize = f.align !== undefined && f.align! > a ? f.align! : a;
+        if (eff > align) align = eff;
+        bytes = (Math.ceil((bytes as f64) / (eff as f64)) as usize) * eff + n;
+      }
+    } else {
+      const order = this.fieldOrderWith(t, memo, visiting, cycle);
+      for (const idx of order) {
+        const f: Ref<Field> = r.fields[idx]!;
+        const [n, a] = this.layoutSizeAlign(f.type, memo, visiting, cycle);
+        const eff: usize = f.align !== undefined && f.align! > a ? f.align! : a;
+        if (eff > align) align = eff;
+        bytes = (Math.ceil((bytes as f64) / (eff as f64)) as usize) * eff + n;
+      }
+    }
+    if (r.kind === "closure") {
+      if (8 > align) align = 8;
+      bytes = (Math.ceil((bytes as f64) / 8.0) as usize) * 8 + 8;
+    }
+    visiting.delete(t);
+    return [
+      (Math.ceil((bytes as f64) / (align as f64)) as usize) * align,
+      align,
+    ];
+  }
+
+  // Optimal physical field order for `fields`: descending alignment, then descending size,
+  // with original index in `fields` as deterministic tiebreaker.
+  private optimalFieldOrder(
+    fields: Ref<Field[]>,
+    memo: Mut<TypeMap<Type, [usize, usize]>>,
+    visiting: Mut<TypeSet<Type>>,
+    cycle: Mut<{ hit: boolean }>,
+  ): usize[] {
+    const n = fields.length;
+    let aligns: usize[] = [];
+    let sizes: usize[] = [];
+    let order: usize[] = [];
+    for (let i: usize = 0; i < n; i++) {
+      const f: Ref<Field> = fields[i]!;
+      const [sz, al] = this.layoutSizeAlign(f.type, memo, visiting, cycle);
+      const effAlign: usize =
+        f.align !== undefined && f.align! > al ? f.align! : al;
+      aligns.push(effAlign);
+      sizes.push(sz);
+      order.push(i);
+    }
+    order.sort((a, b) => {
+      const aa = aligns[a]!;
+      const ab = aligns[b]!;
+      if (aa !== ab) return ab > aa ? 1 : -1;
+      const sa = sizes[a]!;
+      const sb = sizes[b]!;
+      if (sa !== sb) return sb > sa ? 1 : -1;
+      return a < b ? -1 : a > b ? 1 : 0;
+    });
+    return order;
+  }
+
+  private fieldOrderWith(
+    t: Exclude<Type, string>,
+    memo: Mut<TypeMap<Type, [usize, usize]>>,
+    visiting: Mut<TypeSet<Type>>,
+    cycle: Mut<{ hit: boolean }>,
+  ): usize[] {
+    const r = this.recRef(t);
+    const n = r.fields.length;
+    if (!this.shouldReorder(r)) {
+      let id: usize[] = [];
+      for (let i: usize = 0; i < n; i++) id.push(i);
+      return id;
+    }
+    const seed = this.layoutSeed;
+    if (seed !== undefined) return shuffledOrder(seed, r.fields);
+    const cached = this.layoutOrders.getRef(t);
+    if (cached !== undefined) return cached!.slice();
+    return this.optimalFieldOrder(r.fields, memo, visiting, cycle);
+  }
+
+  // The physical-to-logical index mapping for `t`'s own fields (`order[slot] = logicalIndex`).
+  fieldOrder(t: Exclude<Type, string>): usize[] {
+    const r = this.recRef(t);
+    const n = r.fields.length;
+    if (!this.shouldReorder(r)) {
+      let id: usize[] = [];
+      for (let i: usize = 0; i < n; i++) id.push(i);
+      return id;
+    }
+    const seed = this.layoutSeed;
+    if (seed !== undefined) return shuffledOrder(seed, r.fields);
+    const cached = this.layoutOrders.getRef(t);
+    if (cached !== undefined) return cached!.slice();
+    let memo = new TypeMap<Type, [usize, usize]>();
+    let visiting = new TypeSet<Type>();
+    let cycle = { hit: false };
+    visiting.add(t);
+    return this.optimalFieldOrder(r.fields, memo, visiting, cycle);
+  }
+
+  // Precomputes optimal physical field orders for all reorderable types before codegen.
+  cacheFieldOrders(this: Mut<this>): void {
+    this.layoutOrders.clear();
+    if (this.layoutSeed !== undefined) return;
+    let memo = new TypeMap<Type, [usize, usize]>();
+    let visiting = new TypeSet<Type>();
+    for (const t of this.typeIds()) {
+      if (typeof t === "string") continue;
+      const r = this.recRef(t);
+      if (!this.shouldReorder(r)) continue;
+      let cycle = { hit: false };
+      visiting.add(t);
+      const order = this.optimalFieldOrder(r.fields, memo, visiting, cycle);
+      visiting.delete(t);
+      this.layoutOrders.set(t, order);
+    }
+  }
+
   // The own fields of `t` in the order its LLVM struct stores them, after any embedded base.
   storedFields(t: Exclude<Type, string>): Field[] {
     const fields = this.fieldsOf(t);
-    const seed = this.layoutSeed;
-    if (seed === undefined || fields.length < 2) return fields;
+    if (fields.length < 2) return fields;
     const r = this.recRef(t);
-    if (!this.shouldShuffle(r)) return fields;
-    const order = shuffledOrder(seed, fields);
+    if (!this.shouldReorder(r)) return fields;
+    const order = this.fieldOrder(t);
     let out: Field[] = [];
     for (const i of order) out.push({ ...fields[i]! });
     return out;
@@ -2796,9 +3187,16 @@ export class Typing {
       return r.fieldSlots[index]!;
     const baseOffset: usize =
       r.kind === "class" && r.base !== undefined ? 1 : 0;
-    const seed = this.layoutSeed;
-    if (seed === undefined || !this.shouldShuffle(r)) return index + baseOffset;
-    const order = shuffledOrder(seed, r.fields);
+    if (!this.shouldReorder(r)) return index + baseOffset;
+    if (this.layoutSeed === undefined) {
+      const cached = this.layoutOrders.getRef(t);
+      if (cached !== undefined) {
+        for (let slot: usize = 0; slot < cached!.length; slot++)
+          if (cached![slot]! === index) return slot + baseOffset;
+        return index + baseOffset;
+      }
+    }
+    const order = this.fieldOrder(t);
     for (let slot: usize = 0; slot < order.length; slot++)
       if (order[slot]! === index) return slot + baseOffset;
     return index + baseOffset;
@@ -10325,6 +10723,7 @@ export class Typing {
   cloneForWorker(this: Ref<this>): Typing {
     let copy = new Typing();
     copy.layoutSeed = this.layoutSeed;
+    copy.layoutOrders = this.layoutOrders.clone();
     copy.openWithin = this.openWithin;
     copy.arena = this.arena.clone();
     copy.copyKnown = this.copyKnown.clone();

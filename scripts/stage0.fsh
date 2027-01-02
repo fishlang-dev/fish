@@ -12,6 +12,7 @@ export type Pinned = {
   digests: Map<string, string>;
   release?: string;
   releases?: string;
+  pgoSha256?: string;
   tarballs: Map<string, string>;
 };
 
@@ -39,6 +40,13 @@ export function pinned(root: string): Pinned throws IoError | Error {
     else if (m[1]! === "commit") p.commit = m[2]!;
     else if (m[1]! === "release") p.release = m[2]!;
     else if (m[1]! === "releases") p.releases = m[2]!;
+    else if (m[1]! === "pgo_sha256") {
+      if (!/^[0-9a-f]{64}$/.test(m[2]!))
+        throw new Error(
+          `stage0.toml names '${m[2]!}' as its pgo_sha256, which isn't a 64-character hex sha256`,
+        );
+      p.pgoSha256 = m[2]!;
+    }
   }
   if (!/^[0-9a-f]{40}$/.test(p.commit))
     throw new Error(
@@ -193,6 +201,7 @@ export function written(p: Ref<Pinned>): string {
   out += `commit = "${p.commit}"\n`;
   if (p.release !== undefined) out += `release = "${p.release!}"\n`;
   if (p.releases !== undefined) out += `releases = "${p.releases!}"\n`;
+  if (p.pgoSha256 !== undefined) out += `pgo_sha256 = "${p.pgoSha256!}"\n`;
   out += "\n[digests]\n";
   for (const [k, v] of p.digests) out += `"${k}" = "${v}"\n`;
   if (p.tarballs.size > 0) {

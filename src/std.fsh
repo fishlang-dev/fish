@@ -1012,6 +1012,9 @@ export const STD_MODULES: Record<string, string> = {
   // A pure-Fish durable page-based B-tree with SQLite-format write-ahead log and read-only
   // SQLite3 database and WAL reader, imported as std:embedded_store.
   embedded_store: readText("src/std/modules/embedded_store.fsh"),
+  // A pure-Fish SQLite-compatible embedded relational database engine supporting the SQLite 3
+  // binary file format and core SQLite SQL dialect, imported as std:sqlite_fish.
+  sqlite_fish: readText("src/std/modules/sqlite_fish.fsh"),
   // Full-text search, imported as std:search: an inverted index ranked by BM25, changed a document
   // at a time, in memory or kept in a std:kv store.
   search: readText("src/std/modules/search.fsh"),
@@ -1069,6 +1072,8 @@ export const STD_MODULES: Record<string, string> = {
   compiler: readText("src/std/modules/compiler.fsh"),
   // Deterministic simulation controls, imported as std:sim. Active when FISH_SIM_SEED is set.
   sim: readText("src/std/modules/sim.fsh"),
+  // Pure-Fish bounded exhaustive interleaving model checker, imported as std:interleave.
+  interleave: readText("src/std/modules/interleave.fsh"),
   // Standard input as a global module, stdin.lines() and the rest, reading through readLine's
   // buffer so readers can be mixed.
   stdin: readText("src/std/modules/stdin.fsh"),
@@ -1229,6 +1234,7 @@ export const STD_ONLY = new Set<string>([
   "site",
   "kv",
   "embedded_store",
+  "sqlite_fish",
   "cassette",
   "crdt",
   "load",
@@ -1245,6 +1251,7 @@ export const STD_ONLY = new Set<string>([
   "admin",
   "acme",
   "actors",
+  "interleave",
 ]);
 
 // Exports of a std module that Node's module of the same name lacks, as `<module>.<name>`: only
@@ -1327,6 +1334,17 @@ const HTML_NAMES = [
   "__htmlStyle",
 ];
 const HTML = readText("src/std/html.fsh");
+// Interactive JSX islands runtime (`@client` SSR wrapper and reactive state hooks).
+const ISLAND_NAMES = [
+  "IslandEvent",
+  "__islandSafeJson",
+  "__islandWrap",
+  "islandBeginPass",
+  "islandEndPass",
+  "useIslandEvent",
+  "useState",
+];
+const ISLANDS = readText("src/std/islands.fsh");
 
 // Arena<T>, for a program that names it and declares no Arena of its own.
 const ARENA = readText("src/std/arena.fsh");
@@ -1475,6 +1493,7 @@ export const STD_SOURCE =
   ARENA +
   BINARY +
   HTML +
+  ISLANDS +
   PATTERN +
   SIMD +
   CONCURRENT +
@@ -1577,6 +1596,7 @@ export function stdFor(
     ARENA,
     BINARY,
     HTML,
+    ISLANDS,
     PATTERN,
     SIMD,
     CONCURRENT,
@@ -1663,6 +1683,7 @@ export function stdFor(
   let arenas = sections.shift()!;
   let binaries = sections.shift()!;
   let htmls = sections.shift()!;
+  let islands = sections.shift()!;
   let patterns = sections.shift()!;
   let simds = sections.shift()!;
   let concurrent = sections.shift()!;
@@ -1950,7 +1971,8 @@ export function stdFor(
   if (httpUsed || urlWanted) take(compilation, chosen, core);
   if (urlWanted) take(compilation, chosen, url);
   if (urlPatternUsed) take(compilation, chosen, urlPatterns);
-  if (jsonUsed) take(compilation, chosen, json);
+  const islandsUsed = uses(compilation, seen, islands, ISLAND_NAMES);
+  if (jsonUsed || islandsUsed) take(compilation, chosen, json);
   if (jsonNameUsed) take(compilation, chosen, jsonName);
   if (astUsed) take(compilation, chosen, ast);
   if (jsUsed) take(compilation, chosen, js);
@@ -2002,8 +2024,9 @@ export function stdFor(
   if (uses(compilation, seen, binaries, ["BinaryCursor", "BinaryError"]))
     take(compilation, chosen, binaries);
   // Response.html takes an Html, so every program that serves HTTP has it.
-  if (httpUsed || uses(compilation, seen, htmls, HTML_NAMES))
+  if (httpUsed || islandsUsed || uses(compilation, seen, htmls, HTML_NAMES))
     take(compilation, chosen, htmls);
+  if (islandsUsed) take(compilation, chosen, islands);
   // The checker turns 's matches T' and 'parsePattern<T>(s)' into calls of these helpers.
   if (seen.pattern || uses(compilation, seen, patterns, ["parsePattern"]))
     take(compilation, chosen, patterns);

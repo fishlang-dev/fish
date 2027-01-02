@@ -79,6 +79,7 @@ const PLAIN = new Map<string, string[]>([
       "value",
     ],
   ],
+  ["sqlite_fish", ["alias", "colNames", "message", "name", "path", "v", "values"]],
   ["git", ["dir", "fromRef", "message", "path", "paths", "ref", "toRef"]],
   [
     "Bun",

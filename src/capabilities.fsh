@@ -68,7 +68,7 @@ type Row = [Capability[], string];
 const MODULES: Row[] = [
   [
     ["fs"],
-    "fs fs/promises bun:sqlite embedded_store frame tar zip sim kv mmap migrations cassette test flags",
+    "fs fs/promises bun:sqlite embedded_store sqlite_fish frame tar zip sim kv mmap migrations cassette test flags",
   ],
   [["fs", "net"], "site sqlite smtp acme"],
   [["net", "spawn"], "jsonrpc mcp"],
@@ -79,7 +79,7 @@ const MODULES: Row[] = [
   ],
   [
     [],
-    "mcu gpu graphql query build i18n assert mem buffer os crypto util path zlib compress cors logger ratelimit cache httpcache pool io idempotency timers/promises timeout faults async etag events problem zod decimal random math encoding text diff ulid secret date csv toml yaml ffi email peg xml xlsx markdown sanitize session csrf security async_hooks perf_hooks diagnostics_channel auth db admin jobs comptime log metrics pprof health collections webauthn search intl testclient load image qr chart wasm interp inspect compiler stdin readline punycode querystring string_decoder url",
+    "mcu gpu graphql query build i18n assert mem buffer os crypto util path zlib compress cors logger ratelimit cache httpcache pool io idempotency timers/promises timeout faults async etag events problem zod decimal random math encoding text diff ulid secret date csv toml yaml ffi email peg xml xlsx markdown sanitize session csrf security async_hooks perf_hooks diagnostics_channel auth db admin jobs comptime log metrics pprof health collections webauthn search intl testclient load image qr chart wasm interp inspect compiler stdin readline punycode querystring string_decoder url interleave",
   ],
 ];
 
@@ -252,7 +252,7 @@ const PRELUDE: Row[] = [
   ],
   [
     [],
-    "AbortController AbortError AbortSignal AcmeError AggregateError Arena Atomic BinaryCursor BinaryError Blob Broadcast BroadcastReceiver Buffer Cell Channel ChannelSocket ClientError CompressionStream ConcurrentMap CookieJar CookieMap CustomEvent DataView Date DecompressionStream Error EvalError Event EventTarget File FinalizationRegistry FormData Headers Html Http1 Http2 Http2Hpack Http2Pace Http2Stream HttpHead IoError JsError JsonError LaggedError Lock Notify Parallel ParseArgsError Permit Performance PerformanceEntry PerformanceObserver PerformanceObserverEntryList PropRandom RangeError RawJSON ReadableStream ReadableStreamDefaultController ReadableStreamDefaultReader ReferenceError Request RequestCookies Response RwLock Semaphore ServerWebSocket Session SyntaxError TaskGroup TaskPanic TextDecoder TextDecoderStream TextEncoder TextEncoderStream TypeError URIError URL URLPattern URLSearchParams WaitGroup WeakMap WeakRef WeakSet WebSocketSender WritableStream WritableStreamDefaultWriter atob blackBox btoa decodeURI decodeURIComponent encodeURI encodeURIComponent expectType httpsRedirect ident lastError panic parallel performance print prompt range readLine schedule serveConnection setPanicHook skip sleep spawn supervise todo trusted unreachable yieldNow",
+    "AbortController AbortError AbortSignal AcmeError AggregateError Arena Atomic BinaryCursor BinaryError Blob Broadcast BroadcastReceiver Buffer Cell Channel ChannelSocket ClientError CompressionStream ConcurrentMap CookieJar CookieMap CustomEvent DataView Date DecompressionStream Error EvalError Event EventTarget File FinalizationRegistry FormData Headers Html Http1 Http2 Http2Hpack Http2Pace Http2Stream HttpHead IoError JsError JsonError LaggedError Lock Notify Parallel ParseArgsError Permit Performance PerformanceEntry PerformanceObserver PerformanceObserverEntryList PropRandom RangeError RawJSON ReadableStream ReadableStreamDefaultController ReadableStreamDefaultReader ReferenceError Request RequestCookies Response RwLock Semaphore ServerWebSocket Session SyntaxError TaskGroup TaskPanic TextDecoder TextDecoderStream TextEncoder TextEncoderStream TypeError URIError URL URLPattern URLSearchParams WaitGroup WeakMap WeakRef WeakSet WebSocketSender WritableStream WritableStreamDefaultWriter atob blackBox btoa decodeURI decodeURIComponent encodeURI encodeURIComponent expectType httpsRedirect ident islandBeginPass islandEndPass lastError panic parallel performance print prompt range readLine schedule serveConnection setPanicHook skip sleep spawn supervise todo trusted unreachable useIslandEvent useState yieldNow",
   ],
 ];
 

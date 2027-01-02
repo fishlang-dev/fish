@@ -18,6 +18,7 @@ import { basename, dirname, join, relative, resolve, sep } from "std:path";
 import { parseArgs } from "std:util";
 import { bodyOf, type Arenas, type Instance } from "./arenas.fsh";
 import { C_KEYWORDS } from "./check.fsh";
+import { formatEffectsReport, inferEffects } from "./effects.fsh";
 import { linkMachOFiles, validateFishLinkerFlags } from "./macholink.fsh";
 import { codegenChecked } from "./codegen.fsh";
 import {
@@ -109,6 +110,11 @@ import {
   type Source,
 } from "./diag.fsh";
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
+import {
+  formatBoundariesJson,
+  formatBoundariesText,
+  inspectBoundaries,
+} from "./boundaries.fsh";
 import {
   drawTree,
   graphOf,
@@ -324,6 +330,7 @@ import {
   isWasm,
   isWindows,
   linkerFlags,
+  parseLtoMode,
   PGO_INSTRUMENT,
   reproducibleFlags,
   pgoUse,
@@ -333,11 +340,16 @@ import {
   cpuTarget,
   staticTarget,
   testImage,
+  thinLtoCacheDir,
+  thinLtoCompileFlags,
+  thinLtoLinkFlags,
   threading,
+  validateThinLto,
   vendoredFlags,
   withFlags,
   type Container,
   type Target,
+  type ThinLtoCheck,
 } from "./target.fsh";
 import { browserFiles, loader } from "./wasi.fsh";
 import { foldIdenticalFunctions } from "./fold.fsh";
@@ -477,6 +489,19 @@ import { RULES } from "./suppress.fsh";
 import { explainRule, ruleList } from "./lintrules.fsh";
 import { needlessIn, withEdits } from "./needless.fsh";
 import { rewriteTruthinessInText, truthinessHits } from "./port_truthiness.fsh";
+import {
+  analyzeTsOwnershipFile,
+  collectTsOwnershipFiles,
+  formatOwnershipHuman,
+  formatOwnershipJson,
+  type OwnershipHit,
+} from "./ts_ownership.fsh";
+import {
+  checkTsProject,
+  formatTsCheckHuman,
+  formatTsCheckJson,
+  isAutoTsCheckTarget,
+} from "./ts_check.fsh";
 import {
   keepCompiler,
   keepFailed,
@@ -755,6 +780,7 @@ import {
   type GpuTarget,
 } from "./gpu.fsh";
 import { jsModule, type JsModule } from "./jsgen.fsh";
+import { islandsBundleOf } from "./islands.fsh";
 import {
   listening,
   nextChanges,
@@ -1534,6 +1560,8 @@ function apart(session: BuildSession): { core: Session; caches: Caches } {
       verifyContracts: session.verifyContracts,
       runtimeUnits: session.runtimeUnits,
       buildScripts: session.buildScripts,
+      npmNativeProbe: session.npmNativeProbe,
+      nativeNpmRoots: session.nativeNpmRoots,
       sandbox: session.sandbox,
     },
     caches: {
@@ -1568,6 +1596,8 @@ function together(core: Session, caches: Caches): BuildSession {
     verifyContracts: core.verifyContracts,
     runtimeUnits: core.runtimeUnits,
     buildScripts: core.buildScripts,
+    npmNativeProbe: core.npmNativeProbe,
+    nativeNpmRoots: core.nativeNpmRoots,
     sandbox: core.sandbox,
     clang: caches.clang,
     clangCc: caches.clangCc,
@@ -1656,12 +1686,18 @@ function checkedFile(
 async function checkedFileAsync(
   session: Session,
   file: string,
-): Promise<{ warnings: CompileError[]; session: Session }> {
+  emitEffects = false,
+  asJson = false,
+): Promise<{
+  warnings: CompileError[];
+  session: Session;
+  effectsReport?: string;
+}> {
   let looked: string[] = [];
   let queries = new Queries(file, undefined, new Map<string, string>());
   let prepared = queries.prepared(session, looked);
   const found =
-    prepared.key === ""
+    emitEffects || prepared.key === ""
       ? undefined
       : readCheck(checkPath(prepared.key), prepared.key);
   const replayed = found === undefined ? undefined : readWarnings(found!.state);
@@ -1677,7 +1713,21 @@ async function checkedFileAsync(
   }
   const kept = await queries.checkedPreparedAsync(prepared);
   let { checked } = kept;
-  return { warnings: checked.warnings, session: checked.tables.session };
+  const effectsReport = emitEffects
+    ? formatEffectsReport(
+        checked.tables,
+        checked.instances,
+        checked.effects !== undefined
+          ? checked.effects!
+          : inferEffects(checked.tables, checked.instances),
+        asJson,
+      )
+    : undefined;
+  return {
+    warnings: checked.warnings,
+    session: checked.tables.session,
+    effectsReport,
+  };
 }
 
 // `fishc check --portable`: prints each form in the program's own files that Bun can't run, and
@@ -3410,6 +3460,10 @@ function readied(
           (p.manifest.devDependencies !== undefined &&
             p.manifest.devDependencies!.some((d) => d.isolated === true)),
       ));
+  const targetKey =
+    target.lto !== undefined
+      ? `${target.triple}\0${target.compile.join(" ")}\0lto=${target.lto!}`
+      : `${target.triple}\0${target.compile.join(" ")}`;
   const key =
     prepared.key === "" ||
     prepared.compilation.session.verifyContracts === true ||
@@ -3422,7 +3476,7 @@ function readied(
       ? ""
       : outputKey(
           prepared.key,
-          `${target.triple}\0${target.compile.join(" ")}`,
+          targetKey,
           target.sanitize,
           release,
           panic,
@@ -3526,12 +3580,13 @@ function readied(
   if (shim !== undefined) refuseForeignRust(effectiveTarget);
   stageEnd(made.kept.checked.tables.session, "instrument", instrumenting);
   const splitting = stageStart(made.kept.checked.tables.session);
+  const forceSplit = emitManifest || (release && target.lto === "thin");
   const rawSymbols = partSymbols(
     ir,
     made.kept.checked,
     release,
     debug || sampleMode,
-    emitManifest,
+    forceSplit,
   );
   const symbols =
     spgoRenames !== undefined
@@ -3553,7 +3608,7 @@ function readied(
     debug || sampleMode,
     made.defines,
     keeping,
-    emitManifest,
+    forceSplit,
   );
   stageEnd(session, "split", splitting);
   if (session.timings !== undefined)
@@ -4564,6 +4619,7 @@ function parts(
     "ir",
     "-",
     ...optimization(release, target),
+    ...thinLtoCompileFlags(release, target),
     "-funwind-tables",
   ];
   const unit = (name: string, text: string): Unit =>
@@ -4779,6 +4835,8 @@ function linked(
     }
     return collected;
   }
+  if (release && target.lto === "thin")
+    mkdirSync(thinLtoCacheDir(), { recursive: true });
   if (alongside) {
     const linking = stageStart(session);
     clang([
@@ -4834,6 +4892,7 @@ function linked(
         object,
         "-funwind-tables",
         ...optimization(release, target),
+        ...thinLtoCompileFlags(release, target),
         ...g,
       ],
       program,
@@ -5027,11 +5086,13 @@ function knownObjects(
   let places: usize[] = [];
   for (let i: usize = 0; i < units.length; i++) {
     const u: Ref<Unit> = units[i]!;
-    // Kept apart by backend, so `fishc watch` never takes one backend's object for the other's.
+    // Kept apart by backend and LTO mode, so `fishc watch` never mixes native, non-LTO and ThinLTO objects.
     const key =
       u.args.length === 1 && u.args[0]! === NATIVE_UNIT
         ? `${u.name}.native`
-        : u.name;
+        : u.args.includes("-flto=thin")
+          ? `${u.name}.thinlto`
+          : u.name;
     const was = known.get(key);
     if (
       u.inputs.length === 0 &&
@@ -5054,7 +5115,9 @@ function knownObjects(
     known.set(
       u.args.length === 1 && u.args[0]! === NATIVE_UNIT
         ? `${u.name}.native`
-        : u.name,
+        : u.args.includes("-flto=thin")
+          ? `${u.name}.thinlto`
+          : u.name,
       [unitText(u), made[k]!],
     );
   }
@@ -7960,6 +8023,62 @@ function rangeOf(range: string, paths: Ref<string[]>): [i64, i64] {
 // one JSON object and every other line goes to stderr. With `diff`, the fixes are printed as a
 // unified diff `git apply` takes, a move included, instead of written, and every other line goes to
 // stderr.
+// `fishc lint --ownership`: runs the TypeScript ownership and aliasing lint over plain `.ts`/`.tsx`
+// files (or directories of them) without requiring Fish type-checking to succeed.
+function lintOwnership(paths: Ref<string[]>, json: boolean): i64 {
+  const collected = collectTsOwnershipFiles(paths);
+  let code: i64 = 0;
+  for (const msg of collected.problems) {
+    console.error(msg);
+    code = 1;
+  }
+  let entries: { file: string; src: string; hits: OwnershipHit[] }[] = [];
+  let totalHits: usize = 0;
+  let hitFiles: usize = 0;
+  for (const path of collected.files) {
+    const shown = fromHere(path);
+    try {
+      const report = analyzeTsOwnershipFile(path);
+      totalHits += report.hits.length;
+      if (report.hits.length > 0) hitFiles++;
+      if (json) {
+        entries.push({ file: shown, src: report.src, hits: report.hits });
+      } else if (report.hits.length > 0) {
+        console.log(formatOwnershipHuman(shown, report.src, report.hits));
+      }
+    } catch (e) {
+      console.error(
+        `fishc lint --ownership: can't read '${shown}': ${(e as { message: string }).message}`,
+      );
+      code = 1;
+    }
+  }
+  if (json) {
+    console.log(formatOwnershipJson(entries));
+  } else {
+    console.log(
+      `${totalHits} ownership warning${totalHits === 1 ? "" : "s"} in ${hitFiles} file${hitFiles === 1 ? "" : "s"}`,
+    );
+  }
+  return totalHits > 0 ? 1 : code;
+}
+
+// `fishc check --ts` (and automatic TS mode for `.ts`/`.tsx` or `tsconfig.json` projects):
+// type-checks plain TypeScript with TypeScript semantics, no ownership errors, and no binary.
+function runTsCheck(target: string, json: boolean): i64 {
+  const result = checkTsProject(target);
+  for (const msg of result.problems) console.error(msg);
+  if (json) {
+    console.log(formatTsCheckJson(result, (p) => fromHere(p)));
+  } else if (result.diagnostics.length > 0) {
+    console.error(formatTsCheckHuman(result, (p) => fromHere(p)));
+    console.error(
+      `Found ${result.diagnostics.length} TypeScript error${result.diagnostics.length === 1 ? "" : "s"} in ${result.files.length} file${result.files.length === 1 ? "" : "s"}.`,
+    );
+  }
+  return result.diagnostics.length > 0 || result.problems.length > 0 ? 1 : 0;
+}
+
 /** @throws {IoError} */
 function lintPaths(
   paths: string[],
@@ -9637,6 +9756,7 @@ function clangArgs(
     ...chosen,
     ...reproducibleFlags(target, chosen),
     ...icfFlags(target, chosen, release),
+    ...thinLtoLinkFlags(target, chosen, release),
     ...buildIdFlags(target),
     ...program,
     "-x",
@@ -13178,6 +13298,84 @@ function buildPgExtension(
   }
 }
 
+// `fishc build --islands`: compiles `@client`-decorated JSX components via the JS backend
+// (`src/jsgen.fsh`) into browser ESM modules paired with a lightweight hydration runtime,
+// TypeScript declarations, and an HTML host shell.
+/** @throws {IoError} */
+export function buildIslands(
+  session: BuildSession,
+  file: string,
+  out: string | undefined,
+  release: boolean,
+): i64 {
+  const src = readFileSync(file, "utf8");
+  const name = basename(file, ".fsh");
+  const outDir = resolve(out ?? join(dirname(resolve(file)), `${name}-islands`));
+  const dir = scratchDir("fishc-islands-");
+  const entry = join(dir, "islands_entry.fsh");
+  try {
+    const from = relative(dir, resolve(file));
+    const specifier = from.startsWith(".") ? from : `./${from}`;
+    const bundle = islandsBundleOf(src, specifier, name);
+    writeFileSync(entry, bundle.entryFish);
+
+    let compilation = newCompilation(plain(session));
+    compilation.session.build = buildFor(
+      compilation.session.build,
+      "js",
+      release,
+    );
+    let looked: string[] = [];
+    const none = new Set<string>();
+    const made = checkedSource(
+      compilation,
+      entry,
+      bundle.entryFish,
+      none,
+      looked,
+    );
+    const sources = [...made.loaded.sources];
+    const names = copyNames(made.checked.tables.names);
+    let warnings = [...made.checked.warnings];
+    let module: JsModule;
+    const jsRelease = !(
+      made.checked.tables.session.build?.overflowChecks ?? !release
+    );
+    try {
+      module = jsModule(made.checked, {
+        src: bundle.entryFish,
+        file: entry,
+        sources: [...sources],
+        release: jsRelease,
+        library: true,
+      });
+    } catch (e) {
+      throw sourced(e, names, sources);
+    }
+    for (const w of module.warnings) warnings.push(w.clone());
+
+    mkdirSync(outDir, { recursive: true });
+    writeFileSync(join(outDir, bundle.componentsFile), module.js);
+    writeFileSync(join(outDir, bundle.jsFile), bundle.runtimeJs);
+    writeFileSync(join(outDir, bundle.dtsFile), bundle.dts);
+    writeFileSync(join(outDir, bundle.htmlFile), bundle.html);
+    for (const w of warnings) console.error(painted(w, file, src, "warning"));
+    console.log(outDir);
+    return 0;
+  } catch (e) {
+    if (e instanceof CompileError)
+      console.error(
+        existsSync(entry)
+          ? painted(e, entry, readFileSync(entry, "utf8"))
+          : painted(e, file, src),
+      );
+    else console.error((e as { message: string }).message);
+    return 1;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // `fishc build --wasm-ui`: compiles a Fish UI / JSX component into a WebAssembly reactor `.wasm`
 // module paired with a browser ES module DOM bridge, TypeScript declarations, and an HTML host.
 /** @throws {IoError} */
@@ -14373,6 +14571,12 @@ async function main(): Promise<void> {
               ? ["--app="]
               : a === "--release=size"
               ? ["--release", "--release-size"]
+              : building &&
+                  a === "--lto" &&
+                  (i + 1 >= (argsWithTimings.length as i64) ||
+                    argsWithTimings[(i + 1) as usize]!.startsWith("-") ||
+                    argsWithTimings[(i + 1) as usize]!.endsWith(".fsh"))
+                ? ["--lto=thin"]
               : formatting && a === "--diff"
                 ? ["--diff="]
                 : dbMigrating && a === "--status"
@@ -14455,10 +14659,12 @@ async function main(): Promise<void> {
           "verify-key": { type: "string" },
           release: { type: "boolean" },
           "release-size": { type: "boolean" },
+          lto: { type: "string" },
           "target-cpu": { type: "string" },
           opt: { type: "string" },
           "overflow-checks": { type: "boolean" },
           "verify-contracts": { type: "boolean" },
+          effects: { type: "boolean" },
           panic: { type: "string", default: "unwind" },
           link: { type: "string", multiple: true },
           prebuilt: { type: "string", multiple: true },
@@ -14478,6 +14684,7 @@ async function main(): Promise<void> {
           python: { type: "boolean" },
           "pg-extension": { type: "boolean" },
           "wasm-ui": { type: "boolean" },
+          islands: { type: "boolean" },
           mobile: { type: "string" },
           arena: { type: "string" },
           types: { type: "boolean" },
@@ -14492,6 +14699,7 @@ async function main(): Promise<void> {
           version: { type: "string" },
           rank: { type: "boolean" },
           try: { type: "boolean" },
+          ts: { type: "boolean" },
           ownership: { type: "boolean" },
           skeleton: { type: "boolean" },
           converge: { type: "boolean" },
@@ -14974,6 +15182,25 @@ async function main(): Promise<void> {
       sysroot: values.sysroot,
     });
     return;
+  }
+  if (values.ts === true && command !== "check")
+    fail(
+      `fishc ${command ?? ""}: '--ts' checks a plain TypeScript project for type errors alone; run it as 'fishc check --ts [<file.ts|dir>]'`,
+    );
+  if (
+    command === "check" &&
+    (values.ts === true ||
+      (values.files !== true &&
+        values.update !== true &&
+        values.package === undefined &&
+        isAutoTsCheckTarget(named, process.cwd())))
+  ) {
+    if (
+      positionals.length > 2 ||
+      flags.some((k) => k !== "panic" && k !== "ts" && k !== "json")
+    )
+      fail(usageOf("check"));
+    process.exit(runTsCheck(named ?? ".", values.json === true));
   }
   throughWorkspace(
     command,
@@ -16390,6 +16617,16 @@ async function main(): Promise<void> {
   if (command === "lint") {
     let paths = positionals.slice(1);
     if (values.panic !== "unwind") fail(usageOf("lint"));
+    if (values.ownership === true) {
+      if (
+        flags.some(
+          (k) => k !== "panic" && k !== "ownership" && k !== "json",
+        )
+      )
+        fail(usageOf("lint"));
+      if (paths.length === 0) paths.push(".");
+      process.exit(lintOwnership(paths, values.json === true));
+    }
     if (values.list === true || values.explain !== undefined) {
       if (
         paths.length > 0 ||
@@ -17650,6 +17887,69 @@ async function main(): Promise<void> {
     }
     process.exit(ok ? 0 : 1);
   }
+  if (command === "boundaries") {
+    if (
+      positionals.length > 2 ||
+      flags.some(
+        (k) =>
+          k !== "panic" &&
+          k !== "json" &&
+          k !== "locked" &&
+          k !== "offline",
+      )
+    )
+      fail(usageOf("boundaries"));
+    let entryFile = file;
+    if (entryFile === undefined) {
+      const found =
+        findManifest(process.cwd()) ??
+        fail(
+          `fishc boundaries: no ${MANIFEST} here or in any directory above; give a file to inspect`,
+        );
+      try {
+        const m = loadManifest(found, "entry");
+        entryFile = relative(process.cwd(), join(m.dir, m.entry));
+      } catch (e) {
+        if (e instanceof CompileError) {
+          console.error(
+            painted(
+              e,
+              relative(process.cwd(), found),
+              readFileSync(found, "utf8"),
+            ),
+          );
+          process.exit(1);
+        }
+        fail(`fishc boundaries: ${(e as { message: string }).message}`);
+      }
+    }
+    let ok = true;
+    try {
+      const src = readFileSync(entryFile!, "utf8");
+      let session = newSession();
+      session.locking = { locked, offline };
+      let compilation = newCompilation(session);
+      const loaded = load(compilation, entryFile!, src);
+      const report = inspectBoundaries(loaded);
+      if (values.json === true) console.log(formatBoundariesJson(report));
+      else for (const line of formatBoundariesText(report)) console.log(line);
+      ok = report.ok;
+    } catch (e) {
+      if (e instanceof CompileError) {
+        const src =
+          entryFile !== undefined && existsSync(entryFile!)
+            ? readFileSync(entryFile!, "utf8")
+            : "";
+        const shownFile = entryFile ?? "";
+        console.error(
+          formatError(e, shownFile, src, "error", colourOn(), ALL_ERRORS.load()),
+        );
+        process.exit(1);
+      }
+      fail(`fishc boundaries: ${(e as { message: string }).message}`);
+    }
+    process.exit(ok ? 0 : 1);
+  }
   if (command === "add" || command === "update") {
     const usage = usageOf(command!);
     // --path and --git add a local or git package, named by its own fish.toml when no name is given.
@@ -18389,6 +18689,10 @@ async function main(): Promise<void> {
     fail(
       `fishc ${command ?? ""}: '--release=size' tunes a build's binary for size; build with 'fishc build --release=size'`,
     );
+  if (values.lto !== undefined && command !== "build")
+    fail(
+      `fishc ${command ?? ""}: '--lto' tunes a release build's link-time optimization; build with 'fishc build --release --lto=thin'`,
+    );
   if (values.profile === true && values["heap-profile"] === true)
     fail(
       `fishc ${command ?? ""}: '--profile' and '--heap-profile' each instrument the program on their own; build with one of them`,
@@ -18641,6 +18945,7 @@ async function main(): Promise<void> {
       values.python === true ||
       values["pg-extension"] === true ||
       values["wasm-ui"] === true ||
+      values.islands === true ||
       values.target === "js")
   )
     fail(
@@ -18664,6 +18969,7 @@ async function main(): Promise<void> {
       values.python === true ||
       values["pg-extension"] === true ||
       values["wasm-ui"] === true ||
+      values.islands === true ||
       values.target === "js")
   )
     fail(
@@ -18693,6 +18999,7 @@ async function main(): Promise<void> {
       values.python === true ||
       values["pg-extension"] === true ||
       values["wasm-ui"] === true ||
+      values.islands === true ||
       values.target === "js" ||
       values.target === "wasm32-wasip2")
   )
@@ -18728,6 +19035,7 @@ async function main(): Promise<void> {
       values.python === true ||
       values["pg-extension"] === true ||
       values["wasm-ui"] === true ||
+      values.islands === true ||
       values.target === "js" ||
       values.target === "wasm32-wasip2")
   )
@@ -18766,6 +19074,7 @@ async function main(): Promise<void> {
       values.python === true ||
       values["pg-extension"] === true ||
       values["wasm-ui"] === true ||
+      values.islands === true ||
       values.target === "js" ||
       values.target === "wasm32-wasip2")
   )
@@ -18781,6 +19090,7 @@ async function main(): Promise<void> {
       "out",
       "release",
       "release-size",
+      "lto",
       "opt",
       "debug",
       "panic",
@@ -18828,6 +19138,7 @@ async function main(): Promise<void> {
       "python",
       "pg-extension",
       "wasm-ui",
+      "islands",
       "addon",
       "cache",
       "npm",
@@ -18863,6 +19174,39 @@ async function main(): Promise<void> {
       "fn-reach",
     ]);
     if (flags.some((k) => !buildAllowed.has(k))) fail(usageOf("build"));
+  }
+  const ltoMode = (() => {
+    try {
+      return parseLtoMode(values.lto);
+    } catch (e) {
+      fail((e as { message: string }).message);
+    }
+  })();
+  if (command === "build") {
+    const ltoCheck: ThinLtoCheck = {
+      lto: ltoMode,
+      release,
+      size,
+      linker: values.linker,
+      target: values.target,
+      emitC: values["emit-c"] === true,
+      emitLlvm: llvm,
+      emitAsm: asm,
+      emitObj: values["emit-obj"] === true,
+      lib: libName,
+      app: values.app !== undefined,
+      mobile: values.mobile !== undefined,
+      python: values.python === true,
+      pgExtension: values["pg-extension"] === true,
+      wasmUi: values["wasm-ui"] === true,
+      npm: values.npm === true,
+      addon: values.addon === true,
+    };
+    try {
+      validateThinLto(ltoCheck);
+    } catch (e) {
+      fail((e as { message: string }).message);
+    }
   }
   if (command === "build" && values["emit-c"] === true) {
     if (
@@ -19061,6 +19405,7 @@ async function main(): Promise<void> {
       "runtime-unit",
       "overflow-checks",
       "verify-contracts",
+      "effects",
       "trace-comptime",
       "trace-format",
       "trace-filter",
@@ -19089,9 +19434,20 @@ async function main(): Promise<void> {
     try {
       const start = performance.now();
       // Nothing but the warnings is read once the check ends, so it keeps what a plain build keeps.
-      const made = await checkedFileAsync(plain(sessionFor()), target);
+      const emitEffects = values.effects === true;
+      const made = await checkedFileAsync(
+        plain(sessionFor()),
+        target,
+        emitEffects,
+        asJson,
+      );
       reportTimings(made.session, FRONT_END, start);
-      reportWarnings(made.warnings, target, asJson, deny);
+      if (emitEffects && made.effectsReport !== undefined) {
+        console.log(made.effectsReport!);
+        if (!asJson || deny) reportWarnings(made.warnings, target, false, deny);
+      } else {
+        reportWarnings(made.warnings, target, asJson, deny);
+      }
       if (values.portable === true && !portableReported(target))
         process.exit(1);
     } catch (e) {
@@ -19533,6 +19889,7 @@ async function main(): Promise<void> {
       values.python === true ||
       values["pg-extension"] === true ||
       values["wasm-ui"] === true ||
+      values.islands === true ||
       values.prebuilt !== undefined ||
       allocator !== undefined ||
       values.linker !== undefined ||
@@ -19573,6 +19930,7 @@ async function main(): Promise<void> {
       values.python === true ||
       values["pg-extension"] === true ||
       values["wasm-ui"] === true ||
+      values.islands === true ||
       values.prebuilt !== undefined ||
       allocator !== undefined ||
       values.linker !== undefined ||
@@ -19610,6 +19968,7 @@ async function main(): Promise<void> {
       values.npm === true ||
       values["pg-extension"] === true ||
       values["wasm-ui"] === true ||
+      values.islands === true ||
       values.prebuilt !== undefined ||
       allocator !== undefined ||
       values.linker !== undefined ||
@@ -19637,6 +19996,7 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["wasm-ui"] === true ||
+      values.islands === true ||
       values.prebuilt !== undefined ||
       allocator !== undefined ||
       values.linker !== undefined ||
@@ -19664,6 +20024,7 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["pg-extension"] === true ||
+      values.islands === true ||
       values.mobile !== undefined ||
       values.app !== undefined ||
       values.prebuilt !== undefined ||
@@ -19695,6 +20056,35 @@ async function main(): Promise<void> {
         values.sysroot ?? (fromEnv !== "" ? fromEnv : undefined),
       ),
     );
+  }
+  if (command === "build" && values.islands === true) {
+    if (
+      file === undefined ||
+      values.addon === true ||
+      values.npm === true ||
+      values.python === true ||
+      values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
+      values.mobile !== undefined ||
+      values.app !== undefined ||
+      values.prebuilt !== undefined ||
+      allocator !== undefined ||
+      values.linker !== undefined ||
+      lib !== undefined ||
+      llvm ||
+      values.static === true ||
+      values.target !== undefined ||
+      values.sanitize !== undefined ||
+      values["pgo-instrument"] === true ||
+      values.pgo !== undefined ||
+      values["pgo-from"] !== undefined ||
+      cpu !== undefined ||
+      leaks ||
+      profile !== false ||
+      links.length > 0
+    )
+      fail(usageOf("build"));
+    process.exit(buildIslands(sessionFor(), file!, values.out, release));
   }
   if (
     values.cache === true &&
@@ -20168,6 +20558,7 @@ async function main(): Promise<void> {
         ...sanitizing,
         package: dirname(resolve(target!)),
         opt,
+        lto: ltoMode === "thin" ? "thin" : undefined,
       };
       let platform = linking(
         instrumenting

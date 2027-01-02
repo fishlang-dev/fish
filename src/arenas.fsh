@@ -696,6 +696,8 @@ export type Body = Span &
     signalSafe?: true;
     // Whether `@kernel` marks it, so the checker enforces GPU kernel rules and GPU codegen emits it.
     kernel?: true;
+    // Whether `@noalloc` marks it, so the effect system forbids heap allocation transitively.
+    noAlloc?: true;
     // `@requires(...)`, `@ensures(...)`, and class `@invariant(...)` clauses attached to this body.
     contracts?: ContractClause[];
     // The LLVM attributes its `@inline` and `@cold` marks ask for.
@@ -806,6 +808,7 @@ export type Marks = {
   noPanic?: true;
   constantTime?: true;
   signalSafe?: true;
+  noAlloc?: true;
   contracts?: ContractClause[];
   hints?: string[];
   mustUse?: string;

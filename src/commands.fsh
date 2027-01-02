@@ -13,9 +13,10 @@ export const COMMANDS: Command[] = [
     summary:
       "compile a program, a library, a unikernel image, a desktop app, a WebAssembly UI bundle, a Node addon, a Python module, a Postgres extension or a mobile module",
     usage: [
-      "fishc build [<file.fsh>] [-p <member>] [-o <out>] [--release[=size]] [--opt=0|1|2|3|s|z] [--target-cpu native|<cpu>] [--overflow-checks] [--verify-contracts] [-g] [--locked] [--offline] [--panic=unwind|abort] [--link <library>]... [--prebuilt <file.fshabi.json>]... [--lib[=static|shared|prebuilt|prebuilt-shared]] [--target <triple>] [--sysroot <dir>] [--arena <bytes>] [--static [--dockerfile [--expose <port>]... [--ca-certs]]] [--leaks | --copies] [--sim] [--timings[=functions]] [--error-format human|github] [--explain] [--emit-llvm | --emit-asm | --emit-obj | --emit-c | --emit-ptx | --emit-spirv] [--emit-unit-manifest <path>] [--sbom] [--sign [<key>] [--sign-out <path>]] [--attest [<path>] [--sign-key <key>]] [--json] [--deny-warnings] [--check-all] [--sandbox [--allow-cap <cap>]...] [--profile] [--heap-profile] [--trace-runtime] [--fn-reach] [--sanitize address|thread|undefined|memory|ownership] [--allocator mimalloc|jemalloc|fish] [--pgo-instrument | --pgo <profile>... | --pgo-from <pprof>] [--linker system|lld|mold|fish] [--backend native|llvm] [--runtime-unit <unit>=<c|fish>]... [--timings-json <path>] [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--move-workers <n>] [--trace-comptime [--trace-format tree|json] [--trace-filter <name>]] [--flag <name>[=<value>]]...",
+      "fishc build [<file.fsh>] [-p <member>] [-o <out>] [--release[=size]] [--lto[=thin|off]] [--opt=0|1|2|3|s|z] [--target-cpu native|<cpu>] [--overflow-checks] [--verify-contracts] [-g] [--locked] [--offline] [--panic=unwind|abort] [--link <library>]... [--prebuilt <file.fshabi.json>]... [--lib[=static|shared|prebuilt|prebuilt-shared]] [--target <triple>] [--sysroot <dir>] [--arena <bytes>] [--static [--dockerfile [--expose <port>]... [--ca-certs]]] [--leaks | --copies] [--sim] [--timings[=functions]] [--error-format human|github] [--explain] [--emit-llvm | --emit-asm | --emit-obj | --emit-c | --emit-ptx | --emit-spirv] [--emit-unit-manifest <path>] [--sbom] [--sign [<key>] [--sign-out <path>]] [--attest [<path>] [--sign-key <key>]] [--json] [--deny-warnings] [--check-all] [--sandbox [--allow-cap <cap>]...] [--profile] [--heap-profile] [--trace-runtime] [--fn-reach] [--sanitize address|thread|undefined|memory|ownership] [--allocator mimalloc|jemalloc|fish] [--pgo-instrument | --pgo <profile>... | --pgo-from <pprof>] [--linker system|lld|mold|fish] [--backend native|llvm] [--runtime-unit <unit>=<c|fish>]... [--timings-json <path>] [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--move-workers <n>] [--trace-comptime [--trace-format tree|json] [--trace-filter <name>]] [--flag <name>[=<value>]]...",
       "fishc build --app [<file.fsh>] [-o <dir>] [--release] [-g]",
       "fishc build --wasm-ui <file.fsh> [-o <dir>] [--release[=size]] [-g] [--sysroot <dir>]",
+      "fishc build --islands <file.fsh> [-o <dir>] [--release]",
       "fishc build --addon <file.fsh> [-o <out.node>] [--release] [-g]",
       "fishc build --addon <file.fsh> --cache [--release]",
       "fishc build --npm [<file.fsh>] [-o <dir>] [--release] [-g] [--npm-name <name>] [--npm-version <version>] [--npm-platform-pkg]",
@@ -28,9 +29,10 @@ export const COMMANDS: Command[] = [
   {
     name: "check",
     summary:
-      "check a program without building it, or each file of a package against a baseline",
+      "check a program without building it, check a TypeScript project for type errors alone, or check each file of a package against a baseline",
     usage: [
-      "fishc check [<file.fsh>] [-p <member>] [--json] [--deny-warnings] [--check-all] [--verify-contracts] [--sandbox [--allow-cap <cap>]...] [--portable] [--offline] [--timings[=functions]] [--timings-json <path>] [--no-check-cache] [--runtime-unit <unit>=<c|fish>]... [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--move-workers <n>] [--flag <name>[=<value>]]...",
+      "fishc check [<file.fsh>] [-p <member>] [--json] [--effects] [--deny-warnings] [--check-all] [--verify-contracts] [--sandbox [--allow-cap <cap>]...] [--portable] [--offline] [--timings[=functions]] [--timings-json <path>] [--no-check-cache] [--runtime-unit <unit>=<c|fish>]... [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--move-workers <n>] [--flag <name>[=<value>]]...",
+      "fishc check --ts [<file.ts|dir>] [--json]",
       "fishc check --files [<dir>] [--update]",
     ],
   },
@@ -177,6 +179,12 @@ export const COMMANDS: Command[] = [
     usage: ["fishc licenses [<dir>] [--json] [--check]"],
   },
   {
+    name: "boundaries",
+    summary:
+      "inspect the resolved module import graph and check [boundaries] rules in fish.toml",
+    usage: ["fishc boundaries [<file.fsh>] [--json] [--locked] [--offline]"],
+  },
+  {
     name: "publish",
     summary: "pack a package and submit it to the registry",
     usage: [
@@ -211,9 +219,10 @@ export const COMMANDS: Command[] = [
   {
     name: "lint",
     summary:
-      "report TypeScript habits that mean something else in Fish, and needless clones and borrows",
+      "report TypeScript habits that mean something else in Fish, needless clones and borrows, and ownership hazards in plain TypeScript",
     usage: [
       "fishc lint [<path>...] [--fix [--diff]] [--rule <id>]... [--json]",
+      "fishc lint --ownership [<path>...] [--json]",
       "fishc lint --list",
       "fishc lint --explain <rule>",
     ],

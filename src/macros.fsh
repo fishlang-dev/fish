@@ -23,6 +23,7 @@ import {
 import { catalogued, CompileError, noted, placeOf } from "./diag.fsh";
 import { binaryClass, binaryOptions, type BinaryOptions } from "./binary.fsh";
 import { componentMark, importPackage, importSource } from "./component.fsh";
+import { validateClientFunction } from "./islands.fsh";
 import { durableBody } from "./durable.fsh";
 import { actorClasses } from "./actors.fsh";
 import { CBOR, MESSAGE_PACK, packedClass } from "./packing.fsh";
@@ -886,8 +887,11 @@ function builtin(d: Ref<Expr>, macros: Ref<Map<string, Func>>): boolean {
     (callee.name === "derive" ||
       callee.name === "binary" ||
       callee.name === "version" ||
-      ((callee.name === "c" || callee.name === "durable") &&
+      ((callee.name === "c" ||
+        callee.name === "durable" ||
+        callee.name === "client") &&
         d.kind === "ident") ||
+      (callee.name === "client" && d.kind === "call") ||
       callee.name === "actor" ||
       callee.name === "pg") &&
     !macros.has(callee.name)
@@ -938,6 +942,8 @@ function derivedFrom(
     return binaryField(compilation, d, exported, pending);
   if (callee.kind === "ident" && callee.name === "pg")
     return pgExport(compilation, d, pending);
+  if (callee.kind === "ident" && callee.name === "client")
+    return clientIsland(compilation, d, pending, file);
   const jsonAttr = jsonAttribute(callee);
   if (jsonAttr === "strict")
     return jsonStrict(compilation, d, exported, pending);
@@ -1161,6 +1167,279 @@ function pgExport(
   const end = decl.end;
   return [
     { id: nextId(compilation.ids), kind: "export", body: decl, start, end },
+  ];
+}
+
+// `@client`: an interactive JSX island component. Validates JSON-serializable props at compile
+// time. On the JS target, exports the component directly for client hydration; on native SSR
+// targets, wraps its output in `<fish-island data-island="..." data-props="...">...</fish-island>`.
+/** @throws {CompileError} */
+function clientIsland(
+  compilation: Mut<Compilation>,
+  d: Ref<Stmt>,
+  pending: Ref<Pending>,
+  file: Ref<Stmt[]>,
+): Stmt[] {
+  const at: Ref<Expr> = pending.decorator;
+  if (pending.where !== "own" || d.kind !== "function") {
+    throw catalogued("E1127", "islands.target", [], at.start, at.end);
+  }
+  const info = validateClientFunction(d, file, at);
+  const restDecs: Expr[] =
+    d.decorators !== undefined ? withoutLast(d.decorators!) : [];
+  const stripped: Func = {
+    ...d,
+    id: nextId(compilation.ids),
+    decorators: restDecs.length > 0 ? restDecs : undefined,
+  };
+  const start = d.start;
+  const end = d.end;
+  const isJsTarget =
+    compilation.session.build !== undefined &&
+    compilation.session.build!.triple === "js";
+  if (isJsTarget) {
+    return [
+      {
+        id: nextId(compilation.ids),
+        kind: "export",
+        body: stripped,
+        start,
+        end,
+      },
+    ];
+  }
+
+  const helperName = `__islandRender_${d.name}`;
+  const helperFn: Stmt = {
+    ...stripped,
+    id: nextId(compilation.ids),
+    name: helperName,
+  };
+
+  let wrapperParams: Param[] = [];
+  let wrapperBody: Stmt[] = [];
+  const helperCallee: Expr = {
+    id: nextId(compilation.ids),
+    kind: "ident",
+    name: helperName,
+    start,
+    end,
+  };
+  const wrapCallee: Expr = {
+    id: nextId(compilation.ids),
+    kind: "ident",
+    name: "__islandWrap",
+    start,
+    end,
+  };
+  const nameLit: Expr = {
+    id: nextId(compilation.ids),
+    kind: "string",
+    value: d.name,
+    start,
+    end,
+  };
+
+  if (info.hasProps) {
+    const origParam: Ref<Param> = d.params[0]!;
+    const propIdent = "__islandProps";
+    const propsJsonIdent = "__islandPropsJson";
+    wrapperParams.push({
+      id: nextId(compilation.ids),
+      pattern: {
+        id: nextId(compilation.ids),
+        kind: "ident",
+        name: propIdent,
+        start: origParam.start,
+        end: origParam.end,
+      },
+      type: cloneTypeNode(origParam.type!),
+      optional: origParam.optional,
+      default:
+        origParam.default !== undefined
+          ? cloneExpr(origParam.default!)
+          : undefined,
+      rest: false,
+      comptime: false,
+      modifiers: [],
+      decorators: [],
+      start: origParam.start,
+      end: origParam.end,
+    });
+    const stringifyCall: Expr = {
+      id: nextId(compilation.ids),
+      kind: "call",
+      callee: {
+        id: nextId(compilation.ids),
+        kind: "member",
+        object: {
+          id: nextId(compilation.ids),
+          kind: "ident",
+          name: "JSON",
+          start,
+          end,
+        },
+        name: "stringify",
+        optional: false,
+        start,
+        end,
+      },
+      typeArgs: [],
+      args: [
+        {
+          id: nextId(compilation.ids),
+          kind: "ident",
+          name: propIdent,
+          start,
+          end,
+        },
+      ],
+      optional: false,
+      start,
+      end,
+    };
+    wrapperBody.push({
+      id: nextId(compilation.ids),
+      kind: "let",
+      keyword: "const",
+      declarations: [
+        {
+          id: nextId(compilation.ids),
+          target: {
+            id: nextId(compilation.ids),
+            kind: "ident",
+            name: propsJsonIdent,
+            start,
+            end,
+          },
+          type: undefined,
+          init: stringifyCall,
+          start,
+          end,
+        },
+      ],
+      start,
+      end,
+    });
+    const renderCall: Expr = {
+      id: nextId(compilation.ids),
+      kind: "call",
+      callee: helperCallee,
+      typeArgs: [],
+      args: [
+        {
+          id: nextId(compilation.ids),
+          kind: "ident",
+          name: propIdent,
+          start,
+          end,
+        },
+      ],
+      optional: false,
+      start,
+      end,
+    };
+    wrapperBody.push({
+      id: nextId(compilation.ids),
+      kind: "return",
+      value: {
+        id: nextId(compilation.ids),
+        kind: "call",
+        callee: wrapCallee,
+        typeArgs: [],
+        args: [
+          nameLit,
+          {
+            id: nextId(compilation.ids),
+            kind: "ident",
+            name: propsJsonIdent,
+            start,
+            end,
+          },
+          renderCall,
+        ],
+        optional: false,
+        start,
+        end,
+      },
+      start,
+      end,
+    });
+  } else {
+    const renderCall: Expr = {
+      id: nextId(compilation.ids),
+      kind: "call",
+      callee: helperCallee,
+      typeArgs: [],
+      args: [],
+      optional: false,
+      start,
+      end,
+    };
+    wrapperBody.push({
+      id: nextId(compilation.ids),
+      kind: "return",
+      value: {
+        id: nextId(compilation.ids),
+        kind: "call",
+        callee: wrapCallee,
+        typeArgs: [],
+        args: [
+          nameLit,
+          {
+            id: nextId(compilation.ids),
+            kind: "string",
+            value: "{}",
+            start,
+            end,
+          },
+          renderCall,
+        ],
+        optional: false,
+        start,
+        end,
+      },
+      start,
+      end,
+    });
+  }
+
+  const returnType: TypeNode =
+    d.returnType !== undefined
+      ? cloneTypeNode(d.returnType!)
+      : {
+          id: nextId(compilation.ids),
+          kind: "ref",
+          name: "Html",
+          args: [],
+          start,
+          end,
+        };
+
+  const wrapperFn: Stmt = {
+    id: nextId(compilation.ids),
+    kind: "function",
+    name: d.name,
+    async: false,
+    generator: false,
+    macro: false,
+    typeParams: [],
+    params: wrapperParams,
+    returnType,
+    body: wrapperBody,
+    start,
+    end,
+  };
+
+  return [
+    helperFn,
+    {
+      id: nextId(compilation.ids),
+      kind: "export",
+      body: wrapperFn,
+      start,
+      end,
+    },
   ];
 }
 
