@@ -692,6 +692,10 @@ export type Body = Span &
     constantTime?: true;
     // Whether `@signalSafe` marks it, so the checker enforces async-signal safety.
     signalSafe?: true;
+    // `@requires(...)`, `@ensures(...)`, and class `@invariant(...)` clauses attached to this body.
+    contracts?: ContractClause[];
+    // Synthetic local slot bound to `result` when checking and emitting `@ensures(...)` clauses.
+    resultLocal?: LocalId;
     // The LLVM attributes its `@inline` and `@cold` marks ask for.
     hints?: string[];
     // Whether `@probe` marks it: a C-less declaration whose calls fire a USDT tracepoint.
@@ -786,12 +790,21 @@ export type Body = Span &
     };
   };
 
+// A contract clause from `@requires(...)`, `@ensures(...)`, or class `@invariant(...)`.
+export type ContractClause = {
+  kind: "requires" | "ensures" | "invariant";
+  expr: Expr;
+  start: usize;
+  end: usize;
+};
+
 // The marks written on a nested function, for the closure it becomes.
 export type Marks = {
   blocking?: true;
   noPanic?: true;
   constantTime?: true;
   signalSafe?: true;
+  contracts?: ContractClause[];
   hints?: string[];
   mustUse?: string;
   budget?: bigint;

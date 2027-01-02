@@ -69,6 +69,11 @@ import { declaringName, refuseUnstable, warnings } from "./warnings.fsh";
 import { checkNoPanic } from "./nopanic.fsh";
 import { checkConstantTime } from "./constant_time.fsh";
 import { checkSignalSafe } from "./signalsafe.fsh";
+import {
+  cloneContracts,
+  extractContracts,
+  verifyContracts,
+} from "./contracts.fsh";
 import { refuseHandedOn } from "./handedon.fsh";
 import { message } from "./messages.fsh";
 import { refuseHeldCopies } from "./heldcopies.fsh";
@@ -462,6 +467,7 @@ import {
   type DynTest,
   type Told,
   untold,
+  type ContractClause,
   type Instance,
   type Local,
   type Narrowing,
@@ -2927,6 +2933,7 @@ function addBodyTo(tables: Mut<Tables>, f: Func): BodyId {
   const budget = budgetMark(f.marks);
   const constantTime = hasConstantTimeMark(f.marks);
   const signalSafe = hasSignalSafeMark(f.marks);
+  const contracts = extractContracts(tables.ids, f.marks);
   const unstable = unstability(f.name, f.doc);
   let body = tables.arenas.addBody(f);
   if (deprecated !== undefined) body.deprecated = deprecated;
@@ -2934,6 +2941,7 @@ function addBodyTo(tables: Mut<Tables>, f: Func): BodyId {
   if (budget !== undefined) body.budget = budget;
   if (constantTime) body.constantTime = true;
   if (signalSafe) body.signalSafe = true;
+  if (contracts !== undefined) body.contracts = contracts;
   if (unstable !== undefined) body.unstable = unstable;
   return body.bodyId;
 }
@@ -7161,6 +7169,7 @@ class Checker
     checkNoPanic(this.tables, compiledIds);
     checkConstantTime(this.tables, compiledIds);
     checkSignalSafe(this.tables, compiledIds);
+    verifyContracts(this.tables, compiledIds);
     refuseHandedOn(this.tables, compiledIds);
     refuseHeldCopies(this.tables, compiledIds);
     refuseCrossings(this.tables, this.closureBodies, compiledIds);
@@ -12085,6 +12094,83 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   }
 
   /** @throws {CompileError} */
+  private checkContracts(this: Mut<this>, gives: Type): void {
+    const bodyId = this.instance().body;
+    const count =
+      this.cx.tables.arenas.bodyOf(bodyId).contracts === undefined
+        ? (0 as usize)
+        : this.cx.tables.arenas.bodyOf(bodyId).contracts!.length;
+    if (count === 0) return;
+    let updated: ContractClause[] = [];
+    for (let i: usize = 0; i < count; i++) {
+      const kind = this.cx.tables.arenas.bodyOf(bodyId).contracts![i]!.kind;
+      const exprCopy = cloneExpr(
+        this.cx.tables.arenas.bodyOf(bodyId).contracts![i]!.expr,
+      );
+      const start = this.cx.tables.arenas.bodyOf(bodyId).contracts![i]!.start;
+      const end = this.cx.tables.arenas.bodyOf(bodyId).contracts![i]!.end;
+      if (kind === "ensures") {
+        this.pushScope(new Map<string, LocalId>());
+        const prevEnsures = this.st.inEnsures;
+        this.st.inEnsures = true;
+        try {
+          if (gives !== "void" && !this.cx.tables.typing.isNever(gives)) {
+            const existing = this.cx.tables.arenas.bodyOf(bodyId).resultLocal;
+            if (existing !== undefined) {
+              this.innerScope().set("result", existing);
+            } else {
+              const synth: Expr = {
+                id: nextId(this.cx.tables.ids),
+                kind: "ident",
+                name: "result",
+                start,
+                end,
+              };
+              const resLocal = this.bind("result", gives, synth);
+              this.cx.tables.arenas.bodyMut(bodyId).resultLocal = resLocal;
+            }
+          }
+          const t = this.exprs().read(exprCopy);
+          if (t !== "boolean")
+            throw catalogued(
+              "E0102",
+              "check.contractBoolean",
+              [kind, this.cx.tables.typing.show(t)],
+              exprCopy.start,
+              exprCopy.end,
+            );
+          updated.push({
+            kind,
+            expr: rebuiltExpr(exprCopy, this.cx.tables.rewrites),
+            start,
+            end,
+          });
+        } finally {
+          this.st.inEnsures = prevEnsures;
+          this.popScope();
+        }
+      } else {
+        const t = this.exprs().read(exprCopy);
+        if (t !== "boolean")
+          throw catalogued(
+            "E0102",
+            "check.contractBoolean",
+            [kind, this.cx.tables.typing.show(t)],
+            exprCopy.start,
+            exprCopy.end,
+          );
+        updated.push({
+          kind,
+          expr: rebuiltExpr(exprCopy, this.cx.tables.rewrites),
+          start,
+          end,
+        });
+      }
+    }
+    this.cx.tables.arenas.bodyMut(bodyId).contracts = updated;
+  }
+
+  /** @throws {CompileError} */
   bind(this: Mut<this>, name: string, type: Type, node: Ref<Expr>): LocalId {
     this.declare(
       name,
@@ -12617,6 +12703,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.control().resolveInferredReturn();
     const gives =
       this.state.declared ?? this.state.inferred ?? this.neverGives() ?? "void";
+    this.checkContracts(gives);
     const seeded = this.cx.recursiveReturns.get(this.state.instanceId);
     if (seeded !== undefined && gives !== seeded) {
       if (this.state.outer === undefined) {
@@ -14835,6 +14922,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       noPanic: marks?.noPanic,
       constantTime: marks?.constantTime,
       signalSafe: marks?.signalSafe,
+      contracts: cloneContracts(this.cx.tables.ids, marks?.contracts),
       hints: marks?.hints?.slice(),
       mustUse: marks?.mustUse,
       budget: marks?.budget,

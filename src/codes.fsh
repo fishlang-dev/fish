@@ -875,6 +875,9 @@ function main() {
   E0611: {
     title: "a '@signalSafe' function performs an operation that is not async-signal-safe",
   },
+  E0612: {
+    title: "a verified contract could not be proved or was refuted by the SMT solver",
+  },
   E0609: {
     title: "a '@noPanic' function may panic",
     long: {

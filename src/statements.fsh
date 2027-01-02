@@ -2130,6 +2130,8 @@ export class Statements<H extends CodegenHost> {
           } else {
             v = undefined;
           }
+          if (this.host.resuming === undefined)
+            this.host.emitContractExit(v);
           this.transfers().settle();
           this.futures().leave(v);
         }

@@ -329,6 +329,8 @@ export type Session = {
   layoutSeed?: u64;
   // Worker thread count for parallel move checking (`--move-workers <n>`); 1 forces sequential.
   moveWorkers?: usize;
+  // Whether `--verify-contracts` was explicitly requested on the command line.
+  verifyContracts?: boolean;
   // Per-unit runtime backend overrides (`--runtime-unit <unit>=<c|fish>`).
   runtimeUnits?: RuntimeUnitOverride[];
   // What `std:build` tells a program: the target, whether the build is a release one, and each
@@ -357,6 +359,8 @@ export type ScriptSettings = {
   layoutSeed?: u64;
   // Worker thread count for parallel move checking (`--move-workers <n>`); 1 forces sequential.
   moveWorkers?: usize;
+  // Whether `--verify-contracts` was explicitly requested on the command line.
+  verifyContracts?: boolean;
   // Per-unit runtime backend overrides (`--runtime-unit <unit>=<c|fish>`).
   runtimeUnits?: RuntimeUnitOverride[];
 };
@@ -1029,6 +1033,12 @@ export type Tables = {
   bitCalls: NodeMap<Expr, string>;
   // Calls of the branch-hint intrinsics (`likely`, `unlikely`, `assume`), by name.
   hintCalls: NodeMap<Expr, string>;
+  // Loop `invariant(cond)` calls mapped to their source text.
+  loopInvariants: NodeMap<Expr, string>;
+  // `old(expr)` calls inside `@ensures(...)`.
+  contractOlds: NodeSet<Expr>;
+  // Instances whose contracts were statically proved by the SMT solver.
+  verifiedContracts: Set<InstanceId>;
   regexStringCalls: NodeMap<Expr, string>;
   // The regex method calls, by method.
   regexCalls: NodeMap<Expr, "test" | "exec" | "testAt" | "execAt">;
@@ -1470,6 +1480,9 @@ export function newTables({
     memCalls: new NodeMap<Expr, "take" | "replace" | "swap">(),
     bitCalls: new NodeMap<Expr, string>(),
     hintCalls: new NodeMap<Expr, string>(),
+    loopInvariants: new NodeMap<Expr, string>(),
+    contractOlds: new NodeSet<Expr>(),
+    verifiedContracts: new Set<InstanceId>(),
     regexStringCalls: new NodeMap<Expr, string>(),
     regexCalls: new NodeMap<Expr, "test" | "exec" | "testAt" | "execAt">(),
     regexNews: new NodeSet<Expr>(),

@@ -20,6 +20,9 @@ import {
   endStatement,
   func,
   budgetExpr,
+  contractExpr,
+  contractMarkKind,
+  invariantExpr,
   signalSafeExpr,
   splitMarks,
   statement,
@@ -252,6 +255,15 @@ export function unionDeclaration(
   const badSs = signalSafeExpr(marks);
   if (badSs !== undefined)
     throw catalogued("E1104", "parser.signalSafe", [], badSs.start, badSs.end);
+  const badContract = contractExpr(marks);
+  if (badContract !== undefined)
+    throw catalogued(
+      "E1104",
+      "parser.contractTarget",
+      [contractMarkKind(badContract)!],
+      badContract.start,
+      badContract.end,
+    );
   let node: ClassNode & { kind: "class" } = {
     kind: "class",
     id: nextId(c.ids),
@@ -333,6 +345,15 @@ export function classNode(
   const badSs = signalSafeExpr(marks);
   if (badSs !== undefined)
     throw catalogued("E1104", "parser.signalSafe", [], badSs.start, badSs.end);
+  const badContract = contractExpr(marks);
+  if (badContract !== undefined)
+    throw catalogued(
+      "E1104",
+      "parser.contractTarget",
+      [contractMarkKind(badContract)!],
+      badContract.start,
+      badContract.end,
+    );
   let node: ClassNode & { kind: "class" } = {
     kind: "class",
     id: nextId(c.ids),
@@ -430,7 +451,25 @@ function classMember(c: Mut<Cursor>): ClassMember {
   ) {
     modifiers.push(modifierOf(c.next().text));
   }
+  const badInvMember = invariantExpr(marks);
+  if (badInvMember !== undefined)
+    throw catalogued(
+      "E1104",
+      "parser.invariantTarget",
+      [],
+      badInvMember.start,
+      badInvMember.end,
+    );
   if (modifiers.length === 1 && modifiers[0] === "static" && c.at("{")) {
+    const badContractStatic = contractExpr(marks);
+    if (badContractStatic !== undefined)
+      throw catalogued(
+        "E1104",
+        "parser.contractTarget",
+        [contractMarkKind(badContractStatic)!],
+        badContractStatic.start,
+        badContractStatic.end,
+      );
     const badBudget = budgetExpr(marks);
     if (badBudget !== undefined)
       throw catalogued(
@@ -530,6 +569,15 @@ function classMember(c: Mut<Cursor>): ClassMember {
         badBudget.start,
         badBudget.end,
       );
+    const badContractCtor = contractExpr(member.marks);
+    if (badContractCtor !== undefined && body === undefined)
+      throw catalogued(
+        "E1104",
+        "parser.contractTarget",
+        [contractMarkKind(badContractCtor)!],
+        badContractCtor.start,
+        badContractCtor.end,
+      );
     const badAlign = alignExpr(member.marks);
     if (badAlign !== undefined)
       throw catalogued(
@@ -575,6 +623,15 @@ function classMember(c: Mut<Cursor>): ClassMember {
         [],
         badBudget.start,
         badBudget.end,
+      );
+    const badContractCtor = contractExpr(member.marks);
+    if (badContractCtor !== undefined && body === undefined)
+      throw catalogued(
+        "E1104",
+        "parser.contractTarget",
+        [contractMarkKind(badContractCtor)!],
+        badContractCtor.start,
+        badContractCtor.end,
       );
     const badAlign = alignExpr(member.marks);
     if (badAlign !== undefined)
@@ -623,6 +680,15 @@ function classMember(c: Mut<Cursor>): ClassMember {
         [],
         badBudget.start,
         badBudget.end,
+      );
+    const badContractMethod = contractExpr(member.marks);
+    if (badContractMethod !== undefined && (body === undefined || generator))
+      throw catalogued(
+        "E1104",
+        "parser.contractTarget",
+        [contractMarkKind(badContractMethod)!],
+        badContractMethod.start,
+        badContractMethod.end,
       );
     const badAlign = alignExpr(member.marks);
     if (badAlign !== undefined)

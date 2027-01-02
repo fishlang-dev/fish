@@ -624,6 +624,56 @@ export class Calls<C extends Context> {
     return { type: ret, what: `'${name}'` };
   }
 
+  // Loop invariant declaration: `invariant(cond)` inside a loop body.
+  /** @throws {CompileError} */
+  invariantCall(
+    this: Mut<this>,
+    e: Ref<Call>,
+  ): { type: Type; what: string } {
+    if (e.optional)
+      throw catalogued("E0505", "expr.alwaysThere", ["invariant"], e.start, e.end);
+    if (e.typeArgs.length > 0)
+      throw catalogued("E0106", "expr.bitTypeArgs", ["invariant"], e.start, e.end);
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread")
+      throw catalogued("E0504", "expr.invariantArgs", [], e.start, e.end);
+    const cond: Ref<Expr> = e.args[0]!;
+    const t = this.ctx.read(cond);
+    if (t !== "boolean")
+      throw catalogued(
+        "E0111",
+        "expr.invariantBoolean",
+        [this.typing().show(t)],
+        cond.start,
+        cond.end,
+      );
+    const tb = this.ctx.tables();
+    tb.loopInvariants.setId(
+      e.id,
+      textAt(tb.files, { start: cond.start, end: cond.end }),
+    );
+    return { type: "void", what: "'invariant'" };
+  }
+
+  // Pre-state snapshot inside `@ensures(...)`: `old(expr)`.
+  /** @throws {CompileError} */
+  oldCall(
+    this: Mut<this>,
+    e: Ref<Call>,
+  ): { type: Type; what: string } {
+    if (!this.ctx.st.inEnsures)
+      throw catalogued("E0612", "expr.oldOutsideEnsures", [], e.start, e.end);
+    if (e.optional)
+      throw catalogued("E0505", "expr.alwaysThere", ["old"], e.start, e.end);
+    if (e.typeArgs.length > 0)
+      throw catalogued("E0106", "expr.bitTypeArgs", ["old"], e.start, e.end);
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread")
+      throw catalogued("E0504", "expr.oldArgs", [], e.start, e.end);
+    const inner: Ref<Expr> = e.args[0]!;
+    const t = this.ctx.read(inner);
+    this.ctx.tables().contractOlds.addId(e.id);
+    return { type: t, what: "'old'" };
+  }
+
   /** @throws {CompileError} */
   calleeFound(
     this: Mut<this>,

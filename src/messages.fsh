@@ -114,6 +114,9 @@ export const ENGLISH: Record<string, string> = {
   "parser.constantTimeArg": "'@constantTime' takes no arguments",
   "parser.signalSafe": "'@signalSafe' marks a function, method, or 'declare function'",
   "parser.signalSafeArg": "'@signalSafe' takes no arguments",
+  "parser.contractArg": "'@{0}' takes one boolean expression, as in '@{0}(x > 0)'",
+  "parser.contractTarget": "'@{0}' marks a function, method, or constructor with a body",
+  "parser.invariantTarget": "'@invariant' marks a class",
   "parser.markNames":
     "'@{0}' takes the names of warnings as strings, as in '@{0}(\"unused\")'",
   "parser.inlineArg":
@@ -5174,6 +5177,38 @@ export const ENGLISH: Record<string, string> = {
     "'@signalSafe' function '{0}' may panic here ({1}); panics allocate, lock stderr, and unwind",
   "ss.lazy":
     "'@signalSafe' function '{0}' cannot read lazy or runtime-initialized const '{1}'",
+  "check.contractBoolean":
+    "'@{0}' condition must be a boolean, not '{1}'",
+  "expr.invariantArgs":
+    "'invariant' takes one boolean expression, as in 'invariant(i >= 0)'",
+  "expr.invariantBoolean":
+    "'invariant' condition must be a boolean, not '{0}'",
+  "expr.oldArgs":
+    "'old' takes one expression, as in 'old(x)'",
+  "expr.oldOutsideEnsures":
+    "'old(...)' can only be used inside '@ensures(...)'",
+  "contract.refuted":
+    "contract '{0}' on '{1}' does not hold",
+  "contract.refutedWithModel":
+    "contract '{0}' on '{1}' does not hold (counterexample: {2})",
+  "contract.overflowRefuted":
+    "arithmetic '{0}' in '{1}' may overflow its integer range",
+  "contract.overflowRefutedWithModel":
+    "arithmetic '{0}' in '{1}' may overflow its integer range (counterexample: {2})",
+  "contract.divZeroRefuted":
+    "division or remainder in '{0}' may divide by zero or overflow",
+  "contract.divZeroRefutedWithModel":
+    "division or remainder in '{0}' may divide by zero or overflow (counterexample: {1})",
+  "contract.boundsRefuted":
+    "array index in '{0}' may be out of bounds",
+  "contract.boundsRefutedWithModel":
+    "array index in '{0}' may be out of bounds (counterexample: {1})",
+  "contract.solverMissing":
+    "SMT solver 'z3' was not found on PATH; contracts on '{0}' will be checked at runtime",
+  "contract.unproved":
+    "SMT solver could not prove contract '{0}' on '{1}' ({2}); falling back to runtime check",
+  "contract.unsupported":
+    "contract verification on '{0}' encountered an unsupported construct ({1}); falling back to runtime check",
   "nopanic.assertion":
     "'@noPanic' function '{0}' may panic here: this assertion can't be proven to hold",
   "nopanic.await":
