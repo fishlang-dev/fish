@@ -1010,6 +1010,9 @@ export const STD_MODULES: Record<string, string> = {
   // A pure-Fish durable page-based B-tree with SQLite-format write-ahead log and read-only
   // SQLite3 database and WAL reader, imported as std:embedded_store.
   embedded_store: readText("src/std/modules/embedded_store.fsh"),
+  // A pure-Fish SQLite-compatible embedded relational database engine supporting the SQLite 3
+  // binary file format and core SQLite SQL dialect, imported as std:sqlite_fish.
+  sqlite_fish: readText("src/std/modules/sqlite_fish.fsh"),
   // Full-text search, imported as std:search: an inverted index ranked by BM25, changed a document
   // at a time, in memory or kept in a std:kv store.
   search: readText("src/std/modules/search.fsh"),
@@ -1226,6 +1229,7 @@ export const STD_ONLY = new Set<string>([
   "site",
   "kv",
   "embedded_store",
+  "sqlite_fish",
   "cassette",
   "crdt",
   "load",
