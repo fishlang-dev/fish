@@ -177,6 +177,12 @@ export const COMMANDS: Command[] = [
     usage: ["fishc licenses [<dir>] [--json] [--check]"],
   },
   {
+    name: "boundaries",
+    summary:
+      "inspect the resolved module import graph and check [boundaries] rules in fish.toml",
+    usage: ["fishc boundaries [<file.fsh>] [--json] [--locked] [--offline]"],
+  },
+  {
     name: "publish",
     summary: "pack a package and submit it to the registry",
     usage: [

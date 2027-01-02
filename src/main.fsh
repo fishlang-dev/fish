@@ -110,6 +110,11 @@ import {
 } from "./diag.fsh";
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
 import {
+  formatBoundariesJson,
+  formatBoundariesText,
+  inspectBoundaries,
+} from "./boundaries.fsh";
+import {
   drawTree,
   graphOf,
   localDependency,
@@ -17563,6 +17568,69 @@ async function main(): Promise<void> {
         process.exit(1);
       }
       fail(`fishc licenses: ${(e as { message: string }).message}`);
+    }
+    process.exit(ok ? 0 : 1);
+  }
+  if (command === "boundaries") {
+    if (
+      positionals.length > 2 ||
+      flags.some(
+        (k) =>
+          k !== "panic" &&
+          k !== "json" &&
+          k !== "locked" &&
+          k !== "offline",
+      )
+    )
+      fail(usageOf("boundaries"));
+    let entryFile = file;
+    if (entryFile === undefined) {
+      const found =
+        findManifest(process.cwd()) ??
+        fail(
+          `fishc boundaries: no ${MANIFEST} here or in any directory above; give a file to inspect`,
+        );
+      try {
+        const m = loadManifest(found, "entry");
+        entryFile = relative(process.cwd(), join(m.dir, m.entry));
+      } catch (e) {
+        if (e instanceof CompileError) {
+          console.error(
+            painted(
+              e,
+              relative(process.cwd(), found),
+              readFileSync(found, "utf8"),
+            ),
+          );
+          process.exit(1);
+        }
+        fail(`fishc boundaries: ${(e as { message: string }).message}`);
+      }
+    }
+    let ok = true;
+    try {
+      const src = readFileSync(entryFile!, "utf8");
+      let session = newSession();
+      session.locking = { locked, offline };
+      let compilation = newCompilation(session);
+      const loaded = load(compilation, entryFile!, src);
+      const report = inspectBoundaries(loaded);
+      if (values.json === true) console.log(formatBoundariesJson(report));
+      else for (const line of formatBoundariesText(report)) console.log(line);
+      ok = report.ok;
+    } catch (e) {
+      if (e instanceof CompileError) {
+        const src =
+          entryFile !== undefined && existsSync(entryFile!)
+            ? readFileSync(entryFile!, "utf8")
+            : "";
+        const shownFile = entryFile ?? "";
+        console.error(
+          formatError(e, shownFile, src, "error", colourOn(), ALL_ERRORS.load()),
+        );
+        process.exit(1);
+      }
+      fail(`fishc boundaries: ${(e as { message: string }).message}`);
     }
     process.exit(ok ? 0 : 1);
   }
