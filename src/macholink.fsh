@@ -356,28 +356,45 @@ function parseMachOObject(name: string, buf: Ref<u8[]>): ParsedObject {
     );
   const ncmds = rdU32LE(buf, 16);
   const sizeofcmds = rdU32LE(buf, 20);
-  if ((32 + sizeofcmds) as usize > buf.length)
+  const cmdsEnd = 32 + sizeofcmds;
+  if (ncmds < 0 || sizeofcmds < 0 || (cmdsEnd as usize) > buf.length)
     throw new Error(`macholink: '${name}' has truncated load commands`);
 
   let sections: ParsedSection[] = [];
   let symbols: ParsedSymbol[] = [];
   let cmdOff: i64 = 32;
   for (let i: i64 = 0; i < ncmds; i++) {
-    if ((cmdOff + 8) as usize > buf.length)
+    if (cmdOff + 8 > cmdsEnd)
       throw new Error(`macholink: '${name}' has truncated load command ${i}`);
     const cmd = rdU32LE(buf, cmdOff);
     const cmdsize = rdU32LE(buf, cmdOff + 4);
-    if (cmdsize < 8 || (cmdOff + cmdsize) as usize > buf.length)
+    if (cmdsize < 8 || cmdOff + cmdsize > cmdsEnd)
       throw new Error(`macholink: '${name}' has invalid load command size`);
 
     if (cmd === LC_SEGMENT_64) {
+      if (cmdsize < 72)
+        throw new Error(
+          `macholink: '${name}' has truncated LC_SEGMENT_64 command`,
+        );
       const nsects = rdU32LE(buf, cmdOff + 64);
+      if (nsects < 0 || 72 + nsects * 80 > cmdsize)
+        throw new Error(
+          `macholink: '${name}' has invalid LC_SEGMENT_64 section count (${nsects})`,
+        );
       let sectOff = cmdOff + 72;
       for (let s: i64 = 0; s < nsects; s++) {
+        if ((sectOff + 80) as usize > buf.length)
+          throw new Error(
+            `macholink: '${name}' has truncated section header ${s}`,
+          );
         const sectName = rdFixedString(buf, sectOff, 16);
         const segName = rdFixedString(buf, sectOff + 16, 16);
         const addr = rdU64LE(buf, sectOff + 32);
         const size = rdU64LE(buf, sectOff + 40);
+        if (size < 0)
+          throw new Error(
+            `macholink: '${name}' section ${segName},${sectName} has negative size`,
+          );
         const offset = rdU32LE(buf, sectOff + 48);
         const align = rdU32LE(buf, sectOff + 52);
         const reloff = rdU32LE(buf, sectOff + 56);
@@ -390,7 +407,7 @@ function parseMachOObject(name: string, buf: Ref<u8[]>): ParsedObject {
           stype === S_ZEROFILL || stype === S_THREAD_LOCAL_ZEROFILL;
         let bytes: u8[] = [];
         if (!skipped && !isZeroFill && size > 0) {
-          if ((offset + size) as usize > buf.length)
+          if (offset < 0 || (offset + size) as usize > buf.length)
             throw new Error(
               `macholink: '${name}' section ${segName},${sectName} exceeds file size`,
             );
@@ -398,7 +415,7 @@ function parseMachOObject(name: string, buf: Ref<u8[]>): ParsedObject {
         }
         let relocs: ParsedReloc[] = [];
         if (!skipped && nreloc > 0) {
-          if ((reloff + nreloc * 8) as usize > buf.length)
+          if (reloff < 0 || nreloc < 0 || (reloff + nreloc * 8) as usize > buf.length)
             throw new Error(
               `macholink: '${name}' relocations for ${segName},${sectName} exceed file size`,
             );
@@ -433,12 +450,24 @@ function parseMachOObject(name: string, buf: Ref<u8[]>): ParsedObject {
         sectOff += 80;
       }
     } else if (cmd === LC_SYMTAB) {
+      if (cmdsize < 24)
+        throw new Error(`macholink: '${name}' has truncated LC_SYMTAB command`);
       const symoff = rdU32LE(buf, cmdOff + 8);
       const nsyms = rdU32LE(buf, cmdOff + 12);
       const stroff = rdU32LE(buf, cmdOff + 16);
       const strsize = rdU32LE(buf, cmdOff + 20);
-      if ((symoff + nsyms * 16) as usize > buf.length)
+      if (
+        symoff < 0 ||
+        nsyms < 0 ||
+        (symoff + nsyms * 16) as usize > buf.length
+      )
         throw new Error(`macholink: '${name}' has truncated symbol table`);
+      if (
+        stroff < 0 ||
+        strsize < 0 ||
+        (stroff + strsize) as usize > buf.length
+      )
+        throw new Error(`macholink: '${name}' has truncated string table`);
       const strLimit = stroff + strsize;
       for (let k: i64 = 0; k < nsyms; k++) {
         const so = symoff + k * 16;
@@ -503,25 +532,37 @@ function parseArchive(archiveName: string, buf: Ref<u8[]>): ParsedObject[] {
       );
     let memberName = rdFixedString(buf, pos, 16).trim();
     const rawSize = parseArDecimal(buf, pos + 48, 10);
+    if (rawSize < 0)
+      throw new Error(
+        `macholink: '${archiveName}' has negative archive member size at offset ${pos}`,
+      );
+    const nextPos = pos + 60 + rawSize;
+    if (nextPos as usize > buf.length)
+      throw new Error(
+        `macholink: '${archiveName}' member '${memberName}' is truncated`,
+      );
     let dataOff = pos + 60;
     let dataLen = rawSize;
     if (memberName.startsWith("#1/")) {
       const nameLen = parseArDecimal(
         new TextEncoder().encode(memberName.slice(3)),
         0,
-        memberName.length as i64 - 3,
+        (memberName.length as i64) - 3,
       );
+      if (
+        nameLen < 0 ||
+        nameLen > rawSize ||
+        (dataOff + nameLen) as usize > buf.length
+      )
+        throw new Error(
+          `macholink: '${archiveName}' has invalid BSD extended member name length ${nameLen} at offset ${pos}`,
+        );
       memberName = rdFixedString(buf, dataOff, nameLen);
       dataOff += nameLen;
       dataLen -= nameLen;
     } else if (memberName.endsWith("/")) {
       memberName = memberName.slice(0, (memberName.length as i64) - 1);
     }
-    const nextPos = pos + 60 + rawSize;
-    if (nextPos as usize > buf.length)
-      throw new Error(
-        `macholink: '${archiveName}' member '${memberName}' is truncated`,
-      );
     if (
       memberName !== "__.SYMDEF" &&
       memberName !== "__.SYMDEF SORTED" &&
@@ -1154,6 +1195,19 @@ function buildChainedFixups(
 
       for (let k = i; k < j; k++) {
         const cur: Ref<FixupEntry> = list[k]!;
+        if (cur.segOffset < 0 || (cur.segOffset & 3) !== 0)
+          throw new Error(
+            `macholink: chained fixup offset 0x${cur.segOffset.toString(16)} is not 4-byte aligned`,
+          );
+        const pageOff = cur.segOffset - page * PAGE_SIZE;
+        if (pageOff > PAGE_SIZE - 8)
+          throw new Error(
+            `macholink: chained fixup at page offset 0x${pageOff.toString(16)} crosses a 16 KiB page boundary`,
+          );
+        if ((cur.segOffset + 8) as usize > segBytes.length)
+          throw new Error(
+            `macholink: chained fixup offset 0x${cur.segOffset.toString(16)} exceeds segment backing size`,
+          );
         let nextStride: i64 = 0;
         if (k + 1 < j) {
           const delta = list[k + 1]!.segOffset - cur.segOffset;
@@ -1407,18 +1461,30 @@ function resolveGlobalAddr(
   return 0;
 }
 
+/** @throws {Error} */
 function resolveLocalAddr(
   objects: Ref<ParsedObject[]>,
   outSects: Ref<OutSection[]>,
   objIdx: i64,
   symIdx: i64,
 ): i64 {
-  const sym: Ref<ParsedSymbol> =
-    objects[objIdx as usize]!.symbols[symIdx as usize]!;
+  const obj: Ref<ParsedObject> = objects[objIdx as usize]!;
+  if (symIdx < 0 || (symIdx as usize) >= obj.symbols.length)
+    throw new Error(
+      `macholink: '${obj.name}' invalid symbol index ${symIdx} in relocation`,
+    );
+  const sym: Ref<ParsedSymbol> = obj.symbols[symIdx as usize]!;
   const baseType = sym.nType & N_TYPE;
   if (baseType === N_ABS) return sym.nValue;
-  const sect: Ref<ParsedSection> =
-    objects[objIdx as usize]!.sections[(sym.nSect - 1) as usize]!;
+  if (sym.nSect < 1 || (sym.nSect as usize) > obj.sections.length)
+    throw new Error(
+      `macholink: '${obj.name}' local symbol '${sym.name}' has invalid section index ${sym.nSect}`,
+    );
+  const sect: Ref<ParsedSection> = obj.sections[(sym.nSect - 1) as usize]!;
+  if (sect.skipped || sect.outKind < 0)
+    throw new Error(
+      `macholink: '${obj.name}' local symbol '${sym.name}' references skipped section ${sect.segName},${sect.sectName}`,
+    );
   return (
     outSects[sect.outKind as usize]!.vmaddr +
     sect.outOffset +
@@ -1565,6 +1631,10 @@ export function linkMachO(
       for (const rel of sect.relocs) {
         if (rel.relType === ARM64_RELOC_ADDEND) continue;
         if (!rel.isExtern) continue;
+        if (rel.symbolNum < 0 || (rel.symbolNum as usize) >= obj.symbols.length)
+          throw new Error(
+            `macholink: '${obj.name}' relocation symbol index ${rel.symbolNum} out of range`,
+          );
         const sym: Ref<ParsedSymbol> = obj.symbols[rel.symbolNum as usize]!;
         const isExt = (sym.nType & N_EXT) !== 0;
         const isGotRel =
@@ -1888,6 +1958,26 @@ export function linkMachO(
         const addend = pendingAddend;
         pendingAddend = 0;
 
+        // Validate relocation write bounds against both the input section and output buffer.
+        if (rel.relType !== ARM64_RELOC_SUBTRACTOR) {
+          const width: i64 =
+            (rel.relType === ARM64_RELOC_UNSIGNED && rel.length === 3) ||
+            (rel.relType === ARM64_RELOC_POINTER_TO_GOT && !rel.pcrel)
+              ? 8
+              : 4;
+          if (rel.address < 0 || rel.address + width > sect.size)
+            throw new Error(
+              `macholink: '${obj.name}' relocation offset 0x${rel.address.toString(16)} (+${width}) exceeds section ${sect.segName},${sect.sectName} size ${sect.size}`,
+            );
+          if (
+            placeOff < 0 ||
+            (placeOff + width) as usize > outSects[outIdx]!.bytes.length
+          )
+            throw new Error(
+              `macholink: '${obj.name}' relocation output offset 0x${placeOff.toString(16)} exceeds output section size`,
+            );
+        }
+
         // Resolve target of relocation.
         let isImport = false;
         let importOrd: i64 = -1;
@@ -1896,10 +1986,21 @@ export function linkMachO(
         let gotSlotAddr: i64 = 0;
 
         if (rel.isExtern) {
+          if (
+            rel.symbolNum < 0 ||
+            (rel.symbolNum as usize) >= obj.symbols.length
+          )
+            throw new Error(
+              `macholink: '${obj.name}' relocation symbol index ${rel.symbolNum} out of range`,
+            );
           const sym: Ref<ParsedSymbol> = obj.symbols[rel.symbolNum as usize]!;
           targetName = sym.name;
           if ((sym.nType & N_EXT) !== 0) {
-            const g = globals.get(sym.name)!;
+            const g = globals.get(sym.name);
+            if (g === undefined)
+              throw new Error(
+                `macholink: '${obj.name}' unresolved external symbol '${sym.name}'`,
+              );
             if (g.kind === 3) {
               isImport = true;
               importOrd = g.importOrdinal;
@@ -1933,6 +2034,10 @@ export function linkMachO(
             );
           const targetSect: Ref<ParsedSection> =
             obj.sections[targetSectIdx as usize]!;
+          if (targetSect.skipped || targetSect.outKind < 0)
+            throw new Error(
+              `macholink: '${obj.name}' relocation references skipped section ${targetSect.segName},${targetSect.sectName}`,
+            );
           targetName = `${targetSect.segName},${targetSect.sectName}`;
           const targetBucketVm = outSects[targetSect.outKind as usize]!.vmaddr;
           if (rel.relType === ARM64_RELOC_UNSIGNED && rel.length === 3) {
@@ -1983,16 +2088,30 @@ export function linkMachO(
             targetVm + addend,
             `ARM64_RELOC_PAGE21 to '${targetName}' in '${obj.name}'`,
           );
-        } else if (
-          rel.relType === ARM64_RELOC_PAGEOFF12 ||
-          rel.relType === ARM64_RELOC_TLVP_LOAD_PAGEOFF12
-        ) {
+        } else if (rel.relType === ARM64_RELOC_PAGEOFF12) {
           patchPageOff12(
             outSects[outIdx]!.bytes,
             placeOff,
             targetVm + addend,
             `ARM64_RELOC_PAGEOFF12 to '${targetName}' in '${obj.name}'`,
           );
+        } else if (rel.relType === ARM64_RELOC_TLVP_LOAD_PAGEOFF12) {
+          const targetAddr = targetVm + addend;
+          const insn = rdU32LE(outSects[outIdx]!.bytes, placeOff);
+          if (!isImport && (insn & 0xffc00000) === 0xf9400000) {
+            // Rewrite `ldr Xd, [Xn, #imm]` to `add Xd, Xn, #pageOff` for an in-image TLV descriptor.
+            const pageOff = targetAddr & 0xfff;
+            const rewritten =
+              0x91000000 | (insn & 0x000003ff) | (pageOff << 10);
+            patchU32LE(outSects[outIdx]!.bytes, placeOff, rewritten);
+          } else {
+            patchPageOff12(
+              outSects[outIdx]!.bytes,
+              placeOff,
+              targetAddr,
+              `ARM64_RELOC_TLVP_LOAD_PAGEOFF12 to '${targetName}' in '${obj.name}'`,
+            );
+          }
         } else if (rel.relType === ARM64_RELOC_GOT_LOAD_PAGE21) {
           patchAdrp(
             outSects[outIdx]!.bytes,
@@ -2348,6 +2467,42 @@ export function linkMachO(
   const sig = buildCodeSignature(out, codeSigOff, textFileSize, identifier);
   for (const b of sig) out.push(b);
   return out;
+}
+
+// Validates external link flags for `--linker fish` (which currently links against
+// `/usr/lib/libSystem.B.dylib` only) and extracts any `--sysroot` path from `targetCompile`.
+/** @throws {Error} */
+export function validateFishLinkerFlags(
+  links: Ref<string[]>,
+  extraLinkFlags: Ref<string[]>,
+  targetCompile: Ref<string[]>,
+): string | undefined {
+  for (const lib of links) {
+    if (lib !== "System" && lib !== "System.B")
+      throw new Error(
+        `fishc: '--linker fish' currently supports libSystem.B.dylib only (cannot link '-l${lib}'); omit '--linker fish' when linking extra libraries or frameworks`,
+      );
+  }
+  for (const flag of extraLinkFlags) {
+    if (
+      flag === "-lSystem" ||
+      flag === "-lSystem.B" ||
+      flag === "-lm" ||
+      flag === "-lpthread" ||
+      flag === "-pthread"
+    )
+      continue;
+    throw new Error(
+      `fishc: '--linker fish' currently supports libSystem.B.dylib only (unsupported link flag '${flag}'); omit '--linker fish' when linking extra libraries or frameworks`,
+    );
+  }
+  for (let i: usize = 0; i < targetCompile.length; i++) {
+    const f = targetCompile[i]!;
+    if (f === "--sysroot" && i + 1 < targetCompile.length)
+      return targetCompile[i + 1]!;
+    if (f.startsWith("--sysroot=")) return f.slice(10);
+  }
+  return undefined;
 }
 
 // Links `.o` and `.a` files on disk into an executable Mach-O binary at `outPath` (chmod 0o755).

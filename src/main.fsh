@@ -18,7 +18,7 @@ import { basename, dirname, join, relative, resolve, sep } from "std:path";
 import { parseArgs } from "std:util";
 import { bodyOf, type Arenas, type Instance } from "./arenas.fsh";
 import { C_KEYWORDS } from "./check.fsh";
-import { linkMachOFiles } from "./macholink.fsh";
+import { linkMachOFiles, validateFishLinkerFlags } from "./macholink.fsh";
 import { codegenChecked } from "./codegen.fsh";
 import {
   demangled,
@@ -4251,11 +4251,18 @@ function linked(
   const tls = [...natives.links];
   const cc = session.cc ?? "clang";
   if (target.linker === "fish") {
+    let extraFlags: string[] = [];
+    for (const f of target.link) extraFlags.push(f);
+    for (const f of tls) extraFlags.push(f);
+    if (shim !== undefined) {
+      for (const f of shim.links) extraFlags.push(f);
+    }
+    const sysroot = validateFishLinkerFlags(links, extraFlags, target.compile);
     const linkInputs =
       shim !== undefined ? [...objects, shim.lib] : [...objects];
     if (alongside) {
       const linking = stageStart(session);
-      linkMachOFiles(linkInputs, out);
+      linkMachOFiles(linkInputs, out, { sysroot });
       stageEnd(session, "link", linking);
       return collected;
     }
@@ -4291,7 +4298,7 @@ function linked(
       }
       stageEnd(session, "compile", compiling);
       const linking = stageStart(session);
-      linkMachOFiles([object, ...linkInputs], out);
+      linkMachOFiles([object, ...linkInputs], out, { sysroot });
       stageEnd(session, "link", linking);
     } finally {
       rmSync(dir, { recursive: true, force: true });

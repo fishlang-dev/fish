@@ -159,9 +159,10 @@ export function linkerFlags(
         `fishc: unknown linker '${target.linker}'; use one of ${LINKERS.join(", ")}`,
       );
     if (target.linker === "fish") {
-      if (triple !== undefined && triple !== "aarch64-apple-darwin")
+      const effective = triple ?? hostTriple();
+      if (effective !== "aarch64-apple-darwin")
         throw new Error(
-          `fishc: '--linker fish' currently supports macOS arm64 (aarch64-apple-darwin), not '${triple}'`,
+          `fishc: '--linker fish' currently supports macOS arm64 (aarch64-apple-darwin), not '${effective ?? `${process.platform}/${process.arch}`}'`,
         );
       return none;
     }

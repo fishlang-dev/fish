@@ -6,7 +6,11 @@
 import { spawnSync } from "std:child_process";
 import { writeFileSync } from "std:fs";
 import { join } from "std:path";
-import { linkMachO, linkMachOFiles } from "../../src/macholink.fsh";
+import {
+  linkMachO,
+  linkMachOFiles,
+  validateFishLinkerFlags,
+} from "../../src/macholink.fsh";
 import { fishcPath, removed, same, scratch, text } from "./support.fsh";
 
 const IS_DARWIN_ARM64 =
@@ -472,4 +476,154 @@ test("rejects out-of-range BRANCH26, out-of-range PAGE21, and misaligned PAGEOFF
       `expected PAGEOFF12 alignment error, got: ${errMsg}`,
     );
   }
+});
+
+test("rejects malformed Mach-O headers, sections, relocations, and BSD archives", () => {
+  // 1. Load command exceeding 32 + sizeofcmds.
+  {
+    let bad = buildSyntheticRelocObject(0xd503201f, 2, true, 0x100000000);
+    // Shrink sizeofcmds (offset 20) to 16 while ncmds=2 and first cmdsize=152.
+    bad[20] = 16 as u8;
+    bad[21] = 0 as u8;
+    let errMsg = "";
+    try {
+      linkMachO([{ name: "bad_sizeofcmds.o", bytes: bad }]);
+    } catch (e) {
+      errMsg = e.message;
+    }
+    assert(
+      errMsg.includes("invalid load command size"),
+      `expected load command bounds error, got: ${errMsg}`,
+    );
+  }
+
+  // 2. LC_SEGMENT_64 with negative section size (bit 63 set).
+  {
+    let bad = buildSyntheticRelocObject(0xd503201f, 2, true, 0x100000000);
+    // Section 0 starts at 32 + 72 = 104; size is at 104 + 40 = 144 (8 bytes). Set bit 63.
+    bad[151] = 0x80 as u8;
+    let errMsg = "";
+    try {
+      linkMachO([{ name: "neg_sect_size.o", bytes: bad }]);
+    } catch (e) {
+      errMsg = e.message;
+    }
+    assert(
+      errMsg.includes("negative size"),
+      `expected negative section size error, got: ${errMsg}`,
+    );
+  }
+
+  // 3. Truncated LC_SYMTAB string table.
+  {
+    let bad = buildSyntheticRelocObject(0xd503201f, 2, true, 0x100000000);
+    // LC_SYMTAB starts at 32 + 152 = 184; strsize is at 184 + 20 = 204. Set strsize = 0x00010000.
+    bad[204] = 0x00 as u8;
+    bad[205] = 0x00 as u8;
+    bad[206] = 0x01 as u8;
+    bad[207] = 0x00 as u8;
+    let errMsg = "";
+    try {
+      linkMachO([{ name: "trunc_strtab.o", bytes: bad }]);
+    } catch (e) {
+      errMsg = e.message;
+    }
+    assert(
+      errMsg.includes("truncated string table"),
+      `expected truncated string table error, got: ${errMsg}`,
+    );
+  }
+
+  // 4. Relocation with out-of-range symbol index.
+  {
+    let bad = buildSyntheticRelocObject(0xd503201f, 2, true, 0x100000000);
+    // Reloc 0 is at offset 216; r_info is at 220; set symbolNum = 99 (only 2 symbols exist).
+    bad[220] = 99 as u8;
+    let errMsg = "";
+    try {
+      linkMachO([{ name: "oob_symnum.o", bytes: bad }]);
+    } catch (e) {
+      errMsg = e.message;
+    }
+    assert(
+      errMsg.includes("symbol index") && errMsg.includes("out of range"),
+      `expected OOB symbol index error, got: ${errMsg}`,
+    );
+  }
+
+  // 5. Relocation with out-of-range r_address (past section size).
+  {
+    let bad = buildSyntheticRelocObject(0xd503201f, 2, true, 0x100000000);
+    // Reloc 0 r_address is at offset 216; set r_address = 6 (6 + 4 > 8).
+    bad[216] = 6 as u8;
+    let errMsg = "";
+    try {
+      linkMachO([{ name: "oob_reloc_addr.o", bytes: bad }]);
+    } catch (e) {
+      errMsg = e.message;
+    }
+    assert(
+      errMsg.includes("relocation offset") && errMsg.includes("exceeds section"),
+      `expected OOB relocation address error, got: ${errMsg}`,
+    );
+  }
+
+  // 6. Malformed BSD archive with #1/999 extended name exceeding rawSize (10).
+  {
+    const header =
+      "!<arch>\n" +
+      "#1/999          " + // 16-byte name
+      "0           " + // 12-byte mtime
+      "0     " + // 6-byte uid
+      "0     " + // 6-byte gid
+      "100644  " + // 8-byte mode
+      "10        " + // 10-byte size
+      "`\n" + // 2-byte fmag
+      "0123456789"; // 10-byte payload
+    const bytes = new TextEncoder().encode(header);
+    let errMsg = "";
+    try {
+      linkMachO([{ name: "bad.a", bytes }]);
+    } catch (e) {
+      errMsg = e.message;
+    }
+    assert(
+      errMsg.includes("invalid BSD extended member name length"),
+      `expected invalid BSD extended member name error, got: ${errMsg}`,
+    );
+  }
+});
+
+test("--linker fish validates external link flags and forwards sysroot", () => {
+  // Allowed system flags and sysroot extraction.
+  const sysroot = validateFishLinkerFlags(
+    ["System"],
+    ["-lSystem", "-lm", "-lpthread"],
+    ["--sysroot", "/tmp/sdk"],
+  );
+  same(sysroot ?? "", "/tmp/sdk", "extracted sysroot");
+
+  // Extra -l library is rejected clearly.
+  let errLib = "";
+  try {
+    validateFishLinkerFlags(["z"], [], []);
+  } catch (e) {
+    errLib = e.message;
+  }
+  assert(
+    errLib.includes("libSystem.B.dylib only") && errLib.includes("-lz"),
+    `expected -lz rejection, got: ${errLib}`,
+  );
+
+  // Extra framework or native link flag is rejected clearly.
+  let errFlag = "";
+  try {
+    validateFishLinkerFlags([], ["-framework", "Security"], []);
+  } catch (e) {
+    errFlag = e.message;
+  }
+  assert(
+    errFlag.includes("libSystem.B.dylib only") && errFlag.includes("-framework"),
+    `expected -framework rejection, got: ${errFlag}`,
+  );
 });
