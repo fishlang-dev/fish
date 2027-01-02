@@ -23,6 +23,7 @@ import {
   type Names,
 } from "./diag.fsh";
 import { Generated, Rewrites, NodeMap, NodeSet, type Ids } from "./nodes.fsh";
+import { NameInterner } from "./interner.fsh";
 import type {
   ClassMember,
   ClassNode,
@@ -222,6 +223,7 @@ export type Compilation = {
   ids: Ids;
   rewrites: Rewrites;
   names: Names;
+  interner: NameInterner;
   regex: RegexTables;
   typing: Typing;
   arenas: Arenas;
@@ -501,6 +503,7 @@ export function newCompilation(session: Session): Compilation {
     ids: { last: 0 },
     rewrites: new Rewrites(),
     names: { local: new Set(), madeUp: new Map() },
+    interner: new NameInterner(),
     regex,
     typing,
     arenas: new Arenas(),
@@ -537,6 +540,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
   }
   let typing = new Typing();
   typing.layoutSeed = c.session.layoutSeed;
+  typing.names = c.typing.names.clone();
   return {
     session: {
       locking: { locked: false },
@@ -562,6 +566,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
     ids: { last: c.ids.last },
     rewrites: new Rewrites(),
     names: copyNames(c.names),
+    interner: c.interner.clone(),
     regex: copyRegexTables(c.regex),
     typing,
     arenas: new Arenas(),
@@ -738,6 +743,7 @@ export type Tables = {
   // rest of the compilation it was made from, so the tables stand for the whole of it.
   session: Session;
   names: Names;
+  interner: NameInterner;
   enumInits: Compilation["enumInits"];
   versionSpecs: Map<usize, VersionSpec>;
   strictJsonTypes: Set<usize>;
@@ -1311,6 +1317,7 @@ export function tookNotes(tables: Mut<Tables>, into: Mut<CompileError[]>) {
 export function newTables({
   session,
   names,
+  interner,
   enumInits,
   versionSpecs,
   strictJsonTypes,
@@ -1343,6 +1350,7 @@ export function newTables({
   return {
     session,
     names,
+    interner,
     enumInits,
     versionSpecs,
     strictJsonTypes,
