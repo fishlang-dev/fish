@@ -18,6 +18,8 @@ import { bodyOf, type InstanceId, type LocalId } from "./arenas.fsh";
 import type {
   BuildInfo,
   BytecodeChunk,
+  CachedNote,
+  ComptimeDeps,
   Items,
   Member,
   Record,
@@ -34,25 +36,22 @@ import {
   tupleElements,
   type ArrayType,
   type ClassType,
+  type LiteralType,
   type ObjectType,
   type Type,
   type Typing,
   type UnionType,
+  type VariantType,
 } from "./typing.fsh";
+
+export type { CachedNote, ComptimeDeps };
 
 export const COMPTIME_CACHE_FORMAT: usize = 1;
 const MAGIC = "fshct";
+const MAX_DECODE_DEPTH: usize = 64;
 
 export type CachedFileDep = { path: string; sha256: string };
 export type CachedCalleeDep = { symbol: string; hash: string };
-export type CachedNote = { message: string; start: usize; end: usize };
-
-export type ComptimeDeps = {
-  files: Map<string, string>;
-  callees: Set<InstanceId>;
-  notes: CachedNote[];
-  uncacheable: boolean;
-};
 
 export type ComptimeCacheHit = {
   value: Value;
@@ -288,10 +287,68 @@ export function instanceDigest(
   const body = bodyOf(tables.arenas, inst);
   const symbol = inst.symbol;
   const bodyName = body.name;
+  const bodyStart = body.start;
   const paramCount = body.params.length;
   const returnsType = inst.returns;
   let bindEntries: [string, Type][] = [];
   for (const [k, v] of inst.bindings) bindEntries.push([k, v]);
+
+  // Collect resolved call/const targets by relative offset within `body`.
+  let callEntries: string[] = [];
+  const callIds = inst.calls.ids();
+  for (const nid of callIds) {
+    const targetId = inst.calls.getById(nid);
+    if (targetId === undefined) continue;
+    const sp = inst.calls.spanById(nid);
+    const relStart: usize =
+      sp !== undefined && sp!.start >= bodyStart ? sp!.start - bodyStart : 0;
+    const relEnd: usize =
+      sp !== undefined && sp!.end >= bodyStart ? sp!.end - bodyStart : 0;
+    const targetSym = tables.arenas.instanceOf(targetId!).symbol;
+    callEntries.push(`${relStart}:${relEnd}:${targetSym}`);
+  }
+  callEntries.sort();
+
+  // Collect enum-owned literal types and variant types referenced in `inst.types`.
+  let enumEntries: string[] = [];
+  const typeIds = inst.types.ids();
+  for (const nid of typeIds) {
+    const ty = inst.types.getById(nid);
+    if (ty === undefined || typeof ty! === "string") continue;
+    const kind = tables.typing.kindOf(ty!);
+    if (kind === "literal") {
+      const lit = tables.typing.rec(ty! as LiteralType);
+      if (lit.owner === undefined) continue;
+      const sp = inst.types.spanById(nid);
+      const relStart: usize =
+        sp !== undefined && sp!.start >= bodyStart ? sp!.start - bodyStart : 0;
+      const relEnd: usize =
+        sp !== undefined && sp!.end >= bodyStart ? sp!.end - bodyStart : 0;
+      const valStr =
+        typeof lit.value === "bigint"
+          ? `I:${lit.value.toString()}`
+          : typeof lit.value === "boolean"
+            ? lit.value
+              ? "B:1"
+              : "B:0"
+            : `S:${lit.value}`;
+      enumEntries.push(
+        `${relStart}:${relEnd}:enum:${lit.owner!.enum}.${lit.owner!.member}=${valStr}`,
+      );
+    } else if (kind === "variant") {
+      const vr = tables.typing.rec(ty! as VariantType);
+      const sp = inst.types.spanById(nid);
+      const relStart: usize =
+        sp !== undefined && sp!.start >= bodyStart ? sp!.start - bodyStart : 0;
+      const relEnd: usize =
+        sp !== undefined && sp!.end >= bodyStart ? sp!.end - bodyStart : 0;
+      enumEntries.push(
+        `${relStart}:${relEnd}:var:${vr.enum}.${vr.member}:${vr.name}`,
+      );
+    }
+  }
+  enumEntries.sort();
+
   let srcSlice: string | undefined = undefined;
   if (body.start < body.end) {
     const f = tables.files.findLast((file) => body.start >= file.base);
@@ -318,6 +375,16 @@ export function instanceDigest(
   } else if (bcEntry !== undefined) {
     const entry = bcEntry!;
     if (entry.kind === "compiled") hashBytecodeChunk(entry.chunk, hash);
+  }
+  hash.update(`calls:${callEntries.length}\0`);
+  for (const ce of callEntries) {
+    hash.update(ce);
+    hash.update("\0");
+  }
+  hash.update(`enums:${enumEntries.length}\0`);
+  for (const ee of enumEntries) {
+    hash.update(ee);
+    hash.update("\0");
   }
   let seen = new Set<string>();
   hashTypeStructure(tables.typing, returnsType, hash, seen);
@@ -551,7 +618,9 @@ function decodeValueAt(
   typing: Mut<Typing>,
   c: Mut<Cursor>,
   expectedType: Type | undefined,
+  depth: usize,
 ): DecodeResult {
+  if (depth > MAX_DECODE_DEPTH) return { kind: "err" };
   if (c.at >= c.text.length) return { kind: "err" };
   const tag = c.text.slice(c.at as i64, (c.at + 1) as i64);
   c.at++;
@@ -629,7 +698,7 @@ function decodeValueAt(
         tupleElems !== undefined && i < tupleElems!.length
           ? tupleElems![i]
           : elemType;
-      const decoded = decodeValueAt(typing, c, itemExpected);
+      const decoded = decodeValueAt(typing, c, itemExpected, depth + 1);
       if (decoded.kind !== "ok") return { kind: "err" };
       items.push(decoded.value);
     }
@@ -651,14 +720,20 @@ function decodeValueAt(
         : typing.fieldsOf(lowered as ObjectType);
     let fieldTypes = new Map<string, Type>();
     for (const f of fieldList) fieldTypes.set(f.name, f.type);
+    if (count > fieldTypes.size) return { kind: "err" };
     let fields = new Map<string, Value>();
     for (let i: usize = 0; i < count; i++) {
       const key = nextField(c);
       if (key === undefined) return { kind: "err" };
       const ft = fieldTypes.get(key!);
-      const decoded = decodeValueAt(typing, c, ft);
+      if (ft === undefined || fields.has(key!)) return { kind: "err" };
+      const decoded = decodeValueAt(typing, c, ft, depth + 1);
       if (decoded.kind !== "ok") return { kind: "err" };
       fields.set(key!, decoded.value);
+    }
+    for (const f of fieldList) {
+      if (f.optional === undefined && !fields.has(f.name))
+        return { kind: "err" };
     }
     return {
       kind: "ok",
@@ -690,7 +765,7 @@ function decodeValueAt(
       }
     }
     if (memberType === undefined) return { kind: "err" };
-    const inner = decodeValueAt(typing, c, memberType);
+    const inner = decodeValueAt(typing, c, memberType, depth + 1);
     if (inner.kind !== "ok") return { kind: "err" };
     return {
       kind: "ok",
@@ -706,7 +781,7 @@ export function decodeValue(
   expectedType: Type | undefined,
 ): DecodeResult {
   let c: Cursor = { text, at: 0 };
-  const res = decodeValueAt(typing, c, expectedType);
+  const res = decodeValueAt(typing, c, expectedType, 0);
   if (res.kind !== "ok") return { kind: "err" };
   if (c.at !== text.length) return { kind: "err" };
   return res;

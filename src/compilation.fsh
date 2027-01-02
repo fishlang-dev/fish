@@ -1196,6 +1196,9 @@ export type Tables = {
   // Each top-level const's value, once computed, and those being computed, which a const reading
   // itself would meet.
   constants: Map<InstanceId, Value>;
+  // Per-const recorded comptime dependencies so transitive const reads across separate
+  // ComptimeHost instances inherit file and callee dependencies.
+  constDeps: Map<InstanceId, ComptimeDeps>;
   computing: Set<InstanceId>;
   // Every function run while compiling, whose result may be any const's, enum's or comptime
   // argument's value.
@@ -1231,6 +1234,15 @@ export type BytecodeChunk = {
 export type BytecodeEntry =
   | { kind: "compiled"; chunk: BytecodeChunk }
   | { kind: "unsupported" };
+
+export type CachedNote = { message: string; start: usize; end: usize };
+
+export type ComptimeDeps = {
+  files: Map<string, string>;
+  callees: Set<InstanceId>;
+  notes: CachedNote[];
+  uncacheable: boolean;
+};
 
 export type BytecodeCache = {
   entries: Map<InstanceId, BytecodeEntry>;
@@ -1540,6 +1552,7 @@ export function newTables({
     quoteValues: { last: 0 },
     stringArrays: new TypeMap<LiteralType, string[]>(),
     constants: new Map<InstanceId, Value>(),
+    constDeps: new Map<InstanceId, ComptimeDeps>(),
     computing: new Set<InstanceId>(),
     ranWhileCompiling: new Set<InstanceId>(),
     comptimeBytecode: {

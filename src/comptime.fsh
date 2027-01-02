@@ -304,8 +304,6 @@ export class ComptimeHost<T extends Tables> {
   // Lazily populated symbol -> InstanceId index for on-disk comptime cache callee validation.
   symbolIndex = new Map<string, InstanceId>();
   symbolIndexCount: { n: usize } = { n: 0 };
-  // Per-const recorded dependencies so transitive const reads inherit file/callee deps.
-  constDeps = new Map<InstanceId, ComptimeDeps>();
 
   constructor(tables: Mut<T>, checking?: CheckingHost) {
     this.tables = tables;
@@ -844,7 +842,7 @@ export function comptimeBody(
         let recorded = newComptimeDeps();
         for (const dep of hit!.files) recorded.files.set(dep.path, dep.sha256);
         for (const cid of hit!.calleeIds) recorded.callees.add(cid);
-        host.constDeps.set(instance, recorded);
+        host.tables.constDeps.set(instance, recorded);
         host.tables.constants.set(instance, copyValue(hit!.value));
         return hit!.value;
       }
@@ -863,7 +861,7 @@ export function comptimeBody(
           storeComptimeCache(run.host.tables, cacheKey!, encoded!, run.deps!);
         }
       }
-      run.host.constDeps.set(instance, cloneComptimeDeps(run.deps!));
+      run.host.tables.constDeps.set(instance, cloneComptimeDeps(run.deps!));
     }
     return v;
   } catch (e) {
@@ -1376,8 +1374,8 @@ class Interpreter implements BcHost {
   constant<S extends Span>(this: Mut<this>, c: InstanceId, at: Ref<S>): Value {
     if (this.deps !== undefined) {
       this.deps!.callees.add(c);
-      if (this.host.constDeps.has(c))
-        mergeComptimeDeps(this.deps!, this.host.constDeps.get(c)!);
+      if (this.host.tables.constDeps.has(c))
+        mergeComptimeDeps(this.deps!, this.host.tables.constDeps.get(c)!);
     }
     if (this.host.tables.constants.has(c))
       return this.host.tables.constants.get(c);
@@ -1395,13 +1393,25 @@ class Interpreter implements BcHost {
     this.host.tables.computing.add(c);
     const plain = this.body(c).comptime === "const";
     if (plain) this.inConst++;
+    const prevDeps: ComptimeDeps | undefined =
+      this.deps !== undefined ? cloneComptimeDeps(this.deps!) : undefined;
+    this.deps = newComptimeDeps();
+    let computedOk = false;
     try {
       const v = this.call(c, [], undefined, at);
       this.host.tables.constants.set(c, copyValue(v));
+      computedOk = true;
       return v;
     } finally {
       this.host.tables.computing.delete(c);
       if (plain) this.inConst--;
+      let restored = prevDeps;
+      if (computedOk && this.deps !== undefined) {
+        const collected = cloneComptimeDeps(this.deps!);
+        if (restored !== undefined) mergeComptimeDeps(restored!, collected);
+        this.host.tables.constDeps.set(c, collected);
+      }
+      this.deps = restored;
     }
   }
 

@@ -408,3 +408,109 @@ function fib(n: i64): i64 {
     } catch (_e) {}
   }
 });
+
+test("transitive const dependencies survive across separate ComptimeHost instances", () => {
+  const cacheDir = scratch("fish-ctcache-constdeps-cache-");
+  const pkgDir = scratch("fish-ctcache-constdeps-pkg-");
+  try {
+    folder(join(pkgDir, "data"));
+    write(
+      join(pkgDir, "fish.toml"),
+      `[package]\nname = "constdeps"\nversion = "0.1.0"\nentry = "main.fsh"\n\n[comptime]\nreads = ["data/*.txt"]\n`,
+    );
+    const txtPath = join(pkgDir, "data", "val.txt");
+    const entryPath = join(pkgDir, "main.fsh");
+    write(txtPath, "alpha");
+    write(
+      entryPath,
+      `import { readText } from "std:comptime";
+const A: string = readText("data/val.txt");
+const B: string = A + "!";
+function main(): void { console.log(B); }
+`,
+    );
+
+    // First compilation: evaluate A in one ComptimeHost and B in a second ComptimeHost.
+    let s1 = makeSession(cacheDir);
+    let m1: ReturnType<typeof analyze>;
+    try {
+      m1 = analyze(s1, readFileSync(entryPath, "utf8"), entryPath);
+    } catch (e) {
+      assert(false, `analyze 1 failed: ${e.message}`);
+      return;
+    }
+    const idA1 = findConst(m1.checked.tables, m1.checked.instances, "A");
+    const idB1 = findConst(m1.checked.tables, m1.checked.instances, "B");
+    let hostA1 = new ComptimeHost(m1.checked.tables);
+    try {
+      same(display(comptimeBody(hostA1, idA1), undefined), "alpha", "A v1");
+    } catch (e) {
+      assert(false, `comptimeBody(A) failed: ${e.message}`);
+    }
+    let hostB1 = new ComptimeHost(m1.checked.tables);
+    try {
+      same(display(comptimeBody(hostB1, idB1), undefined), "alpha!", "B v1");
+    } catch (e) {
+      assert(false, `comptimeBody(B) failed: ${e.message}`);
+    }
+
+    // Second compilation (unchanged file): evaluating B directly should hit cache.
+    const warm = evalFileConst(entryPath, "B", cacheDir);
+    same(warm.text, "alpha!", "B warm hit");
+    assert(warm.hits > 0, "B should hit cache when file is unchanged");
+
+    // Third compilation (file edited): B must invalidate because it inherited A's file dep.
+    write(txtPath, "beta");
+    const afterEdit = evalFileConst(entryPath, "B", cacheDir);
+    same(afterEdit.text, "beta!", "B recomputes after A's file changes");
+    assert(afterEdit.misses > 0, "B must miss cache after A's file changes");
+    assert(afterEdit.hits === 0, "B must not hit stale cache entry");
+  } finally {
+    try {
+      rmSync(cacheDir, { recursive: true, force: true });
+    } catch (_e) {}
+    try {
+      rmSync(pkgDir, { recursive: true, force: true });
+    } catch (_e) {}
+  }
+});
+
+test("editing an enum value referenced by a comptime function invalidates the cache", () => {
+  const cacheDir = scratch("fish-ctcache-enum-");
+  try {
+    const srcV1 = `
+enum Color {
+  Red = 1,
+  Green = 2,
+}
+function pick(): i64 {
+  return Color.Red as i64;
+}
+`;
+    const r1 = evalCall(srcV1, "pick", [], cacheDir);
+    same(r1.text, "1", "enum v1");
+    assert(r1.misses > 0, "enum v1 misses");
+
+    const r2 = evalCall(srcV1, "pick", [], cacheDir);
+    same(r2.text, "1", "enum v1 hits");
+    assert(r2.hits > 0, "enum v1 hits cache");
+
+    const srcV2 = `
+enum Color {
+  Red = 42,
+  Green = 2,
+}
+function pick(): i64 {
+  return Color.Red as i64;
+}
+`;
+    const r3 = evalCall(srcV2, "pick", [], cacheDir);
+    same(r3.text, "42", "enum v2 recomputes");
+    assert(r3.misses > 0, "edited enum value must miss cache");
+    assert(r3.hits === 0, "edited enum value must not hit stale cache");
+  } finally {
+    try {
+      rmSync(cacheDir, { recursive: true, force: true });
+    } catch (_e) {}
+  }
+});
