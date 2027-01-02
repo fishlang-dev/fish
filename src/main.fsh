@@ -330,6 +330,7 @@ import {
   isWasm,
   isWindows,
   linkerFlags,
+  parseLtoMode,
   PGO_INSTRUMENT,
   reproducibleFlags,
   pgoUse,
@@ -339,11 +340,16 @@ import {
   cpuTarget,
   staticTarget,
   testImage,
+  thinLtoCacheDir,
+  thinLtoCompileFlags,
+  thinLtoLinkFlags,
   threading,
+  validateThinLto,
   vendoredFlags,
   withFlags,
   type Container,
   type Target,
+  type ThinLtoCheck,
 } from "./target.fsh";
 import { browserFiles, loader } from "./wasi.fsh";
 import { foldIdenticalFunctions } from "./fold.fsh";
@@ -3448,6 +3454,10 @@ function readied(
           (p.manifest.devDependencies !== undefined &&
             p.manifest.devDependencies!.some((d) => d.isolated === true)),
       ));
+  const targetKey =
+    target.lto !== undefined
+      ? `${target.triple}\0${target.compile.join(" ")}\0lto=${target.lto!}`
+      : `${target.triple}\0${target.compile.join(" ")}`;
   const key =
     prepared.key === "" ||
     prepared.compilation.session.verifyContracts === true ||
@@ -3460,7 +3470,7 @@ function readied(
       ? ""
       : outputKey(
           prepared.key,
-          `${target.triple}\0${target.compile.join(" ")}`,
+          targetKey,
           target.sanitize,
           release,
           panic,
@@ -3564,12 +3574,13 @@ function readied(
   if (shim !== undefined) refuseForeignRust(effectiveTarget);
   stageEnd(made.kept.checked.tables.session, "instrument", instrumenting);
   const splitting = stageStart(made.kept.checked.tables.session);
+  const forceSplit = emitManifest || (release && target.lto === "thin");
   const rawSymbols = partSymbols(
     ir,
     made.kept.checked,
     release,
     debug || sampleMode,
-    emitManifest,
+    forceSplit,
   );
   const symbols =
     spgoRenames !== undefined
@@ -3591,7 +3602,7 @@ function readied(
     debug || sampleMode,
     made.defines,
     keeping,
-    emitManifest,
+    forceSplit,
   );
   stageEnd(session, "split", splitting);
   if (session.timings !== undefined)
@@ -4526,6 +4537,7 @@ function parts(
     "ir",
     "-",
     ...optimization(release, target),
+    ...thinLtoCompileFlags(release, target),
     "-funwind-tables",
   ];
   const unit = (name: string, text: string): Unit =>
@@ -4741,6 +4753,8 @@ function linked(
     }
     return collected;
   }
+  if (release && target.lto === "thin")
+    mkdirSync(thinLtoCacheDir(), { recursive: true });
   if (alongside) {
     const linking = stageStart(session);
     clang([
@@ -4796,6 +4810,7 @@ function linked(
         object,
         "-funwind-tables",
         ...optimization(release, target),
+        ...thinLtoCompileFlags(release, target),
         ...g,
       ],
       program,
@@ -4989,11 +5004,13 @@ function knownObjects(
   let places: usize[] = [];
   for (let i: usize = 0; i < units.length; i++) {
     const u: Ref<Unit> = units[i]!;
-    // Kept apart by backend, so `fishc watch` never takes one backend's object for the other's.
+    // Kept apart by backend and LTO mode, so `fishc watch` never mixes native, non-LTO and ThinLTO objects.
     const key =
       u.args.length === 1 && u.args[0]! === NATIVE_UNIT
         ? `${u.name}.native`
-        : u.name;
+        : u.args.includes("-flto=thin")
+          ? `${u.name}.thinlto`
+          : u.name;
     const was = known.get(key);
     if (
       u.inputs.length === 0 &&
@@ -5016,7 +5033,9 @@ function knownObjects(
     known.set(
       u.args.length === 1 && u.args[0]! === NATIVE_UNIT
         ? `${u.name}.native`
-        : u.name,
+        : u.args.includes("-flto=thin")
+          ? `${u.name}.thinlto`
+          : u.name,
       [unitText(u), made[k]!],
     );
   }
@@ -9655,6 +9674,7 @@ function clangArgs(
     ...chosen,
     ...reproducibleFlags(target, chosen),
     ...icfFlags(target, chosen, release),
+    ...thinLtoLinkFlags(target, chosen, release),
     ...buildIdFlags(target),
     ...program,
     "-x",
@@ -14469,6 +14489,12 @@ async function main(): Promise<void> {
               ? ["--app="]
               : a === "--release=size"
               ? ["--release", "--release-size"]
+              : building &&
+                  a === "--lto" &&
+                  (i + 1 >= (argsWithTimings.length as i64) ||
+                    argsWithTimings[(i + 1) as usize]!.startsWith("-") ||
+                    argsWithTimings[(i + 1) as usize]!.endsWith(".fsh"))
+                ? ["--lto=thin"]
               : formatting && a === "--diff"
                 ? ["--diff="]
                 : dbMigrating && a === "--status"
@@ -14549,6 +14575,7 @@ async function main(): Promise<void> {
           "verify-key": { type: "string" },
           release: { type: "boolean" },
           "release-size": { type: "boolean" },
+          lto: { type: "string" },
           "target-cpu": { type: "string" },
           opt: { type: "string" },
           "overflow-checks": { type: "boolean" },
@@ -18578,6 +18605,10 @@ async function main(): Promise<void> {
     fail(
       `fishc ${command ?? ""}: '--release=size' tunes a build's binary for size; build with 'fishc build --release=size'`,
     );
+  if (values.lto !== undefined && command !== "build")
+    fail(
+      `fishc ${command ?? ""}: '--lto' tunes a release build's link-time optimization; build with 'fishc build --release --lto=thin'`,
+    );
   if (values.profile === true && values["heap-profile"] === true)
     fail(
       `fishc ${command ?? ""}: '--profile' and '--heap-profile' each instrument the program on their own; build with one of them`,
@@ -18965,6 +18996,7 @@ async function main(): Promise<void> {
       "out",
       "release",
       "release-size",
+      "lto",
       "opt",
       "debug",
       "panic",
@@ -19046,6 +19078,39 @@ async function main(): Promise<void> {
       "fn-reach",
     ]);
     if (flags.some((k) => !buildAllowed.has(k))) fail(usageOf("build"));
+  }
+  const ltoMode = (() => {
+    try {
+      return parseLtoMode(values.lto);
+    } catch (e) {
+      fail((e as { message: string }).message);
+    }
+  })();
+  if (command === "build") {
+    const ltoCheck: ThinLtoCheck = {
+      lto: ltoMode,
+      release,
+      size,
+      linker: values.linker,
+      target: values.target,
+      emitC: values["emit-c"] === true,
+      emitLlvm: llvm,
+      emitAsm: asm,
+      emitObj: values["emit-obj"] === true,
+      lib: libName,
+      app: values.app !== undefined,
+      mobile: values.mobile !== undefined,
+      python: values.python === true,
+      pgExtension: values["pg-extension"] === true,
+      wasmUi: values["wasm-ui"] === true,
+      npm: values.npm === true,
+      addon: values.addon === true,
+    };
+    try {
+      validateThinLto(ltoCheck);
+    } catch (e) {
+      fail((e as { message: string }).message);
+    }
   }
   if (command === "build" && values["emit-c"] === true) {
     if (
@@ -20376,6 +20441,7 @@ async function main(): Promise<void> {
         ...sanitizing,
         package: dirname(resolve(target!)),
         opt,
+        lto: ltoMode === "thin" ? "thin" : undefined,
       };
       let platform = linking(
         instrumenting
