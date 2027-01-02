@@ -14,9 +14,11 @@ export const DEQUE_EMPTY: i64 = -1;
 // Sentinel return code for a contended steal attempt in flat integer helpers.
 export const DEQUE_ABORT: i64 = -2;
 
-// Minimum and default ring capacities (always powers of two).
+// Minimum, default, and maximum ring/worker capacities for C-ABI bounds.
 const MIN_DEQUE_CAP: i64 = 16;
 const DEFAULT_DEQUE_CAP: i64 = 1024;
+const MAX_RT_DEQUE_CAP: i64 = 1048576;
+const MAX_RT_WORKERS: i64 = 1024;
 
 // Number of local pops before checking the global queue for fairness.
 const GLOBAL_CHECK_INTERVAL: i64 = 31;
@@ -185,14 +187,19 @@ export class ChaseLevDeque {
     }
   }
 
-  // Steals up to half of this deque's elements (capped by maxItems when > 0) into dst.
+  // Steals up to half of this deque's elements (capped by maxItems when > 0 and dst's
+  // remaining capacity) into dst without ever dropping an item when dst is full.
   stealBatch(this: Ref<this>, dst: Ref<ChaseLevDeque>, maxItems: i64 = 0): i64 {
     const avail = this.len();
     if (avail <= 0) return 0;
+    const space = dst.capacity() - dst.len();
+    if (space <= 0) return 0;
     let target = (avail + 1) / 2;
     if (maxItems > 0 && target > maxItems) target = maxItems;
+    if (target > space) target = space;
     let stolen: i64 = 0;
     while (stolen < target) {
+      if (dst.len() >= dst.capacity()) break;
       const item = this.steal();
       if (item === undefined) break;
       if (!dst.push(item!)) {
@@ -491,10 +498,13 @@ export class FishSemaphore {
     const ch = new Channel<boolean>(1);
     const chForQueue = ch.clone();
     const acquired = this.#inner.waiters.update((q) => {
+      // Publish waiter presence with seq_cst before checking permits (Dekker pairing
+      // with release's seq_cst permits.add + waiterCount.load) so no wakeup is lost.
+      this.#inner.waiterCount.add(1, "seq_cst");
       if (q.length === 0 && this.#trySubPermits(n)) {
+        this.#inner.waiterCount.sub(1, "seq_cst");
         return true;
       }
-      this.#inner.waiterCount.add(1, "acq_rel");
       q.push({ needed: n, wake: chForQueue });
       return false;
     });
@@ -507,8 +517,8 @@ export class FishSemaphore {
 
   release(this: Ref<this>, n: i64 = 1): void {
     if (n <= 0) return;
-    this.#inner.permits.add(n, "acq_rel");
-    if (this.#inner.waiterCount.load("acquire") === 0) return;
+    this.#inner.permits.add(n, "seq_cst");
+    if (this.#inner.waiterCount.load("seq_cst") === 0) return;
     let toWake: Channel<boolean>[] = [];
     this.#inner.waiters.update((q) => {
       while (q.length > 0) {
@@ -517,7 +527,7 @@ export class FishSemaphore {
           break;
         }
         const waiter = q.shift()!;
-        this.#inner.waiterCount.sub(1, "acq_rel");
+        this.#inner.waiterCount.sub(1, "seq_cst");
         toWake.push(waiter.wake);
       }
     });
@@ -595,54 +605,79 @@ export class FishRwLock {
 
   async readLock(this: Ref<this>): Promise<void> {
     if (this.tryReadLock()) return;
-    while (true) {
+    const ch = new Channel<boolean>(1);
+    const chForQueue = ch.clone();
+    const acquired = this.#inner.waiters.update((q) => {
+      if (q.length === 0 && this.tryReadLock()) return true;
+      q.push({ isWriter: false, wake: chForQueue });
+      return false;
+    });
+    if (acquired) {
+      ch.close();
+      return;
+    }
+    // Ownership is handed off directly by readUnlock/writeUnlock before sending on ch.
+    await ch.receive();
+  }
+
+  async writeLock(this: Ref<this>): Promise<void> {
+    if (this.tryWriteLock()) return;
+    this.#inner.waitingWriters.add(1, "seq_cst");
+    try {
       const ch = new Channel<boolean>(1);
       const chForQueue = ch.clone();
       const acquired = this.#inner.waiters.update((q) => {
-        if (q.length === 0 && this.tryReadLock()) return true;
-        q.push({ isWriter: false, wake: chForQueue });
+        if (this.tryWriteLock()) return true;
+        q.push({ isWriter: true, wake: chForQueue });
         return false;
       });
       if (acquired) {
         ch.close();
         return;
       }
+      // Ownership (state = -1) is handed off directly before sending on ch.
       await ch.receive();
-    }
-  }
-
-  async writeLock(this: Ref<this>): Promise<void> {
-    if (this.tryWriteLock()) return;
-    this.#inner.waitingWriters.add(1, "acq_rel");
-    try {
-      while (true) {
-        const ch = new Channel<boolean>(1);
-        const chForQueue = ch.clone();
-        const acquired = this.#inner.waiters.update((q) => {
-          if (this.tryWriteLock()) return true;
-          q.push({ isWriter: true, wake: chForQueue });
-          return false;
-        });
-        if (acquired) {
-          ch.close();
-          return;
-        }
-        await ch.receive();
-      }
     } finally {
-      this.#inner.waitingWriters.sub(1, "acq_rel");
+      this.#inner.waitingWriters.sub(1, "seq_cst");
     }
   }
 
-  #wakeNext(this: Ref<this>): void {
+  readUnlock(this: Ref<this>): void {
+    const prev = this.#inner.state.sub(1, "acq_rel");
+    if (prev !== 1) return;
+    // Last active reader released: hand off ownership directly to the front waiter(s).
     let toWake: Channel<boolean>[] = [];
     this.#inner.waiters.update((q) => {
       if (q.length === 0) return;
       if (q[0].isWriter) {
-        toWake.push(q.shift()!.wake);
-      } else {
-        while (q.length > 0 && !q[0].isWriter) {
+        if (
+          this.#inner.state.compareExchange(0, -1, "acq_rel", "acquire") === 0
+        ) {
           toWake.push(q.shift()!.wake);
+        }
+      } else {
+        let readerBatch: i64 = 0;
+        while (
+          (readerBatch as usize) < q.length &&
+          !q[readerBatch as usize].isWriter
+        ) {
+          readerBatch += 1;
+        }
+        let cur = this.#inner.state.load("acquire");
+        while (cur >= 0) {
+          const observed = this.#inner.state.compareExchange(
+            cur,
+            cur + readerBatch,
+            "acq_rel",
+            "acquire",
+          );
+          if (observed === cur) {
+            for (let i: i64 = 0; i < readerBatch; i += 1) {
+              toWake.push(q.shift()!.wake);
+            }
+            break;
+          }
+          cur = observed;
         }
       }
     });
@@ -652,16 +687,31 @@ export class FishRwLock {
     }
   }
 
-  readUnlock(this: Ref<this>): void {
-    const prev = this.#inner.state.sub(1, "acq_rel");
-    if (prev === 1) {
-      this.#wakeNext();
-    }
-  }
-
   writeUnlock(this: Ref<this>): void {
-    this.#inner.state.store(0, "release");
-    this.#wakeNext();
+    // Perform direct ownership handoff under waiters lock before clearing state so
+    // queued readers or writers never deadlock behind waitingWriters.
+    let toWake: Channel<boolean>[] = [];
+    this.#inner.waiters.update((q) => {
+      if (q.length === 0) {
+        this.#inner.state.store(0, "release");
+        return;
+      }
+      if (q[0].isWriter) {
+        // Keep state === -1 and hand exclusive write ownership directly to the next writer.
+        toWake.push(q.shift()!.wake);
+      } else {
+        let readerBatch: i64 = 0;
+        while (q.length > 0 && !q[0].isWriter) {
+          toWake.push(q.shift()!.wake);
+          readerBatch += 1;
+        }
+        this.#inner.state.store(readerBatch, "release");
+      }
+    });
+    for (let i: usize = 0; i < toWake.length; i += 1) {
+      toWake[i].trySend(true);
+      toWake[i].close();
+    }
   }
 
   async withRead<T>(this: Ref<this>, fn: () => Promise<T>): Promise<T> {
@@ -723,6 +773,7 @@ type ExecutorInner = {
   localPops: Atomic<i64>;
   globalPops: Atomic<i64>;
   idleWorkers: Atomic<i64>;
+  started: Atomic<boolean>;
   shutdown: Atomic<boolean>;
   wake: Channel<boolean>;
 };
@@ -929,6 +980,7 @@ export class FishExecutor {
       localPops: new Atomic<i64>(0),
       globalPops: new Atomic<i64>(0),
       idleWorkers: new Atomic<i64>(0),
+      started: new Atomic<boolean>(false),
       shutdown: new Atomic<boolean>(false),
       wake: new Channel<boolean>(count * 4),
     });
@@ -936,10 +988,15 @@ export class FishExecutor {
     this.#workers = new Lock<JoinHandle<void>[]>([]);
   }
 
-  // Starts the worker pool tasks. Must be called inside an async context.
+  // Starts the worker pool tasks at most once. Rejects post-shutdown restarts.
   async start(this: Ref<this>): Promise<void> {
-    const alreadyStarted = this.#workers.update((ws) => ws.length > 0);
-    if (alreadyStarted) return;
+    if (this.#inner.shutdown.load("acquire")) return;
+    if (
+      this.#inner.started.compareExchange(false, true, "acq_rel", "relaxed") !==
+      false
+    ) {
+      return;
+    }
     const count = this.#inner.numWorkers;
     let handles: JoinHandle<void>[] = [];
     for (let w: i64 = 0; w < count; w += 1) {
@@ -974,6 +1031,9 @@ export class FishExecutor {
 
   // Runs fn on the executor and awaits its completion, returning its value.
   async blockOn<T>(this: Ref<this>, fn: () => T): Promise<T> {
+    if (this.#inner.shutdown.load("acquire")) {
+      panic("FishExecutor.blockOn called after shutdown");
+    }
     await this.start();
     const out = shared<{ slot: Lock<T[]> }>({ slot: new Lock<T[]>([]) });
     const outRef = out.clone();
@@ -1048,6 +1108,14 @@ function enqueueTask(
   state: shared<ExecutorInner>,
   fnBox: (() => void)[],
 ): FishTaskHandle {
+  if (state.shutdown.load("acquire")) {
+    const done = new Channel<boolean>(1);
+    done.close();
+    const finished = shared<TaskFinishedFlag>({
+      done: new Atomic<boolean>(true),
+    });
+    return new FishTaskHandle(-1, done, finished);
+  }
   const taskId = state.nextTaskId.add(1, "relaxed");
   const done = new Channel<boolean>(1);
   const doneForHandle = done.clone();
@@ -1112,7 +1180,9 @@ const gExecPool = lazy(() => new Lock<GlobalExecPool | undefined>(undefined));
 
 export function rtDequeNew(capacity: i64): i64 {
   const id = gDequeNextId.add(1, "relaxed");
-  const dq = new ChaseLevDeque(capacity > 0 ? capacity : DEFAULT_DEQUE_CAP);
+  let cap = capacity > 0 ? capacity : DEFAULT_DEQUE_CAP;
+  if (cap > MAX_RT_DEQUE_CAP) cap = MAX_RT_DEQUE_CAP;
+  const dq = new ChaseLevDeque(cap);
   gDeques.update((m) => {
     m.set(id, dq);
   });
@@ -1176,8 +1246,9 @@ export function rtDequeFree(handle: i64): void {
 }
 
 export function rtExecInit(numWorkers: i64, queueCap: i64): i32 {
-  if (numWorkers < 1) return -1;
-  const cap = queueCap > 0 ? queueCap : DEFAULT_DEQUE_CAP;
+  if (numWorkers < 1 || numWorkers > MAX_RT_WORKERS) return -1;
+  let cap = queueCap > 0 ? queueCap : DEFAULT_DEQUE_CAP;
+  if (cap > MAX_RT_DEQUE_CAP) cap = MAX_RT_DEQUE_CAP;
   let queues: ChaseLevDeque[] = [];
   for (let i: i64 = 0; i < numWorkers; i += 1) {
     queues.push(new ChaseLevDeque(cap));
@@ -1268,7 +1339,17 @@ export function rtExecNext(workerId: i64, outTaskId: MutPtr<i64>): i32 {
 export function rtExecComplete(): void {
   gExecPool.update((slot) => {
     if (slot !== undefined) {
-      slot!.pendingTasks.sub(1, "acq_rel");
+      let cur = slot!.pendingTasks.load("acquire");
+      while (cur > 0) {
+        const prev = slot!.pendingTasks.compareExchange(
+          cur,
+          cur - 1,
+          "acq_rel",
+          "acquire",
+        );
+        if (prev === cur) break;
+        cur = prev;
+      }
     }
   });
 }

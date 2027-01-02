@@ -647,6 +647,333 @@ test("4b. std:interleave exhaustively verifies FishSemaphore acquire/release sta
   );
 });
 
+test("4c. std:interleave verifies FishSemaphore waiterCount + waiters Dekker protocol", async () => {
+  // Models the exact FishSemaphore slow-path protocol:
+  // acquire(): under waiters lock, increment waiterCount before checking permits; park if 0.
+  // release(): increment permits, then check waiterCount; if > 0, take waiters lock and wake.
+  // Verifies zero lost wakeups (no deadlocks) across every bounded interleaving.
+  const res = await exploreInterleavings(
+    async (m: Model) => {
+      const permits = m.atomic(0, "permits");
+      const waiterCount = m.atomic(0, "waiterCount");
+      const waiterQueued = m.atomic(0, "waiterQueued");
+      const waitersLock = m.lock("waitersLock");
+      const wake = m.channel<i64>(1, "wake");
+      const acquired = m.atomic(0, "acquired");
+
+      const pA = permits.clone();
+      const wcA = waiterCount.clone();
+      const wqA = waiterQueued.clone();
+      const wlA = waitersLock.clone();
+      const wkA = wake.clone();
+      const acqA = acquired.clone();
+      m.spawn("acquirer", async () => {
+        let gotDirect = false;
+        await wlA.lock("acq.lock");
+        await wcA.fetchAdd(1, "acq.inc_waiters");
+        const cur = await pA.load("acq.load_permits");
+        if (cur > 0) {
+          const cas = await pA.compareExchange(cur, cur - 1, "acq.cas_permits");
+          if (cas.exchanged) {
+            await wcA.fetchSub(1, "acq.dec_waiters");
+            gotDirect = true;
+          }
+        }
+        if (!gotDirect) {
+          await wqA.store(1, "acq.enqueue");
+        }
+        await wlA.unlock("acq.unlock");
+        if (!gotDirect) {
+          await wkA.recv("acq.park");
+        }
+        await acqA.store(1, "acq.done");
+      });
+
+      const pR = permits.clone();
+      const wcR = waiterCount.clone();
+      const wqR = waiterQueued.clone();
+      const wlR = waitersLock.clone();
+      const wkR = wake.clone();
+      m.spawn("releaser", async () => {
+        await pR.fetchAdd(1, "rel.add_permits");
+        const wc = await wcR.load("rel.load_waiters");
+        if (wc > 0) {
+          let shouldWake = false;
+          await wlR.lock("rel.lock");
+          const queued = await wqR.load("rel.check_q");
+          if (queued === 1) {
+            const cur = await pR.load("rel.load_permits");
+            if (cur > 0) {
+              const cas = await pR.compareExchange(cur, cur - 1, "rel.cas_permits");
+              if (cas.exchanged) {
+                await wqR.store(0, "rel.dequeue");
+                await wcR.fetchSub(1, "rel.dec_waiters");
+                shouldWake = true;
+              }
+            }
+          }
+          await wlR.unlock("rel.unlock");
+          if (shouldWake) {
+            await wkR.trySend(1, "rel.wake");
+          }
+        }
+      });
+
+      await m.run();
+      m.check(
+        acquired.peek() === 1,
+        "acquirer must always acquire without lost wakeup",
+      );
+      m.check(
+        permits.peek() === 0,
+        `expected 0 permits left, got ${String(permits.peek())}`,
+      );
+      m.check(
+        waiterCount.peek() === 0,
+        `expected 0 waiters left, got ${String(waiterCount.peek())}`,
+      );
+    },
+    { maxPreemptions: 3, deduplicateStates: true },
+  );
+
+  assert(
+    res.ok,
+    res.failure !== undefined
+      ? `FishSemaphore Dekker interleaving failed: ${res.failure!.message}`
+      : "FishSemaphore Dekker interleaving failed",
+  );
+  assert(
+    res.schedulesExplored > 1,
+    `expected multiple interleavings explored, got ${String(res.schedulesExplored)}`,
+  );
+});
+
+test("4d. std:interleave verifies FishRwLock [R1, W2] direct-ownership handoff without deadlock", async () => {
+  // Models W0 holding write lock while R1 queues first and W2 queues behind R1 ([R1, W2]).
+  // W0.writeUnlock() hands direct read ownership (state = 1) to R1 while leaving W2 queued;
+  // R1.readUnlock() hands direct write ownership (state = -1) to W2.
+  const res = await exploreInterleavings(
+    async (m: Model) => {
+      const state = m.atomic(-1, "rw_state");
+      const r1Queued = m.atomic(0, "r1_queued");
+      const w2Queued = m.atomic(0, "w2_queued");
+      const wl = m.lock("rw_waiters");
+      const r1Wake = m.channel<i64>(1, "r1_wake");
+      const w2Wake = m.channel<i64>(1, "w2_wake");
+      const r1Done = m.atomic(0, "r1_done");
+      const w2Done = m.atomic(0, "w2_done");
+      const violations = m.atomic(0, "violations");
+
+      const s0 = state.clone();
+      const r1q0 = r1Queued.clone();
+      const w2q0 = w2Queued.clone();
+      const wl0 = wl.clone();
+      const r1w0 = r1Wake.clone();
+      const w2w0 = w2Wake.clone();
+      m.spawn("W0_unlock", async () => {
+        let wakeR1 = false;
+        let wakeW2 = false;
+        await wl0.lock("w0.lock");
+        if ((await r1q0.load("w0.chk_r1")) === 1) {
+          await r1q0.store(0, "w0.pop_r1");
+          await s0.store(1, "w0.handoff_r1");
+          wakeR1 = true;
+        } else if ((await w2q0.load("w0.chk_w2")) === 1) {
+          await w2q0.store(0, "w0.pop_w2");
+          wakeW2 = true;
+        } else {
+          await s0.store(0, "w0.unlock_free");
+        }
+        await wl0.unlock("w0.unlock");
+        if (wakeR1) await r1w0.trySend(1, "w0.wake_r1");
+        if (wakeW2) await w2w0.trySend(1, "w0.wake_w2");
+      });
+
+      const s1 = state.clone();
+      const r1q1 = r1Queued.clone();
+      const w2q1 = w2Queued.clone();
+      const wl1 = wl.clone();
+      const r1w1 = r1Wake.clone();
+      const w2w1 = w2Wake.clone();
+      const r1d1 = r1Done.clone();
+      const v1 = violations.clone();
+      m.spawn("R1_read", async () => {
+        let gotDirect = false;
+        await wl1.lock("r1.lock");
+        const cur = await s1.load("r1.load_s");
+        const w2q = await w2q1.load("r1.chk_w2");
+        if (cur >= 0 && w2q === 0) {
+          const cas = await s1.compareExchange(cur, cur + 1, "r1.cas_acq");
+          if (cas.exchanged) gotDirect = true;
+        }
+        if (!gotDirect) {
+          await r1q1.store(1, "r1.enqueue");
+        }
+        await wl1.unlock("r1.unlock");
+        if (!gotDirect) {
+          await r1w1.recv("r1.park");
+        }
+        if ((await s1.load("r1.verify")) <= 0) {
+          await v1.fetchAdd(1, "r1.violation");
+        }
+        await r1d1.store(1, "r1.done");
+        const prev = await s1.fetchSub(1, "r1.sub");
+        if (prev === 1) {
+          let wakeW2 = false;
+          await wl1.lock("r1.rel_lock");
+          if ((await w2q1.load("r1.rel_chk_w2")) === 1) {
+            const cas = await s1.compareExchange(0, -1, "r1.handoff_w2");
+            if (cas.exchanged) {
+              await w2q1.store(0, "r1.pop_w2");
+              wakeW2 = true;
+            }
+          }
+          await wl1.unlock("r1.rel_unlock");
+          if (wakeW2) await w2w1.trySend(1, "r1.wake_w2");
+        }
+      });
+
+      const s2 = state.clone();
+      const r1q2 = r1Queued.clone();
+      const w2q2 = w2Queued.clone();
+      const wl2 = wl.clone();
+      const r1w2 = r1Wake.clone();
+      const w2w2 = w2Wake.clone();
+      const w2d2 = w2Done.clone();
+      const v2 = violations.clone();
+      m.spawn("W2_write", async () => {
+        let gotDirect = false;
+        await wl2.lock("w2.lock");
+        const cas = await s2.compareExchange(0, -1, "w2.cas_acq");
+        if (cas.exchanged) {
+          gotDirect = true;
+        } else {
+          await w2q2.store(1, "w2.enqueue");
+        }
+        await wl2.unlock("w2.unlock");
+        if (!gotDirect) {
+          await w2w2.recv("w2.park");
+        }
+        if ((await s2.load("w2.verify")) !== -1) {
+          await v2.fetchAdd(1, "w2.violation");
+        }
+        await w2d2.store(1, "w2.done");
+        let wakeR1 = false;
+        await wl2.lock("w2.rel_lock");
+        if ((await r1q2.load("w2.rel_chk_r1")) === 1) {
+          await r1q2.store(0, "w2.pop_r1");
+          await s2.store(1, "w2.handoff_r1");
+          wakeR1 = true;
+        } else {
+          await s2.store(0, "w2.unlock_free");
+        }
+        await wl2.unlock("w2.rel_unlock");
+        if (wakeR1) await r1w2.trySend(1, "w2.wake_r1");
+      });
+
+      await m.run();
+      m.check(violations.peek() === 0, "RwLock direct handoff violated exclusion");
+      m.check(r1Done.peek() === 1, "R1 must complete without deadlock");
+      m.check(w2Done.peek() === 1, "W2 must complete without deadlock");
+      m.check(state.peek() === 0, `expected final state 0, got ${String(state.peek())}`);
+    },
+    { maxPreemptions: 2, deduplicateStates: true },
+  );
+
+  assert(
+    res.ok,
+    res.failure !== undefined
+      ? `FishRwLock [R1, W2] handoff interleaving failed: ${res.failure!.message}`
+      : "FishRwLock [R1, W2] handoff interleaving failed",
+  );
+  assert(
+    res.schedulesExplored > 1,
+    `expected multiple interleavings explored, got ${String(res.schedulesExplored)}`,
+  );
+});
+
+test("4e. stealBatch preserves items on full dst, start() is idempotent, and post-shutdown spawn does not hang", async () => {
+  // stealBatch into a completely full dst must steal 0 and leave src untouched.
+  const src = new ChaseLevDeque(16);
+  const dst = new ChaseLevDeque(16);
+  for (let i: i64 = 0; i < 16; i += 1) {
+    assert(dst.push(100 + i), "fill dst");
+  }
+  for (let i: i64 = 0; i < 8; i += 1) {
+    assert(src.push(i), "fill src");
+  }
+  assert(src.stealBatch(dst) === 0, "stealBatch into full dst must steal 0");
+  assert(src.len() === 8, "src must retain all 8 items when dst is full");
+
+  // Pop 2 slots from dst -> stealBatch must steal at most 2, preserving the other 6 in src.
+  assert(dst.pop() === 115, "make room 1");
+  assert(dst.pop() === 114, "make room 2");
+  const moved = src.stealBatch(dst);
+  assert(moved === 2, `expected 2 stolen into 2 free slots, got ${String(moved)}`);
+  assert(src.len() === 6, `expected 6 remaining in src, got ${String(src.len())}`);
+  assert(dst.len() === 16, "dst must now be full");
+  assert(src.steal() === 2, "next FIFO item in src must be 2 (0 and 1 were stolen)");
+
+  // Concurrent start() calls must be idempotent and never spawn duplicate workers.
+  const exec = new FishExecutor(2, 32);
+  await exec.start();
+  await exec.start();
+  const v = await exec.blockOn(() => 123);
+  assert(v === 123, `expected 123, got ${String(v)}`);
+  await exec.shutdown();
+
+  // Spawning after shutdown must return an immediately finished handle and never hang.
+  const postHandle = exec.spawn(() => {});
+  assert(postHandle.isFinished(), "post-shutdown handle must be immediately finished");
+  await postHandle.join();
+
+  // C-ABI bounds checks and non-underflowing complete.
+  assert(fsh_fish_exec_init(0, 32) === -1, "0 workers must be rejected");
+  assert(fsh_fish_exec_init(99999, 32) === -1, "excessive workers must be rejected");
+  assert(fsh_fish_exec_init(2, 32) === 0, "valid init");
+  fsh_fish_exec_complete();
+  assert(fsh_fish_exec_pending() === 0, "pending must never underflow below 0");
+  fsh_fish_exec_shutdown();
+
+  // Real FishRwLock [R1, W2] handoff under active writer contention.
+  const rw = new FishRwLock();
+  await rw.writeLock();
+  const order = shared<{ log: Lock<string[]> }>({ log: new Lock<string[]>([]) });
+  const rwR1 = rw.clone();
+  const ordR1 = order.clone();
+  const r1Task = spawn(
+    (async () => {
+      await rwR1.readLock();
+      ordR1.log.update((xs) => {
+        xs.push("R1");
+      });
+      rwR1.readUnlock();
+    })(),
+  );
+  await yieldNow();
+  const rwW2 = rw.clone();
+  const ordW2 = order.clone();
+  const w2Task = spawn(
+    (async () => {
+      await rwW2.writeLock();
+      ordW2.log.update((xs) => {
+        xs.push("W2");
+      });
+      rwW2.writeUnlock();
+    })(),
+  );
+  await yieldNow();
+  rw.writeUnlock();
+  try {
+    await r1Task.join();
+    await w2Task.join();
+  } catch (e) {
+    assert(false, `RwLock [R1, W2] task panicked: ${e.message}`);
+  }
+  const doneCount = order.log.update((xs) => xs.length);
+  assert(doneCount === 2, `expected both R1 and W2 to finish, got ${String(doneCount)}`);
+});
+
 // ============================================================================
 // 5. Flat C-ABI Entry Points, --runtime-unit executor=fish, and --emit-obj
 // ============================================================================
