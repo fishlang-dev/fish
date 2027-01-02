@@ -56,6 +56,7 @@ const SLAB_OFF_BUMP: usize = 48;
 const SLAB_OFF_PREV: usize = 56;
 const SLAB_OFF_NEXT: usize = 64;
 const SLAB_OFF_LIST_KIND: usize = 72;
+const SLAB_OFF_INFLIGHT: usize = 80;
 const SLAB_OFF_BITMAP: usize = 96;
 const SLAB_BITMAP_WORDS: usize = 16;
 
@@ -124,6 +125,7 @@ const TC_OFF_SPARE_HEAD: usize = 8;
 const TC_OFF_SPARE_COUNT: usize = 16;
 const TC_OFF_ACTIVE_BASE: usize = 24;
 const TC_OFF_FULL_BASE: usize = 136;
+const TC_OFF_MANAGED: usize = 248;
 
 // Per-thread pointer to this thread's ThreadCache page (0 until first allocation).
 @threadLocal
@@ -251,6 +253,22 @@ function atomicSwapUsizeAt(addr: usize, desired: usize): usize {
   }
 }
 
+function atomicAddUsizeAt(addr: usize, delta: usize): usize {
+  unsafe {
+    return atomicFetchAdd(addr as MutPtr<usize>, delta, "acq_rel");
+  }
+}
+
+function atomicSubUsizeAt(addr: usize, delta: usize): usize {
+  unsafe {
+    return atomicFetchSub(addr as MutPtr<usize>, delta, "acq_rel");
+  }
+}
+
+function waitSlabInflightZero(slab: usize): void {
+  while (atomicLoadUsizeAt(slab + SLAB_OFF_INFLIGHT) !== 0) {}
+}
+
 function atomicCasI64At(addr: usize, expected: i64, desired: i64): i64 {
   unsafe {
     return atomicCompareExchange(
@@ -347,6 +365,7 @@ function ensureThreadCache(): usize {
   writeUsize(page, TC_OFF_TID, id);
   writeUsize(page, TC_OFF_SPARE_HEAD, 0);
   writeI64(page, TC_OFF_SPARE_COUNT, 0);
+  writeI64(page, TC_OFF_MANAGED, 0);
   for (let cls: usize = 0; cls < (NUM_SIZE_CLASSES as usize); cls += 1) {
     writeUsize(page, TC_OFF_ACTIVE_BASE + cls * 8, 0);
     writeUsize(page, TC_OFF_FULL_BASE + cls * 8, 0);
@@ -358,8 +377,11 @@ function ensureThreadCache(): usize {
 }
 
 // Returns the calling thread's opaque ThreadCache pointer for runtime thread-exit registration.
+// Marks the ThreadCache as OS-destructor managed so scavenge/purge never unmaps it prematurely.
 export function fishAllocThreadState(): MutPtr<u8> {
-  return unsafe { ensureThreadCache() as MutPtr<u8> };
+  const tc = ensureThreadCache();
+  if (tc !== 0) writeI64(tc, TC_OFF_MANAGED, 1);
+  return unsafe { tc as MutPtr<u8> };
 }
 
 function currentTidIfAny(): usize {
@@ -622,6 +644,7 @@ function acquireEmptySlab(tc: usize = 0): usize {
 
 // Returns an empty slab directly to the central spare pool, or unmaps it back to the OS if full.
 function releaseEmptySlabToCentral(slab: usize): void {
+  waitSlabInflightZero(slab);
   writeI64(slab, SLAB_OFF_CLASS, -1);
   atomicStoreUsizeAt(slab + SLAB_OFF_OWNER, 0);
   writeI64(slab, SLAB_OFF_LIVE, 0);
@@ -651,6 +674,7 @@ function releaseEmptySlabToCentral(slab: usize): void {
 // Returns a completely empty slab (liveCount == 0, remoteFreeHead == 0) to TLS spare pool,
 // central spare pool, or unmaps it back to the OS.
 function releaseEmptySlab(tc: usize, slab: usize): void {
+  waitSlabInflightZero(slab);
   writeI64(slab, SLAB_OFF_CLASS, -1);
   atomicStoreUsizeAt(slab + SLAB_OFF_OWNER, 0);
   writeI64(slab, SLAB_OFF_LIVE, 0);
@@ -685,6 +709,7 @@ function initSlab(slab: usize, cls: i64, tid: usize): void {
   writeUsize(slab, SLAB_OFF_PREV, 0);
   writeUsize(slab, SLAB_OFF_NEXT, 0);
   writeI64(slab, SLAB_OFF_LIST_KIND, LIST_NONE);
+  atomicStoreUsizeAt(slab + SLAB_OFF_INFLIGHT, 0);
   for (let w: usize = 0; w < SLAB_BITMAP_WORDS; w += 1) {
     writeU64(slab, SLAB_OFF_BITMAP + w * 8, 0 as u64);
   }
@@ -711,6 +736,7 @@ function adoptAbandonedSlab(
 
     drainRemoteFree(slab);
     if (readI64(slab, SLAB_OFF_LIVE) === 0) {
+      waitSlabInflightZero(slab);
       initSlab(slab, cls, tid);
       slabListPush(tc, cls, LIST_ACTIVE, slab);
       return true;
@@ -961,9 +987,10 @@ export function fishFree(ptr: MutPtr<u8>): void {
       return;
     }
 
-    // Cross-thread path: lock-free Treiber push onto the slab's remote free stack.
-    // Because `liveCount` stays >= 1 until drained, the slab cannot be unmapped while this
-    // CAS loop executes.
+    // Cross-thread path: pin the slab via SLAB_OFF_INFLIGHT before the Treiber CAS so neither
+    // the owning thread nor another remote freer can recycle or unmap `base` until we finish
+    // checking `SLAB_OFF_OWNER` and `gAbandonedLock` below.
+    atomicAddUsizeAt(base + SLAB_OFF_INFLIGHT, 1);
     const remoteAddr = base + SLAB_OFF_REMOTE_FREE;
     let head = atomicLoadUsizeAt(remoteAddr);
     while (true) {
@@ -974,11 +1001,12 @@ export function fishFree(ptr: MutPtr<u8>): void {
     }
     recordFreeStats(blockSize);
 
-    // Dekker fence paired with fishAllocThreadExit(): if the owning thread abandoned this slab
+    // Dekker fence paired with abandonSlabList(): if the owning thread abandoned this slab
     // (ownerTid == 0), drain its remote queue under gAbandonedLock and reclaim it when empty.
     atomicFence("seq_cst");
     if (atomicLoadUsizeAt(base + SLAB_OFF_OWNER) === 0) {
       abandonedLock();
+      let reclaim = false;
       if (
         atomicLoadUsizeAt(base + SLAB_OFF_OWNER) === 0 &&
         readI64(base, SLAB_OFF_LIST_KIND) === LIST_ABANDONED
@@ -986,13 +1014,17 @@ export function fishFree(ptr: MutPtr<u8>): void {
         drainRemoteFree(base);
         if (readI64(base, SLAB_OFF_LIVE) === 0) {
           abandonedListRemoveLocked(cls, base);
-          abandonedUnlock();
-          releaseEmptySlabToCentral(base);
-          return;
+          reclaim = true;
         }
       }
       abandonedUnlock();
+      atomicSubUsizeAt(base + SLAB_OFF_INFLIGHT, 1);
+      if (reclaim) {
+        releaseEmptySlabToCentral(base);
+      }
+      return;
     }
+    atomicSubUsizeAt(base + SLAB_OFF_INFLIGHT, 1);
     return;
   }
 
@@ -1088,6 +1120,7 @@ function abandonSlabList(cls: i64, start: usize): void {
 export function fishAllocThreadExitState(state: MutPtr<u8>): void {
   const tc = unsafe { state as usize };
   if (tc === 0) return;
+  writeI64(tc, TC_OFF_MANAGED, 0);
   if (unsafe { tlsCache } === tc) {
     unsafe {
       tlsCache = 0;
@@ -1109,13 +1142,35 @@ export function fishAllocThreadExitState(state: MutPtr<u8>): void {
     abandonSlabList(cls, activeHead);
     abandonSlabList(cls, fullHead);
   }
+  atomicStoreUsizeAt(tc + SLAB_OFF_INFLIGHT, 0);
   releaseEmptySlabToCentral(tc);
 }
 
 // Reclaims the calling thread's ThreadCache and abandons any still-live slabs.
+// If the ThreadCache is owned by an OS thread-exit destructor (TC_OFF_MANAGED != 0), flushes and
+// abandons its slabs while leaving the ThreadCache page alive for the OS destructor to recycle.
 export function fishAllocThreadExit(): void {
   const tc = unsafe { tlsCache };
   if (tc === 0) return;
+  if (readI64(tc, TC_OFF_MANAGED) !== 0) {
+    let spare = readUsize(tc, TC_OFF_SPARE_HEAD);
+    writeUsize(tc, TC_OFF_SPARE_HEAD, 0);
+    writeI64(tc, TC_OFF_SPARE_COUNT, 0);
+    while (spare !== 0) {
+      const next = readUsize(spare, SLAB_OFF_NEXT);
+      releaseEmptySlabToCentral(spare);
+      spare = next;
+    }
+    for (let cls: i64 = 0; cls < NUM_SIZE_CLASSES; cls += 1) {
+      const activeHead = listHeadGet(tc, cls, LIST_ACTIVE);
+      const fullHead = listHeadGet(tc, cls, LIST_FULL);
+      listHeadSet(tc, cls, LIST_ACTIVE, 0);
+      listHeadSet(tc, cls, LIST_FULL, 0);
+      abandonSlabList(cls, activeHead);
+      abandonSlabList(cls, fullHead);
+    }
+    return;
+  }
   unsafe {
     tlsCache = 0;
   }
@@ -1123,8 +1178,8 @@ export function fishAllocThreadExit(): void {
 }
 
 // Drains remote frees on all slabs owned by the calling thread, releasing empty slabs and
-// unmapping all thread-local spare slabs back to the OS. If the thread owns no live slabs,
-// its ThreadCache page is also unmapped.
+// unmapping all thread-local spare slabs back to the OS. Unmanaged ThreadCache pages with no
+// live slabs are also unmapped; OS-destructor managed ThreadCaches remain alive until thread exit.
 export function fishAllocScavengeThread(): void {
   const tc = getThreadCacheIfAny();
   if (tc === 0) return;
@@ -1155,12 +1210,13 @@ export function fishAllocScavengeThread(): void {
   writeI64(tc, TC_OFF_SPARE_COUNT, 0);
   while (spare !== 0) {
     const next = readUsize(spare, SLAB_OFF_NEXT);
+    waitSlabInflightZero(spare);
     writeU64(spare, SLAB_OFF_MAGIC, SLAB_MAGIC_DEAD);
     gStatSlabsUnmapped.add(1);
     osUnmapAligned(spare, SLAB_SIZE);
     spare = next;
   }
-  if (!hasLiveSlabs) {
+  if (!hasLiveSlabs && readI64(tc, TC_OFF_MANAGED) === 0) {
     unsafe {
       tlsCache = 0;
     }
