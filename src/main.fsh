@@ -947,8 +947,10 @@ function daemonBuild(r: Ref<DaemonRequest>, kept: Kept | undefined): Served {
       warnings = made.warnings;
       next = made.kept;
     } else {
+      let ds = sessionWith(r.locked, false);
+      ds.reachableOnly = true;
       let made = builtKept(
-        sessionWith(r.locked, false),
+        ds,
         r.file,
         r.out,
         r.release,
@@ -2932,6 +2934,8 @@ export function built(
     preparedUnits = prepareManifestUnits(split.cached);
     programDefs = irDefinedSymbols(split.program);
   }
+  const hasSampleTarget = sampleTarget !== undefined;
+  const effectiveTarget = sampleTarget ?? target;
   const collected = linked(
     building,
     natives,
@@ -2940,7 +2944,7 @@ export function built(
     release,
     libs,
     shim,
-    sampleTarget ?? target,
+    effectiveTarget,
     leaks,
     debug,
     undefined,
@@ -2953,13 +2957,13 @@ export function built(
         ? ""
         : runtimeUnitCacheKey(building.runtimeUnits!);
     const flags = manifestFlags(
-      target.cc ?? building.cc ?? "clang",
+      effectiveTarget.cc ?? building.cc ?? "clang",
       building.layoutSeed,
       rtKey,
       building.build,
-      target,
+      effectiveTarget,
       release,
-      debug,
+      debug || hasSampleTarget,
       leaks,
       panic,
       profile,

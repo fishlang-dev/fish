@@ -396,7 +396,7 @@ function isValidRepo(repo) {
 function join(...args) {
   let parts = [];
   for (const arg of args) {
-    if ((size_fsh1(arg) > 0)) {
+    if ((size_fsh11580765(arg) > 0)) {
       parts.push(arg);
     }
   }
@@ -460,14 +460,14 @@ function basename(path, suffix = null) {
   let start = 0;
   let end = $fsh.ar("-", 0, 1, "i64", "std:path:193:18", "negate");
   let matchedSlash = true;
-  if ((((suffix != null) && (size_fsh1(suffix) > 0)) && (size_fsh1(suffix) <= size_fsh1(path)))) {
+  if ((((suffix != null) && (size_fsh11580765(suffix) > 0)) && (size_fsh11580765(suffix) <= size_fsh11580765(path)))) {
     if ((suffix === path)) {
       return "";
     }
-    let extIdx = $fsh.ar("-", size_fsh1(suffix), 1, "i64", "std:path:197:23");
+    let extIdx = $fsh.ar("-", size_fsh11580765(suffix), 1, "i64", "std:path:197:23");
     let firstNonSlashEnd = $fsh.ar("-", 0, 1, "i64", "std:path:198:33", "negate");
-    for (let i = $fsh.ar("-", size_fsh1(path), 1, "i64", "std:path:199:23"); (i >= 0); (i = $fsh.ar("-", i, 1, "i64", "std:path:199:47"))) {
-      const code = at_fsh1(path, i);
+    for (let i = $fsh.ar("-", size_fsh11580765(path), 1, "i64", "std:path:199:23"); (i >= 0); (i = $fsh.ar("-", i, 1, "i64", "std:path:199:47"))) {
+      const code = at_fsh11580765(path, i);
       if ((code === 47)) {
         if ((!matchedSlash)) {
           (start = $fsh.ar("+", i, 1, "i64", "std:path:203:19"));
@@ -479,7 +479,7 @@ function basename(path, suffix = null) {
           (firstNonSlashEnd = $fsh.ar("+", i, 1, "i64", "std:path:209:30"));
         }
         if ((extIdx >= 0)) {
-          if ((code === at_fsh1(suffix, extIdx))) {
+          if ((code === at_fsh11580765(suffix, extIdx))) {
             if (((extIdx = $fsh.ar("-", extIdx, 1, "i64", "std:path:213:17")) === $fsh.ar("-", 0, 1, "i64", "std:path:213:30", "negate"))) {
               (end = i);
             }
@@ -494,13 +494,13 @@ function basename(path, suffix = null) {
       (end = firstNonSlashEnd);
     } else {
       if ((end === $fsh.ar("-", 0, 1, "i64", "std:path:222:22", "negate"))) {
-        (end = size_fsh1(path));
+        (end = size_fsh11580765(path));
       }
     }
     return path.slice(start, end);
   }
-  for (let i = $fsh.ar("-", size_fsh1(path), 1, "i64", "std:path:225:21"); (i >= 0); (i = $fsh.ar("-", i, 1, "i64", "std:path:225:45"))) {
-    if ((at_fsh1(path, i) === 47)) {
+  for (let i = $fsh.ar("-", size_fsh11580765(path), 1, "i64", "std:path:225:21"); (i >= 0); (i = $fsh.ar("-", i, 1, "i64", "std:path:225:45"))) {
+    if ((at_fsh11580765(path, i) === 47)) {
       if ((!matchedSlash)) {
         (start = $fsh.ar("+", i, 1, "i64", "std:path:228:17"));
         break;
@@ -529,18 +529,18 @@ function firstToken(text) {
   }
   return trimmed.slice(0, $fsh.cast(i, "usize", "i64", "setup-fish/src/main.fsh:114:27")).toLowerCase();
 }
-function size_fsh1(s) {
+function size_fsh11580765(s) {
   return $fsh.cast(s.length, "usize", "i64", "std:path:5:10");
 }
 function normalize(path) {
-  if ((size_fsh1(path) === 0)) {
+  if ((size_fsh11580765(path) === 0)) {
     return ".";
   }
-  const $v_isAbsolute = (at_fsh1(path, 0) === 47);
-  const trailingSeparator = (at_fsh1(path, $fsh.ar("-", size_fsh1(path), 1, "i64", "std:path:119:38")) === 47);
-  let out = normalizeString(path, (!$v_isAbsolute));
-  if ((size_fsh1(out) === 0)) {
-    if ($v_isAbsolute) {
+  const isAbsolute = (at_fsh11580765(path, 0) === 47);
+  const trailingSeparator = (at_fsh11580765(path, $fsh.ar("-", size_fsh11580765(path), 1, "i64", "std:path:119:38")) === 47);
+  let out = normalizeString(path, (!isAbsolute));
+  if ((size_fsh11580765(out) === 0)) {
+    if (isAbsolute) {
       return "/";
     }
     return (trailingSeparator ? "./" : ".");
@@ -548,13 +548,13 @@ function normalize(path) {
   if (trailingSeparator) {
     (out = (out + "/"));
   }
-  return ($v_isAbsolute ? ("/" + out) : out);
+  return (isAbsolute ? ("/" + out) : out);
 }
 const const_CLANG_CANDIDATES$const = $fsh.once(function () {
   return ["clang", "clang-21", "clang-20", "clang-19", "clang-18", "clang-17", "clang-16", "clang-15"];
 });
-function at_fsh1(s, i) {
-  return (((i >= 0) && (i < size_fsh1(s))) ? $fsh.cast($fsh.at(s, $fsh.cast(i, "i64", "usize", "std:path:10:48"), "std:path:10:35").charCodeAt(0), "u16", "i64", "std:path:10:35") : $fsh.ar("-", 0, 1, "i64", "std:path:10:70", "negate"));
+function at_fsh11580765(s, i) {
+  return (((i >= 0) && (i < size_fsh11580765(s))) ? $fsh.cast($fsh.at(s, $fsh.cast(i, "i64", "usize", "std:path:10:48"), "std:path:10:35").charCodeAt(0), "u16", "i64", "std:path:10:35") : $fsh.ar("-", 0, 1, "i64", "std:path:10:70", "negate"));
 }
 function normalizeString(path, allowAboveRoot) {
   let res = "";
@@ -562,9 +562,9 @@ function normalizeString(path, allowAboveRoot) {
   let lastSlash = $fsh.ar("-", 0, 1, "i64", "std:path:26:24", "negate");
   let dots = 0;
   let code = 0;
-  for (let i = 0; (i <= size_fsh1(path)); (i = $fsh.ar("+", i, 1, "i64", "std:path:29:41"))) {
-    if ((i < size_fsh1(path))) {
-      (code = at_fsh1(path, i));
+  for (let i = 0; (i <= size_fsh11580765(path)); (i = $fsh.ar("+", i, 1, "i64", "std:path:29:41"))) {
+    if ((i < size_fsh11580765(path))) {
+      (code = at_fsh11580765(path, i));
     } else {
       if ((code === 47)) {
         break;
@@ -576,21 +576,21 @@ function normalizeString(path, allowAboveRoot) {
       if (((lastSlash === $fsh.ar("-", i, 1, "i64", "std:path:34:25")) || (dots === 1))) {
       } else {
         if ((dots === 2)) {
-          if (((((size_fsh1(res) < 2) || (lastSegmentLength !== 2)) || (at_fsh1(res, $fsh.ar("-", size_fsh1(res), 1, "i64", "std:path:39:19")) !== 46)) || (at_fsh1(res, $fsh.ar("-", size_fsh1(res), 2, "i64", "std:path:40:19")) !== 46))) {
-            if ((size_fsh1(res) > 2)) {
-              const lastSlashIndex = $fsh.ar("-", $fsh.ar("-", size_fsh1(res), lastSegmentLength, "i64", "std:path:43:36"), 1, "i64", "std:path:43:36");
+          if (((((size_fsh11580765(res) < 2) || (lastSegmentLength !== 2)) || (at_fsh11580765(res, $fsh.ar("-", size_fsh11580765(res), 1, "i64", "std:path:39:19")) !== 46)) || (at_fsh11580765(res, $fsh.ar("-", size_fsh11580765(res), 2, "i64", "std:path:40:19")) !== 46))) {
+            if ((size_fsh11580765(res) > 2)) {
+              const lastSlashIndex = $fsh.ar("-", $fsh.ar("-", size_fsh11580765(res), lastSegmentLength, "i64", "std:path:43:36"), 1, "i64", "std:path:43:36");
               if ((lastSlashIndex === $fsh.ar("-", 0, 1, "i64", "std:path:44:36", "negate"))) {
                 (res = "");
                 (lastSegmentLength = 0);
               } else {
                 (res = res.slice(0, lastSlashIndex));
-                (lastSegmentLength = $fsh.ar("-", $fsh.ar("-", size_fsh1(res), 1, "i64", "std:path:49:35"), lastSlashOf(res), "i64", "std:path:49:35"));
+                (lastSegmentLength = $fsh.ar("-", $fsh.ar("-", size_fsh11580765(res), 1, "i64", "std:path:49:35"), lastSlashOf(res), "i64", "std:path:49:35"));
               }
               (lastSlash = i);
               (dots = 0);
               continue;
             } else {
-              if ((size_fsh1(res) !== 0)) {
+              if ((size_fsh11580765(res) !== 0)) {
                 (res = "");
                 (lastSegmentLength = 0);
                 (lastSlash = i);
@@ -600,11 +600,11 @@ function normalizeString(path, allowAboveRoot) {
             }
           }
           if (allowAboveRoot) {
-            (res = ((size_fsh1(res) > 0) ? (res + "/..") : ".."));
+            (res = ((size_fsh11580765(res) > 0) ? (res + "/..") : ".."));
             (lastSegmentLength = 2);
           }
         } else {
-          if ((size_fsh1(res) > 0)) {
+          if ((size_fsh11580765(res) > 0)) {
             (res = ((res + "/") + path.slice($fsh.ar("+", lastSlash, 1, "i64", "std:path:67:57"), i)));
           } else {
             (res = path.slice($fsh.ar("+", lastSlash, 1, "i64", "std:path:68:31"), i));
@@ -625,8 +625,8 @@ function normalizeString(path, allowAboveRoot) {
   return res;
 }
 function lastSlashOf(s) {
-  for (let i = $fsh.ar("-", size_fsh1(s), 1, "i64", "std:path:14:16"); (i >= 0); (($fshOld) => (i = $fsh.ar("-", $fshOld, 1, "i64", "std:path:14:37"), $fshOld))(i)) {
-    if ((at_fsh1(s, i) === 47)) {
+  for (let i = $fsh.ar("-", size_fsh11580765(s), 1, "i64", "std:path:14:16"); (i >= 0); (($fshOld) => (i = $fsh.ar("-", $fshOld, 1, "i64", "std:path:14:37"), $fshOld))(i)) {
+    if ((at_fsh11580765(s, i) === 47)) {
       return i;
     }
   }

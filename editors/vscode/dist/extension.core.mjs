@@ -181,11 +181,11 @@ function normalize(path) {
   if ((size(path) === 0)) {
     return ".";
   }
-  const $v_isAbsolute = (at(path, 0) === 47);
+  const isAbsolute = (at(path, 0) === 47);
   const trailingSeparator = (at(path, $fsh.ar("-", size(path), 1, "i64", "std:path:119:38")) === 47);
-  let out = normalizeString(path, (!$v_isAbsolute));
+  let out = normalizeString(path, (!isAbsolute));
   if ((size(out) === 0)) {
-    if ($v_isAbsolute) {
+    if (isAbsolute) {
       return "/";
     }
     return (trailingSeparator ? "./" : ".");
@@ -193,7 +193,7 @@ function normalize(path) {
   if (trailingSeparator) {
     (out = (out + "/"));
   }
-  return ($v_isAbsolute ? ("/" + out) : out);
+  return (isAbsolute ? ("/" + out) : out);
 }
 function normalizeString(path, allowAboveRoot) {
   let res = "";

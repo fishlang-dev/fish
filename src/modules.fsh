@@ -3492,7 +3492,7 @@ function settledUniques(all: Mut<Linked[]>): Set<string> {
         !d.type && (d.fixed || (!elsewhere && !taken.has(d.name)))
           ? d.name
           : apart(d.name, all[li]!.path);
-      if (taken.has(unique)) {
+      if (!d.fixed && taken.has(unique)) {
         let probe: usize = 1;
         while (taken.has(`${unique}${probe}`)) probe++;
         unique = `${unique}${probe}`;

@@ -3960,7 +3960,8 @@ class Codegen implements PrintHost, CodegenHost {
         ? at - this.tables.files[fi as usize]!.base
         : at;
     const key = `fnid:${body.name}@${localOffset}`;
-    const n = this.stableId("fnid", key, key);
+    const owner = `fnid:${body.start}`;
+    const n = this.stableId("fnid", key, owner);
     const name = `@fsh.fnid.${n}`;
     this.fnIdGlobals.set(bodyId, name);
     this.globals.push(`${name} = internal constant i8 0, align 2`);
