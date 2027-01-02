@@ -230,6 +230,7 @@ import {
   type NpmPackageMeta,
 } from "./npm.fsh";
 import { pythonOf, PYTHON_SHIM_C } from "./python.fsh";
+import { PG_PANIC_HOOK, pgExtensionOf } from "./pgext.fsh";
 import { componentOf } from "./component.fsh";
 import { JNI_SHIM_C, mobileOf, typeName, type Mobile } from "./mobile.fsh";
 import {
@@ -1763,6 +1764,7 @@ function compiledIn(
   ownership: boolean = false,
   sampleProfile: boolean = false,
   fnReach: boolean = false,
+  exportPanicHook?: string,
 ): Compiled {
   let program = compilation;
   program.session.build = buildFor(program.session.build, undefined, release);
@@ -1796,6 +1798,7 @@ function compiledIn(
     failed,
     keep,
     fnReach,
+    exportPanicHook,
   });
 }
 
@@ -2059,6 +2062,8 @@ export function buildLibrary(
   glue?: string,
   glueFlags: string[] = [],
   glueShim?: string,
+  exportPanicHook?: string,
+  bundleLoader?: string,
 ): { warnings: CompileError[]; looked: string[] } {
   const src = readFileSync(file, "utf8");
   let { core, caches } = apart(session);
@@ -2078,6 +2083,13 @@ export function buildLibrary(
     false,
     debug,
     looked,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    exportPanicHook,
   );
   const pieces: Ref<string[]> = made.ir;
   const ir = pieces.join("\n");
@@ -2162,6 +2174,7 @@ export function buildLibrary(
       const extension = darwin ? "dylib" : "so";
       const cGluePath =
         glue !== undefined && !glue!.endsWith(".fsh") ? glue! : glueShim;
+      const useBundle = darwin && bundleLoader !== undefined;
       const glued =
         glue === undefined
           ? [...none]
@@ -2169,8 +2182,13 @@ export function buildLibrary(
               ...(cGluePath !== undefined
                 ? [...glueFlags, "-x", "c", cGluePath!, "-x", "none"]
                 : none),
-              ...(darwin ? ["-undefined", "dynamic_lookup"] : none),
+              ...(darwin && !useBundle
+                ? ["-undefined", "dynamic_lookup"]
+                : none),
             ];
+      const sharedKind = useBundle
+        ? ["-bundle", "-bundle_loader", bundleLoader!]
+        : ["-shared"];
       const written =
         glue === undefined
           ? join(dirname(out), `lib${name}.${extension}`)
@@ -2183,7 +2201,7 @@ export function buildLibrary(
           ...target.link,
           ...chosen,
           ...reproducibleFlags(target, chosen),
-          "-shared",
+          ...sharedKind,
           "-fPIC",
           "-pthread",
           "-x",
@@ -12450,6 +12468,155 @@ function buildPython(
   }
 }
 
+// Runs `pg_config <flag>` and returns its trimmed stdout, or undefined on failure.
+function pgConfigQuery(pgConfig: string, flag: string): string | undefined {
+  const res = spawnSync(pgConfig, [flag]);
+  if (res.status !== 0) return undefined;
+  return new TextDecoder().decode(res.stdout).trim();
+}
+
+// Splits `pg_config --cppflags` into individual compiler flags, skipping any `-isysroot <dir>`
+// whose SDK path does not exist on the host.
+function pgCppFlags(raw: string): string[] {
+  let parts = raw
+    .split(/\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  let out: string[] = [];
+  let i: usize = 0;
+  while (i < parts.length) {
+    const token = parts[i]!;
+    if (token === "-isysroot" && i + 1 < parts.length) {
+      const sdk = parts[i + 1]!;
+      if (existsSync(sdk)) {
+        out.push(token);
+        out.push(sdk);
+      }
+      i += 2;
+      continue;
+    }
+    out.push(token);
+    i++;
+  }
+  return out;
+}
+
+// `fishc build --pg-extension`: builds a PostgreSQL C extension from a Fish file's `@pg` or
+// exported functions, writing `<name>.dylib` (or `<name>.so`), `<name>.control`, and
+// `<name>--<version>.sql` into `out` (or beside `file` when omitted). Gives the exit code.
+/** @throws {IoError} */
+function buildPgExtension(
+  session: BuildSession,
+  file: string,
+  out: string | undefined,
+  release: boolean,
+  debug: boolean,
+): i64 {
+  const src = readFileSync(file, "utf8");
+  const outDir = resolve(out ?? dirname(file));
+  const extName = basename(file, ".fsh");
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(extName)) {
+    console.error(
+      `fishc build: a Postgres extension name must be a SQL identifier, which '${extName}' isn't; rename the file`,
+    );
+    return 1;
+  }
+
+  let version = "0.1.0";
+  const manifestFile = findManifest(dirname(resolve(file)));
+  if (manifestFile !== undefined) {
+    try {
+      const m = loadManifest(manifestFile!);
+      if (m.version.length > 0) version = m.version;
+    } catch {
+      // Keep default version when no valid manifest version is present.
+    }
+  }
+
+  let glueFlags: string[] = [];
+  let bundleLoader: string | undefined = undefined;
+  const customInclude = process.env.FISH_PG_INCLUDEDIR;
+  if (customInclude !== undefined && customInclude!.trim().length > 0) {
+    glueFlags.push(`-I${customInclude!.trim()}`);
+  } else {
+    const pgConfig = which("pg_config");
+    if (pgConfig === undefined) {
+      console.error(
+        "fishc build: '--pg-extension' needs Postgres server headers from 'pg_config' on PATH (or set FISH_PG_INCLUDEDIR to a Postgres server include directory)",
+      );
+      return 1;
+    }
+    const incServer = pgConfigQuery(pgConfig!, "--includedir-server");
+    if (incServer === undefined || incServer!.length === 0) {
+      console.error(
+        "fishc build: 'pg_config --includedir-server' failed; install PostgreSQL server development headers",
+      );
+      return 1;
+    }
+    glueFlags.push(`-I${incServer!}`);
+    const cpp = pgConfigQuery(pgConfig!, "--cppflags");
+    if (cpp !== undefined && cpp!.length > 0) {
+      for (const f of pgCppFlags(cpp!)) glueFlags.push(f);
+    }
+    if (process.platform === "darwin") {
+      const binDir = pgConfigQuery(pgConfig!, "--bindir");
+      if (binDir !== undefined && binDir!.length > 0) {
+        const pgBin = join(binDir!, "postgres");
+        if (existsSync(pgBin)) bundleLoader = pgBin;
+      }
+    }
+  }
+
+  const dir = scratchDir("fishc-pg-");
+  const entry = join(dir, "pgext.fsh");
+  const gluePath = join(dir, "pgext_glue.c");
+  try {
+    mkdirSync(outDir, { recursive: true });
+    const from = relative(dir, resolve(file));
+    const made = pgExtensionOf(
+      src,
+      from.startsWith(".") ? from : `./${from}`,
+      extName,
+      version,
+    );
+    writeFileSync(entry, made.fish);
+    writeFileSync(gluePath, made.glue);
+    const suffix = process.platform === "darwin" ? "dylib" : "so";
+    const libPath = join(outDir, `${extName}.${suffix}`);
+    const warnings = buildLibrary(
+      session,
+      entry,
+      libPath,
+      "shared",
+      release,
+      "unwind",
+      [],
+      hostTarget(),
+      debug,
+      gluePath,
+      glueFlags,
+      undefined,
+      PG_PANIC_HOOK,
+      bundleLoader,
+    ).warnings;
+    for (const w of warnings) console.error(painted(w, file, src, "warning"));
+    writeFileSync(join(outDir, `${extName}.control`), made.control);
+    writeFileSync(join(outDir, `${extName}--${version}.sql`), made.sql);
+    return 0;
+  } catch (e) {
+    if (e instanceof CompileError)
+      console.error(
+        existsSync(entry)
+          ? painted(e, entry, readFileSync(entry, "utf8"))
+          : painted(e, file, src),
+      );
+    else console.error((e as { message: string }).message);
+    return 1;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // `fishc build --target wasm32-wasip2`: the file's `@component.export` classes as a WebAssembly
 // component, importing its `@component.import` interfaces, `<name>.wasm` unless `out` says where,
 // with the WIT it is typed by beside it, `.wit` in place of `.wasm`. The file's exports are a
@@ -13530,6 +13697,7 @@ async function main(): Promise<void> {
           "npm-version": { type: "string" },
           "npm-platform-pkg": { type: "boolean" },
           python: { type: "boolean" },
+          "pg-extension": { type: "boolean" },
           mobile: { type: "string" },
           arena: { type: "string" },
           types: { type: "boolean" },
@@ -17674,6 +17842,7 @@ async function main(): Promise<void> {
       values.addon === true ||
       values.npm === true ||
       values.python === true ||
+      values["pg-extension"] === true ||
       values.target === "js")
   )
     fail(
@@ -17691,6 +17860,7 @@ async function main(): Promise<void> {
       values.addon === true ||
       values.npm === true ||
       values.python === true ||
+      values["pg-extension"] === true ||
       values.target === "js")
   )
     fail(
@@ -17714,6 +17884,7 @@ async function main(): Promise<void> {
       values.addon === true ||
       values.npm === true ||
       values.python === true ||
+      values["pg-extension"] === true ||
       values.target === "js" ||
       values.target === "wasm32-wasip2")
   )
@@ -17743,6 +17914,7 @@ async function main(): Promise<void> {
       values.addon === true ||
       values.npm === true ||
       values.python === true ||
+      values["pg-extension"] === true ||
       values.target === "js" ||
       values.target === "wasm32-wasip2")
   )
@@ -17774,6 +17946,7 @@ async function main(): Promise<void> {
       values.addon === true ||
       values.npm === true ||
       values.python === true ||
+      values["pg-extension"] === true ||
       values.target === "js" ||
       values.target === "wasm32-wasip2")
   )
@@ -17829,6 +18002,7 @@ async function main(): Promise<void> {
       "emit-types",
       "mobile",
       "python",
+      "pg-extension",
       "addon",
       "cache",
       "npm",
@@ -18450,6 +18624,7 @@ async function main(): Promise<void> {
       values.addon === true ||
       values.npm === true ||
       values.python === true ||
+      values["pg-extension"] === true ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
@@ -18482,6 +18657,7 @@ async function main(): Promise<void> {
       file === undefined ||
       values.addon === true ||
       values.npm === true ||
+      values["pg-extension"] === true ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
@@ -18497,6 +18673,29 @@ async function main(): Promise<void> {
       fail(usageOf("build"));
     process.exit(
       buildPython(sessionFor(), file!, values.out, release, debugInfo),
+    );
+  }
+  if (command === "build" && values["pg-extension"] === true) {
+    if (
+      file === undefined ||
+      values.addon === true ||
+      values.npm === true ||
+      values.python === true ||
+      lib !== undefined ||
+      llvm ||
+      values.static === true ||
+      values.target !== undefined ||
+      values.sanitize !== undefined ||
+      values["pgo-instrument"] === true ||
+      values.pgo !== undefined ||
+      values["pgo-from"] !== undefined ||
+      leaks ||
+      profile !== false ||
+      links.length > 0
+    )
+      fail(usageOf("build"));
+    process.exit(
+      buildPgExtension(sessionFor(), file!, values.out, release, debugInfo),
     );
   }
   if (

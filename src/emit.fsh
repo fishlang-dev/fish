@@ -74,6 +74,7 @@ export interface CodegenHost extends PrintHost {
   targetFeatures: Set<string>;
   panic: "unwind" | "abort";
   library: boolean;
+  exportPanicHook: string | undefined;
   sources: Source[];
   newlines: Map<string, usize[]>;
   refusals: Map<string, usize>;
@@ -1631,6 +1632,7 @@ export type Options = {
   release: boolean;
   panic: "unwind" | "abort";
   library?: boolean;
+  exportPanicHook?: string;
   fuzz?: boolean;
   sources?: Source[];
   harness?: boolean;
