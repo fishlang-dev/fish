@@ -1070,6 +1070,8 @@ export const STD_MODULES: Record<string, string> = {
   compiler: readText("src/std/modules/compiler.fsh"),
   // Deterministic simulation controls, imported as std:sim. Active when FISH_SIM_SEED is set.
   sim: readText("src/std/modules/sim.fsh"),
+  // Pure-Fish bounded exhaustive interleaving model checker, imported as std:interleave.
+  interleave: readText("src/std/modules/interleave.fsh"),
   // Standard input as a global module, stdin.lines() and the rest, reading through readLine's
   // buffer so readers can be mixed.
   stdin: readText("src/std/modules/stdin.fsh"),
@@ -1246,6 +1248,7 @@ export const STD_ONLY = new Set<string>([
   "admin",
   "acme",
   "actors",
+  "interleave",
 ]);
 
 // Exports of a std module that Node's module of the same name lacks, as `<module>.<name>`: only

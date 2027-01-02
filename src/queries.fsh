@@ -69,6 +69,7 @@ import {
   type Kept,
 } from "./incremental.fsh";
 import { load, type Loaded, type Module } from "./modules.fsh";
+import { enforceBoundaries } from "./boundaries.fsh";
 import { withMissingImports, type ImportSource } from "./completion.fsh";
 import { frameShape } from "./layout.fsh";
 import { movedStmt } from "./nodes.fsh";
@@ -239,6 +240,7 @@ function preparedFrom(
     open,
   );
   stopAfter(compilation.session, "parse");
+  enforceBoundaries(loaded);
   // Every file the load read, which is what the cached check is keyed by.
   let contents = loadedContents(loaded, looked, manifest, manifestText, open);
   // The files comptime may read, in every package the program's files are in, key it too,
