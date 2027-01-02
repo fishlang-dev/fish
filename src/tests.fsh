@@ -2497,12 +2497,17 @@ async function runTestsCore(
           simHits++;
           cachedHit[at] = true;
           took[at] = 0;
-          done.push({
-            passed: true,
-            output: cached!.output,
-            skip: cached!.skip,
-            budgets: cached!.budgets,
-          });
+          let hitOutcome: Outcome =
+            test.expect !== undefined
+              ? printed(cached!.stdout, test.expect!)
+              : {
+                  passed: true,
+                  output: cached!.output,
+                  skip: cached!.skip,
+                };
+          if (cached!.budgets !== undefined && cached!.budgets!.length > 0)
+            hitOutcome.budgets = cached!.budgets;
+          done.push(hitOutcome);
           continue;
         }
         simMisses++;

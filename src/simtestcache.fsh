@@ -2,7 +2,7 @@
 // `cacheDir()/sim-tests/` keyed by the binary hash, test identity, simulation seed,
 // property seed, runtime reporting flags, args, stdin, allowlisted env, snapshot hashes,
 // and host platform/architecture.
-import { createHash, randomUUID } from "std:crypto";
+import { createHash, randomUUID, type Hash } from "std:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -137,6 +137,11 @@ export function hashBytes(bytes: Ref<Uint8Array | null>): string {
   return hash.digest("hex");
 }
 
+// Feeds a length-prefixed string field into `hash` so embedded delimiters cannot collide.
+function feed(hash: Mut<Hash>, s: string): void {
+  hash.update(`${s.length}:${s}\0`);
+}
+
 // SHA-256 hex digest of all staged `.snap` files in `dir`, sorted by name, or "" if none.
 export function hashSnapshotDir(dir: string): string {
   if (dir === "" || !existsSync(dir)) return "";
@@ -145,9 +150,12 @@ export function hashSnapshotDir(dir: string): string {
     if (names.length === 0) return "";
     names.sort();
     let hash = createHash("sha256");
+    hash.update(`files:${names.length}\0`);
     for (const name of names) {
-      hash.update(`${name}\0`);
-      hash.update(readFileSync(join(dir, name)));
+      const content = readFileSync(join(dir, name));
+      feed(hash, name);
+      hash.update(`${content.length}:`);
+      hash.update(content);
       hash.update("\0");
     }
     return hash.digest("hex");
@@ -186,23 +194,26 @@ export function canonicalEnv(entries: Ref<[string, string][]>): [string, string]
 // Computes the SHA-256 hex cache key for a deterministic simulation test execution.
 export function simTestKey(input: Ref<SimTestKeyInput>): string {
   let hash = createHash("sha256");
-  hash.update(`v${SIM_TEST_CACHE_VERSION}\0`);
-  hash.update(`bin:${input.binaryHash}\0`);
-  hash.update(`id:${input.testId}\0`);
-  hash.update(`sim:${input.simSeed}\0`);
-  hash.update(`prop:${input.propSeed}\0`);
-  hash.update(`leaks:${input.leaks ? "1" : "0"}\0`);
-  hash.update(`allocs:${input.allocs ? "1" : "0"}\0`);
-  hash.update(`budget:${input.budgetReport ? "1" : "0"}\0`);
-  hash.update(`args:${input.args.length}\0`);
-  for (const arg of input.args) hash.update(`${arg}\0`);
-  hash.update(`stdin:${input.stdinHash}\0`);
+  feed(hash, `v${SIM_TEST_CACHE_VERSION}`);
+  feed(hash, input.binaryHash);
+  feed(hash, input.testId);
+  feed(hash, input.simSeed);
+  feed(hash, input.propSeed);
+  feed(hash, input.leaks ? "1" : "0");
+  feed(hash, input.allocs ? "1" : "0");
+  feed(hash, input.budgetReport ? "1" : "0");
+  feed(hash, String(input.args.length));
+  for (const arg of input.args) feed(hash, arg);
+  feed(hash, input.stdinHash);
   const env = canonicalEnv(input.env);
-  hash.update(`env:${env.length}\0`);
-  for (const pair of env) hash.update(`${pair[0]}=${pair[1]}\0`);
-  hash.update(`snap:${input.snapshotHash}\0`);
-  hash.update(`os:${input.os}\0`);
-  hash.update(`arch:${input.arch}\0`);
+  feed(hash, String(env.length));
+  for (const pair of env) {
+    feed(hash, pair[0]);
+    feed(hash, pair[1]);
+  }
+  feed(hash, input.snapshotHash);
+  feed(hash, input.os);
+  feed(hash, input.arch);
   return hash.digest("hex");
 }
 

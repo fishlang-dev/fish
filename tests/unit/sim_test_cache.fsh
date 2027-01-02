@@ -166,6 +166,43 @@ test("simTestKey hashes every sound input and canonicalizes allowlisted env orde
   );
 });
 
+test("simTestKey and hashSnapshotDir are collision-resistant against delimiter injection", () => {
+  const base = baseKeyInput();
+  const envA: [string, string][] = [["A", "B=C"]];
+  const envB: [string, string][] = [["A=B", "C"]];
+  assert(
+    simTestKey({ ...base.clone(), env: envA }) !==
+      simTestKey({ ...base.clone(), env: envB }),
+    "env key/value split around '=' must not collide",
+  );
+  assert(
+    simTestKey({ ...base.clone(), args: ["a\x00b", "c"] }) !==
+      simTestKey({ ...base.clone(), args: ["a", "b\x00c"] }),
+    "args containing null bytes must not collide across boundaries",
+  );
+  const dir = scratch("fish-simcache-snap-collision-");
+  try {
+    const dirA = join(dir, "a");
+    const dirB = join(dir, "b");
+    try {
+      mkdirSync(dirA, { recursive: true });
+      mkdirSync(dirB, { recursive: true });
+    } catch (e) {
+      assert(false, `mkdirSync failed: ${e.message}`);
+    }
+    write(join(dirA, "1.snap"), "ab");
+    write(join(dirA, "2.snap"), "c");
+    write(join(dirB, "1.snap"), "a");
+    write(join(dirB, "2.snap"), "bc");
+    assert(
+      hashSnapshotDir(dirA) !== hashSnapshotDir(dirB),
+      "distinct snapshot file contents must not collide",
+    );
+  } finally {
+    removed(dir);
+  }
+});
+
 test("isSimCacheEligibleSource excludes host-subprocess, ffi, sqlite, and opted-out tests", () => {
   assert(
     isSimCacheEligibleSource('test("pure", () => { assert(1 + 1 === 2); });'),
@@ -637,6 +674,82 @@ test(
       assert(
         subStats.hits === 0 && subStats.misses === 0 && subStats.writes === 0,
         "host-subprocess test must be excluded from sim cache",
+      );
+
+      // 11. Doc example `test.expect` is still checked on cache hit; changing it fails cleanly.
+      const docBin = join(dir, "fake-doc-tests");
+      const docCounter = join(dir, "doc-count.txt");
+      writeCounterBinary(docBin, docCounter, 0, "doc-v1");
+      const docMatchTests: Test[] = [
+        {
+          name: "doc example",
+          module: { file: "pure.fsh", path: srcFile },
+          index: 0,
+          async: false,
+          timeout: undefined,
+          leaks: false,
+          expect: ["seed=1 run=1"],
+        },
+      ];
+      let docStats1 = emptySimCacheStats();
+      const docCode1 = await runTestsWithStats(
+        running,
+        docBin,
+        docMatchTests,
+        order,
+        dir,
+        opts,
+        known,
+        times,
+        failing,
+        savedSeeds,
+        failingSeeds,
+        docStats1,
+      );
+      assert(docCode1 === 0, `matching doc expect should pass, got ${docCode1}`);
+      assert(
+        docStats1.hits === 0 && docStats1.misses === 1 && docStats1.writes === 1,
+        "first doc example run should populate sim cache",
+      );
+
+      const docMismatchTests: Test[] = [
+        {
+          name: "doc example",
+          module: { file: "pure.fsh", path: srcFile },
+          index: 0,
+          async: false,
+          timeout: undefined,
+          leaks: false,
+          expect: ["something else"],
+        },
+      ];
+      let docStats2 = emptySimCacheStats();
+      let docFailing = new Set<usize>();
+      const docCode2 = await runTestsWithStats(
+        running,
+        docBin,
+        docMismatchTests,
+        order,
+        dir,
+        opts,
+        known,
+        times,
+        docFailing,
+        savedSeeds,
+        failingSeeds,
+        docStats2,
+      );
+      assert(
+        docCode2 === 1,
+        `changed test.expect on cached entry must fail, got ${docCode2}`,
+      );
+      assert(
+        docFailing.has(0),
+        "changed test.expect failure must be recorded in failing set",
+      );
+      assert(
+        readCount(docCounter) === 1,
+        `cached stdout should be checked without re-running binary, got ${readCount(docCounter)}`,
       );
     } finally {
       removed(dir);
