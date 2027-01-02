@@ -29,6 +29,16 @@ import {
 import { catalogued, CompileError, type Source } from "./diag.fsh";
 import { message } from "./messages.fsh";
 import { NODE_MODULES } from "./noderesolve.fsh";
+import {
+  discoverNpmTsForSpecifier,
+  insideTsFile,
+  lookupNpmNativeLock,
+  npmLockRootFor,
+  npmSourceDigest,
+  writeNpmNativeLock,
+  type NpmCompileMode,
+  type NpmNativeRecord,
+} from "./npm_native_lock.fsh";
 import { jsDeclaration, jsOverloads, referenced } from "./js.fsh";
 import {
   DeclarationReader,
@@ -307,6 +317,10 @@ export function load(
         ? undefined
         : resolvePackages(entry, compilation.session.locking),
   );
+  if (compilation.session.nativeNpmRoots !== undefined) {
+    for (const root of compilation.session.nativeNpmRoots!)
+      loader.addNativeNpmRoot(root);
+  }
   try {
     loader.visit(compilation, read, entry, src, entry);
   } catch (e) {
@@ -519,10 +533,32 @@ class Loader {
   nodeWorkers: string[] = [];
   // Fingerprinted static assets registered by `router.static(..., { embed: true, fingerprint: true })`.
   assets: FingerprintedAssets = newFingerprintedAssets();
+  // Real paths of npm package directories whose `.ts` sources compile natively as Fish modules.
+  nativeNpmRoots: string[] = [];
 
   constructor(entry: string, fish: FishPackage[] | undefined) {
     this.entry = entry;
     this.fish = fish;
+  }
+
+  addNativeNpmRoot(this: Mut<this>, dir: string): void {
+    const real = realPathOr(dir);
+    for (const existing of this.nativeNpmRoots)
+      if (existing === real) return;
+    this.nativeNpmRoots.push(real);
+  }
+
+  nativeNpmRootOf(this: Ref<this>, key: string): string | undefined {
+    if (this.nativeNpmRoots.length === 0) return undefined;
+    const real = realPathOr(key);
+    for (const root of this.nativeNpmRoots) {
+      if (real === root || real.startsWith(`${root}/`)) return root;
+    }
+    return undefined;
+  }
+
+  isNativeNpmFile(this: Ref<this>, key: string): boolean {
+    return this.nativeNpmRootOf(key) !== undefined;
   }
 
   /** @throws {CompileError | Error | IoError} */
@@ -979,16 +1015,26 @@ class Loader {
     }
     if (path.startsWith(MEMORY))
       throw catalogued("E0901", "modules.oneFile", [specifier], s.start, s.end);
-    if (!/^\.\.?(\/|$)/.test(specifier))
+    if (!/^\.\.?(\/|$)/.test(specifier)) {
+      const nativeMod = this.tryNativeNpm(cx, read, path, specifier);
+      if (nativeMod !== undefined) return nativeMod;
       return this.packageModule(cx, path, specifier, s, importing);
+    }
     // A dependency builds from its own files, which its checksum covers, and reaches others by name,
     // whether the path climbs out as written or through a link.
     const owner =
       this.fish !== undefined && !std
         ? dependencyOf(this.fish, path)
         : undefined;
-    const ownerDir = owner !== undefined ? owner.dir : undefined;
-    const ownerName = owner !== undefined ? owner.manifest.name : "";
+    const npmRoot =
+      owner === undefined && !std ? this.nativeNpmRootOf(path) : undefined;
+    const ownerDir = owner !== undefined ? owner.dir : npmRoot;
+    const ownerName =
+      owner !== undefined
+        ? owner.manifest.name
+        : npmRoot !== undefined
+          ? basename(npmRoot!)
+          : "";
     if (outside(ownerDir, join(dirname(realPathOr(path)), specifier)))
       throw escaped(specifier, ownerName, s);
     const attributed = attributeType(s);
@@ -1496,13 +1542,96 @@ class Loader {
     return editionOf(text, this.packaged(key));
   }
 
+  // Attempts to resolve a bare npm specifier to its native TypeScript source when `fish.lock`
+  // records `mode = "native"` with a matching source digest, or probes and records the choice
+  // when a probe hook is installed on the session. Returns undefined to fall back to the JS engine.
+  /** @throws {CompileError | Error | IoError} */
+  tryNativeNpm(
+    this: Mut<this>,
+    cx: Mut<Compilation>,
+    read: Ref<Reader>,
+    from: string,
+    specifier: string,
+  ): Module | undefined {
+    const entry = discoverNpmTsForSpecifier(from, specifier);
+    if (entry === undefined) return undefined;
+    const digest = npmSourceDigest(entry.packageDir);
+    const fishDir =
+      this.fish !== undefined && this.fish!.length > 0
+        ? this.fish![0]!.dir
+        : undefined;
+    const lockRoot = npmLockRootFor(this.entry, fishDir);
+    const looked = lookupNpmNativeLock(lockRoot, entry.packageName, digest);
+    let targetFile = entry.entryFile;
+    if (entry.subpath === "") {
+      if (looked.status === "valid") {
+        if (looked.record.mode === "js") return undefined;
+        if (looked.record.sourceEntry !== "") {
+          const safe = insideTsFile(
+            entry.packageDir,
+            looked.record.sourceEntry,
+          );
+          if (safe === undefined) return undefined;
+          targetFile = safe!;
+        }
+      } else {
+        if (
+          cx.session.locking.locked ||
+          cx.session.npmNativeProbe === undefined
+        )
+          return undefined;
+        const probed = cx.session.npmNativeProbe!(
+          entry.entryFile,
+          entry.packageDir,
+        );
+        const mode: NpmCompileMode = probed.ok ? "native" : "js";
+        const record: NpmNativeRecord = {
+          name: entry.packageName,
+          version: entry.version,
+          mode,
+          sourceEntry: entry.sourceEntry,
+          sourceDigest: digest,
+        };
+        if (cx.session.locking.dryRun !== true)
+          writeNpmNativeLock(lockRoot, record);
+        if (!probed.ok) return undefined;
+      }
+    } else {
+      if (looked.status === "valid" && looked.record.mode === "js")
+        return undefined;
+      if (cx.session.locking.locked) {
+        if (looked.status !== "valid" || looked.record.mode !== "native")
+          return undefined;
+      } else {
+        if (cx.session.npmNativeProbe === undefined) return undefined;
+        const probed = cx.session.npmNativeProbe!(
+          entry.entryFile,
+          entry.packageDir,
+        );
+        if (!probed.ok) return undefined;
+      }
+    }
+    this.addNativeNpmRoot(entry.packageDir);
+    const text = readWith(read, targetFile);
+    const shown = relative(dirname(this.entry), targetFile);
+    return this.visit(
+      cx,
+      read,
+      targetFile,
+      text,
+      shown !== "" ? shown : targetFile,
+    );
+  }
+
   // The edition a file is in without a directive: TS-compat for a `.ts` file, whatever its
-  // package says, or else its package's.
+  // package says, or else its package's. Native-compiled npm package `.ts` files use the native
+  // Fish edition.
   /** @throws {IoError} */
   packaged(this: Ref<this>, key: string): Edition | undefined {
     // A package's declarations gathered into a module of their own have no file to look up.
     if (key === BUILD_MODULE || key.startsWith("pkg:")) return undefined;
-    if (key.endsWith(".ts")) return "ts-compat";
+    if (key.endsWith(".ts"))
+      return this.isNativeNpmFile(key) ? CURRENT_EDITION : "ts-compat";
     return this.fish !== undefined
       ? packageOf(this.fish, key)?.manifest.edition
       : undefined;
