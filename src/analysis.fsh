@@ -1,6 +1,7 @@
 // A program loaded, its macros expanded and its files linked, as every compile and check starts.
 import { writtenError } from "./program.fsh";
 import { checkCapabilities, packagesOf } from "./capabilities.fsh";
+import { checkIsolation, checkManifestIsolation } from "./isolation.fsh";
 import { check, type Checked } from "./check.fsh";
 import {
   newCompilation,
@@ -105,6 +106,19 @@ export function expanded(
   stripTests(loaded);
   stripFuzz(loaded);
   stripBenches(loaded);
+  const sandboxNoFs =
+    compilation.session.sandbox !== undefined &&
+    compilation.session.sandbox!.enabled &&
+    !compilation.session.sandbox!.allowed.includes("fs");
+  const rootIsolatedNoFs =
+    loaded.fish !== undefined &&
+    loaded.fish!.length > 0 &&
+    loaded.fish![0]!.manifest.isolated === true &&
+    !loaded.fish![0]!.manifest.capabilities.includes("fs");
+  if (sandboxNoFs || rootIsolatedNoFs) {
+    compilation.reads = undefined;
+    compilation.readsAt = undefined;
+  }
   expandMacros(compilation, loaded, library, (round, macros) =>
     check(round, macros, false, true),
   );
@@ -122,6 +136,9 @@ export function expanded(
   }
   // After macros, so what a dependency's own macros write is held to its capabilities too.
   checkCapabilities(loaded);
+  if (compilation.session.sandbox !== undefined)
+    checkIsolation(loaded, compilation.session.sandbox!);
+  checkManifestIsolation(loaded);
   compilation.packages = packagesOf(loaded);
   deadCode(compilation, loaded, uses);
   stageEnd(compilation.session, "macros", started);
