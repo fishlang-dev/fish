@@ -1414,6 +1414,10 @@ function apart(session: BuildSession): { core: Session; caches: Caches } {
       timings: session.timings,
       failed: session.failed,
       checkCache: session.checkCache,
+      comptimeCache: session.comptimeCache,
+      comptimeCacheDir: session.comptimeCacheDir,
+      comptimeCacheHits: session.comptimeCacheHits,
+      comptimeCacheMisses: session.comptimeCacheMisses,
       reachableOnly: session.reachableOnly,
       build: session.build,
       comptimeSteps: session.comptimeSteps,
@@ -1442,6 +1446,10 @@ function together(core: Session, caches: Caches): BuildSession {
     timings: core.timings,
     failed: core.failed,
     checkCache: core.checkCache,
+    comptimeCache: core.comptimeCache,
+    comptimeCacheDir: core.comptimeCacheDir,
+    comptimeCacheHits: core.comptimeCacheHits,
+    comptimeCacheMisses: core.comptimeCacheMisses,
     reachableOnly: core.reachableOnly,
     build: core.build,
     comptimeSteps: core.comptimeSteps,
@@ -7150,7 +7158,10 @@ function sessionWith(
       };
     made.timings = timings;
   }
-  if (checking) made.checkCache = false;
+  if (checking) {
+    made.checkCache = false;
+    made.comptimeCache = false;
+  }
   return made;
 }
 
