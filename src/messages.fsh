@@ -135,6 +135,7 @@ export const ENGLISH: Record<string, string> = {
   "classes.soaExtends": "a '@soa' class cannot extend another class",
   "classes.soaAbstract": "an abstract class cannot be '@soa'",
   "classes.soaEmpty": "a '@soa' class must declare at least one instance field",
+  "classes.soaDispose": "a '@soa' class cannot declare '[Symbol.dispose]'",
   "expr.soaBorrowElement":
     "cannot borrow an element of '@soa' array '{0}' as a reference; fields live in separate column arrays (borrow a field like 'arr[i].field' or copy the element instead)",
   "expr.soaMutForOf":
@@ -145,6 +146,10 @@ export const ENGLISH: Record<string, string> = {
     "'col' takes one string literal naming a field of '{0}', as in 'arr.col(\"x\")'",
   "expr.soaMethodUnsupported":
     "array method '{0}' is not supported on '@soa' array '{1}'",
+  "expr.soaSpreadUnsupported":
+    "spread syntax is not supported on '@soa' array '{0}'; iterate and push elements instead",
+  "expr.soaPatternUnsupported":
+    "array pattern matching is not supported on '@soa' array '{0}'; index elements by position instead",
   "parser.cUnionRequiresC": "a 'union' declaration requires '@c'",
   "parser.cUnionImplements": "a '@c union' can't implement interfaces",
   "expr.abortAnySignals":

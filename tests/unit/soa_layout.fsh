@@ -326,3 +326,210 @@ test("@soa rejects borrowing an element as Ref<T>, Mut<T>, mutable for...of, ptr
   assert(dataPtrErr !== undefined, "expected error for dataPtr(ps)");
   same(dataPtrErr!.code, "E1006", `dataPtr error code: ${dataPtrErr!.message}`);
 });
+
+test("@soa enforces column borrow lifetimes and rejects element method/getter/setter calls", () => {
+  const header = [
+    "@soa",
+    "class Particle {",
+    "  x: f64;",
+    "  y: f64;",
+    "  constructor(x: f64, y: f64) { this.x = x; this.y = y; }",
+    "  norm(): f64 { return this.x + this.y; }",
+    "  get sum(): f64 { return this.x + this.y; }",
+    "  set sum(v: f64) { this.x = v; }",
+    "}",
+  ].join("\n");
+
+  const colMutateErr = checkError(
+    [
+      header,
+      "function main(): void {",
+      "  let ps: Particle[] = [new Particle(1.0, 2.0)];",
+      '  const xs = ps.col("x");',
+      "  ps.push(new Particle(3.0, 4.0));",
+      "  console.log(xs.length);",
+      "}",
+      "main();",
+    ].join("\n"),
+  );
+  assert(colMutateErr !== undefined, "expected borrow error on mutating ps while ps.col() is live");
+  same(colMutateErr!.code, "E0203", `col mutate error: ${colMutateErr!.message}`);
+
+  const fieldMutateErr = checkError(
+    [
+      header,
+      "function main(): void {",
+      "  let ps: Particle[] = [new Particle(1.0, 2.0)];",
+      "  const xs = ps.x;",
+      "  ps.push(new Particle(3.0, 4.0));",
+      "  console.log(xs.length);",
+      "}",
+      "main();",
+    ].join("\n"),
+  );
+  assert(fieldMutateErr !== undefined, "expected borrow error on mutating ps while ps.x is live");
+  same(fieldMutateErr!.code, "E0203", `field col mutate error: ${fieldMutateErr!.message}`);
+
+  const escapeErr = checkError(
+    [
+      header,
+      "function leak(): Ref<f64[]> {",
+      "  let ps: Particle[] = [new Particle(1.0, 2.0)];",
+      '  return ps.col("x");',
+      "}",
+      "console.log(leak().length);",
+    ].join("\n"),
+  );
+  assert(escapeErr !== undefined, "expected error returning borrow of local @soa array column");
+
+  const methodErr = checkError(
+    [
+      header,
+      "function main(): void {",
+      "  let ps: Particle[] = [new Particle(1.0, 2.0)];",
+      "  console.log(ps[0].norm());",
+      "}",
+      "main();",
+    ].join("\n"),
+  );
+  assert(methodErr !== undefined, "expected E0206 for method call on @soa element");
+  same(methodErr!.code, "E0206", `element method error: ${methodErr!.message}`);
+
+  const getterErr = checkError(
+    [
+      header,
+      "function main(): void {",
+      "  let ps: Particle[] = [new Particle(1.0, 2.0)];",
+      "  console.log(ps[0].sum);",
+      "}",
+      "main();",
+    ].join("\n"),
+  );
+  assert(getterErr !== undefined, "expected E0206 for getter on @soa element");
+  same(getterErr!.code, "E0206", `element getter error: ${getterErr!.message}`);
+
+  const setterErr = checkError(
+    [
+      header,
+      "function main(): void {",
+      "  let ps: Particle[] = [new Particle(1.0, 2.0)];",
+      "  ps[0].sum = 9.0;",
+      "}",
+      "main();",
+    ].join("\n"),
+  );
+  assert(setterErr !== undefined, "expected E0206 for setter on @soa element");
+  same(setterErr!.code, "E0206", `element setter error: ${setterErr!.message}`);
+});
+
+test("@soa rejects spread, rvalue reverse, disposers, array match, equality, and JSON", () => {
+  const wrap = (body: string): string =>
+    [
+      "@soa",
+      "@derive(Eq, Json)",
+      "class Particle {",
+      "  x: f64;",
+      "  y: f64;",
+      "  constructor(x: f64, y: f64) { this.x = x; this.y = y; }",
+      "}",
+      "function main(): void {",
+      "  let ps: Particle[] = [new Particle(1.0, 2.0)];",
+      "  let other: Particle[] = [new Particle(3.0, 4.0)];",
+      body,
+      "}",
+      "main();",
+    ].join("\n");
+
+  const spreadLitErr = checkError(
+    wrap("  const copy: Particle[] = [...ps];\n  console.log(copy.length);"),
+  );
+  assert(spreadLitErr !== undefined, "expected error for [...ps]");
+  same(spreadLitErr!.code, "E0801", `spread literal error: ${spreadLitErr!.message}`);
+
+  const spreadPushErr = checkError(
+    wrap("  ps.push(...other);\n  console.log(ps.length);"),
+  );
+  assert(spreadPushErr !== undefined, "expected error for ps.push(...other)");
+  same(spreadPushErr!.code, "E0801", `spread push error: ${spreadPushErr!.message}`);
+
+  const rvalueRevErr = checkError(
+    wrap("  const rev = [new Particle(1.0, 2.0)].reverse();\n  console.log(rev.length);"),
+  );
+  assert(rvalueRevErr !== undefined, "expected error for rvalue reverse()");
+  same(rvalueRevErr!.code, "E0212", `rvalue reverse error: ${rvalueRevErr!.message}`);
+
+  const disposeErr = checkError(
+    [
+      "@soa",
+      "class Res {",
+      "  id: i64 = 1;",
+      "  [Symbol.dispose](): void {}",
+      "}",
+    ].join("\n"),
+  );
+  assert(disposeErr !== undefined, "expected E1104 for @soa class with [Symbol.dispose]");
+  same(disposeErr!.code, "E1104", `dispose error: ${disposeErr!.message}`);
+
+  const matchErr = checkError(
+    wrap("  match (ps) { case [a] => console.log(a.x), case _ => {} }"),
+  );
+  assert(matchErr !== undefined, "expected error for array pattern match on @soa array");
+  same(matchErr!.code, "E0801", `match error: ${matchErr!.message}`);
+
+  const eqErr = checkError(
+    wrap("  console.log(ps === other);"),
+  );
+  assert(eqErr !== undefined, "expected error for equality on @soa arrays");
+  same(eqErr!.code, "E0112", `equality error: ${eqErr!.message}`);
+
+  const jsonErr = checkError(
+    wrap("  console.log(JSON.stringify(ps));"),
+  );
+  assert(jsonErr !== undefined, "expected error for JSON.stringify on @soa array");
+  same(jsonErr!.code, "E0509", `json error: ${jsonErr!.message}`);
+});
+
+test("@soa array field inside struct uses columnar size in layout and supports generator for...of and console.log", () => {
+  let typing = new Typing();
+  const cls = typing.classType("Vec3");
+  let rec = typing.rec(cls);
+  rec.soa = true;
+  rec.fields = [
+    { name: "x", type: "f64" },
+    { name: "y", type: "f64" },
+    { name: "z", type: "f64" },
+  ];
+  typing.setRec(cls, rec);
+  const soaArr = typing.arrayType(cls);
+  const holder = typing.objectType([
+    { name: "flag", type: "u8" },
+    { name: "items", type: soaArr },
+    { name: "count", type: "i64" },
+  ]);
+  const stored = typing.storedFields(holder).map((f) => f.name);
+  same(stored.join(","), "items,count,flag", "72B SOA array field orders before 8B i64 and 1B u8");
+  const [sz, al] = sizeOf(typing, holder);
+  assert(sz === 88 && al === 8, `expected 88/8 for struct with 72B SOA array + i64 + u8, got ${sz}/${al}`);
+
+  const genSrc = [
+    "@soa",
+    "class Item {",
+    "  name: string;",
+    "  score: i64;",
+    "  constructor(name: string, score: i64) { this.name = name; this.score = score; }",
+    "}",
+    "function* iterScores(items: Ref<Item[]>): Generator<i64> {",
+    "  for (const it of items) {",
+    "    yield it.score;",
+    "  }",
+    "}",
+    "function main(): void {",
+    '  let items: Item[] = [new Item("a", 10), new Item("b", 20)];',
+    "  let total: i64 = 0;",
+    "  for (const s of iterScores(items)) total += s;",
+    "  console.log(total);",
+    "}",
+    "main();",
+  ].join("\n");
+  runs("gen-for-of", genSrc, "30");
+});

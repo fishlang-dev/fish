@@ -967,7 +967,7 @@ export class Coercion<C extends Context> {
 
   // Returns the `@soa` array type when `e` indexes into a `@soa` array, whose fields live in
   // separate columns and cannot be borrowed as a single contiguous `Ref<T>` or `Mut<T>`.
-  private soaArrayIndex(this: Mut<this>, e: Ref<Expr>): Type | undefined {
+  soaArrayIndex(this: Mut<this>, e: Ref<Expr>): Type | undefined {
     if (
       e.kind === "as" ||
       e.kind === "satisfies" ||
@@ -3144,6 +3144,15 @@ export class Coercion<C extends Context> {
         target.end,
       );
     }
+    const soaObj = this.soaArrayIndex(target.object);
+    if (soaObj !== undefined)
+      throw catalogued(
+        "E0206",
+        "expr.soaBorrowElement",
+        [this.typing().show(soaObj)],
+        target.object.start,
+        target.object.end,
+      );
     this.ctx.changeable(target, "assign to", true);
     const instance = this.ctx.instanceOf(setter, undefined);
     this.ctx.setters().set(cloneExpr(target), instance);

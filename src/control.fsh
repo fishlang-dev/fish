@@ -2191,10 +2191,16 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           const kr = recOf(this.host.cx.tables.typing, holder);
           if (kr?.kind === "array") elementType = kr.element;
         }
+        const soaInFrame =
+          soaElementClass(this.host.cx.tables.typing, object) !== undefined &&
+          (this.host.state.generatorType !== undefined ||
+            this.host.f().async === true);
         const lentElement =
           s.mutable === true
             ? this.host.cx.tables.typing.refType(elementType, true)
-            : this.host.lentElement(elementType);
+            : soaInFrame
+              ? elementType
+              : this.host.lentElement(elementType);
         this.host.declare(
           d.target.name,
           lentElement,

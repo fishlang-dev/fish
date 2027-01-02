@@ -373,6 +373,8 @@ export function declareClass(
     );
   if (d.methods.has(DISPOSE) && tables.typing.rec(type).copy === true)
     throw catalogued("E1104", "classes.copyDispose", [], node.start, node.end);
+  if (d.methods.has(DISPOSE) && tables.typing.rec(type).soa === true)
+    throw catalogued("E1104", "classes.soaDispose", [], node.start, node.end);
   if (d.methods.has(DISPOSE)) {
     let r = tables.typing.rec(type);
     r.disposes = true;

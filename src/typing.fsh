@@ -1924,7 +1924,28 @@ export class Typing {
         case "union":
           parts = r.members.slice();
           break;
-        case "array":
+        case "array": {
+          let el: Type = r.element;
+          while (typeof el !== "string") {
+            const er = this.recRef(el);
+            if (er.kind === "brand") {
+              el = er.base;
+              continue;
+            }
+            if (
+              er.kind === "param" &&
+              er.concrete !== undefined &&
+              er.within !== true
+            ) {
+              el = er.concrete;
+              continue;
+            }
+            if (er.kind === "class" && er.soa === true) return t;
+            break;
+          }
+          parts = [r.element];
+          break;
+        }
         case "fixed":
           parts = [r.element];
           break;
@@ -2929,7 +2950,28 @@ export class Typing {
     if (r.kind === "param" && r.concrete !== undefined && r.within !== true)
       return this.layoutSizeAlign(r.concrete, memo, visiting, cycle);
     if (r.kind === "pattern") return [8, 8];
-    if (r.kind === "array") return [24, 8];
+    if (r.kind === "array") {
+      let el: Type = r.element;
+      while (typeof el !== "string") {
+        const er = this.recRef(el);
+        if (er.kind === "brand") {
+          el = er.base;
+          continue;
+        }
+        if (
+          er.kind === "param" &&
+          er.concrete !== undefined &&
+          er.within !== true
+        ) {
+          el = er.concrete;
+          continue;
+        }
+        if (er.kind === "class" && er.soa === true)
+          return [24 * this.storedFields(el).length, 8];
+        break;
+      }
+      return [24, 8];
+    }
     if (r.kind === "fixed") {
       const [bytes, align] = this.layoutSizeAlign(
         r.element,
@@ -5198,7 +5240,28 @@ export class Typing {
         case "union":
           parts = r.members.slice();
           break;
-        case "array":
+        case "array": {
+          let el: Type = r.element;
+          while (typeof el !== "string") {
+            const er = this.recRef(el);
+            if (er.kind === "brand") {
+              el = er.base;
+              continue;
+            }
+            if (
+              er.kind === "param" &&
+              er.concrete !== undefined &&
+              er.within !== true
+            ) {
+              el = er.concrete;
+              continue;
+            }
+            if (er.kind === "class" && er.soa === true) return t;
+            break;
+          }
+          parts = [r.element];
+          break;
+        }
         case "fixed":
           parts = [r.element];
           break;

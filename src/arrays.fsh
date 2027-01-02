@@ -1,3 +1,4 @@
+import assert from "std:assert";
 import type { Expr, Span, Stmt } from "./parser.fsh";
 import type { Arenas, InstanceId, LocalId } from "./arenas.fsh";
 import { statementsOf } from "./arenas.fsh";
@@ -2899,6 +2900,13 @@ export class Arrays<H extends CodegenHost> {
       return result;
     }
     // `pop`: decrement every column's length and assemble the popped element.
+    if (callee.name !== "pop") {
+      assert(
+        false,
+        `internal error: unsupported @soa array method '${callee.name}'`,
+      );
+      return undefined;
+    }
     const option = this.host.tables.typing.unionType([cls, "null"]);
     const lenAt0 = this.host.temp();
     this.host.emit(

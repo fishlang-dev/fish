@@ -444,9 +444,16 @@ export class Evaluation<H extends CodegenHost> {
             this.host.temp(),
             this.host.temp(),
           ];
-          this.host.emit(
-            `${lengthAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 1`,
-          );
+          const arrObjType = this.host.referent(this.host.valueType(array));
+          if (soaElementClass(this.host.tables.typing, arrObjType) !== undefined) {
+            this.host.emit(
+              `${lengthAt} = getelementptr ${this.host.llvm(arrObjType)}, ptr ${at}, i32 0, i32 0, i32 1`,
+            );
+          } else {
+            this.host.emit(
+              `${lengthAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 1`,
+            );
+          }
           this.host.emit(`${length} = load i64, ptr ${lengthAt}`);
           this.host.emit(`${none} = icmp eq i64 ${length}, 0`);
           new Lowering(this.host).panicIf(none, e.reason!, {

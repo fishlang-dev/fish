@@ -1,4 +1,5 @@
 import { rustClassOf } from "./rust.fsh";
+import { soaElementClass } from "./soa.fsh";
 import {
   copyFor,
   inheritedId,
@@ -2292,6 +2293,15 @@ export class Receivers<C extends Context> {
       );
     }
     this.bodyVisible(found, name, callee);
+    const soaObj = this.soaArrayIndex(callee.object);
+    if (soaObj !== undefined)
+      throw catalogued(
+        "E0206",
+        "expr.soaBorrowElement",
+        [this.typing().show(soaObj)],
+        callee.object.start,
+        callee.object.end,
+      );
     const self = this.ctx.view().arenas.bodyOf(found).self!.clone();
     const owned = self.owned === true;
     const mutable = self.mutable;
@@ -2328,6 +2338,15 @@ export class Receivers<C extends Context> {
           )?.bodyId
         : undefined;
     if (getterBody !== undefined) {
+      const soaObj = this.soaArrayIndex(callee.object);
+      if (soaObj !== undefined)
+        throw catalogued(
+          "E0206",
+          "expr.soaBorrowElement",
+          [this.typing().show(soaObj)],
+          callee.object.start,
+          callee.object.end,
+        );
       this.ctx.exprsState.once.add(callee.object.id);
       const given = this.ctx.value(callee);
       const getterReturn = this.ctx
@@ -2935,6 +2954,26 @@ export class Receivers<C extends Context> {
     const concrete = r.concrete;
     const within = r.within !== undefined;
     return within ? concrete : this.ctx.tables().typing.lowerKeepingBrands(t);
+  }
+
+  private soaArrayIndex(this: Mut<this>, e: Ref<Expr>): Type | undefined {
+    if (
+      e.kind === "as" ||
+      e.kind === "satisfies" ||
+      e.kind === "nonNull" ||
+      e.kind === "unsafe"
+    )
+      return this.soaArrayIndex(e.expr);
+    if (e.kind !== "index") return undefined;
+    const obj = this.ctx.held().types.get(e.object);
+    if (obj === undefined) return undefined;
+    const held = isRefType(this.typing(), obj)
+      ? this.typing().rec(obj).to
+      : obj;
+    return soaElementClass(this.typing(), this.typing().unfold(held)) !==
+      undefined
+      ? held
+      : undefined;
   }
 
   // The part of a type that keeps `===` from comparing its values. The walk asks whether each

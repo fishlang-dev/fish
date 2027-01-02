@@ -774,6 +774,7 @@ export class Library<C extends Context> {
           );
         }
         const colArr = this.ctx.tables().typing.arrayType(field.type);
+        this.expecting().borrowsAt(e, [cloneExpr(callee.object)]);
         return {
           type: this.ctx.tables().typing.refType(colArr, false),
           what: "'col'",
@@ -982,6 +983,14 @@ export class Library<C extends Context> {
       !isRefType(this.typing(), held) &&
       !this.ctx.place(callee.object)
     ) {
+      if (soaElementClass(this.typing(), array) !== undefined)
+        throw catalogued(
+          "E0212",
+          "expr.arrayChangePlace",
+          [callee.name],
+          callee.start,
+          callee.end,
+        );
       // So would sorting what a check left some members of, which is read as a copy.
       if (copy === undefined && namedPath(callee.object))
         this.expecting().throughUnion(
@@ -1045,8 +1054,17 @@ export class Library<C extends Context> {
     if (
       (callee.name === "push" || callee.name === "unshift") &&
       this.spreading(e)
-    )
+    ) {
+      if (soaElementClass(this.typing(), array) !== undefined)
+        throw catalogued(
+          "E0801",
+          "expr.soaSpreadUnsupported",
+          [this.typing().show(array)],
+          e.start,
+          e.end,
+        );
       return this.spreadInto(e, callee, array);
+    }
     if (CHANGING_METHODS.has(callee.name))
       return this.changingCall(e, callee, array);
     const count: usize = callee.name === "push" ? 1 : 0;
