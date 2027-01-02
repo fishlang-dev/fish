@@ -1,6 +1,6 @@
 // Compiler function reachability coverage map and diff-based golden program selection.
 // Records which compiler functions each golden program reaches, then uses `git diff`
-// plus lightweight Fish function span extraction to select only the affected subset of
+// plus a lexer-aware Fish function span extractor to select only the affected subset of
 // golden programs while falling back conservatively to all programs whenever safety
 // cannot be proven.
 import { spawnSync } from "std:child_process";
@@ -25,6 +25,7 @@ export type ChangedFile = {
   path: string;
   deleted: boolean;
   lines: i64[];
+  deletionAnchors: i64[];
 };
 
 export type FunctionSpan = {
@@ -32,6 +33,12 @@ export type FunctionSpan = {
   aliases: string[];
   startLine: i64;
   endLine: i64;
+};
+
+export type SpanExtraction = {
+  spans: FunctionSpan[];
+  balanced: boolean;
+  finalDepth: i64;
 };
 
 export type SelectionResult = {
@@ -147,44 +154,74 @@ export function loadCoverageMap(path: string): GoldenCoverageMap | undefined {
   }
 }
 
+function sortedUnique(nums: Ref<i64[]>): i64[] {
+  let seen = new Set<i64>();
+  for (const n of nums) seen.add(n);
+  let out: i64[] = [];
+  for (const n of seen) out.push(n);
+  out.sort((a, b) => a - b);
+  return out;
+}
+
 function pushChangedFile(
   files: Mut<ChangedFile[]>,
   path: string,
   deleted: boolean,
   lines: Ref<i64[]>,
+  deletionAnchors: Ref<i64[]>,
 ): void {
   if (path === "") return;
-  let unique = new Set<i64>();
-  for (const ln of lines) unique.add(ln);
-  let sorted: i64[] = [];
-  for (const ln of unique) sorted.push(ln);
-  sorted.sort((a, b) => a - b);
   files.push({
     path,
     deleted,
-    lines: sorted,
+    lines: sortedUnique(lines),
+    deletionAnchors: sortedUnique(deletionAnchors),
   });
 }
 
-// Parses a `git diff -U0` unified diff into per-file changed line numbers (1-indexed in new file).
+// Parses a `git diff -U0` unified diff into per-file changed lines and pure deletion anchors.
+// Also records `rename from <path>` as a deleted entry so renames out of `src/` are never missed.
 export function parseUnifiedDiff(diffText: string): ChangedFile[] {
   let files: ChangedFile[] = [];
   let currentPath = "";
   let currentDeleted = false;
   let currentLines: i64[] = [];
+  let currentDeletionAnchors: i64[] = [];
 
   for (const rawLine of diffText.split("\n")) {
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
     if (line.startsWith("diff --git ")) {
-      pushChangedFile(files, currentPath.clone(), currentDeleted, currentLines);
+      pushChangedFile(
+        files,
+        currentPath.clone(),
+        currentDeleted,
+        currentLines,
+        currentDeletionAnchors,
+      );
       currentPath = "";
       currentDeleted = false;
       currentLines = [];
+      currentDeletionAnchors = [];
       const parts = line.split(" ");
       if (parts.length >= 4) {
         let p = parts[3]!;
         if (p.startsWith("b/")) p = p.slice(2);
         currentPath = p.replaceAll("\\", "/");
+      }
+      continue;
+    }
+    if (line.startsWith("rename from ")) {
+      const oldPath = line.slice(12).trim().replaceAll("\\", "/");
+      if (oldPath !== "") {
+        pushChangedFile(files, oldPath, true, [], []);
+      }
+      continue;
+    }
+    if (line.startsWith("rename to ")) {
+      const newPath = line.slice(10).trim().replaceAll("\\", "/");
+      if (newPath !== "") {
+        currentPath = newPath;
+        currentDeleted = false;
       }
       continue;
     }
@@ -216,14 +253,40 @@ export function parseUnifiedDiff(diffText: string): ChangedFile[] {
           currentLines.push(start + k);
         }
       } else {
-        // Pure deletion after `start`: attribute to `start` (or line 1 if start is 0).
-        currentLines.push(start > 0 ? start : 1);
+        // Pure deletion immediately after `start` (0 means start of file).
+        currentDeletionAnchors.push(start);
       }
     }
   }
-  pushChangedFile(files, currentPath, currentDeleted, currentLines);
+  pushChangedFile(
+    files,
+    currentPath,
+    currentDeleted,
+    currentLines,
+    currentDeletionAnchors,
+  );
   return files;
 }
+
+const REGEX_PRECEDING_KEYWORDS = new Set<string>([
+  "return",
+  "throw",
+  "case",
+  "in",
+  "of",
+  "typeof",
+  "void",
+  "delete",
+  "new",
+  "yield",
+  "await",
+  "else",
+  "do",
+  "extends",
+  "as",
+  "satisfies",
+  "throws",
+]);
 
 const NON_METHOD_KEYWORDS = new Set<string>([
   "if",
@@ -248,216 +311,539 @@ const NON_METHOD_KEYWORDS = new Set<string>([
   "var",
   "import",
   "export",
+  "enum",
 ]);
 
-// Strips string literals and comments from one line, maintaining multi-line block comment state.
-// Replaces stripped regions with spaces so brace counting and keyword matching stay accurate.
-function stripCommentsAndStrings(
-  line: string,
-  inBlockComment: boolean,
-): { clean: string; inBlockComment: boolean } {
-  let out: string[] = [];
-  let i: usize = 0;
-  let block = inBlockComment;
-  const n = line.length;
-  while (i < n) {
-    const c = line.charCodeAt(i) as i64;
-    const next = i + 1 < n ? (line.charCodeAt(i + 1) as i64) : 0;
-    if (block) {
-      if (c === 42 && next === 47) {
-        block = false;
-        out.push("  ");
-        i += 2;
-      } else {
-        out.push(" ");
-        i++;
-      }
-      continue;
-    }
-    if (c === 47 && next === 47) {
-      break;
-    }
-    if (c === 47 && next === 42) {
-      block = true;
-      out.push("  ");
-      i += 2;
-      continue;
-    }
-    if (c === 34 || c === 39 || c === 96) {
-      const quote = c;
-      out.push(" ");
-      i++;
-      while (i < n) {
-        const sc = line.charCodeAt(i) as i64;
-        if (sc === 92) {
-          out.push("  ");
-          i += 2;
-          continue;
-        }
-        out.push(" ");
-        i++;
-        if (sc === quote) break;
-      }
-      continue;
-    }
-    out.push(line[i]!);
-    i++;
-  }
-  return { clean: out.join(""), inBlockComment: block };
-}
+const METHOD_MODIFIERS = new Set<string>([
+  "public",
+  "private",
+  "protected",
+  "static",
+  "async",
+  "override",
+  "readonly",
+  "abstract",
+  "get",
+  "set",
+]);
 
-// Matches a top-level `function <name>` declaration on `trimmed`.
-function matchTopLevelFunction(trimmed: string): string {
-  const m = /^(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/.exec(
-    trimmed,
+const TYPE_LITERAL_PREV_TOKENS = new Set<string>([
+  ":",
+  "|",
+  "&",
+  "(",
+  "<",
+  ",",
+  "=>",
+  "=",
+]);
+
+function isIdentStart(ch: i64): boolean {
+  return (
+    (ch >= 65 && ch <= 90) ||
+    (ch >= 97 && ch <= 122) ||
+    ch === 95 ||
+    ch === 36 ||
+    ch === 35
   );
-  if (m === null) return "";
-  return m[1]!;
 }
 
-// Matches a class declaration `class <name>` on `trimmed`.
-function matchClassDecl(trimmed: string): string {
-  const m = /^(?:export\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][A-Za-z0-9_$]*)\b/.exec(
-    trimmed,
+function isIdentPart(ch: i64): boolean {
+  return (
+    (ch >= 65 && ch <= 90) ||
+    (ch >= 97 && ch <= 122) ||
+    (ch >= 48 && ch <= 57) ||
+    ch === 95 ||
+    ch === 36
   );
-  if (m === null) return "";
-  return m[1]!;
 }
 
-// Matches a class method header on `trimmed` (depth 1 inside a class body).
-function matchClassMethod(trimmed: string): string {
-  const m = /^(?:(?:public|private|protected|static|async|override|readonly|get|set)\s+)*(#?[A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*\(/.exec(
-    trimmed,
-  );
-  if (m === null) return "";
-  const name = m[1]!;
-  if (NON_METHOD_KEYWORDS.has(name)) return "";
-  return name;
+function isDigit(ch: i64): boolean {
+  return ch >= 48 && ch <= 57;
 }
 
-// Extracts 1-indexed [startLine, endLine] spans for all top-level functions and class methods
-// in a Fish source file.
-export function extractFunctionSpans(source: string): FunctionSpan[] {
-  const lines = source.split("\n");
+function isWhitespace(ch: i64): boolean {
+  return ch === 32 || ch === 9 || ch === 10 || ch === 13;
+}
+
+// Lexer-aware Fish function and class-method span extractor.
+// Properly skips line/block comments, single/double-quoted strings, regex literals (with character
+// classes), and multi-line / arbitrarily nested template literals (`...${...}...`). Also tracks
+// parameter parentheses and inline object type literals in signatures so `{ ... }` inside parameter
+// or return types never opens or closes a function span.
+export function extractFunctionSpansChecked(source: string): SpanExtraction {
   let spans: FunctionSpan[] = [];
+  const n = source.length;
+  let i: usize = 0;
+  let lineNo: i64 = 1;
 
   let depth: i64 = 0;
-  let inBlockComment = false;
+  let parenDepth: i64 = 0;
+  let inTemplate = false;
+  let templateExprDepths: i64[] = [];
+  let regexAllowed = true;
+  let balanced = true;
 
-  // Pending function/method header whose opening `{` has not yet been seen.
+  // Statement/header token state at current brace depth.
+  let prevToken = "";
+  let lineStartToken = true;
+  let sawDeclare = false;
+
+  // Pending function/method signature before its opening body `{`.
   let pendingFnName = "";
   let pendingFnAliases: string[] = [];
   let pendingFnStart: i64 = 0;
   let pendingFnTargetDepth: i64 = 0;
+  let pendingFnSawParenOpen = false;
+  let pendingFnSawParenClose = false;
+  let pendingFnAwaitName = false;
+  let pendingFnParenBase: i64 = 0;
 
-  // Active function/method body being tracked until depth drops back to `activeFnDepth`.
+  // Active function/method body being tracked.
   let activeFnName = "";
   let activeFnAliases: string[] = [];
   let activeFnStart: i64 = 0;
   let activeFnDepth: i64 = -1;
 
-  // Active class context at depth 1.
+  // Pending / active class body at depth 0 -> 1.
+  let pendingClassAwaitName = false;
   let pendingClassName = "";
   let activeClassName = "";
   let activeClassDepth: i64 = -1;
 
-  for (let idx: usize = 0; idx < lines.length; idx++) {
-    const lineNo = (idx as i64) + 1;
-    const stripped = stripCommentsAndStrings(lines[idx]!, inBlockComment);
-    inBlockComment = stripped.inBlockComment;
-    const clean = stripped.clean;
-    const trimmed = clean.trim();
+  // Candidate class method name seen at depth 1 (confirmed when `(` or `<` follows).
+  let candidateMethodName = "";
+  let candidateMethodLine: i64 = 0;
 
-    if (trimmed !== "" && activeFnDepth < 0) {
-      if (depth === 0 && pendingFnName === "" && pendingClassName === "") {
-        const fnName = matchTopLevelFunction(trimmed);
-        if (fnName !== "") {
-          pendingFnName = fnName;
-          pendingFnAliases = [fnName.clone()];
-          pendingFnStart = lineNo;
-          pendingFnTargetDepth = 0;
-        } else {
-          const clsName = matchClassDecl(trimmed);
-          if (clsName !== "") {
-            pendingClassName = clsName;
-          }
-        }
-      } else if (
-        depth === 1 &&
-        activeClassName !== "" &&
-        pendingFnName === ""
-      ) {
-        const methodName = matchClassMethod(trimmed);
-        if (methodName !== "") {
-          const qualified = `${activeClassName}.${methodName}`;
-          pendingFnName = qualified.clone();
-          pendingFnAliases = [qualified];
-          if (methodName === "constructor") {
-            pendingFnAliases.push(`new ${activeClassName}`);
-          }
-          pendingFnStart = lineNo;
-          pendingFnTargetDepth = 1;
-        }
+  while (i < n) {
+    const ch = source.charCodeAt(i) as i64;
+    const next = i + 1 < n ? (source.charCodeAt(i + 1) as i64) : 0;
+
+    if (inTemplate) {
+      if (ch === 92) {
+        // '\' escape inside template literal
+        if (next === 10) lineNo++;
+        i += next !== 0 ? 2 : 1;
+        continue;
       }
+      if (ch === 96) {
+        // closing '`'
+        inTemplate = false;
+        regexAllowed = false;
+        prevToken = "`";
+        i++;
+        continue;
+      }
+      if (ch === 36 && next === 123) {
+        // '${' interpolation start
+        templateExprDepths.push(depth);
+        depth++;
+        inTemplate = false;
+        regexAllowed = true;
+        prevToken = "${";
+        i += 2;
+        continue;
+      }
+      if (ch === 10) lineNo++;
+      i++;
+      continue;
     }
 
-    // Cancel pending header if a semicolon ends a signature/declaration before any `{`.
-    let sawOpenBrace = false;
-    for (let c: usize = 0; c < clean.length; c++) {
-      const ch = clean.charCodeAt(c) as i64;
-      if (ch === 123) {
-        // '{'
-        sawOpenBrace = true;
-        if (pendingClassName !== "" && depth === 0) {
-          activeClassName = pendingClassName;
-          activeClassDepth = 0;
-          pendingClassName = "";
+    // Whitespace
+    if (isWhitespace(ch)) {
+      if (ch === 10) {
+        lineNo++;
+        lineStartToken = true;
+      }
+      i++;
+      continue;
+    }
+
+    // Line comment `//`
+    if (ch === 47 && next === 47) {
+      i += 2;
+      while (i < n && (source.charCodeAt(i) as i64) !== 10) i++;
+      continue;
+    }
+
+    // Block comment `/* ... */`
+    if (ch === 47 && next === 42) {
+      i += 2;
+      let closed = false;
+      while (i < n) {
+        const bc = source.charCodeAt(i) as i64;
+        const bn = i + 1 < n ? (source.charCodeAt(i + 1) as i64) : 0;
+        if (bc === 10) lineNo++;
+        if (bc === 42 && bn === 47) {
+          i += 2;
+          closed = true;
+          break;
+        }
+        i++;
+      }
+      if (!closed) balanced = false;
+      continue;
+    }
+
+    // Single or double quoted string
+    if (ch === 34 || ch === 39) {
+      const quote = ch;
+      i++;
+      while (i < n) {
+        const sc = source.charCodeAt(i) as i64;
+        if (sc === 92) {
+          if (i + 1 < n && (source.charCodeAt(i + 1) as i64) === 10) lineNo++;
+          i += i + 1 < n ? 2 : 1;
+          continue;
+        }
+        if (sc === 10) lineNo++;
+        i++;
+        if (sc === quote) break;
+      }
+      regexAllowed = false;
+      prevToken = "str";
+      lineStartToken = false;
+      continue;
+    }
+
+    // Template literal start '`'
+    if (ch === 96) {
+      inTemplate = true;
+      i++;
+      lineStartToken = false;
+      continue;
+    }
+
+    // Regex literal `/pattern/flags` when `/` is in expression-start position
+    if (ch === 47 && regexAllowed) {
+      i++;
+      let inCharClass = false;
+      let closedRegex = false;
+      while (i < n) {
+        const rc = source.charCodeAt(i) as i64;
+        if (rc === 92) {
+          if (i + 1 < n && (source.charCodeAt(i + 1) as i64) === 10) lineNo++;
+          i += i + 1 < n ? 2 : 1;
+          continue;
+        }
+        if (rc === 10) {
+          lineNo++;
+          i++;
+          break;
+        }
+        if (rc === 91) {
+          inCharClass = true;
+          i++;
+          continue;
+        }
+        if (rc === 93) {
+          inCharClass = false;
+          i++;
+          continue;
+        }
+        if (rc === 47 && !inCharClass) {
+          i++;
+          closedRegex = true;
+          break;
+        }
+        i++;
+      }
+      if (closedRegex) {
+        while (i < n && isIdentPart(source.charCodeAt(i) as i64)) i++;
+      }
+      regexAllowed = false;
+      prevToken = "regex";
+      lineStartToken = false;
+      continue;
+    }
+
+    // Number literal
+    if (isDigit(ch)) {
+      i++;
+      while (i < n) {
+        const nc = source.charCodeAt(i) as i64;
+        if (isIdentPart(nc) || nc === 46) i++;
+        else break;
+      }
+      regexAllowed = false;
+      prevToken = "num";
+      lineStartToken = false;
+      continue;
+    }
+
+    // Identifier / keyword (including `#private` method names)
+    if (isIdentStart(ch)) {
+      const startIdx = i;
+      i++;
+      while (i < n && isIdentPart(source.charCodeAt(i) as i64)) i++;
+      const word = source.slice(startIdx as i64, i as i64);
+
+      if (activeFnDepth < 0) {
+        if (depth === 0 && parenDepth === 0) {
+          if (pendingFnAwaitName) {
+            pendingFnName = word.clone();
+            pendingFnAliases = [word.clone()];
+            pendingFnAwaitName = false;
+          } else if (pendingClassAwaitName) {
+            pendingClassName = word.clone();
+            pendingClassAwaitName = false;
+          } else if (word === "declare" && lineStartToken) {
+            sawDeclare = true;
+          } else if (word === "function" && !sawDeclare && pendingFnName === "") {
+            pendingFnAwaitName = true;
+            pendingFnStart = lineNo;
+            pendingFnTargetDepth = 0;
+            pendingFnSawParenOpen = false;
+            pendingFnSawParenClose = false;
+            pendingFnParenBase = parenDepth;
+          } else if (
+            word === "class" &&
+            !sawDeclare &&
+            pendingClassName === "" &&
+            pendingFnName === ""
+          ) {
+            pendingClassAwaitName = true;
+          }
         } else if (
-          pendingFnName !== "" &&
-          activeFnDepth < 0 &&
-          depth === pendingFnTargetDepth
+          depth === 1 &&
+          activeClassName !== "" &&
+          parenDepth === 0 &&
+          pendingFnName === ""
         ) {
-          activeFnName = pendingFnName;
-          activeFnAliases = pendingFnAliases;
-          activeFnStart = pendingFnStart;
-          activeFnDepth = depth;
-          pendingFnName = "";
-          pendingFnAliases = [];
+          if (METHOD_MODIFIERS.has(word)) {
+            // Modifier before a class method or field; keep waiting for member name.
+          } else if (
+            !NON_METHOD_KEYWORDS.has(word) &&
+            (lineStartToken ||
+              METHOD_MODIFIERS.has(prevToken) ||
+              prevToken === ";" ||
+              prevToken === "}")
+          ) {
+            candidateMethodName = word.clone();
+            candidateMethodLine = lineNo;
+          } else {
+            candidateMethodName = "";
+          }
         }
-        depth++;
-      } else if (ch === 125) {
-        // '}'
-        if (depth > 0) depth--;
-        if (activeFnDepth >= 0 && depth === activeFnDepth) {
-          spans.push({
-            name: activeFnName,
-            aliases: activeFnAliases,
-            startLine: activeFnStart,
-            endLine: lineNo,
-          });
-          activeFnName = "";
-          activeFnAliases = [];
-          activeFnStart = 0;
-          activeFnDepth = -1;
+      } else if (depth === 0 && lineStartToken && (word === "function" || word === "class")) {
+        // Unexpected top-level declaration while still inside an active span indicates drift.
+        balanced = false;
+      }
+
+      regexAllowed = REGEX_PRECEDING_KEYWORDS.has(word);
+      prevToken = word;
+      lineStartToken = false;
+      continue;
+    }
+
+    // Multi-character operators we care about (`=>`, `++`, `--`)
+    if (ch === 61 && next === 62) {
+      // '=>'
+      prevToken = "=>";
+      regexAllowed = true;
+      lineStartToken = false;
+      i += 2;
+      continue;
+    }
+    if ((ch === 43 && next === 43) || (ch === 45 && next === 45)) {
+      // '++' or '--'
+      prevToken = ch === 43 ? "++" : "--";
+      regexAllowed = false;
+      lineStartToken = false;
+      i += 2;
+      continue;
+    }
+
+    // Single-character punctuation
+    if (ch === 40) {
+      // '('
+      if (
+        depth === 1 &&
+        activeClassName !== "" &&
+        activeFnDepth < 0 &&
+        pendingFnName === "" &&
+        candidateMethodName !== "" &&
+        parenDepth === 0
+      ) {
+        const qualified = `${activeClassName}.${candidateMethodName}`;
+        pendingFnName = qualified.clone();
+        pendingFnAliases = [qualified];
+        if (candidateMethodName === "constructor") {
+          pendingFnAliases.push(`new ${activeClassName}`);
         }
-        if (activeClassDepth >= 0 && depth === activeClassDepth) {
-          activeClassName = "";
-          activeClassDepth = -1;
-        }
-      } else if (ch === 59 && !sawOpenBrace) {
-        // ';' before opening brace cancels a declaration/signature.
+        pendingFnStart = candidateMethodLine;
+        pendingFnTargetDepth = 1;
+        pendingFnSawParenOpen = false;
+        pendingFnSawParenClose = false;
+        pendingFnParenBase = parenDepth;
+        candidateMethodName = "";
+      }
+      if (
+        pendingFnName !== "" &&
+        !pendingFnSawParenOpen &&
+        depth === pendingFnTargetDepth &&
+        parenDepth === pendingFnParenBase
+      ) {
+        pendingFnSawParenOpen = true;
+      }
+      parenDepth++;
+      prevToken = "(";
+      regexAllowed = true;
+      lineStartToken = false;
+      i++;
+      continue;
+    }
+
+    if (ch === 41) {
+      // ')'
+      if (parenDepth > 0) parenDepth--;
+      if (
+        pendingFnName !== "" &&
+        pendingFnSawParenOpen &&
+        !pendingFnSawParenClose &&
+        depth === pendingFnTargetDepth &&
+        parenDepth === pendingFnParenBase
+      ) {
+        pendingFnSawParenClose = true;
+      }
+      prevToken = ")";
+      regexAllowed = false;
+      lineStartToken = false;
+      i++;
+      continue;
+    }
+
+    if (ch === 123) {
+      // '{'
+      if (pendingClassName !== "" && depth === 0 && parenDepth === 0) {
+        activeClassName = pendingClassName;
+        activeClassDepth = 0;
+        pendingClassName = "";
+      } else if (
+        pendingFnName !== "" &&
+        activeFnDepth < 0 &&
+        depth === pendingFnTargetDepth &&
+        parenDepth === pendingFnParenBase &&
+        pendingFnSawParenClose &&
+        !TYPE_LITERAL_PREV_TOKENS.has(prevToken)
+      ) {
+        activeFnName = pendingFnName;
+        activeFnAliases = pendingFnAliases;
+        activeFnStart = pendingFnStart;
+        activeFnDepth = depth;
+        pendingFnName = "";
+        pendingFnAliases = [];
+        pendingFnSawParenOpen = false;
+        pendingFnSawParenClose = false;
+      }
+      candidateMethodName = "";
+      depth++;
+      prevToken = "{";
+      regexAllowed = true;
+      lineStartToken = false;
+      i++;
+      continue;
+    }
+
+    if (ch === 125) {
+      // '}'
+      if (depth > 0) {
+        depth--;
+      } else {
+        balanced = false;
+      }
+      // Check if this '}' closes a template interpolation `${ ... }`
+      if (
+        templateExprDepths.length > 0 &&
+        depth === templateExprDepths[templateExprDepths.length - 1]!
+      ) {
+        templateExprDepths.pop();
+        inTemplate = true;
+        prevToken = "}";
+        lineStartToken = false;
+        i++;
+        continue;
+      }
+      if (activeFnDepth >= 0 && depth === activeFnDepth) {
+        spans.push({
+          name: activeFnName,
+          aliases: activeFnAliases,
+          startLine: activeFnStart,
+          endLine: lineNo,
+        });
+        activeFnName = "";
+        activeFnAliases = [];
+        activeFnStart = 0;
+        activeFnDepth = -1;
+      }
+      if (activeClassDepth >= 0 && depth === activeClassDepth) {
+        activeClassName = "";
+        activeClassDepth = -1;
+        candidateMethodName = "";
+      }
+      if (depth === 0) sawDeclare = false;
+      prevToken = "}";
+      regexAllowed = true;
+      lineStartToken = false;
+      i++;
+      continue;
+    }
+
+    if (ch === 59) {
+      // ';' cancels pending header/declare/candidate at the same depth outside parens
+      if (parenDepth === 0) {
         if (pendingFnName !== "" && depth === pendingFnTargetDepth) {
           pendingFnName = "";
           pendingFnAliases = [];
+          pendingFnSawParenOpen = false;
+          pendingFnSawParenClose = false;
         }
-        if (pendingClassName !== "" && depth === 0) {
-          pendingClassName = "";
-        }
+        if (pendingFnAwaitName && depth === 0) pendingFnAwaitName = false;
+        if (pendingClassName !== "" && depth === 0) pendingClassName = "";
+        if (pendingClassAwaitName && depth === 0) pendingClassAwaitName = false;
+        if (depth === 1) candidateMethodName = "";
+        if (depth === 0) sawDeclare = false;
       }
+      prevToken = ";";
+      regexAllowed = true;
+      lineStartToken = false;
+      i++;
+      continue;
     }
+
+    // Other punctuation (e.g. `:`, `|`, `&`, `<`, `>`, `,`, `=`, `?`, `]`, `[`, `.`)
+    const chStr = source[i]!;
+    if (ch === 61 && depth === 1 && parenDepth === 0 && pendingFnName === "") {
+      // Class field initializer (`foo = ...`) is not a method
+      candidateMethodName = "";
+    }
+    if (ch === 58 && depth === 1 && parenDepth === 0 && pendingFnName === "") {
+      // Class field type annotation (`foo: T`) is not a method
+      candidateMethodName = "";
+    }
+    prevToken = chStr;
+    regexAllowed = ch !== 93 && ch !== 46; // ']' and '.' do not precede regex literals
+    lineStartToken = false;
+    i++;
   }
 
-  return spans;
+  if (
+    depth !== 0 ||
+    parenDepth !== 0 ||
+    inTemplate ||
+    templateExprDepths.length > 0 ||
+    activeFnDepth >= 0
+  ) {
+    balanced = false;
+  }
+
+  return { spans, balanced, finalDepth: depth };
+}
+
+// Extracts 1-indexed [startLine, endLine] spans for all top-level functions and class methods
+// in a Fish source file.
+export function extractFunctionSpans(source: string): FunctionSpan[] {
+  return extractFunctionSpansChecked(source).spans;
 }
 
 function isConservativeFallbackPath(path: string): boolean {
@@ -564,8 +950,18 @@ export function selectAffectedPrograms(
       };
     }
 
-    const spans = extractFunctionSpans(src!);
-    if (cf.lines.length === 0) {
+    const extracted = extractFunctionSpansChecked(src!);
+    if (!extracted.balanced) {
+      return {
+        fallbackAll: true,
+        reason: `unbalanced brace structure in '${path}' (final depth ${extracted.finalDepth})`,
+        selected: [...allPrograms],
+        changedFunctions: [],
+      };
+    }
+    const spans = extracted.spans;
+
+    if (cf.lines.length === 0 && cf.deletionAnchors.length === 0) {
       return {
         fallbackAll: true,
         reason: `no diff line info for '${path}'`,
@@ -574,6 +970,7 @@ export function selectAffectedPrograms(
       };
     }
 
+    // Check added/modified lines (inclusive of startLine..endLine).
     for (const ln of cf.lines) {
       let matchedSpan: FunctionSpan | undefined = undefined;
       for (const sp of spans) {
@@ -586,6 +983,51 @@ export function selectAffectedPrograms(
         return {
           fallbackAll: true,
           reason: `change outside function body in '${path}' at line ${ln}`,
+          selected: [...allPrograms],
+          changedFunctions: [],
+        };
+      }
+
+      let foundKey = "";
+      for (const alias of matchedSpan!.aliases) {
+        const candidate = `${path}:${alias}`;
+        if (map.functions[candidate] !== undefined) {
+          foundKey = candidate;
+          break;
+        }
+      }
+      if (foundKey === "") {
+        return {
+          fallbackAll: true,
+          reason: `function '${path}:${matchedSpan!.name}' is not in coverage map`,
+          selected: [...allPrograms],
+          changedFunctions: [],
+        };
+      }
+
+      changedFnSet.add(foundKey.clone());
+      const indices = map.functions[foundKey]!;
+      for (const idx of indices) {
+        if (idx >= 0 && (idx as usize) < map.programs.length) {
+          selectedSet.add(map.programs[idx as usize]!.clone());
+        }
+      }
+    }
+
+    // Check pure deletions: a deletion anchor `afterLine` is only proven to be inside a
+    // function when strictly before its closing brace (`afterLine >= startLine && afterLine < endLine`).
+    for (const anchor of cf.deletionAnchors) {
+      let matchedSpan: FunctionSpan | undefined = undefined;
+      for (const sp of spans) {
+        if (anchor >= sp.startLine && anchor < sp.endLine) {
+          matchedSpan = sp.clone();
+          break;
+        }
+      }
+      if (matchedSpan === undefined) {
+        return {
+          fallbackAll: true,
+          reason: `pure deletion outside function body in '${path}' after line ${anchor}`,
           selected: [...allPrograms],
           changedFunctions: [],
         };
@@ -641,13 +1083,13 @@ export type GitDiffCollection = {
   fileSources: Map<string, string>;
 };
 
-// Runs `git diff -U0 <baseRef>` in `repoRoot` and loads current file contents for changed
-// compiler files, also including untracked files under `src/` when diffing against `HEAD`.
+// Runs `git diff -U0 --no-renames <baseRef>` in `repoRoot` and loads current file contents for
+// changed compiler files, also including untracked files under `src/` when diffing against `HEAD`.
 export function collectGitChanges(
   repoRoot: string,
   baseRef: string,
 ): GitDiffCollection {
-  const diffRes = spawnSync("git", ["diff", "-U0", baseRef], {
+  const diffRes = spawnSync("git", ["diff", "-U0", "--no-renames", baseRef], {
     cwd: repoRoot,
     timeout: 30000,
   });
@@ -677,7 +1119,12 @@ export function collectGitChanges(
       for (const raw of untracked.split("\n")) {
         const p = raw.trim().replaceAll("\\", "/");
         if (p !== "") {
-          changedFiles.push({ path: p, deleted: false, lines: [1] });
+          changedFiles.push({
+            path: p,
+            deleted: false,
+            lines: [1],
+            deletionAnchors: [],
+          });
         }
       }
     }

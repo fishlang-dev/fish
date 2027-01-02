@@ -14,6 +14,7 @@ import {
 import {
   buildCoverageMap,
   extractFunctionSpans,
+  extractFunctionSpansChecked,
   loadCoverageMap,
   parseUnifiedDiff,
   saveCoverageMap,
@@ -22,7 +23,7 @@ import {
   type ProgramCoverageRecord,
 } from "../goldencov.fsh";
 import { environment } from "../harness.fsh";
-import { read, removed, same, scratch, write } from "./support.fsh";
+import { read, removed, root, same, scratch, write } from "./support.fsh";
 
 test("fnReachLabel normalizes src paths and fnReachModuleIr emits valid table globals", () => {
   same(
@@ -42,8 +43,8 @@ test("fnReachLabel normalizes src paths and fnReachModuleIr emits valid table gl
   );
   same(
     fnReachEntryStore(7),
-    '  store i8 1, ptr getelementptr (i8, ptr @"fsh.fnreach.hits", i64 7), align 1',
-    "entry store instruction",
+    '  store atomic i8 1, ptr getelementptr (i8, ptr @"fsh.fnreach.hits", i64 7) monotonic, align 1',
+    "atomic entry store instruction",
   );
 
   const ir = fnReachModuleIr(["src/a.fsh:fnA", "src/b.fsh:fnB"]);
@@ -63,6 +64,18 @@ test("fnReachLabel normalizes src paths and fnReachModuleIr emits valid table gl
   const fnText = ir.functions.join("\n");
   assert(fnText.includes('define void @"fsh.fnreach.reset"()'), "emits reset");
   assert(fnText.includes('define ptr @"fsh.fnreach.take"()'), "emits take");
+  assert(
+    fnText.includes("load atomic i8, ptr %hptr monotonic, align 1"),
+    "emits atomic load in sum/atexit loops",
+  );
+  assert(
+    fnText.includes("load atomic i8, ptr %chptr monotonic, align 1"),
+    "emits atomic load in copy loop",
+  );
+  assert(
+    fnText.includes("%fits = icmp ule i64 %pos_added, %total"),
+    "emits bounds guard in copy loop",
+  );
   assert(
     fnText.includes('define void @"fsh.fnreach.atexit"()'),
     "emits atexit dump",
@@ -362,7 +375,7 @@ test("goldencov builds, saves, loads maps and selects only programs covering cha
 
     // 2. Editing fnB selects ONLY progB.
     const changedB: ChangedFile[] = [
-      { path: "src/alpha.fsh", deleted: false, lines: [10] },
+      { path: "src/alpha.fsh", deleted: false, lines: [10], deletionAnchors: [] },
     ];
     const selB = selectAffectedPrograms(loaded!, changedB, sources, allProgs);
     assert(!selB.fallbackAll, "editing fnB should not fallback");
@@ -370,7 +383,7 @@ test("goldencov builds, saves, loads maps and selects only programs covering cha
 
     // 3. Editing class method Parser.parseExpr selects ONLY progA.
     const changedMethod: ChangedFile[] = [
-      { path: "src/parser.fsh", deleted: false, lines: [7] },
+      { path: "src/parser.fsh", deleted: false, lines: [7], deletionAnchors: [] },
     ];
     const selMethod = selectAffectedPrograms(
       loaded!,
@@ -387,7 +400,7 @@ test("goldencov builds, saves, loads maps and selects only programs covering cha
 
     // 4. Editing top-level constant (outside function bodies) falls back conservatively.
     const changedTop: ChangedFile[] = [
-      { path: "src/alpha.fsh", deleted: false, lines: [1] },
+      { path: "src/alpha.fsh", deleted: false, lines: [1], deletionAnchors: [] },
     ];
     const selTop = selectAffectedPrograms(
       loaded!,
@@ -400,7 +413,7 @@ test("goldencov builds, saves, loads maps and selects only programs covering cha
 
     // 5. Editing an unmapped compiler file falls back conservatively.
     const changedUnmappedFile: ChangedFile[] = [
-      { path: "src/brand_new.fsh", deleted: false, lines: [4] },
+      { path: "src/brand_new.fsh", deleted: false, lines: [4], deletionAnchors: [] },
     ];
     const selUnmappedFile = selectAffectedPrograms(
       loaded!,
@@ -415,7 +428,7 @@ test("goldencov builds, saves, loads maps and selects only programs covering cha
 
     // 6. Editing an unmapped function in a mapped file falls back conservatively.
     const changedUnmappedFn: ChangedFile[] = [
-      { path: "src/alpha.fsh", deleted: false, lines: [14] },
+      { path: "src/alpha.fsh", deleted: false, lines: [14], deletionAnchors: [] },
     ];
     const selUnmappedFn = selectAffectedPrograms(
       loaded!,
@@ -430,7 +443,7 @@ test("goldencov builds, saves, loads maps and selects only programs covering cha
 
     // 7. Editing src/runtime/* falls back conservatively.
     const changedRuntime: ChangedFile[] = [
-      { path: "src/runtime/str.c", deleted: false, lines: [10] },
+      { path: "src/runtime/str.c", deleted: false, lines: [10], deletionAnchors: [] },
     ];
     const selRuntime = selectAffectedPrograms(
       loaded!,
@@ -445,7 +458,7 @@ test("goldencov builds, saves, loads maps and selects only programs covering cha
 
     // 8. Editing only a golden test file selects that program without fallback.
     const changedGolden: ChangedFile[] = [
-      { path: "tests/programs/progC.fsh", deleted: false, lines: [2] },
+      { path: "tests/programs/progC.fsh", deleted: false, lines: [2], deletionAnchors: [] },
     ];
     const selGolden = selectAffectedPrograms(
       loaded!,
@@ -462,7 +475,7 @@ test("goldencov builds, saves, loads maps and selects only programs covering cha
 
     // 9. Editing docs only selects nothing without fallback.
     const changedDocs: ChangedFile[] = [
-      { path: "docs/guide.md", deleted: false, lines: [5] },
+      { path: "docs/guide.md", deleted: false, lines: [5], deletionAnchors: [] },
     ];
     const selDocs = selectAffectedPrograms(
       loaded!,
@@ -472,7 +485,117 @@ test("goldencov builds, saves, loads maps and selects only programs covering cha
     );
     assert(!selDocs.fallbackAll, "docs edit should not fallback");
     assert((selDocs.selected.length as i64) === 0, "docs edit selects 0 programs");
+
+    // 10. Pure deletion immediately after fnA's closing brace (line 6) must fallback.
+    const diffDelAfterFnA = [
+      "diff --git a/src/alpha.fsh b/src/alpha.fsh",
+      "--- a/src/alpha.fsh",
+      "+++ b/src/alpha.fsh",
+      "@@ -7,3 +6,0 @@",
+      "-export function deletedFn(): void {}",
+    ].join("\n");
+    const changedDelAfter = parseUnifiedDiff(diffDelAfterFnA);
+    const selDelAfter = selectAffectedPrograms(
+      loaded!,
+      changedDelAfter,
+      sources,
+      allProgs,
+    );
+    assert(
+      selDelAfter.fallbackAll,
+      "pure deletion immediately after closing brace must fallback to all programs",
+    );
+
+    // 11. Pure deletion strictly inside fnA (after line 4, before closing brace line 6) selects only progA.
+    const diffDelInsideFnA = [
+      "diff --git a/src/alpha.fsh b/src/alpha.fsh",
+      "--- a/src/alpha.fsh",
+      "+++ b/src/alpha.fsh",
+      "@@ -5,1 +4,0 @@",
+      "-  const dead = 0;",
+    ].join("\n");
+    const changedDelInside = parseUnifiedDiff(diffDelInsideFnA);
+    const selDelInside = selectAffectedPrograms(
+      loaded!,
+      changedDelInside,
+      sources,
+      allProgs,
+    );
+    assert(
+      !selDelInside.fallbackAll,
+      `pure deletion strictly inside fnA should not fallback: ${selDelInside.reason}`,
+    );
+    same(
+      selDelInside.selected.join(","),
+      "progA.fsh",
+      "pure deletion strictly inside fnA selects only progA",
+    );
+
+    // 12. Renaming a compiler file out of src/ triggers conservative fallback.
+    const diffRename = [
+      "diff --git a/src/alpha.fsh b/docs/alpha_moved.fsh",
+      "similarity index 100%",
+      "rename from src/alpha.fsh",
+      "rename to docs/alpha_moved.fsh",
+    ].join("\n");
+    const changedRename = parseUnifiedDiff(diffRename);
+    const selRename = selectAffectedPrograms(
+      loaded!,
+      changedRename,
+      sources,
+      allProgs,
+    );
+    assert(
+      selRename.fallbackAll,
+      "renaming a compiler file out of src/ must fallback to all programs",
+    );
   } finally {
     removed(dir);
+  }
+});
+
+test("extractFunctionSpans handles regexes, nested/multi-line templates, inline object types, and real src files with 0 drift", () => {
+  const tricky = [
+    "export function withRegexAndTemplate(opts: { a: i64; b: string }): { ok: boolean } {",
+    "  const re = /^(\\{\\s*)?todo\\(/;",
+    "  const re2 = /[{}\\/]+/g;",
+    "  const tpl = `outer {",
+    "    ${opts.a > 0 ? `inner { ${opts.b} }` : \"}\"}",
+    "  } end`;",
+    "  return { ok: re.test(tpl) && re2.test(tpl) };",
+    "}",
+    "",
+    "export function afterTricky(): i64 {",
+    "  return 10 / 2;",
+    "}",
+    "",
+  ].join("\n");
+
+  const parsed = extractFunctionSpansChecked(tricky);
+  assert(
+    parsed.balanced && parsed.finalDepth === 0,
+    `expected balanced=true finalDepth=0, got balanced=${parsed.balanced} depth=${parsed.finalDepth}`,
+  );
+  assert((parsed.spans.length as i64) === 2, "two top-level functions");
+  same(parsed.spans[0]!.name, "withRegexAndTemplate", "first fn name");
+  assert(parsed.spans[0]!.startLine === 1, "first fn startLine");
+  assert(parsed.spans[0]!.endLine === 8, "first fn endLine");
+  same(parsed.spans[1]!.name, "afterTricky", "second fn name");
+  assert(parsed.spans[1]!.startLine === 10, "second fn startLine");
+  assert(parsed.spans[1]!.endLine === 12, "second fn endLine");
+
+  // Verify real compiler files that previously caused brace drift (`src/port.fsh`, `src/jsgen.fsh`).
+  const repoRoot = root();
+  for (const rel of ["src/port.fsh", "src/jsgen.fsh"]) {
+    const text = read(join(repoRoot, rel));
+    const check = extractFunctionSpansChecked(text);
+    assert(
+      check.balanced && check.finalDepth === 0,
+      `${rel} must have 0 brace-depth drift (balanced=${check.balanced}, finalDepth=${check.finalDepth})`,
+    );
+    assert(
+      (check.spans.length as i64) > 10,
+      `${rel} should extract function spans, got ${check.spans.length}`,
+    );
   }
 });

@@ -1464,9 +1464,11 @@ async function main(): Promise<void> throws IoError {
       affected = true;
       if (a.startsWith("--affected=")) {
         const raw = a.slice(11);
-        if (raw !== "") affectedBase = raw;
-      } else if (i + 1 < args.length && !args[i + 1]!.startsWith("-")) {
-        affectedBase = args[++i]!;
+        if (raw === "") {
+          console.error("--affected=<base-ref> needs a non-empty git ref");
+          process.exit(2);
+        }
+        affectedBase = raw;
       }
     } else if (a === "--coverage-map" || a.startsWith("--coverage-map=")) {
       const raw =

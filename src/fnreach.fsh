@@ -58,9 +58,9 @@ export function fnReachLabel(file: string, name: string): string {
   return `${norm}:${name}`;
 }
 
-// Returns the single-instruction LLVM IR store emitted at an instrumented function's entry.
+// Returns the single-instruction atomic LLVM IR store emitted at an instrumented function's entry.
 export function fnReachEntryStore(id: usize): string {
-  return `  store i8 1, ptr getelementptr (i8, ptr ${FN_REACH_HITS}, i64 ${id}), align 1`;
+  return `  store atomic i8 1, ptr getelementptr (i8, ptr ${FN_REACH_HITS}, i64 ${id}) monotonic, align 1`;
 }
 
 // Encodes UTF-8 bytes as an LLVM IR `c"..."` literal body.
@@ -190,7 +190,7 @@ export function fnReachModuleIr(entries: Ref<string[]>): FnReachModuleIr {
     "  br i1 %sum_cond, label %sum_body, label %alloc",
     "sum_body:",
     `  %hptr = getelementptr inbounds i8, ptr ${FN_REACH_HITS}, i64 %i`,
-    "  %hit = load i8, ptr %hptr, align 1",
+    "  %hit = load atomic i8, ptr %hptr monotonic, align 1",
     "  %is_hit = icmp ne i8 %hit, 0",
     "  br i1 %is_hit, label %sum_add, label %sum_skip",
     "sum_add:",
@@ -226,7 +226,7 @@ export function fnReachModuleIr(entries: Ref<string[]>): FnReachModuleIr {
     "  br i1 %copy_cond, label %copy_body, label %finish",
     "copy_body:",
     `  %chptr = getelementptr inbounds i8, ptr ${FN_REACH_HITS}, i64 %j`,
-    "  %chit = load i8, ptr %chptr, align 1",
+    "  %chit = load atomic i8, ptr %chptr monotonic, align 1",
     "  %cis_hit = icmp ne i8 %chit, 0",
     "  br i1 %cis_hit, label %copy_emit, label %copy_skip",
     "copy_emit:",
@@ -236,15 +236,18 @@ export function fnReachModuleIr(entries: Ref<string[]>): FnReachModuleIr {
     `  %cop1 = getelementptr inbounds i64, ptr ${FN_REACH_OFFSETS}, i64 %j_plus`,
     "  %co1 = load i64, ptr %cop1, align 8",
     "  %clen = sub i64 %co1, %co0",
+    "  %pos_added = add i64 %pos, %clen",
+    "  %fits = icmp ule i64 %pos_added, %total",
+    "  br i1 %fits, label %copy_do, label %copy_skip",
+    "copy_do:",
     `  %src = getelementptr inbounds i8, ptr ${FN_REACH_NAMES}, i64 %co0`,
     "  %dst = getelementptr inbounds i8, ptr %buf, i64 %pos",
     "  call void @llvm.memcpy.p0.p0.i64(ptr %dst, ptr %src, i64 %clen, i1 false)",
-    "  %pos_added = add i64 %pos, %clen",
     "  br label %copy_latch",
     "copy_skip:",
     "  br label %copy_latch",
     "copy_latch:",
-    "  %pos_next = phi i64 [ %pos_added, %copy_emit ], [ %pos, %copy_skip ]",
+    "  %pos_next = phi i64 [ %pos_added, %copy_do ], [ %pos, %copy_skip ]",
     "  %j_next = add i64 %j, 1",
     "  br label %copy_loop",
     "finish:",
@@ -273,7 +276,7 @@ export function fnReachModuleIr(entries: Ref<string[]>): FnReachModuleIr {
     "  br i1 %cond, label %body, label %close",
     "body:",
     `  %hptr = getelementptr inbounds i8, ptr ${FN_REACH_HITS}, i64 %i`,
-    "  %hit = load i8, ptr %hptr, align 1",
+    "  %hit = load atomic i8, ptr %hptr monotonic, align 1",
     "  %is_hit = icmp ne i8 %hit, 0",
     "  br i1 %is_hit, label %emit, label %latch",
     "emit:",
