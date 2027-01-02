@@ -1763,13 +1763,17 @@ export function stdFor(
   const devBuild = compilation.session.build?.dev === true;
   const fuzzBuild = compilation.session.build?.fuzzRoutes === true;
   const proxyBuild = compilation.session.build?.proxy === true;
-  // When a validated std check image is loaded on the session, section declared names are read
-  // directly from the image so unused sections (such as AST and JSON) are never parsed.
+  // When a validated std check image is loaded on the session with indexed AST and JSON sections,
+  // section declared names are read directly from the image so unused sections are never parsed.
   let astNames: string[] = [];
   if (
     compilation.session.stdImage !== undefined &&
     ast.index < compilation.session.stdImage!.sections.length &&
-    (compilation.session.stdImage!.sections[ast.index]!.flags & 1) !== 0
+    json.index < compilation.session.stdImage!.sections.length &&
+    jsonName.index < compilation.session.stdImage!.sections.length &&
+    (compilation.session.stdImage!.sections[ast.index]!.flags & 1) !== 0 &&
+    (compilation.session.stdImage!.sections[json.index]!.flags & 1) !== 0 &&
+    (compilation.session.stdImage!.sections[jsonName.index]!.flags & 1) !== 0
   ) {
     for (const n of compilation.session.stdImage!.sections[ast.index]!
       .declaredNames)

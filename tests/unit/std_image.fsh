@@ -256,6 +256,16 @@ test("build, serialize, write, and load StdCheckImage with strict validation", (
     const trailingRes = decodeStdCheckImage(trailingSigned);
     assert(!trailingRes.ok, "trailing payload bytes must be rejected");
 
+    // Verify rejection of mismatched per-section start/end range (even with valid checksum).
+    let badRangeImg = img.clone();
+    badRangeImg.sections[0]!.end = badRangeImg.sections[0]!.end + 1;
+    const badRangeBytes = encodeStdCheckImage(badRangeImg);
+    const badRangeRes = decodeStdCheckImage(badRangeBytes);
+    assert(
+      !badRangeRes.ok && badRangeRes.reason.includes("range mismatch"),
+      `mismatched section range must be rejected, got ok=${badRangeRes.ok} reason=${badRangeRes.reason}`,
+    );
+
     // Verify clean fallback via attachStdImage on a corrupted file on disk.
     const corruptPath = join(dir, "corrupt.fshimg");
     writeFileBytes(corruptPath, flipped);

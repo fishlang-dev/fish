@@ -71,6 +71,7 @@ export const STD_SEC_FLAG_INDEXED: u8 = 1;
 const TRAILER_LEN: usize = 64;
 const MAX_COUNT: u32 = 1_000_000;
 const MAX_STR_LEN: u32 = 1_048_576;
+const MAX_IMAGE_FILE_BYTES: i64 = 64 * 1024 * 1024;
 const EAGER_INDEX_MAX_BYTES: usize = 24_576;
 
 export type StdSectionSummary = {
@@ -758,12 +759,27 @@ export function decodeStdCheckImage(
     });
   }
 
-  const expectedSections = stdSectionRanges().length;
-  if (sections.length !== expectedSections) {
+  const expectedRanges = stdSectionRanges();
+  if (sections.length !== expectedRanges.length) {
     return {
       ok: false,
-      reason: `std image section count mismatch (got ${sections.length}, expected ${expectedSections})`,
+      reason: `std image section count mismatch (got ${sections.length}, expected ${expectedRanges.length})`,
     };
+  }
+  for (let i: usize = 0; i < expectedRanges.length; i++) {
+    const wantStart = expectedRanges[i]!.start;
+    const rawEnd = expectedRanges[i]!.end;
+    const wantEnd = rawEnd < STD_SOURCE.length ? rawEnd : STD_SOURCE.length;
+    if (
+      sections[i]!.index !== (i as u32) ||
+      sections[i]!.start !== (wantStart as u32) ||
+      sections[i]!.end !== (wantEnd as u32)
+    ) {
+      return {
+        ok: false,
+        reason: `std image section ${i} range mismatch (got ${sections[i]!.index}:${sections[i]!.start}..${sections[i]!.end}, expected ${i}:${wantStart}..${wantEnd})`,
+      };
+    }
   }
 
   const symbolCount = r.readCount(bytes, "symbol");
@@ -919,6 +935,11 @@ export function loadStdCheckImage(
     const st = statSync(path);
     if (!st.isFile() || st.size === 0)
       return { ok: false, reason: `std image at ${path} is empty or not a file` };
+    if (st.size > MAX_IMAGE_FILE_BYTES)
+      return {
+        ok: false,
+        reason: `std image at ${path} exceeds maximum size of ${MAX_IMAGE_FILE_BYTES} bytes`,
+      };
     const bytes = readFileSync(path);
     return decodeStdCheckImage(
       bytes,

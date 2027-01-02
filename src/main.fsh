@@ -252,6 +252,7 @@ import {
   attachStdImage,
   bundledStdImagePath,
   writeStdCheckImage,
+  type StdCheckImage,
 } from "./std_image.fsh";
 import {
   DEFAULT_UNIKERNEL_ARENA,
@@ -1056,6 +1057,8 @@ export type WorkerCache = {
     last: usize;
     eager?: boolean;
   };
+  stdImage?: StdCheckImage;
+  stdImageChecked?: boolean;
   clang?: string;
   clangCc?: string;
   digests: Map<string, string>;
@@ -1198,6 +1201,20 @@ export function handleWorkerRequest(
 
     let session = cachedSession();
     session.std = cloneWorkerStd(cache.std);
+    const hasStdImageEnvOverride =
+      req.env !== undefined && req.env!["FISH_STD_IMAGE"] !== undefined;
+    if (!hasStdImageEnvOverride) {
+      if (cache.stdImageChecked === true) {
+        session.stdImageChecked = true;
+        if (cache.stdImage !== undefined)
+          session.stdImage = cache.stdImage!.clone();
+      } else {
+        attachStdImage(session);
+        cache.stdImageChecked = true;
+        if (session.stdImage !== undefined)
+          cache.stdImage = session.stdImage!.clone();
+      }
+    }
     session.clang = cache.clang;
     session.clangCc = cache.clangCc;
     session.digests = copyDigests(cache.digests);
@@ -1537,6 +1554,8 @@ function apart(session: BuildSession): { core: Session; caches: Caches } {
       locking: session.locking,
       engineHook: session.engineHook,
       std: session.std,
+      stdImage: session.stdImage,
+      stdImageChecked: session.stdImageChecked,
       timings: session.timings,
       failed: session.failed,
       checkCache: session.checkCache,
@@ -1573,6 +1592,8 @@ function together(core: Session, caches: Caches): BuildSession {
     locking: core.locking,
     engineHook: core.engineHook,
     std: core.std,
+    stdImage: core.stdImage,
+    stdImageChecked: core.stdImageChecked,
     timings: core.timings,
     failed: core.failed,
     checkCache: core.checkCache,
@@ -14972,6 +14993,31 @@ async function main(): Promise<void> {
     return made;
   };
   if (command === "emit-std-image") {
+    if (positionals.length > 2)
+      fail(
+        `fishc emit-std-image: unexpected argument '${positionals[2]!}'\n${usageOf("emit-std-image")}`,
+      );
+    for (let i: usize = 1; i < given.length; i++) {
+      const arg = given[i]!;
+      if (arg === "-o" || arg === "--out") {
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith("--out=")) continue;
+      if (arg.startsWith("-"))
+        fail(
+          `fishc emit-std-image: unexpected flag '${arg}'\n${usageOf("emit-std-image")}`,
+        );
+    }
+    if (
+      values.out !== undefined &&
+      values.out! !== "" &&
+      named !== undefined &&
+      named! !== ""
+    )
+      fail(
+        `fishc emit-std-image: pass either '-o <path>' or '<path>', not both\n${usageOf("emit-std-image")}`,
+      );
     const outPath =
       values.out !== undefined && values.out! !== ""
         ? values.out!
