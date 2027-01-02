@@ -300,6 +300,7 @@ import {
 } from "./native.fsh";
 import {
   copyRuntimeUnitOverrides,
+  fishRuntimeUnitInputs,
   fishRuntimeUnits,
   parseRuntimeUnitFlags,
   runtimeUnitCacheKey,
@@ -10316,8 +10317,10 @@ export function runtimeUnits(
     });
   }
   for (const spec of fishRuntimeUnits(activeOverrides)) {
+    if (spec.name === "alloc" && target.allocator === "fish") continue;
     const needed =
       spec.group === "core" ||
+      spec.name === "alloc" ||
       spec.name === "executor" ||
       (spec.name === "unicode" && callsUnicode(ir)) ||
       (spec.name === "zones" && callsZones(ir)) ||
@@ -10334,22 +10337,12 @@ export function runtimeUnits(
       throw new IoError(
         `fishc: runtime unit '${spec.name}' has no Fish port at ${fishPath}`,
       );
-    let unitInputs: string[] = [fishPath];
-    if (spec.name === "executor") {
-      unitInputs.push(join(sourceRoot(), "src/runtime/fish/executor_core.fsh"));
+    let unitInputs: string[] = [];
+    for (const rel of fishRuntimeUnitInputs(spec.name)) {
+      const full = join(sourceRoot(), rel);
+      if (existsSync(full)) unitInputs.push(full);
     }
-    if (spec.name === "reactor") {
-      unitInputs.push(join(sourceRoot(), "src/runtime/fish/reactor_core.fsh"));
-    }
-    if (spec.name === "fs") {
-      unitInputs.push(join(sourceRoot(), "src/runtime/fish/fs_core.fsh"));
-    }
-    if (spec.name === "net") {
-      unitInputs.push(join(sourceRoot(), "src/runtime/fish/net_core.fsh"));
-    }
-    if (spec.name === "process") {
-      unitInputs.push(join(sourceRoot(), "src/runtime/fish/process_core.fsh"));
-    }
+    if (unitInputs.length === 0) unitInputs.push(fishPath);
     fishPorts.push({
       name: `runtime-fish-${spec.name}`,
       args: [

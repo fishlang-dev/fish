@@ -102,7 +102,102 @@ export const RUNTIME_UNITS: RuntimeUnitSpec[] = [
     defaultBackend: "c",
     fishReady: false,
   },
+  {
+    name: "alloc",
+    cSource: "src/runtime/prelude.c",
+    fishSource: "src/runtime/fish/alloc.fsh",
+    group: "optional",
+    defaultBackend: "c",
+    fishReady: false,
+  },
 ];
+
+export type RuntimeUnitCoverageEntry = {
+  name: string;
+  group: RuntimeUnitGroup;
+  cSource: string;
+  fishSource: string;
+  fishInputs: string[];
+  symbolPrefix: string;
+  hasFishPort: boolean;
+};
+
+export type RuntimeUnitCoverageReport = {
+  totalUnits: i64;
+  fishPortedUnits: i64;
+  cOnlyUnits: i64;
+  entries: RuntimeUnitCoverageEntry[];
+};
+
+// All Fish source files (relative to sourceRoot) that contribute to compiling a Fish runtime
+// unit object, used for object-cache invalidation and coverage reporting.
+export function fishRuntimeUnitInputs(name: string): string[] {
+  const spec = runtimeUnitSpec(name);
+  if (spec === undefined) return [];
+  let inputs: string[] = [spec!.fishSource];
+  if (name === "alloc") {
+    inputs.push("src/runtime/fish/alloc_core.fsh");
+  } else if (name === "casing" || name === "strings" || name === "values") {
+    inputs.push("src/runtime/fish/strings_core.fsh");
+  } else if (name === "collections") {
+    inputs.push("src/runtime/fish/collections_core.fsh");
+  } else if (name === "executor") {
+    inputs.push("src/runtime/fish/executor_core.fsh");
+  } else if (name === "format") {
+    inputs.push("src/runtime/fish/format_core.fsh");
+  } else if (name === "fs") {
+    inputs.push("src/runtime/fish/fs_core.fsh");
+  } else if (name === "image" || name === "pixels") {
+    inputs.push("src/runtime/fish/image_core.fsh");
+  } else if (name === "json") {
+    inputs.push("src/runtime/fish/json_core.fsh");
+  } else if (name === "math") {
+    inputs.push("src/runtime/fish/math_core.fsh");
+  } else if (name === "net") {
+    inputs.push("src/runtime/fish/net_core.fsh");
+  } else if (name === "numbers") {
+    inputs.push("src/runtime/fish/numbers_core.fsh");
+  } else if (name === "process") {
+    inputs.push("src/runtime/fish/process_core.fsh");
+  } else if (name === "reactor") {
+    inputs.push("src/runtime/fish/reactor_core.fsh");
+  } else if (name === "regex") {
+    inputs.push("src/runtime/fish/regex_core.fsh");
+  } else if (name === "timeline") {
+    inputs.push("src/runtime/fish/timeline_core.fsh");
+  } else if (name === "unicode") {
+    inputs.push("src/runtime/fish/unicode_core.fsh");
+  } else if (name === "wasm") {
+    inputs.push("src/runtime/fish/wasm_core.fsh");
+    inputs.push("src/runtime/fish/wasm_decode.fsh");
+    inputs.push("src/runtime/fish/wasm_exec.fsh");
+  } else if (name === "zones") {
+    inputs.push("src/runtime/fish/zones_core.fsh");
+  }
+  return inputs;
+}
+
+// Exported C-ABI symbol prefix for each runtime unit.
+export function runtimeUnitSymbolPrefix(name: string): string {
+  if (name === "alloc") return "fsh_fish_";
+  if (name === "executor") return "fsh_fish_";
+  if (name === "reactor") return "fsh_fish_reactor_";
+  if (name === "fs") return "fsh_fish_fs_";
+  if (name === "net") return "fsh_fish_net_";
+  if (name === "process") return "fsh_fish_proc_";
+  if (name === "strings") return "fsh_rt_str_";
+  if (name === "casing") return "fsh_rt_str_case";
+  if (name === "collections") return "fsh_rt_array_";
+  if (name === "json") return "fsh_rt_json_";
+  if (name === "timeline") return "fsh_rt_timeline_";
+  if (name === "regex") return "fsh_rt_regex_";
+  if (name === "math") return "fsh_math_";
+  if (name === "unicode") return "fsh_uni_";
+  if (name === "zones") return "fsh_rt_zone_";
+  if (name === "pixels" || name === "image") return "fsh_rt_image_";
+  if (name === "wasm") return "fsh_rt_wasm_";
+  return "fsh_rt_";
+}
 
 export function runtimeUnitNames(): string[] {
   let names: string[] = [];
@@ -204,23 +299,26 @@ export function parseRuntimeUnitFlags(
         };
       const backend: RuntimeBackend = rawBackend === "fish" ? "fish" : "c";
       if (unit === "all") {
-        if (backend === "fish" && !allowUnported) {
-          let missing: string[] = [];
-          for (const spec of RUNTIME_UNITS) {
-            if (!portExists(spec, options)) missing.push(spec.name);
-          }
-          if (missing.length > 0) {
-            const preview =
-              missing.length <= 5
-                ? missing.join(", ")
-                : `${missing.slice(0, 5).join(", ")} (and ${missing.length - 5} more)`;
-            return {
-              ok: false,
-              error: `--runtime-unit: cannot select 'all=fish' because ${missing.length} unit(s) have no Fish port yet: ${preview}`,
-            };
-          }
+        if (backend === "c") {
+          for (const spec of RUNTIME_UNITS) selected.set(spec.name, "c");
+          continue;
         }
-        for (const spec of RUNTIME_UNITS) selected.set(spec.name, backend);
+        if (allowUnported) {
+          for (const spec of RUNTIME_UNITS) selected.set(spec.name, "fish");
+          continue;
+        }
+        let ported: string[] = [];
+        for (const spec of RUNTIME_UNITS) {
+          if (portExists(spec, options)) ported.push(spec.name);
+        }
+        if (ported.length === 0) {
+          return {
+            ok: false,
+            error:
+              "--runtime-unit: cannot select 'all=fish' because no runtime units have a Fish port available",
+          };
+        }
+        for (const name of ported) selected.set(name, "fish");
         continue;
       }
       const spec = runtimeUnitSpec(unit);
@@ -275,6 +373,50 @@ export function fishRuntimeUnits(
       active.push(spec.clone());
   }
   return active;
+}
+
+// Returns the specs of every runtime unit that has an available Fish port under `options`.
+export function availableFishRuntimeUnits(
+  options?: RuntimeUnitParseOptions,
+): RuntimeUnitSpec[] {
+  let available: RuntimeUnitSpec[] = [];
+  for (const spec of RUNTIME_UNITS) {
+    if (portExists(spec, options)) available.push(spec.clone());
+  }
+  return available;
+}
+
+// Summarizes every registered runtime unit, its Fish source entry and companion inputs,
+// exported C-ABI symbol prefix, and whether a Fish port is available under `options`.
+export function runtimeUnitCoverage(
+  options?: RuntimeUnitParseOptions,
+): RuntimeUnitCoverageReport {
+  let entries: RuntimeUnitCoverageEntry[] = [];
+  let fishPorted: i64 = 0;
+  let cOnly: i64 = 0;
+  for (const spec of RUNTIME_UNITS) {
+    const hasPort = portExists(spec, options);
+    if (hasPort) {
+      fishPorted += 1;
+    } else {
+      cOnly += 1;
+    }
+    entries.push({
+      name: spec.name,
+      group: spec.group,
+      cSource: spec.cSource,
+      fishSource: spec.fishSource,
+      fishInputs: fishRuntimeUnitInputs(spec.name),
+      symbolPrefix: runtimeUnitSymbolPrefix(spec.name),
+      hasFishPort: hasPort,
+    });
+  }
+  return {
+    totalUnits: RUNTIME_UNITS.length as i64,
+    fishPortedUnits: fishPorted,
+    cOnlyUnits: cOnly,
+    entries,
+  };
 }
 
 // Stable, canonical cache key for active non-default overrides (empty string when all units use
