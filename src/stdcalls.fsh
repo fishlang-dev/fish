@@ -1725,10 +1725,7 @@ export class StdCalls<H extends CodegenHost> {
       ) {
         const { v, key: held } = this.read(e.args[0]!);
         const union = held as UnionType;
-        const tag = this.host.temp();
-        this.host.emit(
-          `${tag} = extractvalue ${this.host.llvm(union)} ${v}, 0`,
-        );
+        const tag = new Conversions(this.host).unionTag(v, union);
         const members = this.host.tables.typing.rec(union).members.slice();
         let found = "false";
         for (let i: usize = 0; i < members.length; i++) {
@@ -2549,11 +2546,13 @@ export class StdCalls<H extends CodegenHost> {
     const taken = params
       .map(([t, a]) => `${this.host.llvm(t)} ${a}`)
       .join(", ");
-    const head = `define internal ${crossed(this.host.tables.typing, returns)} ${name}(${params.map(([t, a]) => `${crossing(this.host.tables.typing, t)} ${a}`).join(", ")}) ${this.host.unwinds} {`;
+    const signalSafe = this.host.bodyAt(i).signalSafe === true;
+    const attrs = signalSafe ? "nounwind" : this.host.unwinds;
+    const head = `define internal ${crossed(this.host.tables.typing, returns)} ${name}(${params.map(([t, a]) => `${crossing(this.host.tables.typing, t)} ${a}`).join(", ")}) ${attrs} {`;
     const result = returns === "void" ? "" : "%r = ";
     const done =
       returns === "void" ? "  ret void" : `  ret ${this.host.llvm(returns)} %r`;
-    if (this.host.unwinds !== UNWINDS) {
+    if (signalSafe || this.host.unwinds !== UNWINDS) {
       for (const line of [
         head,
         "entry:",

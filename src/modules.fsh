@@ -1,3 +1,4 @@
+import { createHash } from "std:crypto";
 import {
   existsSync,
   readdirSync,
@@ -3487,10 +3488,15 @@ function settledUniques(all: Mut<Linked[]>): Set<string> {
           o.used.has(d.name) &&
           !sameDecl(local(all, o.index, d.name, new Set<string>()), d),
       );
-      const unique =
+      let unique =
         !d.type && (d.fixed || (!elsewhere && !taken.has(d.name)))
           ? d.name
-          : apart(d.name, li);
+          : apart(d.name, all[li]!.path);
+      if (!d.fixed && taken.has(unique)) {
+        let probe: usize = 1;
+        while (taken.has(`${unique}${probe}`)) probe++;
+        unique = `${unique}${probe}`;
+      }
       taken.add(unique);
       all[li]!.own.set(name, {
         name: d.name,
@@ -3527,8 +3533,15 @@ function renamesIn(
     const d = local(all, li, name, new Set<string>());
     // A name another file declares, and this one neither declares nor imports, is this file's
     // own local or nothing at all here.
-    const unique =
-      d !== undefined ? d.unique : taken.has(name) ? apart(name, li) : name;
+    let unique = d !== undefined ? d.unique : name;
+    if (d === undefined && taken.has(name)) {
+      unique = apart(name, all[li]!.path);
+      if (taken.has(unique)) {
+        let probe: usize = 1;
+        while (taken.has(`${unique}${probe}`)) probe++;
+        unique = `${unique}${probe}`;
+      }
+    }
     if (unique !== name) to.set(name, unique);
   }
   return to;
@@ -3648,10 +3661,50 @@ function sameDecl(a: Ref<Decl | undefined>, b: Ref<Decl>): boolean {
   return a !== undefined && a.file === b.file && a.name === b.name;
 }
 
+// Canonical path key for deterministic module disambiguation: relative to the outermost repo
+// (.git) or workspace (fish.toml) root when inside one, else the normalized path.
+export function canonicalModuleKey(path: string): string {
+  if (path.startsWith("std:") || path.startsWith("npm:")) return path.clone();
+  const norm = path.replaceAll("\\", "/");
+  if (!norm.includes("/")) return norm;
+  let dir = dirname(path);
+  let gitRoot: string | undefined = undefined;
+  let pkgRoot: string | undefined = undefined;
+  for (;;) {
+    if (existsSync(join(dir, ".git"))) gitRoot = dir.clone();
+    if (existsSync(join(dir, "fish.toml"))) pkgRoot = dir.clone();
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  const root = gitRoot !== undefined ? gitRoot : pkgRoot;
+  if (root !== undefined) {
+    const rel = relative(root!, path).replaceAll("\\", "/");
+    if (rel !== "" && !rel.startsWith("..")) return rel;
+  }
+  return norm;
+}
+
+// Deterministic 8-digit decimal tag from a module's canonical path, so module-scoped symbols stay
+// identical regardless of load order or entry point while keeping the `-fsh<digits>` shape.
+export function moduleTag(path: string): string {
+  const key = canonicalModuleKey(path);
+  const digest = createHash("sha256").update(key).digest("hex");
+  let acc: u64 = 0;
+  for (let i: usize = 0; i < 8; i++) {
+    const c = digest.charCodeAt(i);
+    const digit: u64 =
+      c >= 48 && c <= 57 ? ((c - 48) as u64) : ((c - 87) as u64);
+    acc = acc * (16 as u64) + digit;
+  }
+  const tag = (10000000 as u64) + (acc % (90000000 as u64));
+  return `${tag}`;
+}
+
 // A name told apart from another file's: `-` can't be written in a name, and messages leave the
 // suffix out.
-function apart(name: string, index: usize): string {
-  return `${name}-fsh${index}`;
+function apart(name: string, path: string): string {
+  return `${name}-fsh${moduleTag(path)}`;
 }
 
 // A module's statements, for linking: in place in the module too, so its file still holds them.

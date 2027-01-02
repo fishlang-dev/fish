@@ -1,4 +1,5 @@
 import { ARRAY, llvmOf, type Slots } from "./layout.fsh";
+import { nullPointerMember } from "./sizes.fsh";
 import {
   integerInfo,
   isInteger,
@@ -651,13 +652,23 @@ export class Printer<H extends PrintHost> {
       this.values.push(`, ptr ${text}`);
     } else if (kind === "union") {
       this.flush();
-      const tag = this.host.temp();
-      this.host.emit(
-        `${tag} = extractvalue ${llvmOf(this.host.tables.typing, type)} ${v}, 0`,
-      );
       let members: Type[] = [];
       const union = this.host.tables.typing.rec(type as UnionType);
       for (const m of union.members) members.push(m);
+      const tag = this.host.temp();
+      if (nullPointerMember(this.host.tables.typing, type) !== undefined) {
+        const nullIdx = members.indexOf("null");
+        const otherIdx = 1 - nullIdx;
+        const isNull = this.host.temp();
+        this.host.emit(`${isNull} = icmp eq ptr ${v}, null`);
+        this.host.emit(
+          `${tag} = select i1 ${isNull}, i32 ${nullIdx}, i32 ${otherIdx}`,
+        );
+      } else {
+        this.host.emit(
+          `${tag} = extractvalue ${llvmOf(this.host.tables.typing, type)} ${v}, 0`,
+        );
+      }
       let cases: string[] = [];
       for (let i: usize = 0; i < members.length; i++)
         cases.push(this.host.label());
@@ -742,6 +753,22 @@ export class Printer<H extends PrintHost> {
 }
 
 const escape = (text: string) => text.replaceAll("%", "%%");
+
+// Adds LLVM allocator attributes to the runtime allocation declarations in non-instrumented
+// release builds so LLVM -O2 can eliminate non-escaping heap allocations and boxes.
+export function withAllocatorAttrs(lines: Ref<string[]>): string[] {
+  return lines.map((line): string => {
+    if (line === "declare ptr @fsh_rt_alloc(i64)")
+      return 'declare noalias ptr @fsh_rt_alloc(i64) allockind("alloc,uninitialized") allocsize(0) "alloc-family"="fsh"';
+    if (line === "declare ptr @fsh_rt_array_alloc(i64)")
+      return 'declare noalias ptr @fsh_rt_array_alloc(i64) allockind("alloc,uninitialized") allocsize(0) "alloc-family"="fsh"';
+    if (line === "declare ptr @fsh_rt_array_zeroed(i64)")
+      return 'declare noalias ptr @fsh_rt_array_zeroed(i64) allockind("alloc,zeroed") allocsize(0) "alloc-family"="fsh"';
+    if (line === "declare void @fsh_rt_free(ptr)")
+      return 'declare void @fsh_rt_free(ptr allocptr) allockind("free") "alloc-family"="fsh"';
+    return line;
+  });
+}
 
 // Whether a value prints as text folded into the format: a primitive, a literal, a pattern, or
 // a union of those.

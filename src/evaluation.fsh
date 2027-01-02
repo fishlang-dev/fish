@@ -12,6 +12,7 @@ import {
 } from "./comptime.fsh";
 import type { Expr, ObjectProp } from "./parser.fsh";
 import { ARRAY, Conversions, type Wanted } from "./layout.fsh";
+import { nullPointerMember } from "./sizes.fsh";
 import { made } from "./match.fsh";
 import { makingProven } from "./nopanic.fsh";
 import {
@@ -316,6 +317,7 @@ export class Evaluation<H extends CodegenHost> {
         const t = this.arrays().storageType(type);
         if (e.elements.some((x) => x !== undefined && x.kind === "spread"))
           return this.arrays().spreadArray(e, type);
+        if (e.elements.length === 0) return "zeroinitializer";
         const values = this.transfers().delivered((cg) =>
           e.elements.map((x) => {
             const owned4 = new Transfers(cg).owned(x!);
@@ -326,9 +328,15 @@ export class Evaluation<H extends CodegenHost> {
           }),
         );
         const n = String(values.length);
-        const data = this.host.temp();
-        const line4 = `${data} = call ptr @fsh_rt_array_alloc(i64 ${this.arrays().storageBytes(type, n)})`;
-        this.host.emit(line4);
+        const stacked = this.host.stackArrays.has(e.id);
+        let data: string;
+        if (stacked) {
+          data = this.host.alloca(`[${n} x ${t}]`);
+        } else {
+          data = this.host.temp();
+          const line4 = `${data} = call ptr @fsh_rt_array_alloc(i64 ${this.arrays().storageBytes(type, n)})`;
+          this.host.emit(line4);
+        }
         let iAt: usize = 0;
         for (const v of values) {
           const i = iAt;
@@ -338,7 +346,7 @@ export class Evaluation<H extends CodegenHost> {
           if (half) this.arrays().storeHalf(v, at);
           else this.host.emit(`store ${t} ${v}, ptr ${at}`);
         }
-        return this.arrays().built(data, n, n);
+        return this.arrays().built(data, n, stacked ? "-1" : n);
       }
       case "template": {
         // Text alone is a literal, which takes no space.
@@ -500,6 +508,16 @@ export class Evaluation<H extends CodegenHost> {
             this.host.runtimeConsts.has(read)
           )
             this.mayPanic(read, e);
+          if (
+            this.host.bodyAt(this.host.current).signalSafe === true &&
+            this.host.runtimeConsts.has(read)
+          ) {
+            const by = bodyWritten(this.host.bodyAt(this.host.current));
+            const name = e.kind === "ident" ? e.name : "";
+            this.host.deferred(
+              catalogued("E0611", "ss.lazy", [by, name], e.start, e.end),
+            );
+          }
           const at = this.host.lazyRead(read, e);
           const get18 = this.host.typeAt(e)!;
           if (this.host.isRef(get18)) return at;
@@ -1633,10 +1651,13 @@ export class Evaluation<H extends CodegenHost> {
       return this.narrowedPlace(block, r.of, want);
     }
     if (r.kind !== "union") return at;
-    const payload = this.host.temp();
-    this.host.emit(
-      `${payload} = getelementptr ${this.host.llvm(whole)}, ptr ${at}, i32 0, i32 1`,
-    );
+    let payload = at;
+    if (nullPointerMember(this.host.tables.typing, whole) === undefined) {
+      payload = this.host.temp();
+      this.host.emit(
+        `${payload} = getelementptr ${this.host.llvm(whole)}, ptr ${at}, i32 0, i32 1`,
+      );
+    }
     if (r.members.includes(want)) return payload;
     for (const m of r.members)
       if (this.host.kindOf(m) !== "recursive" && this.laidAlike(m, want))
@@ -1905,10 +1926,7 @@ export class Evaluation<H extends CodegenHost> {
         `${objVal} = load ${this.host.llvm(union)}, ptr ${objPtr}`,
       );
       const members = new Conversions(this.host).membersOf(union);
-      const tag = this.host.temp();
-      this.host.emit(
-        `${tag} = extractvalue ${this.host.llvm(union)} ${objVal}, 0`,
-      );
+      const tag = new Conversions(this.host).unionTag(objVal, union);
       let labels: string[] = [];
       for (let i: usize = 0; i < members.length; i++)
         labels.push(this.host.label());

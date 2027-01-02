@@ -1,0 +1,1297 @@
+# Foreign code allowlist for src/ and vendor/.
+# Managed by `fishc run scripts/foreign_lint.fsh -- --update`.
+# Entries may only be removed as runtime units move to Fish; adding new
+# foreign source files or `declare function` declarations fails `--check`.
+#
+# Format:
+#   file <relative-path>
+#   declare <relative-path> <function-name>
+
+file src/runtime/brotli.c
+file src/runtime/brotli_stub.c
+file src/runtime/casing.c
+file src/runtime/child.c
+file src/runtime/collections.c
+file src/runtime/fish_rt_abi.h
+file src/runtime/format.c
+file src/runtime/fs.c
+file src/runtime/hotpatch.c
+file src/runtime/image.c
+file src/runtime/image_stub.c
+file src/runtime/inspector.c
+file src/runtime/js.c
+file src/runtime/json.c
+file src/runtime/math.cpp
+file src/runtime/net.c
+file src/runtime/numbers.c
+file src/runtime/pixels.c
+file src/runtime/prelude.c
+file src/runtime/process.c
+file src/runtime/profile.c
+file src/runtime/pty.c
+file src/runtime/reactor.c
+file src/runtime/regex.c
+file src/runtime/sandbox_learn.c
+file src/runtime/signals.c
+file src/runtime/sim_fs.c
+file src/runtime/sqlite.c
+file src/runtime/start.c
+file src/runtime/strings.c
+file src/runtime/sync.c
+file src/runtime/tasks.c
+file src/runtime/timeline.c
+file src/runtime/tls.c
+file src/runtime/tls_stub.c
+file src/runtime/tzdata.c
+file src/runtime/unicode.c
+file src/runtime/values.c
+file src/runtime/wasm.c
+file src/runtime/zlib.c
+file src/runtime/zones.c
+file src/runtime/zstd.c
+file src/runtime/zstd_stub.c
+file vendor/core-math/src/binary64/acosh/acosh.c
+file vendor/core-math/src/binary64/asinh/asinh.c
+file vendor/core-math/src/binary64/atanh/atanh.c
+file vendor/core-math/src/binary64/cosh/cosh.c
+file vendor/core-math/src/binary64/sinh/sinh.c
+file vendor/core-math/src/binary64/tanh/tanh.c
+file vendor/llvm-libc/libc/hdr/errno_macros.h
+file vendor/llvm-libc/libc/hdr/fenv_macros.h
+file vendor/llvm-libc/libc/hdr/float_macros.h
+file vendor/llvm-libc/libc/hdr/limits_macros.h
+file vendor/llvm-libc/libc/hdr/math_macros.h
+file vendor/llvm-libc/libc/hdr/stdint_proxy.h
+file vendor/llvm-libc/libc/hdr/stdio_overlay.h
+file vendor/llvm-libc/libc/hdr/types/fenv_t.h
+file vendor/llvm-libc/libc/hdr/types/off_t.h
+file vendor/llvm-libc/libc/hdr/types/size_t.h
+file vendor/llvm-libc/libc/hdr/types/ssize_t.h
+file vendor/llvm-libc/libc/hdr/types/wchar_t.h
+file vendor/llvm-libc/libc/hdr/types/wint_t.h
+file vendor/llvm-libc/libc/hdr/wchar_overlay.h
+file vendor/llvm-libc/libc/include/llvm-libc-macros/cfloat128-macros.h
+file vendor/llvm-libc/libc/include/llvm-libc-macros/cfloat16-macros.h
+file vendor/llvm-libc/libc/include/llvm-libc-macros/common-threads-macros.h
+file vendor/llvm-libc/libc/include/llvm-libc-macros/error-number-macros.h
+file vendor/llvm-libc/libc/include/llvm-libc-macros/fenv-macros.h
+file vendor/llvm-libc/libc/include/llvm-libc-macros/float-macros.h
+file vendor/llvm-libc/libc/include/llvm-libc-macros/float16-macros.h
+file vendor/llvm-libc/libc/include/llvm-libc-macros/generic-error-number-macros.h
+file vendor/llvm-libc/libc/include/llvm-libc-macros/limits-macros.h
+file vendor/llvm-libc/libc/include/llvm-libc-macros/linux/error-number-macros.h
+file vendor/llvm-libc/libc/include/llvm-libc-macros/math-macros.h
+file vendor/llvm-libc/libc/include/llvm-libc-macros/stdfix-macros.h
+file vendor/llvm-libc/libc/include/llvm-libc-types/cfloat128.h
+file vendor/llvm-libc/libc/include/llvm-libc-types/cfloat16.h
+file vendor/llvm-libc/libc/include/llvm-libc-types/fenv_t.h
+file vendor/llvm-libc/libc/include/llvm-libc-types/float128.h
+file vendor/llvm-libc/libc/include/llvm-libc-types/off_t.h
+file vendor/llvm-libc/libc/include/llvm-libc-types/size_t.h
+file vendor/llvm-libc/libc/include/llvm-libc-types/ssize_t.h
+file vendor/llvm-libc/libc/include/llvm-libc-types/wchar_t.h
+file vendor/llvm-libc/libc/include/llvm-libc-types/wint_t.h
+file vendor/llvm-libc/libc/shared/libc_common.h
+file vendor/llvm-libc/libc/shared/math/acos.h
+file vendor/llvm-libc/libc/shared/math/asin.h
+file vendor/llvm-libc/libc/shared/math/atan.h
+file vendor/llvm-libc/libc/shared/math/atan2.h
+file vendor/llvm-libc/libc/shared/math/cbrt.h
+file vendor/llvm-libc/libc/shared/math/cos.h
+file vendor/llvm-libc/libc/shared/math/exp.h
+file vendor/llvm-libc/libc/shared/math/expm1.h
+file vendor/llvm-libc/libc/shared/math/hypot.h
+file vendor/llvm-libc/libc/shared/math/log.h
+file vendor/llvm-libc/libc/shared/math/log10.h
+file vendor/llvm-libc/libc/shared/math/log1p.h
+file vendor/llvm-libc/libc/shared/math/log2.h
+file vendor/llvm-libc/libc/shared/math/pow.h
+file vendor/llvm-libc/libc/shared/math/sin.h
+file vendor/llvm-libc/libc/shared/math/tan.h
+file vendor/llvm-libc/libc/src/__support/CPP/algorithm.h
+file vendor/llvm-libc/libc/src/__support/CPP/array.h
+file vendor/llvm-libc/libc/src/__support/CPP/bit.h
+file vendor/llvm-libc/libc/src/__support/CPP/cstddef.h
+file vendor/llvm-libc/libc/src/__support/CPP/expected.h
+file vendor/llvm-libc/libc/src/__support/CPP/iterator.h
+file vendor/llvm-libc/libc/src/__support/CPP/limits.h
+file vendor/llvm-libc/libc/src/__support/CPP/optional.h
+file vendor/llvm-libc/libc/src/__support/CPP/span.h
+file vendor/llvm-libc/libc/src/__support/CPP/string_view.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/add_lvalue_reference.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/add_pointer.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/add_rvalue_reference.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/aligned_storage.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/always_false.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/bool_constant.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/conditional.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/decay.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/enable_if.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/false_type.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/has_unique_object_representations.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/integral_constant.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/invoke.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/invoke_result.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_arithmetic.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_array.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_assignable.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_base_of.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_class.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_complex.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_const.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_constant_evaluated.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_constructible.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_convertible.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_copy_assignable.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_copy_constructible.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_destructible.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_enum.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_fixed_point.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_floating_point.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_function.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_integral.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_lvalue_reference.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_member_pointer.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_move_assignable.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_move_constructible.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_null_pointer.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_object.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_pointer.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_reference.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_rvalue_reference.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_same.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_scalar.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_signed.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_trivially_constructible.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_trivially_copyable.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_trivially_destructible.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_union.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_unsigned.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/is_void.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/make_signed.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/make_unsigned.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/remove_all_extents.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/remove_cv.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/remove_cvref.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/remove_extent.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/remove_reference.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/true_type.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/type_identity.h
+file vendor/llvm-libc/libc/src/__support/CPP/type_traits/void_t.h
+file vendor/llvm-libc/libc/src/__support/CPP/utility.h
+file vendor/llvm-libc/libc/src/__support/CPP/utility/declval.h
+file vendor/llvm-libc/libc/src/__support/CPP/utility/forward.h
+file vendor/llvm-libc/libc/src/__support/CPP/utility/in_place.h
+file vendor/llvm-libc/libc/src/__support/CPP/utility/integer_sequence.h
+file vendor/llvm-libc/libc/src/__support/CPP/utility/move.h
+file vendor/llvm-libc/libc/src/__support/CPP/utility/swap.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/BasicOperations.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/FEnvImpl.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/FPBits.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/Hypot.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/PolyEval.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/aarch64/FEnvImpl.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/aarch64/fenv_darwin_impl.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/aarch64/nearest_integer.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/aarch64/sqrt.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/cast.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/double_double.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/dyadic_float.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/except_value_utils.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/fp_bitwise.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/generic/sqrt.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/generic/sqrt_80_bit_long_double.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/is_integer.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/multiply_add.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/nearest_integer.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/rounding_mode.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/sqrt.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/triple_double.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/x86_64/FEnvImpl.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/x86_64/fenv_mxcsr_utils.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/x86_64/fenv_x86_common.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/x86_64/fenv_x87_only.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/x86_64/fenv_x87_utils.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/x86_64/nearest_integer.h
+file vendor/llvm-libc/libc/src/__support/FPUtil/x86_64/sqrt.h
+file vendor/llvm-libc/libc/src/__support/OSUtil/darwin/aarch64/syscall.h
+file vendor/llvm-libc/libc/src/__support/OSUtil/darwin/io.h
+file vendor/llvm-libc/libc/src/__support/OSUtil/darwin/syscall.h
+file vendor/llvm-libc/libc/src/__support/OSUtil/exit.h
+file vendor/llvm-libc/libc/src/__support/OSUtil/io.h
+file vendor/llvm-libc/libc/src/__support/OSUtil/linux/aarch64/syscall.h
+file vendor/llvm-libc/libc/src/__support/OSUtil/linux/io.h
+file vendor/llvm-libc/libc/src/__support/OSUtil/linux/syscall.h
+file vendor/llvm-libc/libc/src/__support/OSUtil/linux/x86_64/syscall.h
+file vendor/llvm-libc/libc/src/__support/big_int.h
+file vendor/llvm-libc/libc/src/__support/common.h
+file vendor/llvm-libc/libc/src/__support/ctype_utils.h
+file vendor/llvm-libc/libc/src/__support/endian_internal.h
+file vendor/llvm-libc/libc/src/__support/error_or.h
+file vendor/llvm-libc/libc/src/__support/frac128.h
+file vendor/llvm-libc/libc/src/__support/frac256.h
+file vendor/llvm-libc/libc/src/__support/frac64.h
+file vendor/llvm-libc/libc/src/__support/integer_literals.h
+file vendor/llvm-libc/libc/src/__support/integer_to_string.h
+file vendor/llvm-libc/libc/src/__support/libc_assert.h
+file vendor/llvm-libc/libc/src/__support/libc_errno.h
+file vendor/llvm-libc/libc/src/__support/macros/attributes.h
+file vendor/llvm-libc/libc/src/__support/macros/config.h
+file vendor/llvm-libc/libc/src/__support/macros/hardening.h
+file vendor/llvm-libc/libc/src/__support/macros/is_defined.h
+file vendor/llvm-libc/libc/src/__support/macros/macro-utils.h
+file vendor/llvm-libc/libc/src/__support/macros/optimization.h
+file vendor/llvm-libc/libc/src/__support/macros/properties/architectures.h
+file vendor/llvm-libc/libc/src/__support/macros/properties/compiler.h
+file vendor/llvm-libc/libc/src/__support/macros/properties/complex_types.h
+file vendor/llvm-libc/libc/src/__support/macros/properties/cpu_features.h
+file vendor/llvm-libc/libc/src/__support/macros/properties/os.h
+file vendor/llvm-libc/libc/src/__support/macros/properties/types.h
+file vendor/llvm-libc/libc/src/__support/macros/sanitizer.h
+file vendor/llvm-libc/libc/src/__support/math/acos.h
+file vendor/llvm-libc/libc/src/__support/math/asin.h
+file vendor/llvm-libc/libc/src/__support/math/asin_utils.h
+file vendor/llvm-libc/libc/src/__support/math/atan.h
+file vendor/llvm-libc/libc/src/__support/math/atan2.h
+file vendor/llvm-libc/libc/src/__support/math/atan_utils.h
+file vendor/llvm-libc/libc/src/__support/math/cbrt.h
+file vendor/llvm-libc/libc/src/__support/math/common_constants.h
+file vendor/llvm-libc/libc/src/__support/math/cos.h
+file vendor/llvm-libc/libc/src/__support/math/exp.h
+file vendor/llvm-libc/libc/src/__support/math/exp10.h
+file vendor/llvm-libc/libc/src/__support/math/exp2.h
+file vendor/llvm-libc/libc/src/__support/math/exp2_accurate_128.h
+file vendor/llvm-libc/libc/src/__support/math/exp2_double_eval.h
+file vendor/llvm-libc/libc/src/__support/math/exp_constants.h
+file vendor/llvm-libc/libc/src/__support/math/exp_double_eval.h
+file vendor/llvm-libc/libc/src/__support/math/exp_double_utils.h
+file vendor/llvm-libc/libc/src/__support/math/exp_utils.h
+file vendor/llvm-libc/libc/src/__support/math/expm1.h
+file vendor/llvm-libc/libc/src/__support/math/hypot.h
+file vendor/llvm-libc/libc/src/__support/math/log.h
+file vendor/llvm-libc/libc/src/__support/math/log10.h
+file vendor/llvm-libc/libc/src/__support/math/log1p.h
+file vendor/llvm-libc/libc/src/__support/math/log2.h
+file vendor/llvm-libc/libc/src/__support/math/log_range_reduction.h
+file vendor/llvm-libc/libc/src/__support/math/pow.h
+file vendor/llvm-libc/libc/src/__support/math/pow_accurate_128.h
+file vendor/llvm-libc/libc/src/__support/math/pow_accurate_256.h
+file vendor/llvm-libc/libc/src/__support/math/pow_fast.h
+file vendor/llvm-libc/libc/src/__support/math/pow_utils.h
+file vendor/llvm-libc/libc/src/__support/math/range_reduction_double_common.h
+file vendor/llvm-libc/libc/src/__support/math/range_reduction_double_fma.h
+file vendor/llvm-libc/libc/src/__support/math/range_reduction_double_nofma.h
+file vendor/llvm-libc/libc/src/__support/math/sin.h
+file vendor/llvm-libc/libc/src/__support/math/sincos_eval.h
+file vendor/llvm-libc/libc/src/__support/math/tan.h
+file vendor/llvm-libc/libc/src/__support/math_extras.h
+file vendor/llvm-libc/libc/src/__support/number_pair.h
+file vendor/llvm-libc/libc/src/__support/sign.h
+file vendor/llvm-libc/libc/src/__support/uint128.h
+file vendor/llvm-libc/libc/src/__support/wctype/wctype_classification_utils.h
+file vendor/llvm-libc/libc/src/__support/wctype/wctype_conversion_utils.h
+file vendor/llvm-libc/libc/src/__support/wctype_utils.h
+file vendor/llvm-libc/libc/src/string/memory_utils/aarch64/inline_memcpy.h
+file vendor/llvm-libc/libc/src/string/memory_utils/generic/aligned_access.h
+file vendor/llvm-libc/libc/src/string/memory_utils/generic/builtin.h
+file vendor/llvm-libc/libc/src/string/memory_utils/generic/byte_per_byte.h
+file vendor/llvm-libc/libc/src/string/memory_utils/inline_memcpy.h
+file vendor/llvm-libc/libc/src/string/memory_utils/op_builtin.h
+file vendor/llvm-libc/libc/src/string/memory_utils/op_generic.h
+file vendor/llvm-libc/libc/src/string/memory_utils/op_x86.h
+file vendor/llvm-libc/libc/src/string/memory_utils/utils.h
+file vendor/llvm-libc/libc/src/string/memory_utils/x86_64/inline_memcpy.h
+file vendor/mimalloc/include/mimalloc-new-delete.h
+file vendor/mimalloc/include/mimalloc-override.h
+file vendor/mimalloc/include/mimalloc-profile.h
+file vendor/mimalloc/include/mimalloc-stats.h
+file vendor/mimalloc/include/mimalloc.h
+file vendor/mimalloc/include/mimalloc/alloc/alloc.h
+file vendor/mimalloc/include/mimalloc/alloc/free.h
+file vendor/mimalloc/include/mimalloc/alloc/page.h
+file vendor/mimalloc/include/mimalloc/arch.h
+file vendor/mimalloc/include/mimalloc/arena/arena-alloc.h
+file vendor/mimalloc/include/mimalloc/arena/arena-page.h
+file vendor/mimalloc/include/mimalloc/arena/arena.h
+file vendor/mimalloc/include/mimalloc/atomic.h
+file vendor/mimalloc/include/mimalloc/config.h
+file vendor/mimalloc/include/mimalloc/decl.h
+file vendor/mimalloc/include/mimalloc/heap/heap.h
+file vendor/mimalloc/include/mimalloc/heap/page-map.h
+file vendor/mimalloc/include/mimalloc/heap/process.h
+file vendor/mimalloc/include/mimalloc/heap/subproc.h
+file vendor/mimalloc/include/mimalloc/heap/theap.h
+file vendor/mimalloc/include/mimalloc/internal.h
+file vendor/mimalloc/include/mimalloc/prim/os.h
+file vendor/mimalloc/include/mimalloc/prim/prim-mte.h
+file vendor/mimalloc/include/mimalloc/prim/prim-pac.h
+file vendor/mimalloc/include/mimalloc/prim/prim-tls.h
+file vendor/mimalloc/include/mimalloc/prim/prim.h
+file vendor/mimalloc/include/mimalloc/profile/pprof.h
+file vendor/mimalloc/include/mimalloc/profile/sample-guarded.h
+file vendor/mimalloc/include/mimalloc/profile/sample-profile.h
+file vendor/mimalloc/include/mimalloc/qsbr.h
+file vendor/mimalloc/include/mimalloc/track.h
+file vendor/mimalloc/include/mimalloc/types.h
+file vendor/mimalloc/include/mimalloc/util/libc.h
+file vendor/mimalloc/include/mimalloc/util/memid.h
+file vendor/mimalloc/include/mimalloc/util/options.h
+file vendor/mimalloc/include/mimalloc/util/random.h
+file vendor/mimalloc/include/mimalloc/util/stats.h
+file vendor/mimalloc/include/mimalloc/util/threadlocal.h
+file vendor/mimalloc/src/alloc/alloc-aligned.c
+file vendor/mimalloc/src/alloc/alloc-generic.c
+file vendor/mimalloc/src/alloc/alloc-override.c
+file vendor/mimalloc/src/alloc/alloc-posix.c
+file vendor/mimalloc/src/alloc/alloc.c
+file vendor/mimalloc/src/alloc/free.c
+file vendor/mimalloc/src/alloc/page-queue.c
+file vendor/mimalloc/src/alloc/page-queue.h
+file vendor/mimalloc/src/alloc/page.c
+file vendor/mimalloc/src/alloc/page.h
+file vendor/mimalloc/src/arena/arena-alloc.c
+file vendor/mimalloc/src/arena/arena-heap.c
+file vendor/mimalloc/src/arena/arena-page-alloc.c
+file vendor/mimalloc/src/arena/arena-page.c
+file vendor/mimalloc/src/arena/arena-page.h
+file vendor/mimalloc/src/arena/arena.c
+file vendor/mimalloc/src/arena/arena.h
+file vendor/mimalloc/src/arena/bitmap-chunk.c
+file vendor/mimalloc/src/arena/bitmap-chunk.h
+file vendor/mimalloc/src/arena/bitmap.c
+file vendor/mimalloc/src/arena/bitmap.h
+file vendor/mimalloc/src/heap/heap.c
+file vendor/mimalloc/src/heap/page-map.c
+file vendor/mimalloc/src/heap/process.c
+file vendor/mimalloc/src/heap/subproc.c
+file vendor/mimalloc/src/heap/theap.c
+file vendor/mimalloc/src/prim/os.c
+file vendor/mimalloc/src/prim/osx/alloc-override-zone.c
+file vendor/mimalloc/src/prim/osx/prim.c
+file vendor/mimalloc/src/prim/prim-tls.c
+file vendor/mimalloc/src/prim/prim.c
+file vendor/mimalloc/src/prim/unix/prim.c
+file vendor/mimalloc/src/profile/pprof-os.c
+file vendor/mimalloc/src/profile/pprof-write.c
+file vendor/mimalloc/src/profile/pprof.c
+file vendor/mimalloc/src/profile/pprof.h
+file vendor/mimalloc/src/profile/sample-guarded.c
+file vendor/mimalloc/src/profile/sample-profile.c
+file vendor/mimalloc/src/static.c
+file vendor/mimalloc/src/util/libc.c
+file vendor/mimalloc/src/util/memid.c
+file vendor/mimalloc/src/util/options.c
+file vendor/mimalloc/src/util/random.c
+file vendor/mimalloc/src/util/stats.c
+file vendor/mimalloc/src/util/threadlocal.c
+file vendor/quickjs-ng/builtin-array-fromasync.h
+file vendor/quickjs-ng/builtin-iterator-zip-keyed.h
+file vendor/quickjs-ng/builtin-iterator-zip.h
+file vendor/quickjs-ng/cutils.h
+file vendor/quickjs-ng/dtoa.c
+file vendor/quickjs-ng/dtoa.h
+file vendor/quickjs-ng/libregexp-opcode.h
+file vendor/quickjs-ng/libregexp.c
+file vendor/quickjs-ng/libregexp.h
+file vendor/quickjs-ng/libunicode-table.h
+file vendor/quickjs-ng/libunicode.c
+file vendor/quickjs-ng/libunicode.h
+file vendor/quickjs-ng/list.h
+file vendor/quickjs-ng/quickjs-atom.h
+file vendor/quickjs-ng/quickjs-c-atomics.h
+file vendor/quickjs-ng/quickjs-opcode.h
+file vendor/quickjs-ng/quickjs.c
+file vendor/quickjs-ng/quickjs.h
+file vendor/wamr/core/config.h
+file vendor/wamr/core/iwasm/aot/aot_runtime.h
+file vendor/wamr/core/iwasm/common/wasm_blocking_op.c
+file vendor/wamr/core/iwasm/common/wasm_c_api.c
+file vendor/wamr/core/iwasm/common/wasm_c_api_internal.h
+file vendor/wamr/core/iwasm/common/wasm_exec_env.c
+file vendor/wamr/core/iwasm/common/wasm_exec_env.h
+file vendor/wamr/core/iwasm/common/wasm_loader_common.c
+file vendor/wamr/core/iwasm/common/wasm_loader_common.h
+file vendor/wamr/core/iwasm/common/wasm_memory.c
+file vendor/wamr/core/iwasm/common/wasm_memory.h
+file vendor/wamr/core/iwasm/common/wasm_native.c
+file vendor/wamr/core/iwasm/common/wasm_native.h
+file vendor/wamr/core/iwasm/common/wasm_runtime_common.c
+file vendor/wamr/core/iwasm/common/wasm_runtime_common.h
+file vendor/wamr/core/iwasm/common/wasm_shared_memory.c
+file vendor/wamr/core/iwasm/common/wasm_shared_memory.h
+file vendor/wamr/core/iwasm/common/wasm_suspend_flags.h
+file vendor/wamr/core/iwasm/compilation/aot.h
+file vendor/wamr/core/iwasm/include/aot_comp_option.h
+file vendor/wamr/core/iwasm/include/aot_export.h
+file vendor/wamr/core/iwasm/include/gc_export.h
+file vendor/wamr/core/iwasm/include/lib_export.h
+file vendor/wamr/core/iwasm/include/wasm_c_api.h
+file vendor/wamr/core/iwasm/include/wasm_export.h
+file vendor/wamr/core/iwasm/interpreter/wasm.h
+file vendor/wamr/core/iwasm/interpreter/wasm_interp.h
+file vendor/wamr/core/iwasm/interpreter/wasm_interp_classic.c
+file vendor/wamr/core/iwasm/interpreter/wasm_loader.c
+file vendor/wamr/core/iwasm/interpreter/wasm_loader.h
+file vendor/wamr/core/iwasm/interpreter/wasm_opcode.h
+file vendor/wamr/core/iwasm/interpreter/wasm_runtime.c
+file vendor/wamr/core/iwasm/interpreter/wasm_runtime.h
+file vendor/wamr/core/shared/mem-alloc/ems/ems_alloc.c
+file vendor/wamr/core/shared/mem-alloc/ems/ems_gc.c
+file vendor/wamr/core/shared/mem-alloc/ems/ems_gc.h
+file vendor/wamr/core/shared/mem-alloc/ems/ems_gc_internal.h
+file vendor/wamr/core/shared/mem-alloc/ems/ems_hmu.c
+file vendor/wamr/core/shared/mem-alloc/ems/ems_kfc.c
+file vendor/wamr/core/shared/mem-alloc/mem_alloc.c
+file vendor/wamr/core/shared/mem-alloc/mem_alloc.h
+file vendor/wamr/core/shared/platform/common/libc-util/libc_errno.c
+file vendor/wamr/core/shared/platform/common/libc-util/libc_errno.h
+file vendor/wamr/core/shared/platform/common/memory/mremap.c
+file vendor/wamr/core/shared/platform/common/posix/posix_clock.c
+file vendor/wamr/core/shared/platform/common/posix/posix_malloc.c
+file vendor/wamr/core/shared/platform/common/posix/posix_memmap.c
+file vendor/wamr/core/shared/platform/common/posix/posix_thread.c
+file vendor/wamr/core/shared/platform/common/posix/posix_time.c
+file vendor/wamr/core/shared/platform/darwin/platform_init.c
+file vendor/wamr/core/shared/platform/darwin/platform_internal.h
+file vendor/wamr/core/shared/platform/include/platform_api_extension.h
+file vendor/wamr/core/shared/platform/include/platform_api_vmcore.h
+file vendor/wamr/core/shared/platform/include/platform_common.h
+file vendor/wamr/core/shared/platform/include/platform_wasi_types.h
+file vendor/wamr/core/shared/platform/linux/platform_init.c
+file vendor/wamr/core/shared/platform/linux/platform_internal.h
+file vendor/wamr/core/shared/utils/bh_assert.c
+file vendor/wamr/core/shared/utils/bh_assert.h
+file vendor/wamr/core/shared/utils/bh_atomic.h
+file vendor/wamr/core/shared/utils/bh_bitmap.c
+file vendor/wamr/core/shared/utils/bh_bitmap.h
+file vendor/wamr/core/shared/utils/bh_common.c
+file vendor/wamr/core/shared/utils/bh_common.h
+file vendor/wamr/core/shared/utils/bh_hashmap.c
+file vendor/wamr/core/shared/utils/bh_hashmap.h
+file vendor/wamr/core/shared/utils/bh_leb128.c
+file vendor/wamr/core/shared/utils/bh_leb128.h
+file vendor/wamr/core/shared/utils/bh_list.c
+file vendor/wamr/core/shared/utils/bh_list.h
+file vendor/wamr/core/shared/utils/bh_log.c
+file vendor/wamr/core/shared/utils/bh_log.h
+file vendor/wamr/core/shared/utils/bh_platform.h
+file vendor/wamr/core/shared/utils/bh_queue.c
+file vendor/wamr/core/shared/utils/bh_queue.h
+file vendor/wamr/core/shared/utils/bh_safe_arith.h
+file vendor/wamr/core/shared/utils/bh_vector.c
+file vendor/wamr/core/shared/utils/bh_vector.h
+file vendor/wamr/core/shared/utils/gnuc.h
+file vendor/wamr/core/shared/utils/runtime_timer.c
+file vendor/wamr/core/shared/utils/runtime_timer.h
+file vendor/wamr/core/version.h
+file vendor/zlib/adler32.c
+file vendor/zlib/crc32.c
+file vendor/zlib/crc32.h
+file vendor/zlib/deflate.c
+file vendor/zlib/deflate.h
+file vendor/zlib/gzguts.h
+file vendor/zlib/inffast.c
+file vendor/zlib/inffast.h
+file vendor/zlib/inffixed.h
+file vendor/zlib/inflate.c
+file vendor/zlib/inflate.h
+file vendor/zlib/inftrees.c
+file vendor/zlib/inftrees.h
+file vendor/zlib/trees.c
+file vendor/zlib/trees.h
+file vendor/zlib/zconf.h
+file vendor/zlib/zlib.h
+file vendor/zlib/zutil.c
+file vendor/zlib/zutil.h
+
+declare src/check.fsh fsh_rt_worker_count
+declare src/compilation.fsh exit
+declare src/compilation.fsh getpid
+declare src/compilation.fsh getrusage
+declare src/embed.fsh free
+declare src/embed.fsh malloc
+declare src/lineedit.fsh cfmakeraw
+declare src/lineedit.fsh isatty
+declare src/lineedit.fsh read
+declare src/lineedit.fsh tcgetattr
+declare src/lineedit.fsh tcsetattr
+declare src/runtime/fish/collections_core.fsh fsh_rt_alloc
+declare src/runtime/fish/collections_core.fsh fsh_rt_free
+declare src/runtime/fish/collections_core.fsh fsh_rt_panic
+declare src/runtime/fish/collections_core.fsh memcpy
+declare src/runtime/fish/collections_core.fsh memmove
+declare src/runtime/fish/collections_core.fsh memset
+declare src/runtime/fish/format.fsh fsh_rt_alloc
+declare src/runtime/fish/format.fsh fsh_rt_free
+declare src/runtime/fish/format.fsh fsh_rt_panic
+declare src/runtime/fish/format.fsh fsh_rt_str_from_points
+declare src/runtime/fish/format.fsh fsh_rt_str_release
+declare src/runtime/fish/format.fsh fsh_rt_str_retain
+declare src/runtime/fish/image.fsh fsh_rt_alloc
+declare src/runtime/fish/image.fsh fsh_rt_free
+declare src/runtime/fish/json.fsh calloc
+declare src/runtime/fish/json.fsh free
+declare src/runtime/fish/json.fsh fsh_rt_alloc
+declare src/runtime/fish/json.fsh fsh_rt_format_f32
+declare src/runtime/fish/json.fsh fsh_rt_format_f64
+declare src/runtime/fish/json.fsh fsh_rt_free
+declare src/runtime/fish/json.fsh fsh_rt_json_done
+declare src/runtime/fish/json.fsh fsh_rt_json_new
+declare src/runtime/fish/json.fsh fsh_rt_stack_short
+declare src/runtime/fish/json.fsh fsh_rt_str_release
+declare src/runtime/fish/json.fsh fsh_rt_utc_offset
+declare src/runtime/fish/json.fsh pthread_getspecific
+declare src/runtime/fish/json.fsh pthread_key_create
+declare src/runtime/fish/json.fsh pthread_setspecific
+declare src/runtime/fish/json.fsh strtod
+declare src/runtime/fish/numbers.fsh fsh_rt_str_from_cstring
+declare src/runtime/fish/regex_core.fsh fsh_rt_alloc
+declare src/runtime/fish/regex_core.fsh fsh_rt_array_alloc
+declare src/runtime/fish/regex_core.fsh fsh_rt_free
+declare src/runtime/fish/regex_core.fsh fsh_rt_str_release
+declare src/runtime/fish/regex_core.fsh fsh_rt_str_slice
+declare src/runtime/fish/regex_core.fsh memcpy
+declare src/runtime/fish/strings_core.fsh free
+declare src/runtime/fish/strings_core.fsh fsh_rt_alloc
+declare src/runtime/fish/strings_core.fsh fsh_rt_array_alloc
+declare src/runtime/fish/strings_core.fsh fsh_rt_array_reserve
+declare src/runtime/fish/strings_core.fsh fsh_rt_free
+declare src/runtime/fish/strings_core.fsh fsh_rt_panic
+declare src/runtime/fish/strings_core.fsh fsh_rt_str_release
+declare src/runtime/fish/strings_core.fsh fsh_rt_str_retain
+declare src/runtime/fish/strings_core.fsh malloc
+declare src/runtime/fish/strings_core.fsh memchr
+declare src/runtime/fish/strings_core.fsh memcmp
+declare src/runtime/fish/strings_core.fsh memcpy
+declare src/runtime/fish/strings_core.fsh memmove
+declare src/runtime/fish/strings_core.fsh memset
+declare src/runtime/fish/strings_core.fsh realloc
+declare src/runtime/fish/strings_core.fsh strlen
+declare src/runtime/fish/unicode.fsh fsh_rt_alloc
+declare src/runtime/fish/unicode.fsh fsh_rt_array_reserve
+declare src/runtime/fish/unicode.fsh fsh_rt_free
+declare src/runtime/fish/unicode.fsh fsh_rt_str_from_points
+declare src/runtime/fish/unicode.fsh fsh_rt_str_points
+declare src/std/acme.fsh fsh_rt_crypto_key
+declare src/std/acme.fsh fsh_rt_crypto_key_sign
+declare src/std/acme.fsh fsh_rt_crypto_missing
+declare src/std/acme.fsh fsh_rt_crypto_sign
+declare src/std/acme.fsh fsh_rt_fd_flags
+declare src/std/acme.fsh fsh_rt_fd_open
+declare src/std/acme.fsh fsh_rt_fd_read
+declare src/std/acme.fsh fsh_rt_fd_write
+declare src/std/acme.fsh fsh_rt_path_stat
+declare src/std/acme.fsh fsh_rt_sha
+declare src/std/acme.fsh fsh_rt_tls_buf_take
+declare src/std/acme.fsh fsh_rt_tls_x509_parse
+declare src/std/acme.fsh mkdir
+declare src/std/acme.fsh rename
+declare src/std/acme.fsh unlink
+declare src/std/black-box.fsh fsh_rt_black_box
+declare src/std/date-zones.fsh fsh_rt_zone_offset
+declare src/std/date.fsh fsh_rt_utc_offset
+declare src/std/dev-host.fsh fishdev_host_call
+declare src/std/dev-host.fsh fishdev_host_free
+declare src/std/dev-host.fsh fishdev_host_hostname
+declare src/std/dev-host.fsh fishdev_host_page
+declare src/std/dev-host.fsh fishdev_host_port
+declare src/std/dev-host.fsh fishdev_host_start
+declare src/std/dev-host.fsh fishdev_host_state
+declare src/std/fetch.fsh fsh_rt_brotli_ready
+declare src/std/fetch.fsh fsh_rt_brotli_run
+declare src/std/fetch.fsh fsh_rt_brotli_take
+declare src/std/fetch.fsh fsh_rt_zstd_ready
+declare src/std/fetch.fsh fsh_rt_zstd_run
+declare src/std/fetch.fsh fsh_rt_zstd_take
+declare src/std/files.fsh fsh_rt_errno_words
+declare src/std/files.fsh fsh_rt_fd_call
+declare src/std/files.fsh fsh_rt_fd_flags
+declare src/std/files.fsh fsh_rt_fd_open
+declare src/std/files.fsh fsh_rt_fd_open_flag
+declare src/std/files.fsh fsh_rt_fd_read
+declare src/std/files.fsh fsh_rt_fd_stat
+declare src/std/files.fsh fsh_rt_fd_write
+declare src/std/files.fsh fsh_rt_path_stat
+declare src/std/http.fsh fsh_rt_budget_answer
+declare src/std/http.fsh fsh_rt_budget_answered
+declare src/std/http.fsh fsh_rt_budget_cost
+declare src/std/http.fsh fsh_rt_budget_current
+declare src/std/http.fsh fsh_rt_budget_enter
+declare src/std/http.fsh fsh_rt_budget_new
+declare src/std/http.fsh fsh_rt_budget_over
+declare src/std/http.fsh fsh_rt_budget_release
+declare src/std/http.fsh fsh_rt_bytes_append
+declare src/std/http.fsh fsh_rt_context_enter
+declare src/std/http.fsh fsh_rt_context_get
+declare src/std/http.fsh fsh_rt_context_leave
+declare src/std/http.fsh fsh_rt_context_live
+declare src/std/http.fsh fsh_rt_context_parent
+declare src/std/http.fsh fsh_rt_crypto_digest
+declare src/std/http.fsh fsh_rt_fd_append
+declare src/std/http.fsh fsh_rt_fd_call
+declare src/std/http.fsh fsh_rt_fd_low
+declare src/std/http.fsh fsh_rt_fd_open_static
+declare src/std/http.fsh fsh_rt_json_collect_begin
+declare src/std/http.fsh fsh_rt_json_collect_clear
+declare src/std/http.fsh fsh_rt_json_collect_count
+declare src/std/http.fsh fsh_rt_json_collect_expected
+declare src/std/http.fsh fsh_rt_json_collect_message
+declare src/std/http.fsh fsh_rt_json_collect_path
+declare src/std/http.fsh fsh_rt_json_collect_truncated
+declare src/std/http.fsh fsh_rt_panic_test_write
+declare src/std/http.fsh fsh_rt_random_fill
+declare src/std/http.fsh fsh_rt_restart_ready
+declare src/std/http.fsh fsh_rt_restart_spawn
+declare src/std/http.fsh fsh_rt_restart_wait
+declare src/std/http.fsh fsh_rt_signal_count
+declare src/std/http.fsh fsh_rt_signal_listen
+declare src/std/http.fsh fsh_rt_signal_name
+declare src/std/http.fsh fsh_rt_tcp_reuse_port
+declare src/std/http.fsh fsh_rt_unix_inode
+declare src/std/http.fsh fsh_rt_unix_unlink_inode
+declare src/std/metrics.fsh fsh_rt_metrics_busy_workers
+declare src/std/metrics.fsh fsh_rt_metrics_cpu_seconds
+declare src/std/metrics.fsh fsh_rt_metrics_live_tasks
+declare src/std/metrics.fsh fsh_rt_metrics_max_fds
+declare src/std/metrics.fsh fsh_rt_metrics_open_fds
+declare src/std/metrics.fsh fsh_rt_metrics_resident_memory_bytes
+declare src/std/metrics.fsh fsh_rt_metrics_start_time_seconds
+declare src/std/metrics.fsh fsh_rt_metrics_total_workers
+declare src/std/modules/async_hooks.fsh fsh_rt_context_enter
+declare src/std/modules/async_hooks.fsh fsh_rt_context_get
+declare src/std/modules/async_hooks.fsh fsh_rt_context_leave
+declare src/std/modules/async_hooks.fsh fsh_rt_context_live
+declare src/std/modules/async_hooks.fsh fsh_rt_context_parent
+declare src/std/modules/auth.fsh fsh_rt_crypto_kdf
+declare src/std/modules/auth.fsh fsh_rt_crypto_missing
+declare src/std/modules/auth.fsh fsh_rt_crypto_sign
+declare src/std/modules/auth.fsh fsh_rt_crypto_verify
+declare src/std/modules/bun-password.fsh fsh_rt_crypto_kdf
+declare src/std/modules/bun-password.fsh fsh_rt_crypto_missing
+declare src/std/modules/bun-sqlite.fsh access
+declare src/std/modules/bun-sqlite.fsh fsh_rt_sqlite_database
+declare src/std/modules/bun-sqlite.fsh fsh_rt_sqlite_release
+declare src/std/modules/bun-sqlite.fsh fsh_rt_sqlite_retain
+declare src/std/modules/bun-sqlite.fsh fsh_rt_sqlite_statement
+declare src/std/modules/bun-sqlite.fsh fsh_rt_sqlite_statement_release
+declare src/std/modules/bun-sqlite.fsh fsh_rt_sqlite_statement_retain
+declare src/std/modules/bun.fsh close
+declare src/std/modules/bun.fsh fsh_rt_crc32
+declare src/std/modules/bun.fsh fsh_rt_errno_words
+declare src/std/modules/bun.fsh fsh_rt_signal_name
+declare src/std/modules/bun.fsh fsh_rt_spawn_release
+declare src/std/modules/bun.fsh fsh_rt_spawn_stdin
+declare src/std/modules/bun.fsh fsh_rt_spawn_write
+declare src/std/modules/bun.fsh fsh_rt_stream_write
+declare src/std/modules/bun.fsh fsh_rt_xxhash32
+declare src/std/modules/bun.fsh fsh_rt_xxhash64
+declare src/std/modules/bun.fsh kill
+declare src/std/modules/bun.fsh usleep
+declare src/std/modules/child_process-exec.fsh _exit
+declare src/std/modules/child_process-exec.fsh access
+declare src/std/modules/child_process-exec.fsh chdir
+declare src/std/modules/child_process-exec.fsh close
+declare src/std/modules/child_process-exec.fsh dup2
+declare src/std/modules/child_process-exec.fsh execve
+declare src/std/modules/child_process-exec.fsh fork
+declare src/std/modules/child_process-exec.fsh kill
+declare src/std/modules/child_process-exec.fsh open
+declare src/std/modules/child_process-exec.fsh pipe
+declare src/std/modules/child_process-exec.fsh poll
+declare src/std/modules/child_process-exec.fsh read
+declare src/std/modules/child_process-exec.fsh sysconf
+declare src/std/modules/child_process-exec.fsh waitpid
+declare src/std/modules/child_process-stop.fsh _exit
+declare src/std/modules/child_process-stop.fsh access
+declare src/std/modules/child_process-stop.fsh chdir
+declare src/std/modules/child_process-stop.fsh close
+declare src/std/modules/child_process-stop.fsh dup2
+declare src/std/modules/child_process-stop.fsh execve
+declare src/std/modules/child_process-stop.fsh fcntl
+declare src/std/modules/child_process-stop.fsh fork
+declare src/std/modules/child_process-stop.fsh fsh_rt_errno_keep
+declare src/std/modules/child_process-stop.fsh fsh_rt_errno_words
+declare src/std/modules/child_process-stop.fsh fsh_rt_fd_read
+declare src/std/modules/child_process-stop.fsh fsh_rt_kill
+declare src/std/modules/child_process-stop.fsh fsh_rt_last_error
+declare src/std/modules/child_process-stop.fsh fsh_rt_signal_name
+declare src/std/modules/child_process-stop.fsh fsh_rt_spawn_write
+declare src/std/modules/child_process-stop.fsh kill
+declare src/std/modules/child_process-stop.fsh open
+declare src/std/modules/child_process-stop.fsh pipe
+declare src/std/modules/child_process-stop.fsh setpgid
+declare src/std/modules/child_process-stop.fsh sysconf
+declare src/std/modules/child_process-stop.fsh waitpid
+declare src/std/modules/child_process.fsh write
+declare src/std/modules/cli.fsh fsh_rt_status_set
+declare src/std/modules/cli.fsh fsh_rt_stream_write
+declare src/std/modules/cli.fsh fsh_rt_tty_restore
+declare src/std/modules/cli.fsh fsh_rt_tty_set
+declare src/std/modules/cli.fsh fsh_rt_tty_size
+declare src/std/modules/cli.fsh isatty
+declare src/std/modules/compress.fsh fsh_rt_brotli_close
+declare src/std/modules/compress.fsh fsh_rt_brotli_open
+declare src/std/modules/compress.fsh fsh_rt_brotli_push
+declare src/std/modules/compress.fsh fsh_rt_brotli_take
+declare src/std/modules/compress.fsh fsh_rt_zlib_close
+declare src/std/modules/compress.fsh fsh_rt_zlib_open
+declare src/std/modules/compress.fsh fsh_rt_zlib_push
+declare src/std/modules/compress.fsh fsh_rt_zlib_take
+declare src/std/modules/compress.fsh fsh_rt_zstd_close
+declare src/std/modules/compress.fsh fsh_rt_zstd_open
+declare src/std/modules/compress.fsh fsh_rt_zstd_push
+declare src/std/modules/compress.fsh fsh_rt_zstd_ready
+declare src/std/modules/compress.fsh fsh_rt_zstd_take
+declare src/std/modules/crypto-openssl.fsh fsh_rt_crypto_aead
+declare src/std/modules/crypto-openssl.fsh fsh_rt_crypto_derive
+declare src/std/modules/crypto-openssl.fsh fsh_rt_crypto_key
+declare src/std/modules/crypto-openssl.fsh fsh_rt_crypto_key_sign
+declare src/std/modules/crypto-openssl.fsh fsh_rt_crypto_key_verify
+declare src/std/modules/crypto-openssl.fsh fsh_rt_crypto_missing
+declare src/std/modules/crypto.fsh fsh_rt_random_fill
+declare src/std/modules/crypto.fsh fsh_rt_sha
+declare src/std/modules/crypto.fsh fsh_rt_sha_end
+declare src/std/modules/crypto.fsh fsh_rt_sha_feed
+declare src/std/modules/crypto.fsh fsh_rt_sha_start
+declare src/std/modules/date.fsh fsh_rt_utc_offset
+declare src/std/modules/date.fsh fsh_rt_zone_offset
+declare src/std/modules/dns-promises.fsh fsh_rt_dns_lookup
+declare src/std/modules/durable.fsh fsh_rt_json_exact
+declare src/std/modules/env.fsh fsh_rt_timeout_unref
+declare src/std/modules/flags.fsh fsh_rt_timeout_unref
+declare src/std/modules/fs-callbacks.fsh fchownat
+declare src/std/modules/fs-callbacks.fsh fsh_rt_errno_keep
+declare src/std/modules/fs-callbacks.fsh futimens
+declare src/std/modules/fs-callbacks.fsh unlinkat
+declare src/std/modules/fs-promises-end.fsh fsh_rt_fd_begin
+declare src/std/modules/fs-promises-end.fsh fsh_rt_fd_end
+declare src/std/modules/fs-promises-end.fsh fsh_rt_fd_hold
+declare src/std/modules/fs-promises-end.fsh fsh_rt_fd_move
+declare src/std/modules/fs-promises-end.fsh fsh_rt_fd_of
+declare src/std/modules/fs-promises-end.fsh fsh_rt_fd_seekable
+declare src/std/modules/fs-promises-end.fsh fsh_rt_fd_take
+declare src/std/modules/fs-promises-end.fsh fsh_rt_watch_close
+declare src/std/modules/fs-promises-end.fsh fsh_rt_watch_hold
+declare src/std/modules/fs-promises-end.fsh fsh_rt_watch_open
+declare src/std/modules/fs-promises-end.fsh fsh_rt_watch_wait
+declare src/std/modules/fs-promises-ops.fsh fchown
+declare src/std/modules/fs-promises-ops.fsh fchownat
+declare src/std/modules/fs-promises-ops.fsh fsh_rt_errno_keep
+declare src/std/modules/fs-promises-ops.fsh futimens
+declare src/std/modules/fs-promises-ops.fsh unlinkat
+declare src/std/modules/grpc.fsh fsh_rt_bytes_copy
+declare src/std/modules/image.fsh fsh_rt_image_crop
+declare src/std/modules/image.fsh fsh_rt_image_decode
+declare src/std/modules/image.fsh fsh_rt_image_encode
+declare src/std/modules/image.fsh fsh_rt_image_resize
+declare src/std/modules/image.fsh fsh_rt_image_take
+declare src/std/modules/inspect.fsh fsh_rt_tasks_free
+declare src/std/modules/inspect.fsh fsh_rt_tasks_json
+declare src/std/modules/inspect.fsh fsh_rt_tasks_table
+declare src/std/modules/jobs.fsh fsh_rt_random_fill
+declare src/std/modules/jobs.fsh fsh_rt_utc_offset
+declare src/std/modules/jobs.fsh fsh_rt_zone_offset
+declare src/std/modules/kafka.fsh fsh_rt_zstd_ready
+declare src/std/modules/kv.fsh usleep
+declare src/std/modules/metrics.fsh fsh_rt_budget_cost
+declare src/std/modules/metrics.fsh fsh_rt_budget_current
+declare src/std/modules/metrics.fsh fsh_rt_budget_enter
+declare src/std/modules/metrics.fsh fsh_rt_budget_new
+declare src/std/modules/metrics.fsh fsh_rt_budget_release
+declare src/std/modules/mmap.fsh fsh_rt_errno_words
+declare src/std/modules/mmap.fsh fsh_rt_mmap_map
+declare src/std/modules/mmap.fsh fsh_rt_mmap_unmap
+declare src/std/modules/mongodb.fsh fsh_rt_crypto_digest
+declare src/std/modules/mongodb.fsh fsh_rt_crypto_missing
+declare src/std/modules/mongodb.fsh fsh_rt_random_fill
+declare src/std/modules/mqtt.fsh fsh_rt_random_fill
+declare src/std/modules/os.fsh freeifaddrs
+declare src/std/modules/os.fsh fsh_rt_errno_keep
+declare src/std/modules/os.fsh fsh_rt_errno_name
+declare src/std/modules/os.fsh fsh_rt_errno_number
+declare src/std/modules/os.fsh fsh_rt_last_error
+declare src/std/modules/os.fsh fsh_rt_os_arch
+declare src/std/modules/os.fsh fsh_rt_os_cpu_model
+declare src/std/modules/os.fsh fsh_rt_os_cpu_times
+declare src/std/modules/os.fsh fsh_rt_os_homedir
+declare src/std/modules/os.fsh fsh_rt_os_hostname
+declare src/std/modules/os.fsh fsh_rt_os_memory
+declare src/std/modules/os.fsh fsh_rt_os_parallelism
+declare src/std/modules/os.fsh fsh_rt_os_platform
+declare src/std/modules/os.fsh fsh_rt_os_tmpdir
+declare src/std/modules/os.fsh fsh_rt_os_uname
+declare src/std/modules/os.fsh fsh_rt_os_uptime
+declare src/std/modules/os.fsh fsh_rt_os_user
+declare src/std/modules/os.fsh fsh_rt_signal_name
+declare src/std/modules/os.fsh getifaddrs
+declare src/std/modules/os.fsh getloadavg
+declare src/std/modules/os.fsh getpriority
+declare src/std/modules/os.fsh inet_ntop
+declare src/std/modules/os.fsh isatty
+declare src/std/modules/os.fsh setpriority
+declare src/std/modules/os.fsh uname
+declare src/std/modules/path.fsh fsh_rt_cwd
+declare src/std/modules/perf_hooks.fsh fsh_rt_eld_disable
+declare src/std/modules/perf_hooks.fsh fsh_rt_eld_drain
+declare src/std/modules/perf_hooks.fsh fsh_rt_eld_enable
+declare src/std/modules/perf_hooks.fsh fsh_rt_eld_now_ns
+declare src/std/modules/perf_hooks.fsh fsh_rt_eld_seq
+declare src/std/modules/postgres.fsh fsh_rt_crypto_digest
+declare src/std/modules/postgres.fsh fsh_rt_crypto_missing
+declare src/std/modules/postgres.fsh fsh_rt_random_fill
+declare src/std/modules/pprof.fsh fsh_rt_pprof_cpu
+declare src/std/modules/pprof.fsh fsh_rt_pprof_cpu_mark
+declare src/std/modules/pprof.fsh fsh_rt_pprof_heap
+declare src/std/modules/pprof.fsh fsh_rt_pprof_take
+declare src/std/modules/process.fsh fsh_build_commit
+declare src/std/modules/process.fsh fsh_build_hash
+declare src/std/modules/process.fsh fsh_build_time
+declare src/std/modules/process.fsh fsh_build_version
+declare src/std/modules/process.fsh fsh_rt_arg
+declare src/std/modules/process.fsh fsh_rt_argc
+declare src/std/modules/process.fsh fsh_rt_chdir
+declare src/std/modules/process.fsh fsh_rt_cwd
+declare src/std/modules/process.fsh fsh_rt_env_at
+declare src/std/modules/process.fsh fsh_rt_env_count
+declare src/std/modules/process.fsh fsh_rt_errno_words
+declare src/std/modules/process.fsh fsh_rt_exit
+declare src/std/modules/process.fsh fsh_rt_exit_code
+declare src/std/modules/process.fsh fsh_rt_exit_code_is_set
+declare src/std/modules/process.fsh fsh_rt_exit_code_set
+declare src/std/modules/process.fsh fsh_rt_get_rlimit
+declare src/std/modules/process.fsh fsh_rt_getenv
+declare src/std/modules/process.fsh fsh_rt_hrtime
+declare src/std/modules/process.fsh fsh_rt_isatty
+declare src/std/modules/process.fsh fsh_rt_kill
+declare src/std/modules/process.fsh fsh_rt_memory_usage
+declare src/std/modules/process.fsh fsh_rt_os_arch
+declare src/std/modules/process.fsh fsh_rt_os_platform
+declare src/std/modules/process.fsh fsh_rt_performance_now
+declare src/std/modules/process.fsh fsh_rt_ppid
+declare src/std/modules/process.fsh fsh_rt_resource_usage
+declare src/std/modules/process.fsh fsh_rt_set_rlimit
+declare src/std/modules/process.fsh fsh_rt_set_user
+declare src/std/modules/process.fsh fsh_rt_setenv
+declare src/std/modules/process.fsh fsh_rt_signal_count
+declare src/std/modules/process.fsh fsh_rt_signal_listen
+declare src/std/modules/process.fsh fsh_rt_signal_name
+declare src/std/modules/process.fsh fsh_rt_stream_write
+declare src/std/modules/process.fsh fsh_rt_timeout_unref
+declare src/std/modules/process.fsh fsh_rt_tty_size
+declare src/std/modules/process.fsh fsh_rt_unsetenv
+declare src/std/modules/process.fsh getpid
+declare src/std/modules/pty.fsh fsh_rt_errno_words
+declare src/std/modules/pty.fsh fsh_rt_os_platform
+declare src/std/modules/pty.fsh fsh_rt_pty_close
+declare src/std/modules/pty.fsh fsh_rt_pty_kill
+declare src/std/modules/pty.fsh fsh_rt_pty_open
+declare src/std/modules/pty.fsh fsh_rt_pty_read
+declare src/std/modules/pty.fsh fsh_rt_pty_release
+declare src/std/modules/pty.fsh fsh_rt_pty_resize
+declare src/std/modules/pty.fsh fsh_rt_pty_try_wait
+declare src/std/modules/pty.fsh fsh_rt_pty_write
+declare src/std/modules/pty.fsh fsh_rt_signal_name
+declare src/std/modules/redis.fsh fsh_rt_random_fill
+declare src/std/modules/sim.fsh fsh_rt_sim_advance
+declare src/std/modules/sim.fsh fsh_rt_sim_enabled
+declare src/std/modules/sim.fsh fsh_rt_sim_fs_reset
+declare src/std/modules/sim.fsh fsh_rt_sim_fs_reset_faults
+declare src/std/modules/sim.fsh fsh_rt_sim_fs_set_faults
+declare src/std/modules/sim.fsh fsh_rt_sim_heal
+declare src/std/modules/sim.fsh fsh_rt_sim_now
+declare src/std/modules/sim.fsh fsh_rt_sim_partition
+declare src/std/modules/sim.fsh fsh_rt_sim_reset_faults
+declare src/std/modules/sim.fsh fsh_rt_sim_seed
+declare src/std/modules/sim.fsh fsh_rt_sim_set_delay
+declare src/std/modules/sim.fsh fsh_rt_sim_set_drop_rate
+declare src/std/modules/smtp.fsh fsh_rt_crypto_missing
+declare src/std/modules/smtp.fsh fsh_rt_crypto_sign
+declare src/std/modules/smtp.fsh fsh_rt_crypto_verify
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_abandon
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_backup_error
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_backup_finish
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_backup_init
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_backup_new
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_backup_release
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_backup_remaining
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_backup_retain
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_backup_step
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_backup_total
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_begin
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_bind_blob
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_bind_double
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_bind_integer
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_bind_null
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_bind_text
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_changes
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_close
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_commit
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_database
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_error
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_exec
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_finalize
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_forsake
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_idle
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_last_insert_rowid
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_lock
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_open
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_parameter_name
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_parameters
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_prepare
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_release
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_reset
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_restore
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_retain
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_rollback
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_row
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_statement
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_statement_beside
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_statement_in
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_statement_release
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_statement_retain
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_step
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_transaction
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_transaction_release
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_unlock
+declare src/std/modules/sqlite.fsh fsh_rt_sqlite_writes
+declare src/std/modules/systemd.fsh fsh_rt_errno_words
+declare src/std/modules/systemd.fsh fsh_rt_sd_notify
+declare src/std/modules/testclient.fsh fsh_rt_random_fill
+declare src/std/modules/tls.fsh fsh_rt_crypto_missing
+declare src/std/modules/tls.fsh fsh_rt_tls_buf_take
+declare src/std/modules/tls.fsh fsh_rt_tls_ciphers
+declare src/std/modules/tls.fsh fsh_rt_tls_root_certs
+declare src/std/modules/tls.fsh fsh_rt_tls_validate_context
+declare src/std/modules/tls.fsh fsh_rt_tls_x509_check
+declare src/std/modules/tls.fsh fsh_rt_tls_x509_parse
+declare src/std/modules/tty.fsh fsh_rt_isatty
+declare src/std/modules/tty.fsh fsh_rt_tty_restore
+declare src/std/modules/tty.fsh fsh_rt_tty_set
+declare src/std/modules/util.fsh fsh_rt_arg
+declare src/std/modules/util.fsh fsh_rt_argc
+declare src/std/modules/util.fsh fsh_rt_errno_name
+declare src/std/modules/util.fsh fsh_rt_errno_number
+declare src/std/modules/util.fsh fsh_rt_errno_words
+declare src/std/modules/util.fsh fsh_rt_exit
+declare src/std/modules/util.fsh isatty
+declare src/std/modules/wasm.fsh fsh_rt_wasm_call
+declare src/std/modules/wasm.fsh fsh_rt_wasm_exports
+declare src/std/modules/wasm.fsh fsh_rt_wasm_load
+declare src/std/modules/wasm.fsh fsh_rt_wasm_unload
+declare src/std/modules/zlib.fsh fsh_rt_brotli_run
+declare src/std/modules/zlib.fsh fsh_rt_brotli_take
+declare src/std/modules/zlib.fsh fsh_rt_zstd_run
+declare src/std/modules/zlib.fsh fsh_rt_zstd_take
+declare src/std/panic-hook.fsh fsh_rt_panic_hook
+declare src/std/parallel.fsh fsh_rt_worker_count
+declare src/std/performance.fsh fsh_rt_performance_time_origin
+declare src/std/platform-dev.fsh fishdev_listen
+declare src/std/platform-dev.fsh fishdev_next
+declare src/std/platform-dev.fsh fishdev_reply
+declare src/std/platform-dev.fsh fishdev_request
+declare src/std/platform-fuzz.fsh fsh_rt_exit
+declare src/std/prelude.fsh fsh_rt_getenv
+declare src/std/prelude.fsh fsh_rt_last_error
+declare src/std/prelude.fsh fsh_rt_stack_depth
+declare src/std/prelude.fsh fsh_rt_stack_depth_from
+declare src/std/prelude.fsh fsh_rt_stack_fill
+declare src/std/prelude.fsh fsh_rt_stack_fill_from
+declare src/std/prelude.fsh fsh_rt_stack_limit_get
+declare src/std/prelude.fsh fsh_rt_stack_limit_set
+declare src/std/prelude.fsh fsh_rt_stack_short
+declare src/std/prelude.fsh fsh_rt_stack_text
+declare src/std/prelude.fsh fsh_rt_started
+declare src/std/prelude.fsh fsh_rt_timeout_has_ref
+declare src/std/prelude.fsh fsh_rt_timeout_ref
+declare src/std/prelude.fsh fsh_rt_timeout_unref
+declare src/std/rt_bindings.fsh fsh_rt_arg
+declare src/std/rt_bindings.fsh fsh_rt_argc
+declare src/std/rt_bindings.fsh fsh_rt_black_box
+declare src/std/rt_bindings.fsh fsh_rt_brotli_close
+declare src/std/rt_bindings.fsh fsh_rt_brotli_open
+declare src/std/rt_bindings.fsh fsh_rt_brotli_push
+declare src/std/rt_bindings.fsh fsh_rt_brotli_ready
+declare src/std/rt_bindings.fsh fsh_rt_brotli_run
+declare src/std/rt_bindings.fsh fsh_rt_brotli_take
+declare src/std/rt_bindings.fsh fsh_rt_budget_answer
+declare src/std/rt_bindings.fsh fsh_rt_budget_answered
+declare src/std/rt_bindings.fsh fsh_rt_budget_cost
+declare src/std/rt_bindings.fsh fsh_rt_budget_current
+declare src/std/rt_bindings.fsh fsh_rt_budget_enter
+declare src/std/rt_bindings.fsh fsh_rt_budget_new
+declare src/std/rt_bindings.fsh fsh_rt_budget_over
+declare src/std/rt_bindings.fsh fsh_rt_budget_release
+declare src/std/rt_bindings.fsh fsh_rt_bytes_append
+declare src/std/rt_bindings.fsh fsh_rt_bytes_copy
+declare src/std/rt_bindings.fsh fsh_rt_chdir
+declare src/std/rt_bindings.fsh fsh_rt_context_enter
+declare src/std/rt_bindings.fsh fsh_rt_context_get
+declare src/std/rt_bindings.fsh fsh_rt_context_leave
+declare src/std/rt_bindings.fsh fsh_rt_context_live
+declare src/std/rt_bindings.fsh fsh_rt_context_parent
+declare src/std/rt_bindings.fsh fsh_rt_crc32
+declare src/std/rt_bindings.fsh fsh_rt_crypto_aead
+declare src/std/rt_bindings.fsh fsh_rt_crypto_derive
+declare src/std/rt_bindings.fsh fsh_rt_crypto_digest
+declare src/std/rt_bindings.fsh fsh_rt_crypto_kdf
+declare src/std/rt_bindings.fsh fsh_rt_crypto_key
+declare src/std/rt_bindings.fsh fsh_rt_crypto_key_sign
+declare src/std/rt_bindings.fsh fsh_rt_crypto_key_verify
+declare src/std/rt_bindings.fsh fsh_rt_crypto_missing
+declare src/std/rt_bindings.fsh fsh_rt_crypto_sign
+declare src/std/rt_bindings.fsh fsh_rt_crypto_verify
+declare src/std/rt_bindings.fsh fsh_rt_cwd
+declare src/std/rt_bindings.fsh fsh_rt_dns_lookup
+declare src/std/rt_bindings.fsh fsh_rt_eld_disable
+declare src/std/rt_bindings.fsh fsh_rt_eld_drain
+declare src/std/rt_bindings.fsh fsh_rt_eld_enable
+declare src/std/rt_bindings.fsh fsh_rt_eld_now_ns
+declare src/std/rt_bindings.fsh fsh_rt_eld_seq
+declare src/std/rt_bindings.fsh fsh_rt_env_at
+declare src/std/rt_bindings.fsh fsh_rt_env_count
+declare src/std/rt_bindings.fsh fsh_rt_errno_keep
+declare src/std/rt_bindings.fsh fsh_rt_errno_name
+declare src/std/rt_bindings.fsh fsh_rt_errno_number
+declare src/std/rt_bindings.fsh fsh_rt_errno_words
+declare src/std/rt_bindings.fsh fsh_rt_exit
+declare src/std/rt_bindings.fsh fsh_rt_exit_code
+declare src/std/rt_bindings.fsh fsh_rt_exit_code_is_set
+declare src/std/rt_bindings.fsh fsh_rt_exit_code_set
+declare src/std/rt_bindings.fsh fsh_rt_fd_append
+declare src/std/rt_bindings.fsh fsh_rt_fd_begin
+declare src/std/rt_bindings.fsh fsh_rt_fd_call
+declare src/std/rt_bindings.fsh fsh_rt_fd_end
+declare src/std/rt_bindings.fsh fsh_rt_fd_flags
+declare src/std/rt_bindings.fsh fsh_rt_fd_hold
+declare src/std/rt_bindings.fsh fsh_rt_fd_low
+declare src/std/rt_bindings.fsh fsh_rt_fd_move
+declare src/std/rt_bindings.fsh fsh_rt_fd_of
+declare src/std/rt_bindings.fsh fsh_rt_fd_open
+declare src/std/rt_bindings.fsh fsh_rt_fd_open_flag
+declare src/std/rt_bindings.fsh fsh_rt_fd_open_static
+declare src/std/rt_bindings.fsh fsh_rt_fd_read
+declare src/std/rt_bindings.fsh fsh_rt_fd_seekable
+declare src/std/rt_bindings.fsh fsh_rt_fd_stat
+declare src/std/rt_bindings.fsh fsh_rt_fd_take
+declare src/std/rt_bindings.fsh fsh_rt_fd_write
+declare src/std/rt_bindings.fsh fsh_rt_get_rlimit
+declare src/std/rt_bindings.fsh fsh_rt_getenv
+declare src/std/rt_bindings.fsh fsh_rt_hrtime
+declare src/std/rt_bindings.fsh fsh_rt_image_crop
+declare src/std/rt_bindings.fsh fsh_rt_image_decode
+declare src/std/rt_bindings.fsh fsh_rt_image_encode
+declare src/std/rt_bindings.fsh fsh_rt_image_resize
+declare src/std/rt_bindings.fsh fsh_rt_image_take
+declare src/std/rt_bindings.fsh fsh_rt_isatty
+declare src/std/rt_bindings.fsh fsh_rt_json_collect_begin
+declare src/std/rt_bindings.fsh fsh_rt_json_collect_clear
+declare src/std/rt_bindings.fsh fsh_rt_json_collect_count
+declare src/std/rt_bindings.fsh fsh_rt_json_collect_expected
+declare src/std/rt_bindings.fsh fsh_rt_json_collect_message
+declare src/std/rt_bindings.fsh fsh_rt_json_collect_path
+declare src/std/rt_bindings.fsh fsh_rt_json_collect_truncated
+declare src/std/rt_bindings.fsh fsh_rt_json_exact
+declare src/std/rt_bindings.fsh fsh_rt_kill
+declare src/std/rt_bindings.fsh fsh_rt_last_error
+declare src/std/rt_bindings.fsh fsh_rt_log_get
+declare src/std/rt_bindings.fsh fsh_rt_log_set
+declare src/std/rt_bindings.fsh fsh_rt_memory_usage
+declare src/std/rt_bindings.fsh fsh_rt_metrics_busy_workers
+declare src/std/rt_bindings.fsh fsh_rt_metrics_cpu_seconds
+declare src/std/rt_bindings.fsh fsh_rt_metrics_live_tasks
+declare src/std/rt_bindings.fsh fsh_rt_metrics_max_fds
+declare src/std/rt_bindings.fsh fsh_rt_metrics_open_fds
+declare src/std/rt_bindings.fsh fsh_rt_metrics_resident_memory_bytes
+declare src/std/rt_bindings.fsh fsh_rt_metrics_start_time_seconds
+declare src/std/rt_bindings.fsh fsh_rt_metrics_total_workers
+declare src/std/rt_bindings.fsh fsh_rt_mmap_map
+declare src/std/rt_bindings.fsh fsh_rt_mmap_unmap
+declare src/std/rt_bindings.fsh fsh_rt_os_arch
+declare src/std/rt_bindings.fsh fsh_rt_os_cpu_model
+declare src/std/rt_bindings.fsh fsh_rt_os_cpu_times
+declare src/std/rt_bindings.fsh fsh_rt_os_homedir
+declare src/std/rt_bindings.fsh fsh_rt_os_hostname
+declare src/std/rt_bindings.fsh fsh_rt_os_memory
+declare src/std/rt_bindings.fsh fsh_rt_os_parallelism
+declare src/std/rt_bindings.fsh fsh_rt_os_platform
+declare src/std/rt_bindings.fsh fsh_rt_os_tmpdir
+declare src/std/rt_bindings.fsh fsh_rt_os_uname
+declare src/std/rt_bindings.fsh fsh_rt_os_uptime
+declare src/std/rt_bindings.fsh fsh_rt_os_user
+declare src/std/rt_bindings.fsh fsh_rt_panic_test_write
+declare src/std/rt_bindings.fsh fsh_rt_path_stat
+declare src/std/rt_bindings.fsh fsh_rt_performance_now
+declare src/std/rt_bindings.fsh fsh_rt_performance_time_origin
+declare src/std/rt_bindings.fsh fsh_rt_ppid
+declare src/std/rt_bindings.fsh fsh_rt_pprof_cpu
+declare src/std/rt_bindings.fsh fsh_rt_pprof_cpu_mark
+declare src/std/rt_bindings.fsh fsh_rt_pprof_heap
+declare src/std/rt_bindings.fsh fsh_rt_pprof_take
+declare src/std/rt_bindings.fsh fsh_rt_prompt_write
+declare src/std/rt_bindings.fsh fsh_rt_pty_close
+declare src/std/rt_bindings.fsh fsh_rt_pty_kill
+declare src/std/rt_bindings.fsh fsh_rt_pty_open
+declare src/std/rt_bindings.fsh fsh_rt_pty_read
+declare src/std/rt_bindings.fsh fsh_rt_pty_release
+declare src/std/rt_bindings.fsh fsh_rt_pty_resize
+declare src/std/rt_bindings.fsh fsh_rt_pty_try_wait
+declare src/std/rt_bindings.fsh fsh_rt_pty_write
+declare src/std/rt_bindings.fsh fsh_rt_random_fill
+declare src/std/rt_bindings.fsh fsh_rt_resource_usage
+declare src/std/rt_bindings.fsh fsh_rt_restart_ready
+declare src/std/rt_bindings.fsh fsh_rt_restart_spawn
+declare src/std/rt_bindings.fsh fsh_rt_restart_wait
+declare src/std/rt_bindings.fsh fsh_rt_sd_notify
+declare src/std/rt_bindings.fsh fsh_rt_set_rlimit
+declare src/std/rt_bindings.fsh fsh_rt_set_user
+declare src/std/rt_bindings.fsh fsh_rt_setenv
+declare src/std/rt_bindings.fsh fsh_rt_sha
+declare src/std/rt_bindings.fsh fsh_rt_sha_end
+declare src/std/rt_bindings.fsh fsh_rt_sha_feed
+declare src/std/rt_bindings.fsh fsh_rt_sha_start
+declare src/std/rt_bindings.fsh fsh_rt_signal_count
+declare src/std/rt_bindings.fsh fsh_rt_signal_listen
+declare src/std/rt_bindings.fsh fsh_rt_signal_name
+declare src/std/rt_bindings.fsh fsh_rt_sim_advance
+declare src/std/rt_bindings.fsh fsh_rt_sim_enabled
+declare src/std/rt_bindings.fsh fsh_rt_sim_fs_reset
+declare src/std/rt_bindings.fsh fsh_rt_sim_fs_reset_faults
+declare src/std/rt_bindings.fsh fsh_rt_sim_fs_set_faults
+declare src/std/rt_bindings.fsh fsh_rt_sim_heal
+declare src/std/rt_bindings.fsh fsh_rt_sim_now
+declare src/std/rt_bindings.fsh fsh_rt_sim_partition
+declare src/std/rt_bindings.fsh fsh_rt_sim_reset_faults
+declare src/std/rt_bindings.fsh fsh_rt_sim_seed
+declare src/std/rt_bindings.fsh fsh_rt_sim_set_delay
+declare src/std/rt_bindings.fsh fsh_rt_sim_set_drop_rate
+declare src/std/rt_bindings.fsh fsh_rt_spawn_release
+declare src/std/rt_bindings.fsh fsh_rt_spawn_stdin
+declare src/std/rt_bindings.fsh fsh_rt_spawn_write
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_abandon
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_backup_error
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_backup_finish
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_backup_init
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_backup_new
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_backup_release
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_backup_remaining
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_backup_retain
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_backup_step
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_backup_total
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_begin
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_bind_blob
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_bind_double
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_bind_integer
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_bind_null
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_bind_text
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_changes
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_close
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_commit
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_database
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_error
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_exec
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_finalize
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_forsake
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_idle
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_last_insert_rowid
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_lock
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_open
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_parameter_name
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_parameters
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_prepare
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_release
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_reset
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_restore
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_retain
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_rollback
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_row
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_statement
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_statement_beside
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_statement_in
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_statement_release
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_statement_retain
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_step
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_transaction
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_transaction_release
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_unlock
+declare src/std/rt_bindings.fsh fsh_rt_sqlite_writes
+declare src/std/rt_bindings.fsh fsh_rt_stack_depth
+declare src/std/rt_bindings.fsh fsh_rt_stack_depth_from
+declare src/std/rt_bindings.fsh fsh_rt_stack_fill
+declare src/std/rt_bindings.fsh fsh_rt_stack_fill_from
+declare src/std/rt_bindings.fsh fsh_rt_stack_limit_get
+declare src/std/rt_bindings.fsh fsh_rt_stack_limit_set
+declare src/std/rt_bindings.fsh fsh_rt_stack_short
+declare src/std/rt_bindings.fsh fsh_rt_stack_text
+declare src/std/rt_bindings.fsh fsh_rt_started
+declare src/std/rt_bindings.fsh fsh_rt_status_set
+declare src/std/rt_bindings.fsh fsh_rt_stdin_fill
+declare src/std/rt_bindings.fsh fsh_rt_stdin_skip
+declare src/std/rt_bindings.fsh fsh_rt_stdin_take
+declare src/std/rt_bindings.fsh fsh_rt_stream_write
+declare src/std/rt_bindings.fsh fsh_rt_tasks_free
+declare src/std/rt_bindings.fsh fsh_rt_tasks_json
+declare src/std/rt_bindings.fsh fsh_rt_tasks_table
+declare src/std/rt_bindings.fsh fsh_rt_tcp_reuse_port
+declare src/std/rt_bindings.fsh fsh_rt_timeout_has_ref
+declare src/std/rt_bindings.fsh fsh_rt_timeout_ref
+declare src/std/rt_bindings.fsh fsh_rt_timeout_unref
+declare src/std/rt_bindings.fsh fsh_rt_tls_buf_take
+declare src/std/rt_bindings.fsh fsh_rt_tls_ciphers
+declare src/std/rt_bindings.fsh fsh_rt_tls_root_certs
+declare src/std/rt_bindings.fsh fsh_rt_tls_validate_context
+declare src/std/rt_bindings.fsh fsh_rt_tls_x509_check
+declare src/std/rt_bindings.fsh fsh_rt_tls_x509_parse
+declare src/std/rt_bindings.fsh fsh_rt_trace_env
+declare src/std/rt_bindings.fsh fsh_rt_trace_get
+declare src/std/rt_bindings.fsh fsh_rt_trace_ids
+declare src/std/rt_bindings.fsh fsh_rt_trace_set
+declare src/std/rt_bindings.fsh fsh_rt_tty_restore
+declare src/std/rt_bindings.fsh fsh_rt_tty_set
+declare src/std/rt_bindings.fsh fsh_rt_tty_size
+declare src/std/rt_bindings.fsh fsh_rt_unix_inode
+declare src/std/rt_bindings.fsh fsh_rt_unix_nanos
+declare src/std/rt_bindings.fsh fsh_rt_unix_unlink_inode
+declare src/std/rt_bindings.fsh fsh_rt_unsetenv
+declare src/std/rt_bindings.fsh fsh_rt_unwinding
+declare src/std/rt_bindings.fsh fsh_rt_utc_offset
+declare src/std/rt_bindings.fsh fsh_rt_wasm_call
+declare src/std/rt_bindings.fsh fsh_rt_wasm_exports
+declare src/std/rt_bindings.fsh fsh_rt_wasm_load
+declare src/std/rt_bindings.fsh fsh_rt_wasm_unload
+declare src/std/rt_bindings.fsh fsh_rt_watch_close
+declare src/std/rt_bindings.fsh fsh_rt_watch_hold
+declare src/std/rt_bindings.fsh fsh_rt_watch_open
+declare src/std/rt_bindings.fsh fsh_rt_watch_wait
+declare src/std/rt_bindings.fsh fsh_rt_worker_count
+declare src/std/rt_bindings.fsh fsh_rt_xxhash32
+declare src/std/rt_bindings.fsh fsh_rt_xxhash64
+declare src/std/rt_bindings.fsh fsh_rt_zlib_close
+declare src/std/rt_bindings.fsh fsh_rt_zlib_open
+declare src/std/rt_bindings.fsh fsh_rt_zlib_push
+declare src/std/rt_bindings.fsh fsh_rt_zlib_run
+declare src/std/rt_bindings.fsh fsh_rt_zlib_take
+declare src/std/rt_bindings.fsh fsh_rt_zone_offset
+declare src/std/rt_bindings.fsh fsh_rt_zstd_close
+declare src/std/rt_bindings.fsh fsh_rt_zstd_open
+declare src/std/rt_bindings.fsh fsh_rt_zstd_push
+declare src/std/rt_bindings.fsh fsh_rt_zstd_ready
+declare src/std/rt_bindings.fsh fsh_rt_zstd_run
+declare src/std/rt_bindings.fsh fsh_rt_zstd_take
+declare src/std/skip.fsh fsh_rt_exit
+declare src/std/stdin.fsh fsh_rt_prompt_write
+declare src/std/stdin.fsh fsh_rt_stdin_fill
+declare src/std/stdin.fsh fsh_rt_stdin_skip
+declare src/std/stdin.fsh fsh_rt_stdin_take
+declare src/std/streams.fsh fsh_rt_unwinding
+declare src/std/trace-ids.fsh fsh_rt_log_get
+declare src/std/trace-ids.fsh fsh_rt_log_set
+declare src/std/trace-ids.fsh fsh_rt_trace_env
+declare src/std/trace-ids.fsh fsh_rt_trace_ids
+declare src/std/trace.fsh fsh_rt_isatty
+declare src/std/trace.fsh fsh_rt_trace_get
+declare src/std/trace.fsh fsh_rt_trace_set
+declare src/std/trace.fsh fsh_rt_unix_nanos
+declare src/std/weak.fsh fsh_rt_rc_watch
+declare src/std/zlib-run.fsh fsh_rt_zlib_run
+declare src/std/zlib-run.fsh fsh_rt_zlib_take

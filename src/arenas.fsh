@@ -690,6 +690,8 @@ export type Body = Span &
     noPanic?: true;
     // Whether `@constantTime` marks it, so the checker refuses secret-dependent branches and indexing.
     constantTime?: true;
+    // Whether `@signalSafe` marks it, so the checker enforces async-signal safety.
+    signalSafe?: true;
     // The LLVM attributes its `@inline` and `@cold` marks ask for.
     hints?: string[];
     // Whether `@probe` marks it: a C-less declaration whose calls fire a USDT tracepoint.
@@ -789,6 +791,7 @@ export type Marks = {
   blocking?: true;
   noPanic?: true;
   constantTime?: true;
+  signalSafe?: true;
   hints?: string[];
   mustUse?: string;
   budget?: bigint;

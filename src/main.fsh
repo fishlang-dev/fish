@@ -8,6 +8,7 @@ import {
   readFileSync,
   readSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -30,6 +31,18 @@ import {
   formatCrashText,
   symbolicateCrash,
 } from "./crash.fsh";
+import {
+  compilerFingerprint,
+  finalizeUnitManifest,
+  irDefinedSymbols,
+  linkableExternalSymbols,
+  loadUnitManifest,
+  prepareManifestUnits,
+  selectManifestObjects,
+  writeUnitManifest,
+  type PreparedUnitInfo,
+  type UnitManifestFlags,
+} from "./unitmanifest.fsh";
 import {
   bisectBench,
   defaultNoiseRules,
@@ -69,6 +82,14 @@ import {
   type Timings,
 } from "./compilation.fsh";
 import { codemodPaths } from "./codemod.fsh";
+import {
+  affectedTests,
+  liveEligible,
+  liveHarnessMain,
+  LiveTestProcess,
+  reportLiveResults,
+  type AffectedTests,
+} from "./livetest.fsh";
 import { expandFile } from "./expand.fsh";
 import { cachedSession, scriptedSession } from "./mathlib.fsh";
 import { reduceProgram } from "./reduce.fsh";
@@ -675,6 +696,13 @@ import {
 import { bloatWhyOf } from "./bloatwhy.fsh";
 import { LLDB_RULES, withDebugInfo } from "./debuginfo.fsh";
 import {
+  buildSampleProfile,
+  decodePprof,
+  formatSampleCoverage,
+  rewriteIrForSamplePgo,
+  type DecodedPprof,
+} from "./sample_pprof.fsh";
+import {
   buildLldbArgs,
   diagnoseAttachError,
   findSplitDebugInfo,
@@ -704,6 +732,7 @@ import {
   classifyHotPatch,
   compilePatchLibrary,
   snapshotProgram,
+  type HotPatchSnapshot,
 } from "./hotpatch.fsh";
 import {
   develop,
@@ -769,6 +798,7 @@ import {
   type WorkerRequest,
   type WorkerResponse,
 } from "./worker.fsh";
+import { fnReachEnabled, fnReachReset, fnReachTake } from "./fnreach.fsh";
 import { startTrace, traceJson, traceTree } from "./comptrace.fsh";
 import {
   checkPath,
@@ -917,8 +947,10 @@ function daemonBuild(r: Ref<DaemonRequest>, kept: Kept | undefined): Served {
       warnings = made.warnings;
       next = made.kept;
     } else {
+      let ds = sessionWith(r.locked, false);
+      ds.reachableOnly = true;
       let made = builtKept(
-        sessionWith(r.locked, false),
+        ds,
         r.file,
         r.out,
         r.release,
@@ -1043,9 +1075,17 @@ export function handleWorkerRequest(
     else process.env[key] = value!;
   };
 
+  const withReached = (resp: WorkerResponse): WorkerResponse => {
+    if (!fnReachEnabled()) return resp;
+    const reached = fnReachTake();
+    fnReachReset();
+    return { ...resp, reached };
+  };
+
   try {
     // Reset all process-global diagnostic flags before every request so one build never leaks
     // formatting or error-folding state into the next.
+    fnReachReset();
     HINTED.store(false);
     GITHUB.store(req.errorFormat === "github");
     ALL_ERRORS.store(req.allErrors === true);
@@ -1066,7 +1106,12 @@ export function handleWorkerRequest(
     if (req.command === "parse") {
       const src = readFileSync(req.file, "utf8");
       parse(src, { last: 0 });
-      return { id: req.id.clone(), exitCode: 0, stdout: "", stderr: "" };
+      return withReached({
+        id: req.id.clone(),
+        exitCode: 0,
+        stdout: "",
+        stderr: "",
+      });
     }
 
     const parsedFlags = parseWorkerBuildFlags(req.flags ?? []);
@@ -1116,6 +1161,7 @@ export function handleWorkerRequest(
 
     const release = req.release === true;
     const leaks = req.leaks === true;
+    const sim = req.sim === true;
     const debug = req.debug === true;
     const deny = req.denyWarnings === true;
     const targetName =
@@ -1144,10 +1190,22 @@ export function handleWorkerRequest(
         stderr += `${painted(w, req.file, src, kind)}\n`;
       if (deny && made.warnings.length > 0) {
         stderr += `fishc check: ${made.warnings.length} warning${made.warnings.length === 1 ? "" : "s"} denied by '--deny-warnings'\n`;
-        return { id: req.id.clone(), exitCode: 1, stdout: "", stderr };
+        return withReached({
+          id: req.id.clone(),
+          exitCode: 1,
+          stdout: "",
+          stderr,
+        });
       }
-      return { id: req.id.clone(), exitCode: 0, stdout: "", stderr };
+      return withReached({
+        id: req.id.clone(),
+        exitCode: 0,
+        stdout: "",
+        stderr,
+      });
     }
+
+    session.reachableOnly = true;
 
     if (req.emitLlvm === true) {
       let looked: string[] = [];
@@ -1176,14 +1234,19 @@ export function handleWorkerRequest(
         for (const w of made.checked.warnings)
           stderr += `${painted(w, req.file, src, "error")}\n`;
         stderr += `fishc build: ${made.checked.warnings.length} warning${made.checked.warnings.length === 1 ? "" : "s"} denied by '--deny-warnings'\n`;
-        return { id: req.id.clone(), exitCode: 1, stdout: "", stderr };
+        return withReached({
+          id: req.id.clone(),
+          exitCode: 1,
+          stdout: "",
+          stderr,
+        });
       }
-      return {
+      return withReached({
         id: req.id.clone(),
         exitCode: 0,
         stdout: made.ir.join("\n"),
         stderr,
-      };
+      });
     }
 
     const fromEnv = process.env.FISH_SYSROOT ?? "";
@@ -1221,6 +1284,8 @@ export function handleWorkerRequest(
       debug,
       looked,
       false,
+      false,
+      sim,
     );
     cache.std = {
       kept: made.session.std.kept.splice(0),
@@ -1243,16 +1308,32 @@ export function handleWorkerRequest(
     for (const n of npmAdvisoryWarnings(made.npm)) stderr += `${n}\n`;
     if (deny && made.warnings.length > 0) {
       stderr += `fishc build: ${made.warnings.length} warning${made.warnings.length === 1 ? "" : "s"} denied by '--deny-warnings'\n`;
-      return { id: req.id.clone(), exitCode: 1, stdout: "", stderr };
+      return withReached({
+        id: req.id.clone(),
+        exitCode: 1,
+        stdout: "",
+        stderr,
+      });
     }
-    return { id: req.id.clone(), exitCode: 0, stdout: "", stderr };
+    return withReached({
+      id: req.id.clone(),
+      exitCode: 0,
+      stdout: "",
+      stderr,
+    });
   } catch (e) {
     const stderr =
       e instanceof CompileError
         ? `${painted(e, req.file, textOf(req.file))}\n`
         : `${(e as { message: string }).message}\n`;
-    return { id: req.id.clone(), exitCode: 1, stdout: "", stderr };
+    return withReached({
+      id: req.id.clone(),
+      exitCode: 1,
+      stdout: "",
+      stderr,
+    });
   } finally {
+    fnReachReset();
     try {
       process.chdir(savedCwd);
     } catch (_e) {}
@@ -1401,6 +1482,11 @@ function apart(session: BuildSession): { core: Session; caches: Caches } {
       timings: session.timings,
       failed: session.failed,
       checkCache: session.checkCache,
+      comptimeCache: session.comptimeCache,
+      comptimeCacheDir: session.comptimeCacheDir,
+      comptimeCacheHits: session.comptimeCacheHits,
+      comptimeCacheMisses: session.comptimeCacheMisses,
+      reachableOnly: session.reachableOnly,
       build: session.build,
       comptimeSteps: session.comptimeSteps,
       comptimeDepth: session.comptimeDepth,
@@ -1428,6 +1514,11 @@ function together(core: Session, caches: Caches): BuildSession {
     timings: core.timings,
     failed: core.failed,
     checkCache: core.checkCache,
+    comptimeCache: core.comptimeCache,
+    comptimeCacheDir: core.comptimeCacheDir,
+    comptimeCacheHits: core.comptimeCacheHits,
+    comptimeCacheMisses: core.comptimeCacheMisses,
+    reachableOnly: core.reachableOnly,
     build: core.build,
     comptimeSteps: core.comptimeSteps,
     comptimeDepth: core.comptimeDepth,
@@ -1662,6 +1753,9 @@ function compiledIn(
   profile: Profiling = false,
   keep: boolean = false,
   allowRuntimeExports: boolean = false,
+  ownership: boolean = false,
+  sampleProfile: boolean = false,
+  fnReach: boolean = false,
 ): Compiled {
   let program = compilation;
   program.session.build = buildFor(program.session.build, undefined, release);
@@ -1688,10 +1782,13 @@ function compiledIn(
     library,
     sources,
     leaks,
+    ownership,
     profile,
     debug,
+    sampleProfile,
     failed,
     keep,
+    fnReach,
   });
 }
 
@@ -1730,6 +1827,7 @@ function generated(
   const names = copyNames(checked.tables.names);
   const { src, file, release } = options;
   const debug = options.debug === true;
+  const sampleProfile = options.sampleProfile === true;
   const coverage = options.coverage === true;
   const started = stageStart(checked.tables.session);
   let done = codegenSourced(checked, options, names, loaded.sources);
@@ -1745,9 +1843,17 @@ function generated(
         process.platform === "darwin",
       ),
     ];
-  else if (debug)
+  else if (debug || sampleProfile)
     ir = [
-      withDebugInfo(ir.join("\n"), src, file, [...loaded.sources], release),
+      withDebugInfo(
+        ir.join("\n"),
+        src,
+        file,
+        [...loaded.sources],
+        release,
+        !debug && sampleProfile,
+        sampleProfile,
+      ),
     ];
   partEnd(done.checked.tables.session, "codegen bundle", bundling);
   stageEnd(done.checked.tables.session, "codegen", started);
@@ -1759,7 +1865,7 @@ function generated(
     loaded,
     emitted: done.emitted,
     helpers: done.helpers,
-    defines: coverage || debug ? new Functions(0) : done.defines,
+    defines: coverage || debug || sampleProfile ? new Functions(0) : done.defines,
   };
 }
 
@@ -2666,6 +2772,7 @@ export function build(
   leaks = false,
   debug = false,
   profile: Profiling = false,
+  sim = false,
 ): CompileError[] {
   let looked: string[] = [];
   return built(
@@ -2680,7 +2787,87 @@ export function build(
     debug,
     looked,
     profile,
+    false,
+    sim,
   ).warnings;
+}
+
+function profileKey(profile: Profiling): string {
+  return profile === "heap" || profile === "trace" || profile === "copies"
+    ? profile
+    : profile
+      ? "cpu"
+      : "none";
+}
+
+function buildFlagsKey(build: Ref<BuildInfo | undefined>): string {
+  if (build === undefined || build!.flags.length === 0) return "";
+  let parts: string[] = [];
+  for (const f of build!.flags)
+    parts.push(f.value === null ? f.name.clone() : `${f.name}=${f.value!}`);
+  parts.sort();
+  return parts.join("\0");
+}
+
+// Manifest flags describing the ABI and compiler configuration for reusable split units.
+function manifestFlags(
+  cc: string,
+  layoutSeed: u64 | undefined,
+  runtimeUnitsKey: string,
+  build: Ref<BuildInfo | undefined>,
+  target: Ref<Target>,
+  release: boolean,
+  debug: boolean,
+  leaks: boolean,
+  panic: Panic,
+  profile: Profiling,
+  hotPatch: boolean,
+): UnitManifestFlags {
+  const overflowChecks =
+    build !== undefined && build!.overflowChecks !== undefined
+      ? build!.overflowChecks!
+      : !release;
+  return {
+    target: target.triple.clone(),
+    release,
+    debug,
+    leaks,
+    sanitize: target.sanitize === undefined ? "" : target.sanitize!.clone(),
+    panic: panic === "abort" ? "abort" : "unwind",
+    cc: cc.clone(),
+    compileFlags: target.compile.join(" "),
+    layoutSeed: layoutSeed === undefined ? "" : `${layoutSeed!}`,
+    runtimeUnits: runtimeUnitsKey.clone(),
+    profile: profileKey(profile),
+    hotPatch,
+    overflowChecks,
+    opt: target.opt === undefined ? "" : target.opt!.clone(),
+    size: target.size === true,
+    ownership: target.ownership === true,
+    buildFlags: buildFlagsKey(build),
+    compilerFingerprint: compilerFingerprint(),
+  };
+}
+
+type SamplePgoInput = { path: string; decoded: DecodedPprof };
+
+function remapPartSymbols(
+  symbols: PartSymbols,
+  renames: Ref<Map<string, string>>,
+): PartSymbols {
+  const mapList = (list: Ref<string[]>): string[] => {
+    let out: string[] = [];
+    for (const s of list) out.push(renames.get(s) ?? s);
+    return out;
+  };
+  let byFile = new Map<string, string[]>();
+  for (const [k, v] of symbols.byFile) byFile.set(k, mapList(v));
+  return {
+    std: mapList(symbols.std),
+    own: mapList(symbols.own),
+    byFile,
+    ms: symbols.ms,
+  };
 }
 
 // `build`, giving the session back, with its caches and the build's timings. `looked` is given the
@@ -2699,6 +2886,10 @@ export function built(
   looked: Mut<string[]>,
   profile: Profiling = false,
   hotPatch: boolean = false,
+  sim: boolean = false,
+  samplePgo: SamplePgoInput | undefined = undefined,
+  fnReach: boolean = false,
+  emitManifest?: string,
 ): {
   warnings: CompileError[];
   session: BuildSession;
@@ -2721,9 +2912,31 @@ export function built(
     target,
     profile,
     hotPatch,
+    sim,
+    samplePgo,
+    fnReach,
+    emitManifest !== undefined,
   );
-  let { natives, split, shim, warnings, building, names, npm } = ready;
-  linked(
+  let {
+    natives,
+    split,
+    shim,
+    warnings,
+    building,
+    names,
+    npm,
+    sources,
+    sampleTarget,
+  } = ready;
+  let preparedUnits: PreparedUnitInfo[] = [];
+  let programDefs = new Set<string>();
+  if (emitManifest !== undefined) {
+    preparedUnits = prepareManifestUnits(split.cached);
+    programDefs = irDefinedSymbols(split.program);
+  }
+  const hasSampleTarget = sampleTarget !== undefined;
+  const effectiveTarget = sampleTarget ?? target;
+  const collected = linked(
     building,
     natives,
     split,
@@ -2731,11 +2944,40 @@ export function built(
     release,
     libs,
     shim,
-    target,
+    effectiveTarget,
     leaks,
     debug,
     undefined,
+    [],
+    emitManifest !== undefined,
   );
+  if (emitManifest !== undefined) {
+    const rtKey =
+      building.runtimeUnits === undefined
+        ? ""
+        : runtimeUnitCacheKey(building.runtimeUnits!);
+    const flags = manifestFlags(
+      effectiveTarget.cc ?? building.cc ?? "clang",
+      building.layoutSeed,
+      rtKey,
+      building.build,
+      effectiveTarget,
+      release,
+      debug || hasSampleTarget,
+      leaks,
+      panic,
+      profile,
+      hotPatch,
+    );
+    const manifest = finalizeUnitManifest(
+      flags,
+      sources,
+      preparedUnits,
+      collected,
+      programDefs,
+    );
+    writeUnitManifest(emitManifest!, manifest);
+  }
   writeFileSync(`${out}.fshnames`, names);
   return { warnings, session: building, tls: natives.tls, npm };
 }
@@ -2757,6 +2999,10 @@ function readied(
   target: Ref<Target>,
   profile: Profiling = false,
   hotPatch: boolean = false,
+  sim: boolean = false,
+  samplePgo: SamplePgoInput | undefined = undefined,
+  fnReach: boolean = false,
+  emitManifest: boolean = false,
 ): {
   natives: Natives;
   split: { cached: Unit[]; program: string; times: [string, f64][] };
@@ -2765,6 +3011,8 @@ function readied(
   building: BuildSession;
   names: string;
   npm: NpmPart[];
+  sources: string[];
+  sampleTarget: Target | undefined;
 } {
   let queries = new Queries(file, undefined, new Map<string, string>());
   let given = core;
@@ -2773,12 +3021,24 @@ function readied(
   // Whether arithmetic overflow panics: a profile or a flag can set it either way, else only a dev build checks.
   const checks = given.build?.overflowChecks ?? !release;
   let prepared = queries.prepared(given, looked);
+  let sourcePaths: string[] = [];
+  if (emitManifest) {
+    for (const m of prepared.loaded.modules) {
+      if (!m.path.startsWith("std:") && existsSync(m.path))
+        sourcePaths.push(m.path.clone());
+    }
+  }
   // The C libraries its packages declare are read before the output cache, so a kept build links them.
   for (const l of packageLinks(prepared.loaded.fish, []))
     if (!links.includes(l)) links.push(l);
   // An unchanged program built the same way links from what its last build kept, unchecked.
   const key =
-    prepared.key === "" || hotPatch
+    prepared.key === "" ||
+    hotPatch ||
+    fnReach ||
+    emitManifest ||
+    samplePgo !== undefined ||
+    prepared.compilation.session.reachableOnly !== true
       ? ""
       : outputKey(
           prepared.key,
@@ -2796,8 +3056,8 @@ function readied(
           checks,
         );
   const found = key === "" ? undefined : readOutput(key);
-  if (found !== undefined)
-    return linkedFrom(
+  if (found !== undefined) {
+    const cached = linkedFrom(
       found!,
       prepared,
       caches,
@@ -2805,7 +3065,21 @@ function readied(
       target,
       leaks,
       profile,
+      sim,
     );
+    return {
+      natives: cached.natives,
+      split: cached.split,
+      shim: cached.shim,
+      warnings: cached.warnings,
+      building: cached.building,
+      names: cached.names,
+      npm: cached.npm,
+      sources: sourcePaths,
+      sampleTarget: undefined,
+    };
+  }
+  const sampleMode = samplePgo !== undefined;
   let made = generatedKept(
     queries.checkedPrepared(prepared),
     file,
@@ -2818,16 +3092,71 @@ function readied(
     profile,
     // Debug info and a sanitizer rewrite the whole text. Any smaller program is held whole, which a
     // release build takes as one module.
-    debug || instruments(target) || hotPatch ? 0 : RELEASE_MODULE_LENGTH,
+    debug || sampleMode || instruments(target) || hotPatch
+      ? 0
+      : RELEASE_MODULE_LENGTH,
     hotPatch,
+    sampleMode,
+    fnReach,
   );
   const instrumenting = stageStart(made.kept.checked.tables.session);
-  const ir = instrumentedPieces(made.ir, target);
+  let ir = instrumentedPieces(made.ir, target);
+  let sampleTarget: Target | undefined = undefined;
+  let spgoRenames: Map<string, string> | undefined = undefined;
+  if (samplePgo !== undefined) {
+    const rewritten = rewriteIrForSamplePgo(ir.join("\n"));
+    ir = [rewritten.ir];
+    spgoRenames = rewritten.renames;
+    const sampleRes = buildSampleProfile(
+      samplePgo.decoded,
+      rewritten.functions,
+    );
+    console.error(formatSampleCoverage(sampleRes, samplePgo.path));
+    if (sampleRes.matchedSamples > 0 && sampleRes.profileText !== "") {
+      // Content-addressed under cacheDir()/pgo so repeated builds with the same sample profile
+      // reuse cached split IR objects rather than bloating cacheDir()/objects/ with random paths.
+      const pgoDir = join(cacheDir(), "pgo");
+      mkdirSync(pgoDir, { recursive: true });
+      const digest = createHash("sha256")
+        .update(sampleRes.profileText)
+        .digest("hex")
+        .slice(0, 16);
+      const profPath = join(pgoDir, `${digest}.sample.prof`);
+      if (!existsSync(profPath)) {
+        const tmpPath = `${profPath}.${process.pid}.${Date.now()}.tmp`;
+        try {
+          writeFileSync(tmpPath, sampleRes.profileText);
+          renameSync(tmpPath, profPath);
+        } catch (e) {
+          rmSync(tmpPath, { force: true });
+          throw e;
+        }
+      }
+      sampleTarget = withFlags(copyTarget(target), [
+        `-fprofile-sample-use=${profPath}`,
+        "-Wno-backend-plugin",
+      ]);
+    }
+  }
+  const effectiveTarget =
+    sampleTarget !== undefined
+      ? copyTarget(sampleTarget)
+      : copyTarget(target);
   const shim = rustShim(made.kept.loaded.rust, made.kept.checked);
-  if (shim !== undefined) refuseForeignRust(target);
+  if (shim !== undefined) refuseForeignRust(effectiveTarget);
   stageEnd(made.kept.checked.tables.session, "instrument", instrumenting);
   const splitting = stageStart(made.kept.checked.tables.session);
-  const symbols = partSymbols(ir, made.kept.checked, release, debug);
+  const rawSymbols = partSymbols(
+    ir,
+    made.kept.checked,
+    release,
+    debug || sampleMode,
+    emitManifest,
+  );
+  const symbols =
+    spgoRenames !== undefined
+      ? remapPartSymbols(rawSymbols, spgoRenames)
+      : rawSymbols;
   const names = namesTable(made.kept.checked, made.helpers);
   // The checked program and the loaded files are dropped here, so the split's copies of the IR
   // take the memory they held.
@@ -2840,10 +3169,11 @@ function readied(
     ir,
     symbols,
     release,
-    target,
-    debug,
+    effectiveTarget,
+    debug || sampleMode,
     made.defines,
     keeping,
+    emitManifest,
   );
   stageEnd(session, "split", splitting);
   if (session.timings !== undefined)
@@ -2851,6 +3181,8 @@ function readied(
   if (keeping)
     writeOutput(key, split.cached, split.program, marks, names, made.warnings);
   const building = together(session, caches);
+  // C runtime units do not carry Fish sample profiles; keep them on the base target so they
+  // hit the shared runtime object cache.
   const natives = nativesOf(
     chosenBy(marks, split),
     release,
@@ -2858,7 +3190,13 @@ function readied(
     leaks,
     profile,
     building.runtimeUnits ?? [],
+    sim,
   );
+  if (emitManifest) {
+    for (const p of looked) {
+      if (!p.startsWith("std:") && existsSync(p)) sourcePaths.push(p.clone());
+    }
+  }
   return {
     natives,
     split,
@@ -2867,6 +3205,8 @@ function readied(
     building,
     names,
     npm: npmPartsIn(linesWith([marks], NPM_MARK)),
+    sources: sourcePaths,
+    sampleTarget,
   };
 }
 
@@ -2882,6 +3222,7 @@ function linkedFrom(
   target: Ref<Target>,
   leaks: boolean,
   profile: Profiling,
+  sim: boolean = false,
 ): {
   natives: Natives;
   split: { cached: Unit[]; program: string; times: [string, f64][] };
@@ -2890,6 +3231,7 @@ function linkedFrom(
   building: BuildSession;
   names: string;
   npm: NpmPart[];
+  sources: string[];
 } {
   let { compilation } = prepared;
   let session = compilation.session;
@@ -2909,6 +3251,7 @@ function linkedFrom(
       leaks,
       profile,
       session.runtimeUnits ?? [],
+      sim,
     ),
     split,
     shim: undefined,
@@ -2916,6 +3259,7 @@ function linkedFrom(
     building: together(session, caches),
     names: found.names,
     npm,
+    sources: [],
   };
 }
 
@@ -3186,6 +3530,8 @@ function generatedKept(
   profile: Profiling,
   holds: usize = 0,
   hotPatch: boolean = false,
+  sampleProfile: boolean = false,
+  fnReach: boolean = false,
 ): {
   ir: string[];
   warnings: CompileError[];
@@ -3207,13 +3553,15 @@ function generatedKept(
     leaks,
     profile,
     debug,
+    sampleProfile,
     failed,
-    prior: debug ? undefined : start.emitted,
+    prior: debug || sampleProfile ? undefined : start.emitted,
     rechecked: start.rechecked,
     keep,
     records: true,
     holds,
     hotPatch,
+    fnReach,
   });
   let warnings = [...made.checked.warnings];
   // A clean check gives its warnings in the order they are written in, which a kept one's
@@ -3668,8 +4016,10 @@ function parts(
   debug = false,
   defines: Functions = new Functions(0),
   keeping = false,
+  forceSplit = false,
+  external: Set<string> = new Set<string>(),
 ): { cached: Unit[]; program: string; times: [string, f64][] } {
-  if (release && lengthOf(pieces) < RELEASE_MODULE_LENGTH) {
+  if (release && !forceSplit && lengthOf(pieces) < RELEASE_MODULE_LENGTH) {
     const joined = pieces.join("\n");
     const program = debug ? joined : foldIdenticalFunctions(joined).ir;
     return { cached: [], program, times: [] };
@@ -3690,6 +4040,7 @@ function parts(
     instruments(target) ? new Functions(0) : defines,
     withoutGlobalIsel(release, target),
     (text) => (keeping ? keptUnit(foldUnit(text)) : foldUnit(text)),
+    external,
   );
   const args = [
     ...target.compile,
@@ -3731,8 +4082,9 @@ function partSymbols(
   checked: Ref<Checked>,
   release: boolean,
   debug = false,
+  forceSplit = false,
 ): PartSymbols {
-  if (release && lengthOf(pieces) < RELEASE_MODULE_LENGTH)
+  if (release && !forceSplit && lengthOf(pieces) < RELEASE_MODULE_LENGTH)
     return { std: [], own: [], byFile: new Map<string, string[]>(), ms: 0 };
   const naming = performance.now();
   const arenas: Ref<Arenas> = checked.tables.arenas;
@@ -3755,6 +4107,7 @@ function partSymbols(
     }
     for (const symbol of symbols) own.push(symbol);
     if (debug) continue;
+    if (forceSplit && body.name === "main") continue;
     const file = fileAt(checked.tables.files, body.start);
     const had = byFile.get(file);
     if (had === undefined) byFile.set(file, [...symbols]);
@@ -3780,6 +4133,7 @@ function nativesOf(
   leaks: boolean,
   profile: Profiling,
   overrides: Ref<RuntimeUnitOverride[]>,
+  sim: boolean = false,
 ): Natives {
   return {
     units: runtimeUnits(
@@ -3790,6 +4144,7 @@ function nativesOf(
       leaks,
       profile,
       copyRuntimeUnitOverrides(overrides),
+      sim,
     ),
     links: runtimeLinks(ir, target),
     tls: callsTls(ir),
@@ -3813,7 +4168,10 @@ function linked(
   leaks: boolean,
   debug: boolean,
   known: Mut<Map<string, string[]>> | undefined,
-) {
+  extraObjects: string[] = [],
+  collectObjects: boolean = false,
+): Map<string, string> {
+  let collected = new Map<string, string>();
   const started = stageStart(session);
   const none: string[] = [];
   // A split program's own part is a unit beside the others, so every unit is compiled in one batch
@@ -3827,6 +4185,11 @@ function linked(
     program = "";
   }
   for (const u of natives.units) units.push(u.clone());
+  const cachedOffset: usize = units.length;
+  let cachedNames: string[] = [];
+  if (collectObjects) {
+    for (const u of cached) cachedNames.push(u.name.clone());
+  }
   units = units.concat(cached);
   for (const u of mathUnits(session, [...target.compile]))
     units.push(u.clone());
@@ -3834,6 +4197,11 @@ function linked(
     alongside && nativeBuild(session, release, leaks, target)
       ? nativeObjects(session, units, known)
       : knownObjects(session, units, known);
+  if (collectObjects) {
+    for (let i: usize = 0; i < cachedNames.length; i++)
+      collected.set(cachedNames[i]!, objects[cachedOffset + i]!);
+  }
+  for (const o of extraObjects) objects.push(o);
   stageEnd(session, "runtime", started);
   if (session.timings !== undefined)
     session.timings.notes.set("runtime", objectsNote(session.timings));
@@ -3856,7 +4224,7 @@ function linked(
       ...tls,
     ]);
     stageEnd(session, "link", linking);
-    return;
+    return collected;
   }
   if (session.timings === undefined && !debug) {
     clang(
@@ -3875,7 +4243,7 @@ function linked(
       ],
       program,
     );
-    return;
+    return collected;
   }
   // Timed, the program is compiled and linked by two clang calls, so each is measured on its own.
   // A `-g` build is too, so the object macOS's debug map names has a name of fishc's choosing.
@@ -3931,6 +4299,7 @@ function linked(
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+  return collected;
 }
 
 // Whether `target` links ELF executables: Linux's, not macOS's, Windows' or WebAssembly's.
@@ -4268,6 +4637,8 @@ export function buildTests(
   target: Target = hostTarget(),
   read?: (path: string) => string | undefined,
   checkUnsafe = false,
+  sim = false,
+  linkUnits?: string,
 ): BuiltTests {
   // The harness is read as the manifest's path, which every package has and no `.fsh` file is, so
   // the files' names are written from the package's directory.
@@ -4279,6 +4650,8 @@ export function buildTests(
   let compilation = newCompilation(core);
   compilation.tests = true;
   const texts = expectingTexts(files, read);
+  const hasReadOverride = read !== undefined;
+  const hasTextOverride = texts.size > 0;
   const given = read;
   // The lines `// fish-expect-error` comments expect errors on are checked apart, by `expectedErrors`.
   const reading = move (path: string): string | undefined =>
@@ -4349,9 +4722,68 @@ export function buildTests(
   const shim = rustShim(made.loaded.rust, made.checked);
   const libs = packageLinks(made.loaded.fish, []);
   if (shim !== undefined) refuseForeignRust(target);
+  const envManifest = process.env.FISH_LINK_UNITS;
+  const manifestPath =
+    linkUnits !== undefined && linkUnits !== ""
+      ? linkUnits
+      : envManifest !== undefined && envManifest !== ""
+        ? envManifest
+        : undefined;
+  const expectedCc = target.cc ?? caches.cc ?? "clang";
+  const expectedRtKey =
+    made.checked.tables.session.runtimeUnits === undefined
+      ? ""
+      : runtimeUnitCacheKey(made.checked.tables.session.runtimeUnits!);
+  const loadedManifest =
+    !coverage &&
+    !debug &&
+    !hasReadOverride &&
+    !hasTextOverride &&
+    manifestPath !== undefined
+      ? loadUnitManifest(
+          manifestPath!,
+          manifestFlags(
+            expectedCc,
+            made.checked.tables.session.layoutSeed,
+            expectedRtKey,
+            made.checked.tables.session.build,
+            target,
+            release,
+            debug,
+            false,
+            "unwind",
+            false,
+            false,
+          ),
+        )
+      : undefined;
   let halves: { cached: Unit[]; program: string } = { cached: [], program: "" };
+  let extraObjects: string[] = [];
   if (coverage) halves.program = made.ir.join("\n");
-  else {
+  else if (loadedManifest !== undefined) {
+    const linkable = linkableExternalSymbols(loadedManifest!, made.ir);
+    const useExternal = linkable.external.size > 0;
+    const split = parts(
+      made.ir,
+      partSymbols(made.ir, made.checked, release, debug, useExternal),
+      release,
+      target,
+      debug,
+      new Functions(0),
+      false,
+      useExternal,
+      linkable.external,
+    );
+    halves = { cached: split.cached, program: split.program };
+    if (useExternal) {
+      extraObjects = selectManifestObjects(
+        loadedManifest!,
+        linkable.safeUnits,
+        halves.program,
+        halves.cached,
+      );
+    }
+  } else {
     const split = parts(
       made.ir,
       partSymbols(made.ir, made.checked, release, debug),
@@ -4371,6 +4803,7 @@ export function buildTests(
     false,
     false,
     building.runtimeUnits ?? [],
+    sim,
   );
   linked(
     building,
@@ -4384,8 +4817,259 @@ export function buildTests(
     false,
     debug,
     known,
+    extraObjects,
   );
   return { tests, ran };
+}
+
+export type LiveTestImageBuild = {
+  tests: Test[];
+  live: boolean;
+  snapshot: HotPatchSnapshot | undefined;
+};
+
+export type LiveTestPatchResult =
+  | { kind: "noop"; snapshot: HotPatchSnapshot }
+  | {
+      kind: "patched";
+      library: string;
+      names: string[];
+      symbols: string[];
+      affected: AffectedTests;
+      snapshot: HotPatchSnapshot;
+    }
+  | { kind: "restart"; reason: string };
+
+function sameTestMetadata(a: Ref<Test[]>, b: Ref<Test[]>): boolean {
+  if (a.length !== b.length) return false;
+  for (let i: usize = 0; i < a.length; i++) {
+    const x: Ref<Test> = a[i]!;
+    const y: Ref<Test> = b[i]!;
+    if (
+      x.name !== y.name ||
+      x.module.path !== y.module.path ||
+      x.index !== y.index ||
+      x.async !== y.async ||
+      x.leaks !== y.leaks ||
+      x.release !== y.release ||
+      x.mark !== y.mark
+    )
+      return false;
+  }
+  return true;
+}
+
+function sameFileList(a: Ref<string[]>, b: Ref<string[]>): boolean {
+  if (a.length !== b.length) return false;
+  for (let i: usize = 0; i < a.length; i++) {
+    if (a[i]! !== b[i]!) return false;
+  }
+  return true;
+}
+
+function hasExpectedErrorComments(files: Ref<string[]>): boolean throws IoError {
+  return expectingTexts(files, undefined).size > 0;
+}
+
+function paintLiveError(e: Ref<CompileError>, dir: string): string {
+  return painted(e, relative(process.cwd(), join(dir, MANIFEST)), "");
+}
+
+// Builds a hot-patchable live test image when all tests are sync on POSIX, or a standard test
+// binary when ineligible (setting `live: false`).
+/** @throws {CompileError | Error | IoError | JsonError} */
+export function buildLiveTestImage(
+  session: BuildSession,
+  dir: string,
+  files: Ref<string[]>,
+  out: string,
+  docs = false,
+): LiveTestImageBuild {
+  const entry = join(dir, MANIFEST);
+  const src = harnessImports(dir, [...files]);
+  let { core, caches } = apart(session);
+  let compilation = newCompilation(core);
+  compilation.tests = true;
+  const texts = expectingTexts(files, undefined);
+  const reading = move (path: string): string | undefined =>
+    texts.get(realOr(path));
+  let loaded = load(compilation, entry, src, reading);
+  let tests: Test[];
+  let program: Stmt[] = [];
+  let live: boolean;
+  try {
+    let paths: string[] = [];
+    for (const f of files) paths.push(realpathSync(f));
+    tests = liftTests(compilation, loaded.modules, paths, docs);
+    if (tests.length === 0)
+      return { tests, live: false, snapshot: undefined };
+    hideMains(compilation, loaded.modules);
+    live =
+      process.platform !== "win32" &&
+      tests.every((t) => !t.async && t.release !== true);
+    let main = live
+      ? liveHarnessMain(compilation.ids, tests, loaded.modules)
+      : harnessMain(compilation.ids, tests, loaded.modules);
+    while (main.length > 0) loaded.modules[0]!.statements.push(main.shift()!);
+    program = expanded(compilation, loaded, false);
+  } catch (e) {
+    if (e instanceof CompileError)
+      throw sourced(e, copyNames(compilation.names), loaded.sources);
+    throw e;
+  }
+  let checked = checkedProgram(
+    compilation,
+    program,
+    false,
+    loaded.sources,
+  ).checked;
+  const sources = [...loaded.sources];
+  const made = generated(checked, loaded, {
+    src,
+    file: entry,
+    release: false,
+    panic: "unwind",
+    sources,
+    harness: true,
+    debug: false,
+    coverage: false,
+    hotPatch: live,
+  });
+  const snapshot = live
+    ? snapshotProgram(made.checked, made.loaded, made.ir)
+    : undefined;
+  const target = hostTarget();
+  const shim = rustShim(made.loaded.rust, made.checked);
+  const libs = packageLinks(made.loaded.fish, []);
+  if (shim !== undefined) refuseForeignRust(target);
+  const split = parts(
+    made.ir,
+    partSymbols(made.ir, made.checked, false, false),
+    false,
+    target,
+    false,
+  );
+  const halves = { cached: split.cached, program: split.program };
+  let building = together(made.checked.tables.session, caches);
+  if (target.cc !== undefined) building.cc = target.cc;
+  let known = new Map<string, string[]>();
+  const natives = nativesOf(
+    made.ir,
+    false,
+    target,
+    false,
+    false,
+    building.runtimeUnits ?? [],
+    false,
+  );
+  linked(
+    building,
+    natives,
+    halves,
+    out,
+    false,
+    libs,
+    shim,
+    target,
+    false,
+    false,
+    known,
+  );
+  return { tests, live, snapshot };
+}
+
+// Re-checks and classifies an edit against a running live test image, compiling a patch shared
+// library and selecting only affected tests when eligible, or returning `restart` otherwise.
+/** @throws {CompileError | Error | IoError | JsonError} */
+export function compileLiveTestPatch(
+  session: BuildSession,
+  dir: string,
+  files: Ref<string[]>,
+  prevTests: Ref<Test[]>,
+  prevSnapshot: Ref<HotPatchSnapshot>,
+  patchDir: string,
+  patchSeq: usize,
+  docs = false,
+): LiveTestPatchResult {
+  const entry = join(dir, MANIFEST);
+  const src = harnessImports(dir, [...files]);
+  let { core } = apart(session);
+  let compilation = newCompilation(core);
+  compilation.tests = true;
+  const texts = expectingTexts(files, undefined);
+  const reading = move (path: string): string | undefined =>
+    texts.get(realOr(path));
+  let loaded = load(compilation, entry, src, reading);
+  let tests: Test[];
+  let program: Stmt[] = [];
+  try {
+    let paths: string[] = [];
+    for (const f of files) paths.push(realpathSync(f));
+    tests = liftTests(compilation, loaded.modules, paths, docs);
+    if (!sameTestMetadata(prevTests, tests))
+      return { kind: "restart", reason: "test list changed" };
+    if (!tests.every((t) => !t.async && t.release !== true))
+      return { kind: "restart", reason: "async or release test added" };
+    hideMains(compilation, loaded.modules);
+    let main = liveHarnessMain(compilation.ids, tests, loaded.modules);
+    while (main.length > 0) loaded.modules[0]!.statements.push(main.shift()!);
+    program = expanded(compilation, loaded, false);
+  } catch (e) {
+    if (e instanceof CompileError)
+      throw sourced(e, copyNames(compilation.names), loaded.sources);
+    throw e;
+  }
+  let checked = checkedProgram(
+    compilation,
+    program,
+    false,
+    loaded.sources,
+  ).checked;
+  const sources = [...loaded.sources];
+  const made = generated(checked, loaded, {
+    src,
+    file: entry,
+    release: false,
+    panic: "unwind",
+    sources,
+    harness: true,
+    debug: false,
+    coverage: false,
+    keep: true,
+    hotPatch: true,
+  });
+  const nextSnapshot = snapshotProgram(made.checked, made.loaded, made.ir);
+  const decision = classifyHotPatch(prevSnapshot, nextSnapshot);
+  if (decision.kind === "restart") {
+    return { kind: "restart", reason: decision.reason };
+  }
+  if (decision.kind === "noop") {
+    return { kind: "noop", snapshot: nextSnapshot };
+  }
+  const affected = affectedTests(
+    made.checked,
+    tests,
+    made.loaded.modules,
+    decision.symbols,
+  );
+  const patchIr = buildPatchIr(made.ir, decision.symbols);
+  if (patchIr === undefined) {
+    return { kind: "restart", reason: "changed symbol missing from IR" };
+  }
+  const suffix = process.platform === "darwin" ? "dylib" : "so";
+  const libPath = join(
+    patchDir,
+    `test-patch-${Date.now()}-${patchSeq}.${suffix}`,
+  );
+  compilePatchLibrary(patchIr!, libPath);
+  return {
+    kind: "patched",
+    library: libPath,
+    names: decision.names,
+    symbols: decision.symbols,
+    affected,
+    snapshot: nextSnapshot,
+  };
 }
 
 // The text of each of `files` holding a `// fish-expect-error` comment, `read` giving it before the
@@ -5117,6 +5801,8 @@ async function testsBuilt(
       options.target === undefined ? hostTarget() : copyTarget(options.target!),
       undefined,
       options.checkUnsafe,
+      options.sim,
+      options.linkUnits,
     );
     const tests = built.tests;
     if (tests.length === 0) {
@@ -5199,6 +5885,8 @@ async function testsBuilt(
               : copyTarget(options.target!),
             undefined,
             options.checkUnsafe,
+            options.sim,
+            options.linkUnits,
           );
           let indices = new Map<usize, usize>();
           for (const t of chosen) {
@@ -5460,9 +6148,10 @@ function debugTests(
   }
 }
 
-// `fishc test --watch`: runs the tests `arg` picks, then, each time files they depend on change,
-// builds and runs again only the test files that import a changed file, directly or through others,
-// or are one, until SIGINT or SIGTERM, giving the exit code. Each run's build takes a session of its own from `fresh`.
+// `fishc test --watch` / `fishc test --live`: keeps a single live hot-patch test image alive
+// when eligible, applying body-only edits in-process and re-running only affected tests in
+// isolated forked children, and falls back cleanly to a full rebuild+relink on structural,
+// signature, type, top-level state, or test-list changes.
 // CLI command handler; runs alone and blocks no other task.
 @allow("blocking")
 /** @throws {Error | IoError | JsonError} */
@@ -5493,58 +6182,297 @@ async function watchTests(
     roots = picked.files;
     wanted = picked.filter;
   }
+  const canTryLive =
+    process.platform !== "win32" &&
+    !release &&
+    !options.sim &&
+    !options.interpret &&
+    !options.checkUnsafe &&
+    options.coverage === undefined &&
+    options.target === undefined &&
+    !options.bail &&
+    options.repeat <= 1 &&
+    options.shuffle === undefined &&
+    options.propSeed === undefined;
+  let liveProc: LiveTestProcess | undefined = undefined;
+  let liveTests: Test[] = [];
+  let liveSnapshot: HotPatchSnapshot | undefined = undefined;
+  let liveFiles: string[] = [];
+  let patchSeq: usize = 0;
+
+  const filterIndices = (
+    tests: Ref<Test[]>,
+    indices: Ref<usize[]>,
+    filter: string | undefined,
+  ): usize[] => {
+    let outIdx: usize[] = [];
+    for (const idx of indices) {
+      if (idx >= tests.length) continue;
+      const t: Ref<Test> = tests[idx]!;
+      if (t.mark !== undefined) continue;
+      if (filter !== undefined && !t.name.includes(filter!)) continue;
+      outIdx.push(idx);
+    }
+    return outIdx;
+  };
+
   let run = [...roots];
   let kept: string[] = [];
-  while (received(s) === 0) {
-    // Take the snapshot before running so a save made during the run still triggers another round.
-    const pre = watchTestDeps(dir, manifest, roots, kept);
-    const before = snapshot(pre.files);
-    kept = pre.files;
-    if (run.length > 0) {
-      try {
-        await testFiles(fresh.clone(), dir, out, run, wanted, release, options);
-      } catch (e) {
-        console.error(`fishc test: ${(e as { message: string }).message}`);
+  let firstRound = true;
+  let caught: Error | IoError | JsonError | undefined = undefined;
+  try {
+    while (received(s) === 0) {
+      // Take the snapshot before running so a save made during the run still triggers another round.
+      const pre = watchTestDeps(dir, manifest, roots, kept);
+      const before = snapshot(pre.files);
+      kept = pre.files;
+      const hasExpectedErrors = hasExpectedErrorComments(roots);
+      const roundCanLive = canTryLive && !hasExpectedErrors;
+
+      if (roundCanLive && firstRound && run.length > 0) {
+        try {
+          const makeSession = fresh.clone();
+          const built = buildLiveTestImage(
+            makeSession(),
+            dir,
+            run,
+            out,
+            options.docs,
+          );
+          if (
+            built.live &&
+            built.snapshot !== undefined &&
+            liveEligible(built.tests, release, options)
+          ) {
+            let proc = await LiveTestProcess.start(out, dir);
+            liveTests = built.tests;
+            liveSnapshot = built.snapshot;
+            liveFiles = [...run];
+            let allIdx: usize[] = [];
+            for (const t of liveTests) allIdx.push(t.index);
+            const toRun = filterIndices(liveTests, allIdx, wanted);
+            note(`live test image started (pid ${proc.pid()})`);
+            const reply = await proc.run(
+              toRun,
+              options.timeout,
+              snapshotsOf(out),
+              options.update,
+            );
+            if (reply.ok && reply.results !== undefined) {
+              reportLiveResults(liveTests, reply.results!, options);
+              liveProc = proc;
+            } else {
+              note(
+                `live test run failed (${reply.error ?? "unknown error"}); falling back to rebuild`,
+              );
+              await proc.quit();
+              liveProc = undefined;
+              liveSnapshot = undefined;
+            }
+          } else {
+            if (options.live === true) {
+              note("live test image ineligible for this suite; running standard watch");
+            }
+            await testFiles(fresh.clone(), dir, out, run, wanted, release, options);
+          }
+        } catch (e) {
+          if (e instanceof CompileError) {
+            console.error(paintLiveError(e, dir));
+          } else {
+            console.error(`fishc test: ${(e as { message: string }).message}`);
+          }
+        }
+        firstRound = false;
+      } else if (run.length > 0) {
+        let handledLive = false;
+        if (
+          liveProc !== undefined &&
+          (!roundCanLive || !sameFileList(liveFiles, roots))
+        ) {
+          note(
+            roundCanLive
+              ? "rebuilding live test image (test file list changed)"
+              : "rebuilding tests (live image no longer eligible)",
+          );
+          let old = liveProc;
+          liveProc = undefined;
+          await old.quit();
+          liveSnapshot = undefined;
+        }
+        if (
+          roundCanLive &&
+          liveProc !== undefined &&
+          liveSnapshot !== undefined
+        ) {
+          let proc = liveProc;
+          liveProc = undefined;
+          try {
+            patchSeq++;
+            const makeSession = fresh.clone();
+            const res = compileLiveTestPatch(
+              makeSession(),
+              dir,
+              liveFiles,
+              liveTests,
+              liveSnapshot!,
+              scratch,
+              patchSeq,
+              options.docs,
+            );
+            if (res.kind === "noop") {
+              liveSnapshot = res.snapshot;
+              liveProc = proc;
+              note("no test changes");
+              handledLive = true;
+            } else if (res.kind === "patched") {
+              liveSnapshot = res.snapshot;
+              const toRun = filterIndices(liveTests, res.affected.indices, wanted);
+              note(
+                `patched ${res.names.join(", ")} (${toRun.length} of ${liveTests.length} tests affected)`,
+              );
+              const reply = await proc.patch(
+                res.library,
+                toRun,
+                options.timeout,
+                snapshotsOf(out),
+                options.update,
+              );
+              if (reply.ok && (reply.patched ?? 0) > 0) {
+                if (reply.results !== undefined && reply.results!.length > 0) {
+                  reportLiveResults(liveTests, reply.results!, options);
+                }
+                liveProc = proc;
+                handledLive = true;
+              } else {
+                note(
+                  `live patch failed (${reply.error ?? "no slots patched"}); rebuilding`,
+                );
+                await proc.quit();
+                liveSnapshot = undefined;
+              }
+            } else {
+              note(`rebuilding live test image (${res.reason})`);
+              await proc.quit();
+              liveSnapshot = undefined;
+            }
+          } catch (e) {
+            if (e instanceof CompileError) {
+              console.error(paintLiveError(e, dir));
+              liveProc = proc;
+              handledLive = true;
+            } else {
+              note(
+                `live patch failed (${(e as { message: string }).message}); rebuilding`,
+              );
+              await proc.quit();
+              liveSnapshot = undefined;
+            }
+          }
+        }
+        if (!handledLive) {
+          if (roundCanLive && liveProc === undefined) {
+            try {
+              const makeSession = fresh.clone();
+              const built = buildLiveTestImage(
+                makeSession(),
+                dir,
+                roots,
+                out,
+                options.docs,
+              );
+              if (
+                built.live &&
+                built.snapshot !== undefined &&
+                liveEligible(built.tests, release, options)
+              ) {
+                let proc = await LiveTestProcess.start(out, dir);
+                liveTests = built.tests;
+                liveSnapshot = built.snapshot;
+                liveFiles = [...roots];
+                let allIdx: usize[] = [];
+                for (const t of liveTests) allIdx.push(t.index);
+                const toRun = filterIndices(liveTests, allIdx, wanted);
+                note(`live test image restarted (pid ${proc.pid()})`);
+                const reply = await proc.run(
+                  toRun,
+                  options.timeout,
+                  snapshotsOf(out),
+                  options.update,
+                );
+                if (reply.ok && reply.results !== undefined) {
+                  reportLiveResults(liveTests, reply.results!, options);
+                  liveProc = proc;
+                  handledLive = true;
+                } else {
+                  await proc.quit();
+                  liveSnapshot = undefined;
+                }
+              }
+            } catch (e) {
+              if (e instanceof CompileError) {
+                console.error(paintLiveError(e, dir));
+                handledLive = true;
+              } else {
+                console.error(`fishc test: ${(e as { message: string }).message}`);
+                handledLive = true;
+              }
+            }
+          }
+          if (!handledLive) {
+            try {
+              await testFiles(fresh.clone(), dir, out, run, wanted, release, options);
+            } catch (e) {
+              console.error(`fishc test: ${(e as { message: string }).message}`);
+            }
+          }
+        }
       }
+      if (arg === undefined) {
+        let again: string[] = [];
+        roots = fishFiles(dir, again);
+      }
+      const post = watchTestDeps(dir, manifest, roots, kept);
+      let contents = snapshot(post.files);
+      kept = post.files;
+      for (const [f, text] of before) if (contents.has(f)) contents.set(f, text);
+      note("waiting for changes");
+      const found = await nextChanges(contents, s);
+      if (found === undefined) break;
+      const edited = new Set([...found]);
+      const everything = edited.has(
+        existsSync(manifest) ? realpathSync(manifest) : resolve(manifest),
+      );
+      run = [];
+      for (const root of roots) {
+        if (!existsSync(root)) continue;
+        const names = testNamesIn(root);
+        if (names !== undefined && names.length === 0) continue;
+        const preDeps = pre.closures.get(root);
+        const postDeps = post.closures.get(root);
+        if (
+          everything ||
+          (preDeps !== undefined && [...preDeps].some((f) => edited.has(f))) ||
+          (postDeps !== undefined && [...postDeps].some((f) => edited.has(f))) ||
+          edited.has(realpathSync(root))
+        )
+          run.push(root);
+      }
+      const shownFiles = found.map((f) => relative(process.cwd(), f)).join(", ");
+      note(
+        run.length === 0
+          ? `${shownFiles} changed; no test file depends on it`
+          : `${shownFiles} changed; running ${run.map((f) => relative(process.cwd(), f)).join(", ")}`,
+      );
     }
-    if (arg === undefined) {
-      let again: string[] = [];
-      roots = fishFiles(dir, again);
-    }
-    const post = watchTestDeps(dir, manifest, roots, kept);
-    let contents = snapshot(post.files);
-    kept = post.files;
-    for (const [f, text] of before) if (contents.has(f)) contents.set(f, text);
-    note("waiting for changes");
-    const found = await nextChanges(contents, s);
-    if (found === undefined) break;
-    const edited = new Set([...found]);
-    const everything = edited.has(
-      existsSync(manifest) ? realpathSync(manifest) : resolve(manifest),
-    );
-    run = [];
-    for (const root of roots) {
-      if (!existsSync(root)) continue;
-      const names = testNamesIn(root);
-      if (names !== undefined && names.length === 0) continue;
-      const preDeps = pre.closures.get(root);
-      const postDeps = post.closures.get(root);
-      if (
-        everything ||
-        (preDeps !== undefined && [...preDeps].some((f) => edited.has(f))) ||
-        (postDeps !== undefined && [...postDeps].some((f) => edited.has(f))) ||
-        edited.has(realpathSync(root))
-      )
-        run.push(root);
-    }
-    const shownFiles = found.map((f) => relative(process.cwd(), f)).join(", ");
-    note(
-      run.length === 0
-        ? `${shownFiles} changed; no test file depends on it`
-        : `${shownFiles} changed; running ${run.map((f) => relative(process.cwd(), f)).join(", ")}`,
-    );
+  } catch (e) {
+    caught = e;
+  }
+  if (liveProc !== undefined) {
+    let proc = liveProc;
+    await proc.quit();
   }
   rmSync(scratch, { recursive: true, force: true });
+  if (caught !== undefined) throw caught!;
   return s.interrupt.aborted ? 130 : 143;
 }
 
@@ -7007,7 +7935,10 @@ function sessionWith(
       };
     made.timings = timings;
   }
-  if (checking) made.checkCache = false;
+  if (checking) {
+    made.checkCache = false;
+    made.comptimeCache = false;
+  }
   return made;
 }
 
@@ -7674,6 +8605,7 @@ export function runtimeUnits(
   leaks = false,
   profile: Profiling = false,
   overrides?: RuntimeUnitOverride[],
+  sim = false,
 ): Unit[] {
   const activeOverrides: RuntimeUnitOverride[] = overrides ?? [];
   const js = callsEngine(ir);
@@ -7744,7 +8676,7 @@ export function runtimeUnits(
     unitKey === ""
       ? ""
       : `-ru-${createHash("sha256").update(unitKey).digest("hex").slice(0, 8)}`;
-  const name = `${js ? "runtime-js" : "runtime"}${tls}${leaks ? "-leaks" : ""}${target.ownership === true ? "-ownership" : ""}${profile === false ? "" : profilingFlag(profile).slice(1)}${target.allocator === undefined ? "" : `-${target.allocator!}`}${unitTag}`;
+  const name = `${js ? "runtime-js" : "runtime"}${tls}${leaks ? "-leaks" : ""}${sim ? "-sim" : ""}${target.ownership === true ? "-ownership" : ""}${profile === false ? "" : profilingFlag(profile).slice(1)}${target.allocator === undefined ? "" : `-${target.allocator!}`}${unitTag}`;
   // A debug build's runtime checks the order Locks are taken in.
   // A release build's runtime writes a crash report on a panic, naming the fishc that built it.
   const source = [
@@ -7769,6 +8701,7 @@ export function runtimeUnits(
       ...tlsFlags,
       ...allocatorFlags,
       ...(leaks ? ["-DFSH_LEAK_SITES"] : none),
+      ...(sim ? ["-DFSH_SIM_ENABLED"] : none),
       ...(target.ownership === true ? ["-DFSH_CHECK_OWNERSHIP"] : none),
       ...(profile === true
         ? ["-DFSH_PROFILE"]
@@ -12540,6 +13473,8 @@ async function main(): Promise<void> {
           "emit-llvm": { type: "boolean" },
           "emit-asm": { type: "boolean" },
           "emit-obj": { type: "boolean" },
+          "emit-unit-manifest": { type: "string" },
+          "link-units": { type: "string" },
           "runtime-unit-obj": { type: "boolean" },
           "emit-ast": { type: "boolean" },
           "emit-types": { type: "boolean" },
@@ -12639,6 +13574,7 @@ async function main(): Promise<void> {
           profile: { type: "boolean" },
           "heap-profile": { type: "boolean" },
           "trace-runtime": { type: "boolean" },
+          "fn-reach": { type: "boolean" },
           debug: { type: "boolean", short: "g" },
           attach: { type: "string" },
           core: { type: "string" },
@@ -12652,6 +13588,8 @@ async function main(): Promise<void> {
           "explain-errors": { type: "boolean" },
           "deny-warnings": { type: "boolean" },
           "no-check-cache": { type: "boolean" },
+          "no-cache": { type: "boolean" },
+          "check-all": { type: "boolean" },
           "comptime-steps": { type: "string" },
           "comptime-depth": { type: "string" },
           "layout-seed": { type: "string" },
@@ -12668,6 +13606,7 @@ async function main(): Promise<void> {
           explain: { type: "string" },
           "pgo-instrument": { type: "boolean" },
           pgo: { type: "string", multiple: true },
+          "pgo-from": { type: "string" },
           timeout: { type: "string" },
           jobs: { type: "string" },
           shard: { type: "string" },
@@ -12738,6 +13677,7 @@ async function main(): Promise<void> {
           "marker-size": { type: "string" },
           install: { type: "boolean" },
           "print-config": { type: "boolean" },
+          live: { type: "boolean" },
         },
       });
     } catch (e) {
@@ -12917,6 +13857,12 @@ async function main(): Promise<void> {
       made.checkCache = false;
     // A check or a build read from the cache runs no comptime code to trace or bodies to time.
     if (tracing || timingsFunctions) made.checkCache = false;
+    if (
+      (command === "build" || command === "run" || command === "test") &&
+      values["check-all"] !== true &&
+      values["emit-types"] !== true
+    )
+      made.reachableOnly = true;
     // Debug builds check overflow unless a profile says not to; the flag keeps the checks in a release build.
     if (overflowChecks !== undefined)
       made.build = {
@@ -14640,8 +15586,10 @@ async function main(): Promise<void> {
           k !== "seed" &&
           k !== "seeds" &&
           k !== "no-doc" &&
+          k !== "no-cache" &&
           k !== "flag" &&
           k !== "watch" &&
+          k !== "live" &&
           k !== "interpret" &&
           k !== "check-unsafe" &&
           k !== "coverage" &&
@@ -14667,10 +15615,13 @@ async function main(): Promise<void> {
           k !== "runtime-unit" &&
           k !== "target" &&
           k !== "sysroot" &&
-          k !== "list",
+          k !== "check-all" &&
+          k !== "list" &&
+          k !== "link-units",
       ) ||
       values.panic !== "unwind" ||
-      (values.watch === true && (interpreting || values.shard !== undefined))
+      ((values.watch === true || values.live === true) &&
+        (interpreting || values.shard !== undefined))
     )
       fail(usage);
     if (values.list === true) {
@@ -14744,9 +15695,12 @@ async function main(): Promise<void> {
       if (badSince !== undefined) fail(badSince!);
       options.since = sinceCommit;
     }
-    if (values.coverage === true && (values.watch === true || interpreting))
+    if (
+      values.coverage === true &&
+      (values.watch === true || values.live === true || interpreting)
+    )
       fail(
-        "fishc test: --coverage counts a native build's run; it can't be given with --watch or --interpret",
+        "fishc test: --coverage counts a native build's run; it can't be given with --watch, --live or --interpret",
       );
     if (values.coverage === true) {
       options.coverage = reporter === "lcov" ? "lcov" : "text";
@@ -14765,10 +15719,10 @@ async function main(): Promise<void> {
       );
     if (
       format !== undefined &&
-      (values.watch === true || values.coverage === true)
+      (values.watch === true || values.live === true || values.coverage === true)
     )
       fail(
-        "fishc test: --reporter writes one report on stdout; it can't be given with --watch or --coverage",
+        "fishc test: --reporter writes one report on stdout; it can't be given with --watch, --live or --coverage",
       );
     if (format !== undefined) {
       options.reporter =
@@ -14779,6 +15733,7 @@ async function main(): Promise<void> {
     // how are refused rather than half applied.
     const alone = [
       "watch",
+      "live",
       "interpret",
       "check-unsafe",
       "coverage",
@@ -14795,6 +15750,7 @@ async function main(): Promise<void> {
         "fishc test: --mutate runs the tests against each mutant of the code; it can't be given with --watch, --interpret, --check-unsafe, --coverage, --sim, --repeat, --failed, --shard, --update or -g",
       );
     if (values["no-doc"] === true) options.docs = false;
+    if (values["no-cache"] === true) options.noCache = true;
     if (values.timeout !== undefined)
       options.timeout =
         wholeNumber(values.timeout) ??
@@ -14821,10 +15777,11 @@ async function main(): Promise<void> {
       values.failed === true &&
       (file !== undefined ||
         values.shard !== undefined ||
-        values.watch === true)
+        values.watch === true ||
+        values.live === true)
     )
       fail(
-        "fishc test: --failed runs every test that failed in the last run; it can't be given with a file, a filter, --shard or --watch",
+        "fishc test: --failed runs every test that failed in the last run; it can't be given with a file, a filter, --shard, --watch or --live",
       );
     options.failed = values.failed === true;
     options.failOnSkip = values["fail-on-skip"] === true;
@@ -14844,6 +15801,7 @@ async function main(): Promise<void> {
     options.interpret = interpreting;
     options.checkUnsafe = values["check-unsafe"] === true;
     options.showOutput = values["show-output"] === true;
+    options.linkUnits = values["link-units"];
     if (values.sim === true) {
       options.sim = true;
       if (values.seed !== undefined)
@@ -14883,11 +15841,12 @@ async function main(): Promise<void> {
       if (
         debugging ||
         values.watch === true ||
+        values.live === true ||
         values.interpret === true ||
         values.coverage === true
       )
         fail(
-          "fishc test: --target builds the tests for another target and runs them there; it can't be given with -g, --watch, --interpret or --coverage",
+          "fishc test: --target builds the tests for another target and runs them there; it can't be given with -g, --watch, --live, --interpret or --coverage",
         );
       // FISH_SYSROOT is for building for another target, never the host's own.
       const fromEnv = process.env.FISH_SYSROOT ?? "";
@@ -14938,7 +15897,8 @@ async function main(): Promise<void> {
           values.release === true,
         ),
       );
-    if (values.watch === true) {
+    if (values.watch === true || values.live === true) {
+      options.live = values.live === true;
       const watched = await watchTests(
         sessionFor,
         dirname(found!),
@@ -16465,11 +17425,13 @@ async function main(): Promise<void> {
             ? "trace"
             : false;
   if (
-    (values["pgo-instrument"] === true || values.pgo !== undefined) &&
+    (values["pgo-instrument"] === true ||
+      values.pgo !== undefined ||
+      values["pgo-from"] !== undefined) &&
     command !== "build"
   )
     fail(
-      `fishc ${command ?? ""}: profile-guided optimization is a build's; build with 'fishc build --pgo-instrument', run the binary it writes, then 'fishc build --release --pgo default.profraw'`,
+      `fishc ${command ?? ""}: profile-guided optimization is a build's; build with 'fishc build --pgo-instrument', run the binary it writes, then 'fishc build --release --pgo default.profraw' (or 'fishc build --release --pgo-from profile.pprof')`,
     );
   const paths: Ref<string[] | undefined> = values["watch-path"];
   const watching =
@@ -16792,11 +17754,13 @@ async function main(): Promise<void> {
       "linker",
       "leaks",
       "copies",
+      "sim",
       "profile",
       "heap-profile",
       "trace-runtime",
       "pgo-instrument",
       "pgo",
+      "pgo-from",
       "target",
       "target-cpu",
       "sysroot",
@@ -16817,6 +17781,7 @@ async function main(): Promise<void> {
       "emit-llvm",
       "emit-asm",
       "emit-obj",
+      "emit-unit-manifest",
       "runtime-unit-obj",
       "emit-ast",
       "emit-types",
@@ -16835,6 +17800,7 @@ async function main(): Promise<void> {
       "timings-functions",
       "timings-json",
       "no-check-cache",
+      "check-all",
       "backend",
       "flag",
       "comptime-steps",
@@ -16850,6 +17816,7 @@ async function main(): Promise<void> {
       "all-errors",
       "explain-errors",
       "hot-patch",
+      "fn-reach",
     ]);
     if (flags.some((k) => !buildAllowed.has(k))) fail(usageOf("build"));
   }
@@ -16943,7 +17910,6 @@ async function main(): Promise<void> {
     values.replay !== undefined ||
     values["no-asan"] === true ||
     values.list === true ||
-    values.sim === true ||
     values.seed !== undefined ||
     values.seeds !== undefined;
   // A plain build or check goes to a running `fishc daemon`, which builds from what it kept.
@@ -17000,6 +17966,7 @@ async function main(): Promise<void> {
       "timings-functions",
       "timings-json",
       "no-check-cache",
+      "check-all",
       "backend",
       "flag",
       "comptime-steps",
@@ -17071,6 +18038,7 @@ async function main(): Promise<void> {
       "timings-functions",
       "timings-json",
       "no-check-cache",
+      "check-all",
       "backend",
       "flag",
       "comptime-steps",
@@ -17246,6 +18214,7 @@ async function main(): Promise<void> {
       "timings-functions",
       "timings-json",
       "no-check-cache",
+      "check-all",
       "backend",
       "flag",
       "comptime-steps",
@@ -17283,6 +18252,7 @@ async function main(): Promise<void> {
       "timings-functions",
       "timings-json",
       "no-check-cache",
+      "check-all",
       "backend",
       "flag",
       "comptime-steps",
@@ -17435,6 +18405,7 @@ async function main(): Promise<void> {
       values.sanitize !== undefined ||
       values["pgo-instrument"] === true ||
       values.pgo !== undefined ||
+      values["pgo-from"] !== undefined ||
       cpu !== undefined ||
       leaks ||
       profile !== false ||
@@ -17466,6 +18437,7 @@ async function main(): Promise<void> {
       values.sanitize !== undefined ||
       values["pgo-instrument"] === true ||
       values.pgo !== undefined ||
+      values["pgo-from"] !== undefined ||
       leaks ||
       profile !== false ||
       links.length > 0
@@ -17514,6 +18486,7 @@ async function main(): Promise<void> {
       values.sanitize !== undefined ||
       values["pgo-instrument"] === true ||
       values.pgo !== undefined ||
+      values["pgo-from"] !== undefined ||
       cpu !== undefined ||
       leaks ||
       profile !== false ||
@@ -17543,6 +18516,7 @@ async function main(): Promise<void> {
       values.sanitize !== undefined ||
       values["pgo-instrument"] === true ||
       values.pgo !== undefined ||
+      values["pgo-from"] !== undefined ||
       cpu !== undefined ||
       leaks ||
       profile !== false ||
@@ -17596,6 +18570,10 @@ async function main(): Promise<void> {
     fail(
       "fishc build: '--leaks' can't build a library; build the program that uses it with '--leaks' instead",
     );
+  if (values.sim === true && lib !== undefined)
+    fail(
+      "fishc build: '--sim' can't build a library; build the program that uses it with '--sim' instead",
+    );
   if (profile !== false && lib !== undefined) {
     const flag = profilingFlag(profile);
     fail(
@@ -17641,19 +18619,34 @@ async function main(): Promise<void> {
   const instrumenting = values["pgo-instrument"] === true;
   const none: string[] = [];
   const profiles = values.pgo === undefined ? none : values.pgo.map((p) => p);
-  const pgo = instrumenting ? "--pgo-instrument" : "--pgo";
+  const pgoFrom = values["pgo-from"];
+  const pgo = instrumenting
+    ? "--pgo-instrument"
+    : pgoFrom !== undefined
+      ? "--pgo-from"
+      : "--pgo";
   if (instrumenting && profiles.length > 0)
     fail(
       "fishc build: '--pgo-instrument' writes the binary a profile is taken from, and '--pgo' builds with one; build with one of them",
     );
+  if (pgoFrom !== undefined && (instrumenting || profiles.length > 0))
+    fail(
+      "fishc build: '--pgo-from' builds with a pprof sample profile, so it doesn't go with '--pgo-instrument' or '--pgo'; build with one of them",
+    );
   if (profiles.length > 0 && !release)
     fail("fishc build: '--pgo' optimizes a release build; add '--release'");
+  if (pgoFrom !== undefined && !release)
+    fail("fishc build: '--pgo-from' optimizes a release build; add '--release'");
   if (
     (instrumenting || profiles.length > 0) &&
     (llvm || lib !== undefined || sanitize !== undefined)
   )
     fail(
       `fishc build: '${pgo}' applies to an executable clang builds, so it doesn't go with '--emit-llvm', '--lib' or '--sanitize'`,
+    );
+  if (pgoFrom !== undefined && (lib !== undefined || sanitize !== undefined))
+    fail(
+      "fishc build: '--pgo-from' applies to an executable clang builds, so it doesn't go with '--lib' or '--sanitize'",
     );
   if (size && (llvm || lib !== undefined || sanitize !== undefined))
     fail(
@@ -17678,6 +18671,7 @@ async function main(): Promise<void> {
       sanitize !== undefined ||
       instrumenting ||
       profiles.length > 0 ||
+      pgoFrom !== undefined ||
       leaks ||
       profile !== false ||
       links.length > 0 ||
@@ -17717,7 +18711,7 @@ async function main(): Promise<void> {
       fail(
         `${what}, and clang has no sanitizer runtimes for wasm32; leave out '--sanitize'`,
       );
-    if (instrumenting || profiles.length > 0)
+    if (instrumenting || profiles.length > 0 || pgoFrom !== undefined)
       fail(
         `${what}, and clang has no profile runtime for wasm32; leave out '${pgo}'`,
       );
@@ -17790,6 +18784,7 @@ async function main(): Promise<void> {
       sanitize !== undefined ||
       instrumenting ||
       profiles.length > 0 ||
+      pgoFrom !== undefined ||
       profile !== false ||
       leaks
     )
@@ -17822,6 +18817,21 @@ async function main(): Promise<void> {
         `${what} has no signals to sample or report a profile with; leave out '${profilingFlag(profile)}'`,
       );
   }
+  let samplePgo: SamplePgoInput | undefined = undefined;
+  if (pgoFrom !== undefined) {
+    if (!existsSync(pgoFrom))
+      fail(`fishc build: the pprof profile '${pgoFrom}' doesn't exist`);
+    try {
+      samplePgo = {
+        path: pgoFrom,
+        decoded: decodePprof(readFileSync(pgoFrom)),
+      };
+    } catch (e) {
+      fail(
+        `fishc build: invalid pprof profile '${pgoFrom}': ${(e as { message: string }).message}`,
+      );
+    }
+  }
   // A module never unwinds: WASI preview 1 has no exceptions to unwind with.
   const panicking: Panic = wasm ? "abort" : panic;
   try {
@@ -17839,6 +18849,11 @@ async function main(): Promise<void> {
         debugInfo,
         looked,
         profile,
+        false,
+        false,
+        sanitize !== undefined && sanitize.includes("ownership"),
+        samplePgo !== undefined,
+        values["fn-reach"] === true,
       );
       reportTimings(
         made.checked.tables.session,
@@ -17847,11 +18862,21 @@ async function main(): Promise<void> {
       );
       // The IR is written only when the build passes, and a plain one has never printed its warnings.
       if (deny) reportWarnings(made.checked.warnings, target!, false, true);
-      writePieces(
-        release && !debugInfo
-          ? [foldIdenticalFunctions(made.ir.join("\n")).ir]
-          : made.ir,
-      );
+      if (samplePgo !== undefined) {
+        const rewritten = rewriteIrForSamplePgo(made.ir.join("\n"));
+        const sampleRes = buildSampleProfile(
+          samplePgo.decoded,
+          rewritten.functions,
+        );
+        console.error(formatSampleCoverage(sampleRes, samplePgo.path));
+        writePieces([rewritten.ir]);
+      } else {
+        writePieces(
+          release && !debugInfo
+            ? [foldIdenticalFunctions(made.ir.join("\n")).ir]
+            : made.ir,
+        );
+      }
       if (tracing) printTrace(traceFormat);
     } else {
       // FISH_SYSROOT is for building for another target, never the host's own plain builds.
@@ -17994,6 +19019,10 @@ async function main(): Promise<void> {
             looked,
             profile,
             values["hot-patch"] === true,
+            values.sim === true,
+            samplePgo,
+            values["fn-reach"] === true,
+            values["emit-unit-manifest"],
           );
           reportTimings(
             made.session,

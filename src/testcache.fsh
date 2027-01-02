@@ -13,6 +13,26 @@ export {
   type FileTime,
   type Shard,
 } from "./testshard.fsh";
+export {
+  canonicalEnv,
+  emptySimCacheStats,
+  hashBinary,
+  hashBytes,
+  hashSnapshotDir,
+  hasPendingSnapshotWrites,
+  isSimCacheDisabled,
+  isSimCacheEligibleFile,
+  isSimCacheEligibleSource,
+  readSimTestResult,
+  SIM_TEST_CACHE_VERSION,
+  simTestCacheDir,
+  simTestCachePath,
+  simTestKey,
+  writeSimTestResult,
+  type SimCacheStats,
+  type SimTestKeyInput,
+  type SimTestResult,
+} from "./simtestcache.fsh";
 
 // A test by its file, relative to its package, its name, and the simulation seed it failed under
 // when it failed in simulation mode (stored as a decimal string for full 64-bit precision).

@@ -19,6 +19,7 @@ import {
   alignMark,
   budgetMark,
   hasConstantTimeMark,
+  hasSignalSafeMark,
   hintsFromMarks,
   markNote,
 } from "./parser.fsh";
@@ -572,6 +573,7 @@ export function declareClass(
     const budget = budgetMark(ctor.marks);
     if (budget !== undefined) ctorBody.budget = budget;
     if (hasConstantTimeMark(ctor.marks)) ctorBody.constantTime = true;
+    if (hasSignalSafeMark(ctor.marks)) ctorBody.signalSafe = true;
     const hints = hintsFromMarks(ctor.marks);
     if (hints !== undefined) ctorBody.hints = hints;
   }
@@ -1728,6 +1730,7 @@ function accessor(
   const budget = budgetMark(m.marks);
   if (budget !== undefined) added.budget = budget;
   if (hasConstantTimeMark(m.marks)) added.constantTime = true;
+  if (hasSignalSafeMark(m.marks)) added.signalSafe = true;
   const hints = hintsFromMarks(m.marks);
   if (hints !== undefined) added.hints = hints;
   const unstable = unstability(`${node.name ?? d.name}.${name}`, m.doc);
@@ -1887,6 +1890,7 @@ function method(
   const budget = budgetMark(m.marks);
   if (budget !== undefined) body.budget = budget;
   if (hasConstantTimeMark(m.marks)) body.constantTime = true;
+  if (hasSignalSafeMark(m.marks)) body.signalSafe = true;
   const hints = hintsFromMarks(m.marks);
   if (hints !== undefined) body.hints = hints;
   const unstable = unstability(`${node.name ?? d.name}.${name}`, m.doc);

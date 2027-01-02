@@ -608,38 +608,11 @@ const $fsh = (() => {
 $fsh.types([["arr", 1], ["arr", 2], ["obj", [["id", 3, 1], ["body", 4, 2]]], "i64", ["or", [5, 6], "null | string"], "null", "string"]);
 class Error {
   #frames;
-  name;
-  message;
-  cause;
-  constructor(message = null, options = null) {
-    if (arguments[0] === $fsh.BLANK) {
-      return;
-    }
-    (this.name = "Error");
-    (this.cause = null);
-    (this.#frames = []);
-    (this.message = (message ?? ""));
-    (this.cause = (options?.cause ?? null));
-  }
-  __captureStack(skip) {
-    (this.#frames = []);
-  }
-  get stack() {
-    return (this.message === "" ? this.name : this.name + ": " + this.message);
-  }
   $fsh_copy($o, $f) {
     this.#frames = $f($o.#frames);
   }
 }
 class JsonError extends Error {
-  constructor(message) {
-    if (arguments[0] === $fsh.BLANK) {
-      super($fsh.BLANK);
-      return;
-    }
-    super(message);
-    (this.name = "JsonError");
-  }
   $fsh_copy($o, $f) {
     super.$fsh_copy($o, $f);
   }
@@ -868,11 +841,11 @@ function normalize(path) {
   if ((size(path) === 0)) {
     return ".";
   }
-  const $v_isAbsolute = (at(path, 0) === 47);
+  const isAbsolute = (at(path, 0) === 47);
   const trailingSeparator = (at(path, $fsh.ar("-", size(path), 1, "i64", "std:path:119:38")) === 47);
-  let out = normalizeString(path, (!$v_isAbsolute));
+  let out = normalizeString(path, (!isAbsolute));
   if ((size(out) === 0)) {
-    if ($v_isAbsolute) {
+    if (isAbsolute) {
       return "/";
     }
     return (trailingSeparator ? "./" : ".");
@@ -880,7 +853,7 @@ function normalize(path) {
   if (trailingSeparator) {
     (out = (out + "/"));
   }
-  return ($v_isAbsolute ? ("/" + out) : out);
+  return (isAbsolute ? ("/" + out) : out);
 }
 function at(s, i) {
   return (((i >= 0) && (i < size(s))) ? $fsh.cast($fsh.at(s, $fsh.cast(i, "i64", "usize", "std:path:10:48"), "std:path:10:35").charCodeAt(0), "u16", "i64", "std:path:10:35") : $fsh.ar("-", 0, 1, "i64", "std:path:10:70", "negate"));

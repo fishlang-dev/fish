@@ -307,9 +307,20 @@ export type Session = {
   timings?: Timings;
   failed?: string[];
   checkCache?: boolean;
+  // False to disable reading/writing on-disk comptime cache entries; defaults to true unless
+  // `--no-check-cache` disables caching.
+  comptimeCache?: boolean;
+  // Optional override for the on-disk comptime cache directory (defaults to `<cacheDir>/comptime`).
+  comptimeCacheDir?: string;
+  // Observability counters for on-disk comptime cache lookups in this session.
+  comptimeCacheHits?: usize;
+  comptimeCacheMisses?: usize;
   // A build that reads nothing of its check once the program is emitted, so the checker empties
   // the tables of instances that are never compiled as each one's check ends.
   plain?: boolean;
+  // When true, check and compile only what entry roots (main, exports, startup, init, comptime)
+  // reach rather than eagerly checking all declared functions and classes.
+  reachableOnly?: boolean;
   borrows?: BorrowEvent[];
   ownership?: OwnershipLint;
   comptimeSteps?: i64;
@@ -508,6 +519,9 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
       locking: { locked: false },
       engineHook: c.session.engineHook,
       std: { kept: [], times: [], parses: 0, last: 0 },
+      checkCache: c.session.checkCache,
+      comptimeCache: c.session.comptimeCache,
+      comptimeCacheDir: c.session.comptimeCacheDir,
       build:
         c.session.build === undefined
           ? undefined
@@ -1185,10 +1199,58 @@ export type Tables = {
   // Each top-level const's value, once computed, and those being computed, which a const reading
   // itself would meet.
   constants: Map<InstanceId, Value>;
+  // Per-const recorded comptime dependencies so transitive const reads across separate
+  // ComptimeHost instances inherit file and callee dependencies.
+  constDeps: Map<InstanceId, ComptimeDeps>;
   computing: Set<InstanceId>;
   // Every function run while compiling, whose result may be any const's, enum's or comptime
   // argument's value.
   ranWhileCompiling: Set<InstanceId>;
+  // Compiled bytecode chunks for comptime functions, cached per InstanceId so each function is
+  // lowered once and reused across repeated calls.
+  comptimeBytecode: BytecodeCache;
+};
+
+// A try/catch handler range in a compiled comptime bytecode chunk.
+export type BcTryHandler = {
+  tryStart: usize;
+  tryEnd: usize;
+  catchPc: usize;
+  catchReg: i64;
+};
+
+// A compiled comptime function: flat 4-word register bytecode (`[op, a, b, c]`) with side tables.
+export type BytecodeChunk = {
+  code: i64[];
+  spans: Span[];
+  intConsts: i64[];
+  floatConsts: f64[];
+  strConsts: string[];
+  callTargets: InstanceId[];
+  types: Type[];
+  paramCount: usize;
+  numLocals: usize;
+  numRegs: usize;
+  handlers: BcTryHandler[];
+};
+
+export type BytecodeEntry =
+  | { kind: "compiled"; chunk: BytecodeChunk }
+  | { kind: "unsupported" };
+
+export type CachedNote = { message: string; start: usize; end: usize };
+
+export type ComptimeDeps = {
+  files: Map<string, string>;
+  callees: Set<InstanceId>;
+  notes: CachedNote[];
+  uncacheable: boolean;
+};
+
+export type BytecodeCache = {
+  entries: Map<InstanceId, BytecodeEntry>;
+  compiles: usize;
+  hits: usize;
 };
 
 /** @throws {CompileError} */
@@ -1493,8 +1555,14 @@ export function newTables({
     quoteValues: { last: 0 },
     stringArrays: new TypeMap<LiteralType, string[]>(),
     constants: new Map<InstanceId, Value>(),
+    constDeps: new Map<InstanceId, ComptimeDeps>(),
     computing: new Set<InstanceId>(),
     ranWhileCompiling: new Set<InstanceId>(),
+    comptimeBytecode: {
+      entries: new Map<InstanceId, BytecodeEntry>(),
+      compiles: 0,
+      hits: 0,
+    },
   };
 }
 
