@@ -1918,6 +1918,7 @@ class Codegen implements PrintHost, CodegenHost {
       return false;
     if (b.comptime !== undefined || b.init === true) return false;
     if (b.closure !== undefined) return false;
+    if (this.shares.has(i) && this.shares.get(i)!.template !== i) return false;
     return true;
   }
 

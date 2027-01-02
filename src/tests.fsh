@@ -1891,6 +1891,7 @@ export type RunOptions = {
   image?: TestImage;
   quiet?: boolean;
   reporter?: ReportFormat;
+  live?: boolean;
   linkUnits?: string;
 };
 
@@ -2143,6 +2144,7 @@ export function runDefaults(): RunOptions {
     failOnSkip: false,
     update: false,
     bail: false,
+    live: false,
   };
 }
 
