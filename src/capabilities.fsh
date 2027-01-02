@@ -42,7 +42,7 @@ import {
   paramsOf,
   typeParamsOf,
 } from "./scoping.fsh";
-import { STD, STD_MODULES } from "./std.fsh";
+import { STD, STD_MODULES, STD_PRELUDE_LENGTH } from "./std.fsh";
 import { forEachChild, type AnyNode } from "./walk.fsh";
 
 // One place a package's code needs a capability, and what is there; `through` names the
@@ -68,7 +68,7 @@ type Row = [Capability[], string];
 const MODULES: Row[] = [
   [
     ["fs"],
-    "fs fs/promises bun:sqlite tar zip sim kv mmap migrations cassette test flags",
+    "fs fs/promises bun:sqlite embedded_store frame tar zip sim kv mmap migrations cassette test flags",
   ],
   [["fs", "net"], "site sqlite smtp acme"],
   [["net", "spawn"], "jsonrpc mcp"],
@@ -294,9 +294,11 @@ export function preludeNeeds(name: string): Capability[] | undefined {
 // The names std's prelude declares.
 export function preludeNames(): Set<string> {
   let names = new Set<string>();
-  for (const m of STD.src.matchAll(
-    /^(?:export )?(?:abstract )?(?:async )?(?:function\*?|class|const|let) +([A-Za-z_$][\w$]*)/gm,
-  ))
+  for (const m of STD.src
+    .slice(0, STD_PRELUDE_LENGTH as i64)
+    .matchAll(
+      /^(?:export )?(?:abstract )?(?:async )?(?:function\*?|class|const|let) +([A-Za-z_$][\w$]*)/gm,
+    ))
     names.add(m[1]);
   return names;
 }

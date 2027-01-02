@@ -1500,6 +1500,8 @@ export const STD_SOURCE =
   INTL_PLURALS +
   EVENT_TARGET +
   REGEXP_RUNTIME;
+export const STD_PRELUDE_LENGTH: usize =
+  STD_SOURCE.length - REGEXP_RUNTIME.length;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };

@@ -18818,6 +18818,7 @@ async function main(): Promise<void> {
       values.addon === true ||
       values.npm === true ||
       values.python === true ||
+      values["pg-extension"] === true ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
