@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, statSync } from "std:fs";
-import { dirname, join, relative, resolve, sep } from "std:path";
+import { basename, dirname, join, relative, resolve, sep } from "std:path";
 import { CompileError, formatError, locate } from "./diag.fsh";
 import type { Ids } from "./ids.fsh";
 import {
@@ -637,7 +637,18 @@ function isAssignable(
   const key = `${src}:${dst}`;
   if (seen.has(key)) return true;
   seen.add(key);
+  const res = isAssignableInner(arena, src, dst, strictNullChecks, seen);
+  seen.delete(key);
+  return res;
+}
 
+function isAssignableInner(
+  arena: Ref<TypeArena>,
+  src: Ty,
+  dst: Ty,
+  strictNullChecks: boolean,
+  seen: Mut<Set<string>>,
+): boolean {
   const sn: Ref<TsTypeDesc> = arena.nodes[src];
   const dn: Ref<TsTypeDesc> = arena.nodes[dst];
 
@@ -683,6 +694,23 @@ function isAssignable(
   }
   if (dn.kind === "typeParam") {
     return false;
+  }
+
+  // Empty object `{}` accepts any non-nullish, non-unknown, non-void value
+  if (
+    dn.kind === "object" &&
+    dn.props.length === 0 &&
+    dn.indexVal === undefined &&
+    dn.callSigs.length === 0 &&
+    dn.constructSigs.length === 0
+  ) {
+    if (!strictNullChecks) return src !== TY_UNKNOWN && src !== TY_VOID;
+    return (
+      src !== TY_NULL &&
+      src !== TY_UNDEFINED &&
+      src !== TY_UNKNOWN &&
+      src !== TY_VOID
+    );
   }
 
   // Literals -> primitives and literal equality
@@ -851,18 +879,6 @@ function isAssignable(
       }
     }
     return true;
-  }
-
-  // Empty object `{}` accepts any non-nullish value
-  if (
-    dn.kind === "object" &&
-    dn.props.length === 0 &&
-    dn.indexVal === undefined &&
-    dn.callSigs.length === 0 &&
-    dn.constructSigs.length === 0
-  ) {
-    if (!strictNullChecks) return true;
-    return src !== TY_NULL && src !== TY_UNDEFINED;
   }
 
   return false;
@@ -1496,6 +1512,20 @@ function substituteTy(
   subst: Ref<Map<string, Ty>>,
 ): Ty {
   if (subst.size === 0) return ty;
+  let visited = new Map<Ty, Ty>();
+  return substituteTyInner(arena, ty, subst, visited, 0);
+}
+
+function substituteTyInner(
+  arena: Mut<TypeArena>,
+  ty: Ty,
+  subst: Ref<Map<string, Ty>>,
+  visited: Mut<Map<Ty, Ty>>,
+  depth: usize,
+): Ty {
+  if (depth > 32) return ty;
+  const cached = visited.get(ty);
+  if (cached !== undefined) return cached!;
   const n = cloneTypeDesc(arena.nodes[ty]);
   switch (n.kind) {
     case "prim":
@@ -1509,14 +1539,14 @@ function substituteTy(
       return hit !== undefined ? hit! : ty;
     }
     case "array": {
-      const next = substituteTy(arena, n.elem, subst);
+      const next = substituteTyInner(arena, n.elem, subst, visited, depth + 1);
       return next === n.elem ? ty : mkArray(arena, next, n.readonly);
     }
     case "tuple": {
       let next: TsTupleElem[] = [];
       for (const e of n.elems) {
         next.push({
-          type: substituteTy(arena, e.type, subst),
+          type: substituteTyInner(arena, e.type, subst, visited, depth + 1),
           optional: e.optional,
           rest: e.rest,
           name: e.name,
@@ -1525,68 +1555,75 @@ function substituteTy(
       return mkTuple(arena, next, n.readonly);
     }
     case "object": {
+      const outId = mkObject(arena, [], n.name);
+      visited.set(ty, outId);
       let props: TsProp[] = [];
       for (const p of n.props) {
         props.push({
           name: p.name,
-          type: substituteTy(arena, p.type, subst),
+          type: substituteTyInner(arena, p.type, subst, visited, depth + 1),
           optional: p.optional,
           readonly: p.readonly,
         });
       }
       let calls: TsSig[] = [];
-      for (const c of n.callSigs) calls.push(substituteSig(arena, c, subst));
+      for (const c of n.callSigs)
+        calls.push(substituteSigInner(arena, c, subst, visited, depth + 1));
       let ctors: TsSig[] = [];
-      for (const c of n.constructSigs) ctors.push(substituteSig(arena, c, subst));
+      for (const c of n.constructSigs)
+        ctors.push(substituteSigInner(arena, c, subst, visited, depth + 1));
       const nik =
         n.indexKey !== undefined
-          ? substituteTy(arena, n.indexKey!, subst)
+          ? substituteTyInner(arena, n.indexKey!, subst, visited, depth + 1)
           : undefined;
       const niv =
         n.indexVal !== undefined
-          ? substituteTy(arena, n.indexVal!, subst)
+          ? substituteTyInner(arena, n.indexVal!, subst, visited, depth + 1)
           : undefined;
-      return mkObject(
-        arena,
+      arena.nodes[outId] = {
+        kind: "object",
+        name: n.name,
         props,
-        n.name,
-        nik,
-        niv,
-        n.indexReadonly,
-        calls,
-        ctors,
-        n.fresh,
-      );
+        indexKey: nik,
+        indexVal: niv,
+        indexReadonly: n.indexReadonly,
+        callSigs: calls,
+        constructSigs: ctors,
+        fresh: n.fresh,
+      };
+      return outId;
     }
     case "func": {
-      const sig = substituteSig(arena, n.sig, subst);
+      const sig = substituteSigInner(arena, n.sig, subst, visited, depth + 1);
       return mkFunc(arena, sig);
     }
     case "union": {
       let next: Ty[] = [];
-      for (const m of n.members) next.push(substituteTy(arena, m, subst));
+      for (const m of n.members)
+        next.push(substituteTyInner(arena, m, subst, visited, depth + 1));
       return makeUnion(arena, next);
     }
     case "intersection": {
       let next: Ty[] = [];
-      for (const m of n.members) next.push(substituteTy(arena, m, subst));
+      for (const m of n.members)
+        next.push(substituteTyInner(arena, m, subst, visited, depth + 1));
       return makeIntersection(arena, next);
     }
     case "promise": {
-      const next = substituteTy(arena, n.inner, subst);
+      const next = substituteTyInner(arena, n.inner, subst, visited, depth + 1);
       return next === n.inner
         ? ty
         : allocTy(arena, { kind: "promise", inner: next });
     }
     case "map": {
-      const nk = substituteTy(arena, n.key, subst);
-      const nv = substituteTy(arena, n.val, subst);
+      const nk = substituteTyInner(arena, n.key, subst, visited, depth + 1);
+      const nv = substituteTyInner(arena, n.val, subst, visited, depth + 1);
       return nk === n.key && nv === n.val
         ? ty
         : allocTy(arena, { kind: "map", key: nk, val: nv });
     }
     case "set": {
-      const ne = substituteTy(arena, n.elem, subst);
+      const ne = substituteTyInner(arena, n.elem, subst, visited, depth + 1);
       return ne === n.elem ? ty : allocTy(arena, { kind: "set", elem: ne });
     }
   }
@@ -1597,16 +1634,27 @@ function substituteSig(
   sig: Ref<TsSig>,
   subst: Ref<Map<string, Ty>>,
 ): TsSig {
+  let visited = new Map<Ty, Ty>();
+  return substituteSigInner(arena, sig, subst, visited, 0);
+}
+
+function substituteSigInner(
+  arena: Mut<TypeArena>,
+  sig: Ref<TsSig>,
+  subst: Ref<Map<string, Ty>>,
+  visited: Mut<Map<Ty, Ty>>,
+  depth: usize,
+): TsSig {
   let ps: TsParamDef[] = [];
   for (const p of sig.params) {
     ps.push({
       name: p.name,
-      type: substituteTy(arena, p.type, subst),
+      type: substituteTyInner(arena, p.type, subst, visited, depth + 1),
       optional: p.optional,
       rest: p.rest,
     });
   }
-  const ret = substituteTy(arena, sig.ret, subst);
+  const ret = substituteTyInner(arena, sig.ret, subst, visited, depth + 1);
   return { typeParams: [], params: ps, ret };
 }
 
@@ -1616,6 +1664,21 @@ function inferTypeArgsFromPair(
   argTy: Ty,
   inferred: Mut<Map<string, Ty>>,
 ): void {
+  let seen = new Set<string>();
+  inferTypeArgsFromPairInner(arena, paramTy, argTy, inferred, seen);
+}
+
+function inferTypeArgsFromPairInner(
+  arena: Ref<TypeArena>,
+  paramTy: Ty,
+  argTy: Ty,
+  inferred: Mut<Map<string, Ty>>,
+  seen: Mut<Set<string>>,
+): void {
+  const key = `${paramTy}:${argTy}`;
+  if (seen.has(key)) return;
+  seen.add(key);
+
   const pn: Ref<TsTypeDesc> = arena.nodes[paramTy];
   if (pn.kind === "typeParam") {
     if (!inferred.has(pn.name)) {
@@ -1625,20 +1688,20 @@ function inferTypeArgsFromPair(
   }
   const an: Ref<TsTypeDesc> = arena.nodes[argTy];
   if (pn.kind === "array" && an.kind === "array") {
-    inferTypeArgsFromPair(arena, pn.elem, an.elem, inferred);
+    inferTypeArgsFromPairInner(arena, pn.elem, an.elem, inferred, seen);
     return;
   }
   if (pn.kind === "promise" && an.kind === "promise") {
-    inferTypeArgsFromPair(arena, pn.inner, an.inner, inferred);
+    inferTypeArgsFromPairInner(arena, pn.inner, an.inner, inferred, seen);
     return;
   }
   if (pn.kind === "map" && an.kind === "map") {
-    inferTypeArgsFromPair(arena, pn.key, an.key, inferred);
-    inferTypeArgsFromPair(arena, pn.val, an.val, inferred);
+    inferTypeArgsFromPairInner(arena, pn.key, an.key, inferred, seen);
+    inferTypeArgsFromPairInner(arena, pn.val, an.val, inferred, seen);
     return;
   }
   if (pn.kind === "set" && an.kind === "set") {
-    inferTypeArgsFromPair(arena, pn.elem, an.elem, inferred);
+    inferTypeArgsFromPairInner(arena, pn.elem, an.elem, inferred, seen);
     return;
   }
   if (pn.kind === "func" && an.kind === "func") {
@@ -1647,21 +1710,22 @@ function inferTypeArgsFromPair(
         ? pn.sig.params.length
         : an.sig.params.length;
     for (let i: usize = 0; i < n; i++) {
-      inferTypeArgsFromPair(
+      inferTypeArgsFromPairInner(
         arena,
         pn.sig.params[i].type,
         an.sig.params[i].type,
         inferred,
+        seen,
       );
     }
-    inferTypeArgsFromPair(arena, pn.sig.ret, an.sig.ret, inferred);
+    inferTypeArgsFromPairInner(arena, pn.sig.ret, an.sig.ret, inferred, seen);
     return;
   }
   if (pn.kind === "object" && an.kind === "object") {
     for (const pp of pn.props) {
       const ap = findProp(an.props, pp.name);
       if (ap !== undefined) {
-        inferTypeArgsFromPair(arena, pp.type, ap!.type, inferred);
+        inferTypeArgsFromPairInner(arena, pp.type, ap!.type, inferred, seen);
       }
     }
   }
@@ -1686,6 +1750,7 @@ type ModuleExports = {
   types: Map<string, GenericTypeDecl>;
   defaultValue?: Ty;
   defaultType?: GenericTypeDecl;
+  cyclic?: boolean;
 };
 
 type ScopeFrame = {
@@ -2654,7 +2719,8 @@ function preRegisterStmt(
     }
   } else if (s.kind === "typeAlias") {
     if (!currentScope(c).types.has(s.name)) {
-      currentScope(c).types.set(s.name, { typeParams: [], body: TY_ANY });
+      const placeholder = mkObject(c.arena, [], s.name);
+      currentScope(c).types.set(s.name, { typeParams: [], body: placeholder });
     }
   } else if (s.kind === "enum") {
     registerEnum(c, s, false, exports, false);
@@ -2697,6 +2763,7 @@ function hoistStmt(
     popScope(c);
 
     // Declaration merging: merge with any existing interface of the same name in this scope
+    // and backpatch the placeholder slot in place so recursive and forward references resolve.
     const existingRef = currentScope(c).types.get(s.name);
     const existing =
       existingRef !== undefined ? cloneGenericDecl(existingRef!) : undefined;
@@ -2717,6 +2784,10 @@ function hoistStmt(
         for (const tp of existing!.typeParams)
           finalTps.push(cloneTypeParamDef(tp));
       }
+      if (existing!.body >= 12) {
+        c.arena.nodes[existing!.body] = cloneTypeDesc(c.arena.nodes[finalBody]);
+        finalBody = existing!.body;
+      }
     }
     const decl: GenericTypeDecl = { typeParams: finalTps, body: finalBody };
     currentScope(c).types.set(s.name, cloneGenericDecl(decl));
@@ -2728,8 +2799,14 @@ function hoistStmt(
     pushScope(c);
     const tps = resolveTypeParams(c, s.typeParams);
     bindTypeParamsInScope(c, tps);
-    const body = resolveTypeNode(c, s.type);
+    let body = resolveTypeNode(c, s.type);
     popScope(c);
+    const existingRef = currentScope(c).types.get(s.name);
+    if (existingRef !== undefined && existingRef!.body >= 12) {
+      const slot = existingRef!.body;
+      c.arena.nodes[slot] = cloneTypeDesc(c.arena.nodes[body]);
+      body = slot;
+    }
     const decl: GenericTypeDecl = { typeParams: tps, body };
     currentScope(c).types.set(s.name, cloneGenericDecl(decl));
     if (recordExports && isExport) {
@@ -2929,8 +3006,15 @@ function registerClass(
     }
   }
 
-  const instTy = mkObject(c.arena, instProps, cname);
+  let instTy = mkObject(c.arena, instProps, cname);
   popScope(c);
+
+  const existingClassRef = currentScope(c).types.get(cname);
+  if (existingClassRef !== undefined && existingClassRef!.body >= 12) {
+    const slot = existingClassRef!.body;
+    c.arena.nodes[slot] = cloneTypeDesc(c.arena.nodes[instTy]);
+    instTy = slot;
+  }
 
   // Patch constructor return type to instTy
   let finalCtors: TsSig[] = [];
@@ -3136,6 +3220,7 @@ function loadModuleExports(
     return {
       values: new Map<string, Ty>(),
       types: new Map<string, GenericTypeDecl>(),
+      cyclic: true,
     };
   }
   const savedFile = c.file;
@@ -3238,14 +3323,19 @@ function processImport(c: Mut<TsChecker>, s: Ref<Stmt>): void {
       const valHit = mod.values.get(sp.name);
       const tyHit = mod.types.get(sp.name);
       if (valHit === undefined && tyHit === undefined) {
-        addDiag(
-          c,
-          "TS2305",
-          `Module '${spec}' has no exported member '${sp.name}'.`,
-          sp.start,
-          sp.end,
-        );
-        defineValue(c, local, TY_ANY, true);
+        if (mod.cyclic === true) {
+          defineValue(c, local, TY_ANY, true);
+          currentScope(c).types.set(local, { typeParams: [], body: TY_ANY });
+        } else {
+          addDiag(
+            c,
+            "TS2305",
+            `Module '${spec}' has no exported member '${sp.name}'.`,
+            sp.start,
+            sp.end,
+          );
+          defineValue(c, local, TY_ANY, true);
+        }
       } else {
         if (valHit !== undefined) defineValue(c, local, valHit!, true);
         if (tyHit !== undefined)
@@ -4005,6 +4095,15 @@ function applyNarrowings(c: Mut<TsChecker>, map: Ref<NarrowingMap>): void {
   }
 }
 
+function memberPathOf(e: Ref<Expr>): string | undefined {
+  if (e.kind === "ident") return e.name;
+  if (e.kind === "member" && !e.optional) {
+    const base = memberPathOf(e.object);
+    if (base !== undefined) return `${base!}.${e.name}`;
+  }
+  return undefined;
+}
+
 function extractNarrowings(
   c: Mut<TsChecker>,
   cond: Ref<Expr>,
@@ -4012,12 +4111,21 @@ function extractNarrowings(
   let thenMap: NarrowingMap = new Map<string, Ty>();
   let elseMap: NarrowingMap = new Map<string, Ty>();
 
-  // `if (x)` truthiness narrowing
+  // `if (x)` or `if (x.prop)` truthiness narrowing
   if (cond.kind === "ident") {
     const ty = lookupValue(c, cond.name);
     if (ty !== undefined) {
       thenMap.set(cond.name, narrowTruthy(c.arena, ty!));
       elseMap.set(cond.name, narrowFalsy(c.arena, ty!));
+    }
+    return { thenMap, elseMap };
+  }
+  if (cond.kind === "member" && !cond.optional) {
+    const mpath = memberPathOf(cond);
+    if (mpath !== undefined) {
+      const ty = checkExpr(c, cond, undefined);
+      thenMap.set(mpath!, narrowTruthy(c.arena, ty));
+      elseMap.set(mpath!, narrowFalsy(c.arena, ty));
     }
     return { thenMap, elseMap };
   }
@@ -4596,6 +4704,13 @@ function checkExpr(
     }
 
     case "member": {
+      if (!e.optional) {
+        const mpath = memberPathOf(e);
+        if (mpath !== undefined) {
+          const narrowed = lookupValue(c, mpath!);
+          if (narrowed !== undefined) return narrowed!;
+        }
+      }
       const objTy = checkExpr(c, e.object, undefined);
       return readPropertyType(
         c,
@@ -5700,39 +5815,68 @@ function globMatchAt(
   pi: usize,
   str: string,
   si: usize,
+  failed: Mut<Set<usize>>,
 ): boolean {
   const pn = pat.length;
   const sn = str.length;
-  while (pi < pn) {
-    if (pat[pi] === "*" && pi + 1 < pn && pat[pi + 1] === "*") {
-      let nextPi = pi + 2;
-      if (nextPi < pn && pat[nextPi] === "/") nextPi++;
-      if (nextPi >= pn) return true;
-      for (let k = si; k <= sn; k++) {
-        if (globMatchAt(pat, nextPi, str, k)) return true;
+  const state = pi * (sn + 1) + si;
+  if (failed.has(state)) return false;
+
+  let curPi = pi;
+  let curSi = si;
+  while (curPi < pn) {
+    if (pat[curPi] === "*" && curPi + 1 < pn && pat[curPi + 1] === "*") {
+      if (curPi + 2 < pn && pat[curPi + 2] === "/") {
+        const nextPi = curPi + 3;
+        if (globMatchAt(pat, nextPi, str, curSi, failed)) return true;
+        for (let k = curSi; k < sn; k++) {
+          if (str[k] === "/") {
+            if (globMatchAt(pat, nextPi, str, k + 1, failed)) return true;
+          }
+        }
+        failed.add(state);
+        return false;
       }
+      const nextPi = curPi + 2;
+      if (nextPi >= pn) return true;
+      for (let k = curSi; k <= sn; k++) {
+        if (globMatchAt(pat, nextPi, str, k, failed)) return true;
+      }
+      failed.add(state);
       return false;
     }
-    if (pat[pi] === "*") {
-      const nextPi = pi + 1;
-      for (let k = si; k <= sn; k++) {
-        if (globMatchAt(pat, nextPi, str, k)) return true;
+    if (pat[curPi] === "*") {
+      const nextPi = curPi + 1;
+      for (let k = curSi; k <= sn; k++) {
+        if (globMatchAt(pat, nextPi, str, k, failed)) return true;
         if (k < sn && str[k] === "/") break;
       }
+      failed.add(state);
       return false;
     }
-    if (si >= sn) return false;
-    if (pat[pi] === "?") {
-      if (str[si] === "/") return false;
-      pi++;
-      si++;
+    if (curSi >= sn) {
+      failed.add(state);
+      return false;
+    }
+    if (pat[curPi] === "?") {
+      if (str[curSi] === "/") {
+        failed.add(state);
+        return false;
+      }
+      curPi++;
+      curSi++;
       continue;
     }
-    if (pat[pi] !== str[si]) return false;
-    pi++;
-    si++;
+    if (pat[curPi] !== str[curSi]) {
+      failed.add(state);
+      return false;
+    }
+    curPi++;
+    curSi++;
   }
-  return si === sn;
+  if (curSi === sn) return true;
+  failed.add(state);
+  return false;
 }
 
 function globMatches(pattern: string, relPath: string): boolean {
@@ -5742,7 +5886,8 @@ function globMatches(pattern: string, relPath: string): boolean {
     const prefix = pat.endsWith("/") ? pat : `${pat}/`;
     if (relPath === pat || relPath.startsWith(prefix)) return true;
   }
-  return globMatchAt(pat, 0, relPath, 0);
+  let failed = new Set<usize>();
+  return globMatchAt(pat, 0, relPath, 0, failed);
 }
 
 function matchesAnyGlob(patterns: Ref<string[]>, relPath: string): boolean {
@@ -5790,7 +5935,7 @@ function collectProjectFiles(
     return { files, problems };
   }
 
-  if (!isDir && !abs.endsWith("tsconfig.json")) {
+  if (!isDir && basename(abs) !== "tsconfig.json") {
     files.push(abs);
     return { files, problems };
   }
@@ -5852,7 +5997,7 @@ export function checkTsProject(target: string): TsCheckResult {
   }
 
   const configPath: string | undefined =
-    !isDir && abs.endsWith("tsconfig.json")
+    !isDir && basename(abs) === "tsconfig.json"
       ? abs
       : findTsConfig(isDir ? abs : dirname(abs));
 
@@ -5902,7 +6047,7 @@ export function isAutoTsCheckTarget(
 ): boolean {
   if (target !== undefined) {
     if (/\.(ts|tsx|mts|cts)$/.test(target!)) return true;
-    if (target!.endsWith("tsconfig.json")) return true;
+    if (basename(target!) === "tsconfig.json") return true;
     const abs = resolve(cwd, target!);
     if (existsSync(abs)) {
       try {

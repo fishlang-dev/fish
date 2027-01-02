@@ -463,3 +463,168 @@ if (s && n) {}
     cleanup(dir);
   }
 });
+
+test("union branch backtracking does not poison seen cache across failed branches", () => {
+  const src = `
+type Target = { p: { a: number }; q: string } | { p: { a: number }; q: number };
+function check(x: { a: string }) {
+  const bad: Target = { p: x, q: 1 };
+  if (bad) {}
+}
+`;
+  const errs = checkTsSource(src, "union_backtrack.ts");
+  same(
+    codesOf(errs),
+    "TS2322",
+    "failed check on union branch 1 must not be cached as true for branch 2",
+  );
+});
+
+test("recursive and forward-referenced interfaces resolve their full bodies without stack overflow", () => {
+  const valid = `
+interface A {
+  b: B;
+}
+interface B {
+  x: number;
+}
+interface Node {
+  value: number;
+  next?: Node;
+}
+interface GenericNode<T> {
+  value: T;
+  next?: GenericNode<T>;
+}
+
+function walk(a: A, n: Node, gn: GenericNode<string>): number {
+  const bx: number = a.b.x;
+  let sum = bx + n.value;
+  if (n.next) {
+    sum = sum + n.next.value;
+    if (n.next.next) {
+      sum = sum + n.next.next.value;
+    }
+  }
+  const s: string = gn.value;
+  return sum + s.length;
+}
+`;
+  const ok = checkTsSource(valid, "recursive_ok.ts");
+  same(codesOf(ok), "", "valid recursive and forward-referenced interfaces should pass");
+
+  const invalid = `
+interface A {
+  b: B;
+}
+interface B {
+  x: number;
+}
+interface Node {
+  value: number;
+  next?: Node;
+}
+function bad(a: A, n: Node) {
+  const s: string = a.b.x;
+  if (n.next) {
+    const t: string = n.next.value;
+    if (s && t) {}
+  }
+}
+`;
+  const errs = checkTsSource(invalid, "recursive_bad.ts");
+  same(
+    codesOf(errs),
+    "TS2322,TS2322",
+    "wrong types through forward-referenced and recursive interfaces should fail",
+  );
+});
+
+test("unknown and void are rejected when assigned to {} under strictNullChecks", () => {
+  const src = `
+function f(u: unknown, v: void) {
+  const a: {} = u;
+  const b: {} = v;
+  const c: {} = 42;
+  if (a && b && c) {}
+}
+`;
+  const errs = checkTsSource(src, "empty_obj.ts");
+  same(
+    codesOf(errs),
+    "TS2322,TS2322",
+    "unknown and void must not be assignable to {}",
+  );
+});
+
+test("pathological tsconfig globs finish quickly and **/ respects path-segment boundaries", () => {
+  const dir = freshDir();
+  try {
+    writeFiles(dir, [
+      [
+        "tsconfig.json",
+        `{
+  "compilerOptions": { "strict": true },
+  "include": ["src/**/foo.ts"],
+  "exclude": ["**/**/**/**/**/**/**/**/*.ignored.ts"]
+}`,
+      ],
+      ["src/a/foo.ts", "export const ok: number = 1;\n"],
+      ["src/a/barfoo.ts", 'export const excluded: number = "should not match";\n'],
+      [
+        "src/a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/not-ignored.ts",
+        'export const untouched: number = "not included";\n',
+      ],
+    ]);
+    assert(
+      !isAutoTsCheckTarget(join(dir, "my-tsconfig.json"), dir),
+      "my-tsconfig.json must not match tsconfig.json basename check",
+    );
+    const res = checkTsProject(dir);
+    assert(res.problems.length === 0, "no problems");
+    assert(
+      res.files.length === 1,
+      `only src/a/foo.ts should match src/**/foo.ts, got ${res.files.length}`,
+    );
+    same(codesOf(res.diagnostics), "", "barfoo.ts must not match src/**/foo.ts");
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("circular module imports terminate cleanly with zero spurious TS2305", () => {
+  const dir = freshDir();
+  try {
+    writeFiles(dir, [
+      ["tsconfig.json", '{ "compilerOptions": { "strict": true } }'],
+      [
+        "a.ts",
+        `import { bVal } from "./b";
+export const aVal: number = 1;
+export function useB(): number {
+  return bVal + aVal;
+}
+`,
+      ],
+      [
+        "b.ts",
+        `import { aVal } from "./a";
+export const bVal: number = 2;
+export function useA(): number {
+  return aVal + bVal;
+}
+`,
+      ],
+    ]);
+    const res = checkTsProject(dir);
+    assert(res.problems.length === 0, "no problems");
+    same(
+      codesOf(res.diagnostics),
+      "",
+      "circular imports must not emit spurious TS2305",
+    );
+  } finally {
+    cleanup(dir);
+  }
+});
+
