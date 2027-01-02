@@ -10,6 +10,7 @@ import {
   type Typing,
 } from "./typing.fsh";
 import { needsDrop, soleOf } from "./places.fsh";
+import { soaElementClass, soaFields } from "./soa.fsh";
 
 type Sizes = TypeMap<Type, [usize, usize]>;
 
@@ -243,7 +244,11 @@ function measured(
   const r = typeof t === "string" ? undefined : typing.rec(t);
   if (r?.kind === "brand") return size(typing, r.base, memo);
   if (r?.kind === "pattern") return [8, 8];
-  if (r?.kind === "array") return [24, 8];
+  if (r?.kind === "array") {
+    const soa = soaElementClass(typing, t);
+    if (soa !== undefined) return [24 * soaFields(typing, soa).length, 8];
+    return [24, 8];
+  }
   if (r?.kind === "fixed") {
     const [bytes, align] = size(typing, r.element, memo);
     return [

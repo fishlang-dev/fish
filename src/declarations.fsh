@@ -4,6 +4,7 @@ import { isToken, type Token } from "./lexer.fsh";
 import {
   accessorOf,
   alignExpr,
+  soaExpr,
   block,
   decorated,
   documentedArrow,
@@ -255,6 +256,15 @@ export function unionDeclaration(
   const badSs = signalSafeExpr(marks);
   if (badSs !== undefined)
     throw catalogued("E1104", "parser.signalSafe", [], badSs.start, badSs.end);
+  const badSoaUnion = soaExpr(marks);
+  if (badSoaUnion !== undefined)
+    throw catalogued(
+      "E1104",
+      "classes.soaC",
+      [],
+      badSoaUnion.start,
+      badSoaUnion.end,
+    );
   const badContract = contractExpr(marks);
   if (badContract !== undefined)
     throw catalogued(
@@ -459,6 +469,15 @@ function classMember(c: Mut<Cursor>): ClassMember {
       [],
       badInvMember.start,
       badInvMember.end,
+    );
+  const badSoaMember = soaExpr(marks);
+  if (badSoaMember !== undefined)
+    throw catalogued(
+      "E1104",
+      "parser.soaTarget",
+      [],
+      badSoaMember.start,
+      badSoaMember.end,
     );
   if (modifiers.length === 1 && modifiers[0] === "static" && c.at("{")) {
     const badContractStatic = contractExpr(marks);

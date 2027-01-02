@@ -1,4 +1,5 @@
 import { elided } from "./elide.fsh";
+import { soaElementClass, soaFields } from "./soa.fsh";
 import {
   FN_REACH_HOOK_ENABLED,
   FN_REACH_HOOK_RESET,
@@ -2630,19 +2631,41 @@ class Codegen implements PrintHost, CodegenHost {
       this.shiftIn(r.element, of, base, at, lines, within);
       for (const line of each.after) lines.push(line);
     } else if (r.kind === "array") {
-      const held = `%frame.held${this.temps++}`;
-      lines.push(
-        `  ${held}.at = getelementptr ${of}, ptr ${base}, ${path}, i32 0`,
-      );
-      lines.push(`  ${held} = load ptr, ptr ${held}.at`);
-      lines.push(
-        `  ${held}.count = getelementptr ${of}, ptr ${base}, ${path}, i32 1`,
-      );
-      lines.push(`  ${held}.length = load i64, ptr ${held}.count`);
-      const each = this.shiftEach(`${held}.length`, lines);
-      const element = this.llvm(r.element);
-      this.shiftIn(r.element, element, held, `i64 ${each.i}`, lines, within);
-      for (const line of each.after) lines.push(line);
+      const soa = soaElementClass(this.tables.typing, type);
+      if (soa !== undefined) {
+        const fields = soaFields(this.tables.typing, soa);
+        for (let k: usize = 0; k < fields.length; k++) {
+          const f: Ref<Field> = fields[k]!;
+          if (!this.tables.typing.holdsRef(f.type)) continue;
+          const held = `%frame.held${this.temps++}`;
+          lines.push(
+            `  ${held}.at = getelementptr ${of}, ptr ${base}, ${path}, i32 ${k}, i32 0`,
+          );
+          lines.push(`  ${held} = load ptr, ptr ${held}.at`);
+          lines.push(
+            `  ${held}.count = getelementptr ${of}, ptr ${base}, ${path}, i32 ${k}, i32 1`,
+          );
+          lines.push(`  ${held}.length = load i64, ptr ${held}.count`);
+          const each = this.shiftEach(`${held}.length`, lines);
+          const element = this.llvm(f.type);
+          this.shiftIn(f.type, element, held, `i64 ${each.i}`, lines, within);
+          for (const line of each.after) lines.push(line);
+        }
+      } else {
+        const held = `%frame.held${this.temps++}`;
+        lines.push(
+          `  ${held}.at = getelementptr ${of}, ptr ${base}, ${path}, i32 0`,
+        );
+        lines.push(`  ${held} = load ptr, ptr ${held}.at`);
+        lines.push(
+          `  ${held}.count = getelementptr ${of}, ptr ${base}, ${path}, i32 1`,
+        );
+        lines.push(`  ${held}.length = load i64, ptr ${held}.count`);
+        const each = this.shiftEach(`${held}.length`, lines);
+        const element = this.llvm(r.element);
+        this.shiftIn(r.element, element, held, `i64 ${each.i}`, lines, within);
+        for (const line of each.after) lines.push(line);
+      }
     } else if (r.kind === "union") {
       const held = `%frame.union${this.temps++}`;
       const end = this.label();

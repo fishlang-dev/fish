@@ -3,6 +3,7 @@ import assert from "std:assert";
 import { category, ofKind, typeofTest } from "./narrow.fsh";
 import type { Expr } from "./parser.fsh";
 import { rustClassOf } from "./rust.fsh";
+import { soaElementClass, soaFields, soaLlvm } from "./soa.fsh";
 import {
   byteSize,
   computeClassSlots,
@@ -955,7 +956,11 @@ export function layoutOf(typing: Ref<Typing>, t: Type): string {
     rustClassOf(typing, t) !== undefined
   )
     return "ptr";
-  if (r.kind === "array") return ARRAY;
+  if (r.kind === "array") {
+    const soa = soaElementClass(typing, t);
+    if (soa !== undefined) return soaLlvm(typing, soa, ARRAY);
+    return ARRAY;
+  }
   if (r.kind === "fixed") return `[${r.size} x ${llvmOf(typing, r.element)}]`;
   if (r.kind === "dyn") return DYN;
   if (r.kind === "union") {
@@ -1113,6 +1118,20 @@ function leavesInto(
   const r = typing.recRef(t);
   if (r.kind === "brand") return leavesInto(typing, r.base, at, path, out);
   if (r.kind === "pattern") return leavesInto(typing, "string", at, path, out);
+  if (r.kind === "array") {
+    const soa = soaElementClass(typing, t);
+    if (soa !== undefined) {
+      const n = soaFields(typing, soa).length;
+      for (let k: usize = 0; k < n; k++) {
+        const colAt = at + 24 * k;
+        const colPath = deeper(path, k);
+        out.push({ path: deeper(colPath, 0), ll: "ptr", at: colAt });
+        out.push({ path: deeper(colPath, 1), ll: "i64", at: colAt + 8 });
+        out.push({ path: deeper(colPath, 2), ll: "i64", at: colAt + 16 });
+      }
+      return true;
+    }
+  }
   if (r.kind === "union") {
     if (at % 8 !== 0) return false;
     out.push({ path: deeper(path, 0), ll: "i32", at });

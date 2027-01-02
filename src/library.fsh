@@ -1,4 +1,5 @@
 import { shownName } from "./classes.fsh";
+import { SOA_ARRAY_METHODS, soaElementClass } from "./soa.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
 import {
@@ -733,6 +734,68 @@ export class Library<C extends Context> {
       const joined: Expr = { ...e, callee: join, args: none };
       const made = this.ctx.tables().rewrites.replace(e, joined);
       return this.receivers().callMade(made);
+    }
+    const soaCls = soaElementClass(this.typing(), array);
+    if (soaCls !== undefined) {
+      if (callee.name === "col") {
+        if (e.args.length !== 1)
+          throw catalogued(
+            "E0504",
+            "expr.soaColArg",
+            [this.typing().show(soaCls)],
+            e.start,
+            e.end,
+          );
+        const arg0: Ref<Expr> = e.args[0]!;
+        if (arg0.kind !== "string")
+          throw catalogued(
+            "E0504",
+            "expr.soaColArg",
+            [this.typing().show(soaCls)],
+            e.start,
+            e.end,
+          );
+        const fieldName = arg0.value;
+        const field = this.typing().field(soaCls, fieldName);
+        if (field === undefined) {
+          const names = this.typing()
+            .storedFields(soaCls)
+            .map((f) => f.name);
+          throw catalogued(
+            "E0502",
+            "expr.noProperty",
+            [
+              fieldName,
+              this.typing().show(soaCls),
+              didYouMean(fieldName, names),
+            ],
+            e.args[0]!.start,
+            e.args[0]!.end,
+          );
+        }
+        const colArr = this.ctx.tables().typing.arrayType(field.type);
+        return {
+          type: this.ctx.tables().typing.refType(colArr, false),
+          what: "'col'",
+        };
+      }
+      if (!SOA_ARRAY_METHODS.has(callee.name)) {
+        if (!ARRAY_METHODS.has(callee.name))
+          throw catalogued(
+            "E0502",
+            "expr.arrayNoMethod",
+            [callee.name, didYouMean(callee.name, [...SOA_ARRAY_METHODS])],
+            callee.start,
+            callee.end,
+          );
+        throw catalogued(
+          "E0801",
+          "expr.soaMethodUnsupported",
+          [callee.name, this.typing().show(array)],
+          callee.start,
+          callee.end,
+        );
+      }
     }
     if (!ARRAY_METHODS.has(callee.name))
       throw catalogued(

@@ -197,6 +197,7 @@ export type ClassRecord = {
   changesLate?: true;
   c?: true;
   cUnion?: true;
+  soa?: true;
   align?: usize;
   fieldSlots?: usize[];
   copy?: true;

@@ -1,5 +1,6 @@
 import { armReturns } from "./flow.fsh";
 import { rustClassOf } from "./rust.fsh";
+import { soaElementClass } from "./soa.fsh";
 import { shownName } from "./classes.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
@@ -1073,7 +1074,21 @@ export class Operations<C extends Context> {
           e.start,
           e.end,
         );
-      if (e.name !== "length" && e.name !== "capacity")
+      if (e.name !== "length" && e.name !== "capacity") {
+        const soaCls = soaElementClass(this.typing(), object);
+        if (soaCls !== undefined) {
+          const field = this.typing().field(soaCls, e.name);
+          if (field !== undefined) {
+            const colArr = this.ctx.tables().typing.arrayType(field.type);
+            const colRef = this.ctx.tables().typing.refType(colArr, false);
+            return this.receivers().linked(e)
+              ? this.receivers().optional(colRef, {
+                  start: e.start,
+                  end: e.end,
+                })
+              : colRef;
+          }
+        }
         throw catalogued(
           "E0502",
           "expr.noProperty",
@@ -1085,6 +1100,7 @@ export class Operations<C extends Context> {
           e.start,
           e.end,
         );
+      }
       this.loadThrough(e, object, through);
       return this.receivers().linked(e)
         ? this.receivers().optional("usize", { start: e.start, end: e.end })

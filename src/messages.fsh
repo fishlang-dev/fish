@@ -128,6 +128,23 @@ export const ENGLISH: Record<string, string> = {
   "parser.alignDuplicate": "a declaration takes at most one '@align'",
   "parser.alignTarget":
     "'@align' marks a class, a '@c union', or an instance field",
+  "parser.soaArg": "'@soa' takes no arguments",
+  "parser.soaDuplicate": "a class takes at most one '@soa'",
+  "parser.soaTarget": "'@soa' marks a class",
+  "classes.soaC": "a '@c' struct or union cannot be '@soa'",
+  "classes.soaExtends": "a '@soa' class cannot extend another class",
+  "classes.soaAbstract": "an abstract class cannot be '@soa'",
+  "classes.soaEmpty": "a '@soa' class must declare at least one instance field",
+  "expr.soaBorrowElement":
+    "cannot borrow an element of '@soa' array '{0}' as a reference; fields live in separate column arrays (borrow a field like 'arr[i].field' or copy the element instead)",
+  "expr.soaMutForOf":
+    "cannot mutably iterate over '@soa' array '{0}'; fields live in separate column arrays (index elements by position and mutate fields like 'arr[i].field = ...' instead)",
+  "expr.soaDataPtr":
+    "'{0}' does not support '@soa' array '{1}' because its fields live in separate column arrays (use a field column like 'arr.field' instead)",
+  "expr.soaColArg":
+    "'col' takes one string literal naming a field of '{0}', as in 'arr.col(\"x\")'",
+  "expr.soaMethodUnsupported":
+    "array method '{0}' is not supported on '@soa' array '{1}'",
   "parser.cUnionRequiresC": "a 'union' declaration requires '@c'",
   "parser.cUnionImplements": "a '@c union' can't implement interfaces",
   "expr.abortAnySignals":

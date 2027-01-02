@@ -12,6 +12,7 @@ import {
 } from "./comptime.fsh";
 import type { Expr, ObjectProp } from "./parser.fsh";
 import { ARRAY, Conversions, type Wanted } from "./layout.fsh";
+import { soaElementClass, soaFields } from "./soa.fsh";
 import { nullPointerMember } from "./sizes.fsh";
 import { made } from "./match.fsh";
 import { makingProven } from "./nopanic.fsh";
@@ -313,6 +314,9 @@ export class Evaluation<H extends CodegenHost> {
           }, "undef");
         }
         const type = made as ArrayType;
+        const soa = soaElementClass(this.host.tables.typing, type);
+        if (soa !== undefined)
+          return this.arrays().soaArrayLiteral(e, type, soa);
         const half = this.arrays().isHalf(type);
         const t = this.arrays().storageType(type);
         if (e.elements.some((x) => x !== undefined && x.kind === "spread"))
@@ -1622,6 +1626,46 @@ export class Evaluation<H extends CodegenHost> {
         this.arrays().storeHalf(result, addressHalf);
         return result;
       }
+      const soa = soaElementClass(this.host.tables.typing, objType);
+      if (soa !== undefined) {
+        const heldSoa = this.holding(result, type);
+        const soaArrType = objType as ArrayType;
+        const soaTy = this.host.llvm(soaArrType);
+        let index = this.host.fixed.get(target.index);
+        if (index === undefined) index = this.host.value(target.index, false);
+        const arrVal = this.host.value(target.object, false);
+        const length = this.host.temp();
+        this.host.emit(`${length} = extractvalue ${soaTy} ${arrVal}, 0, 1`);
+        if (!this.host.proven.has(target.id))
+          this.host.bounds(
+            length,
+            index,
+            { start: target.start, end: target.end },
+            (this.host.tables.restStarts.get(target.object) ?? 0) as i64,
+          );
+        this.letGo(result, heldSoa);
+        const clsLlvm = this.host.llvm(soa);
+        const fields = soaFields(this.host.tables.typing, soa);
+        for (let k: usize = 0; k < fields.length; k++) {
+          const f: Ref<Field> = fields[k]!;
+          const fLlvm = this.host.llvm(f.type);
+          const path = this.host.tables.typing
+            .fieldPath(soa, f.name)
+            .join(", ");
+          const [fv, data, slot] = [
+            this.host.temp(),
+            this.host.temp(),
+            this.host.temp(),
+          ];
+          this.host.emit(`${fv} = extractvalue ${clsLlvm} ${result}, ${path}`);
+          this.host.emit(`${data} = extractvalue ${soaTy} ${arrVal}, ${k}, 0`);
+          this.host.emit(
+            `${slot} = getelementptr ${fLlvm}, ptr ${data}, i64 ${index}`,
+          );
+          this.replace(slot, f.type, fv);
+        }
+        return result;
+      }
     }
     const place = this.transfers().placeType(target);
     const held4 = this.holding(result, type);
@@ -1840,6 +1884,12 @@ export class Evaluation<H extends CodegenHost> {
     if (this.host.indexes(object)) {
       const held = this.host.referent(object) as ArrayType | FixedType;
       const element = this.host.tables.typing.rec(held).element;
+      const soa = soaElementClass(this.host.tables.typing, held);
+      if (soa !== undefined) {
+        const v = this.arrays().soaIndexLoad(e, held as ArrayType, soa);
+        const copy = this.transfers().readRebuilt(e, v, element, type!);
+        return copy ?? this.host.convert(v, element, type!);
+      }
       const typeRec = type !== undefined ? this.host.recOf(type) : undefined;
       const write = typeRec?.kind === "ref" && typeRec.mutable;
       const at = this.arrays().element(e, write);
@@ -2336,6 +2386,13 @@ export class Evaluation<H extends CodegenHost> {
       const nowhere = this.host.alloca(this.host.llvm(read));
       this.host.emit(`store ${this.host.llvm(read)} ${empty}, ptr ${nowhere}`);
       return nowhere;
+    }
+    // A field of an indexed `@soa` array element lives directly in that field's column buffer.
+    const openedSoa = this.host.places().seenThrough(target.object);
+    if (openedSoa.kind === "index") {
+      const soaObj = this.host.referent(this.host.valueType(openedSoa.object));
+      if (soaElementClass(this.host.tables.typing, soaObj) !== undefined)
+        return this.arrays().soaFieldPtr(openedSoa, target.name, write);
     }
     const get4 = this.host.typeAt(target.object)!;
     const referent2 = this.host.referent(get4);

@@ -1,4 +1,5 @@
 import { alwaysThrows } from "./flow.fsh";
+import { soaElementClass } from "./soa.fsh";
 import { inherited, instantiated, selfTyped } from "./classes.fsh";
 import { catalogued, CompileError, named } from "./diag.fsh";
 import { STD_BASE } from "./std.fsh";
@@ -1791,6 +1792,19 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             throw new CompileError(
               "E0206",
               "cannot mutably iterate over 'Float16Array'; half-precision elements are converted on read and write",
+              s.right.start,
+              s.right.end,
+            );
+          if (
+            soaElementClass(
+              this.host.cx.tables.typing,
+              this.host.cx.tables.typing.unfold(referred),
+            ) !== undefined
+          )
+            throw catalogued(
+              "E0206",
+              "expr.soaMutForOf",
+              [this.host.cx.tables.typing.show(referred)],
               s.right.start,
               s.right.end,
             );
