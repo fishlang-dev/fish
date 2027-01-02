@@ -71,7 +71,7 @@ export function jsRuntime(
     "  }",
     "  function ar(op, a, b, t, at, verb) {",
     "    const v = verb === undefined ? VERB[op] : verb;",
-    '    if ((op === "/" || op === "%") && (b === 0 || b === 0n)) return panic(op === "/" ? "attempt to divide by zero" : "attempt to calculate the remainder with a divisor of zero", at);',
+    '    if ((op === "/" || op === "%") && (b === 0 || b === 0n)) return panic(t === "bigint" ? "Division by zero" : op === "/" ? "attempt to divide by zero" : "attempt to calculate the remainder with a divisor of zero", at);',
     "    if (SAFE[t] === true) {",
     '      const r = (op === "+" ? a + b : op === "-" ? a - b : op === "*" ? a * b : op === "**" ? a ** b : op === "/" ? (a - (a % b)) / b : a % b) + 0;',
     '      if (!G.Number.isSafeInteger(r) || (t === "usize" && r < 0)) return panic("attempt to " + v + " with overflow", at);',
@@ -82,6 +82,103 @@ export function jsRuntime(
     '    if ((op === "/" || op === "%") && t !== "bigint" && SIGNED[t] === true && B === -1n && A === limits(t)[0]) return panic("attempt to " + v + " with overflow", at);',
     '    if (op === "**" && B < 0n) return panic("Exponent must be non-negative", at);',
     '    return fits(op === "+" ? A + B : op === "-" ? A - B : op === "*" ? A * B : op === "**" ? A ** B : op === "/" ? A / B : A % B, t, v, at);',
+    "  }",
+    "  function sadd(a, b, at) {",
+    "    const r = a + b;",
+    '    if (!G.Number.isSafeInteger(r)) return panic("attempt to add with overflow", at);',
+    "    return r;",
+    "  }",
+    "  function ssub(a, b, at) {",
+    "    const r = a - b;",
+    '    if (!G.Number.isSafeInteger(r)) return panic("attempt to subtract with overflow", at);',
+    "    return r;",
+    "  }",
+    "  function smul(a, b, at) {",
+    "    const r = a * b;",
+    '    if (!G.Number.isSafeInteger(r)) return panic("attempt to multiply with overflow", at);',
+    "    return r;",
+    "  }",
+    "  function sdiv(a, b, at) {",
+    '    if (b === 0) return panic("attempt to divide by zero", at);',
+    "    const r = (a - (a % b)) / b + 0;",
+    '    if (!G.Number.isSafeInteger(r)) return panic("attempt to divide with overflow", at);',
+    "    return r;",
+    "  }",
+    "  function srem(a, b, at) {",
+    '    if (b === 0) return panic("attempt to calculate the remainder with a divisor of zero", at);',
+    "    return (a % b) + 0;",
+    "  }",
+    "  function intOp(family, op, a, b, t, at) {",
+    "    const A = G.BigInt(a);",
+    "    const B = b === undefined ? 0n : G.BigInt(b);",
+    "    const [lo, hi] = limits(t);",
+    "    const bits = WIDTH[t];",
+    '    const give = (r) => out(r, t, "compute", at);',
+    '    if (op === "Div" || op === "Rem") {',
+    "      if (B === 0n) {",
+    '        if (family === "checked") return null;',
+    '        return panic(op === "Div" ? "attempt to divide by zero" : "attempt to calculate the remainder with a divisor of zero", at);',
+    "      }",
+    "      if (SIGNED[t] === true && A === lo && B === -1n) {",
+    '        if (family === "checked") return null;',
+    '        if (family === "wrapping") return op === "Div" ? give(lo) : give(0n);',
+    "        return give(hi);",
+    "      }",
+    '      return give(op === "Div" ? A / B : A % B);',
+    "    }",
+    '    if (op === "Shl" || op === "Shr") {',
+    "      const n = G.Number(B);",
+    '      if (family === "checked" && (n < 0 || n >= bits)) return null;',
+    '      const N = G.BigInt(family === "wrapping" ? n & (bits - 1) : n);',
+    '      const r = op === "Shl" ? wrapped(A << N, t) : SIGNED[t] === true ? A >> N : wrapped(G.BigInt.asUintN(bits, A) >> N, t);',
+    "      return give(r);",
+    "    }",
+    '    if (op === "Pow") {',
+    "      let e = B;",
+    '      if (family === "wrapping") {',
+    "        let base = wrapped(A, t);",
+    "        let acc = 1n;",
+    "        while (e > 0n) {",
+    "          if ((e & 1n) === 1n) acc = wrapped(acc * base, t);",
+    "          e >>= 1n;",
+    "          if (e > 0n) base = wrapped(base * base, t);",
+    "        }",
+    "        return give(acc);",
+    "      }",
+    "      if (e === 0n) return give(1n);",
+    "      if (A === 0n) return give(0n);",
+    "      if (A === 1n) return give(1n);",
+    "      if (A === -1n) return give((e & 1n) === 1n ? -1n : 1n);",
+    "      let base = A;",
+    "      let acc = 1n;",
+    "      let over = false;",
+    "      while (e > 0n) {",
+    "        if ((e & 1n) === 1n) {",
+    "          acc *= base;",
+    "          if (acc < lo || acc > hi) { over = true; break; }",
+    "        }",
+    "        e >>= 1n;",
+    "        if (e > 0n) {",
+    "          base *= base;",
+    "          if (base < lo || base > hi) { over = true; break; }",
+    "        }",
+    "      }",
+    "      if (!over) return give(acc);",
+    '      if (family === "checked") return null;',
+    "      return give(A < 0n && (B & 1n) === 1n ? lo : hi);",
+    "    }",
+    '    const r = op === "Add" ? A + B : op === "Sub" ? A - B : op === "Mul" ? A * B : -A;',
+    "    const over = r < lo || r > hi;",
+    '    if (family === "checked") return over ? null : give(r);',
+    '    if (family === "wrapping") return give(wrapped(r, t));',
+    '    if (family === "saturating") return give(r < lo ? lo : r > hi ? hi : r);',
+    "    return [give(wrapped(r, t)), over];",
+    "  }",
+    "  function intConv(kind, v, to, at) {",
+    "    const x = G.BigInt(v);",
+    "    const [lo, hi] = limits(to);",
+    '    if (kind === "from") return x < lo || x > hi ? null : out(x, to, "convert to " + to, at);',
+    '    return out(x < lo ? lo : x > hi ? hi : x, to, "convert to " + to, at);',
     "  }",
     "  function sh(op, a, b, t, at) {",
     '    const verb = "shift " + (op === "<<" ? "left" : "right");',
@@ -416,7 +513,7 @@ export function jsRuntime(
     "    }",
     "  }",
     ...extra,
-    `  return { ${names}Panic, panic, ar, sh, bit, not, cast, refined, at, ix, some, check, parse, count, most, format, any, listed, has, tup, set, rest, ${clones ? "clone, BLANK, own, " : ""}put, upd, dict, raise, pass, via, viaAsync, viaYield, viaYieldAsync, viaEach, viaEachAsync, once, lazy, go, start, starts, join, sleep, yieldNow, lent, text, main };`,
+    `  return { ${names}Panic, panic, ar, sadd, ssub, smul, sdiv, srem, intOp, intConv, sh, bit, not, cast, refined, at, ix, some, check, parse, count, most, format, any, listed, has, tup, set, rest, ${clones ? "clone, BLANK, own, " : ""}put, upd, dict, raise, pass, via, viaAsync, viaYield, viaYieldAsync, viaEach, viaEachAsync, once, lazy, go, start, starts, join, sleep, yieldNow, lent, text, main };`,
     "})();",
     "",
   ].join("\n");
@@ -549,7 +646,7 @@ $fsh.show = (v, i, held, all, depth = 0) => {
   if (names.includes("message") && typeof v.stack === "string") {
     const e = G.Object.setPrototypeOf(new G.Error(), from);
     const put = (k, value, enumerable) => G.Object.defineProperty(e, k, { value, enumerable });
-    put("stack", v.stack, false);
+    put("stack", v.stack.split("\\n")[0], false);
     for (const k of names)
       if (k !== "cause" || v.cause !== null) put(k, part(k), !["name", "message", "cause"].includes(k) && !(k === "errors" && name === "AggregateError"));
     return e;
@@ -613,12 +710,48 @@ const METHODS: [string, string][] = [
     '(n, d, at) => (!(d >= 0 && d <= 100) ? $fsh.panic("toFixed() digits argument must be between 0 and 100", at) : n.toFixed(d))',
   ],
   [
+    "toPrecision",
+    '(n, d, at) => (!globalThis.Number.isFinite(n) ? globalThis.String(n) : !(d >= 1 && d <= 100) ? $fsh.panic("toPrecision() argument must be between 1 and 100", at) : n.toPrecision(d))',
+  ],
+  [
+    "toExponential",
+    '(n, d, at) => (!globalThis.Number.isFinite(n) ? globalThis.String(n) : !(d >= 0 && d <= 100) ? $fsh.panic("toExponential() argument must be between 0 and 100", at) : n.toExponential(d))',
+  ],
+  [
     "toRadix",
-    '(n, r, at) => (!(r >= 2 && r <= 36) ? $fsh.panic("toString() radix argument must be between 2 and 36", at) : n.toString(r))',
+    '(n, r, at, f) => (!(r >= 2 && r <= 36) ? $fsh.panic("toString() radix argument must be between 2 and 36", at) : (f && r === 10 ? $fsh.short(n) : n).toString(r))',
+  ],
+  [
+    "asIntN",
+    '(b, n, at) => (b < 0 || b > 9007199254740991 ? $fsh.panic("Invalid value: not (convertible to) a safe integer", at) : globalThis.BigInt.asIntN(globalThis.Number(b), n))',
+  ],
+  [
+    "asUintN",
+    '(b, n, at) => (b < 0 || b > 9007199254740991 ? $fsh.panic("Invalid value: not (convertible to) a safe integer", at) : globalThis.BigInt.asUintN(globalThis.Number(b), n))',
+  ],
+  [
+    "stack",
+    '() => { if (typeof globalThis.Error !== "function") return []; const raw = new globalThis.Error().stack; if (typeof raw !== "string") return []; return raw.split("\\n").slice(1).filter((l) => !l.includes("$fsh.stack") && !l.includes("new Error")); }',
+  ],
+  [
+    "stackText",
+    '(name, message, frames) => { const head = message === "" ? name : name + ": " + message; return globalThis.Array.isArray(frames) && frames.length > 0 ? head + "\\n" + frames.join("\\n") : head; }',
   ],
 ];
 export function jsMethods(js: string): string {
-  return METHODS.filter(([name]) => js.includes(`$fsh.${name}(`))
+  let kept = new Set<string>();
+  let changed = true;
+  let body = js;
+  while (changed) {
+    changed = false;
+    for (const [name, text] of METHODS) {
+      if (kept.has(name) || !body.includes(`$fsh.${name}(`)) continue;
+      kept.add(name);
+      body += `\n$fsh.${name} = ${text};`;
+      changed = true;
+    }
+  }
+  return METHODS.filter(([name]) => kept.has(name))
     .map(([name, text]) => `\n$fsh.${name} = ${text};`)
     .join("");
 }
