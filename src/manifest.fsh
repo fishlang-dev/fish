@@ -119,7 +119,13 @@ export type Manifest = {
   links?: string[];
   licenses?: LicensePolicy;
   app?: AppConfig;
+  prebuilt?: PrebuiltConfig;
   dir: string;
+};
+// `[prebuilt]` stable ABI prebuilt package metadata for `fishc build --lib=prebuilt`.
+export type PrebuiltConfig = {
+  abi?: i64;
+  kind?: "static" | "shared";
 };
 // `[app]` desktop webview application metadata for `fishc build --app`.
 export type AppConfig = {
@@ -491,6 +497,43 @@ export function readManifest(src: string, dir: string): Manifest {
   if (lint !== undefined) made.lint = lint;
   const links = linkList(pkg.keys);
   if (links !== undefined) made.links = links;
+  const prebuiltTable = tables.get("prebuilt");
+  if (prebuiltTable !== undefined && !Array.isArray(prebuiltTable)) {
+    let cfg: PrebuiltConfig = {};
+    const abiEntry = prebuiltTable.keys.get("abi");
+    if (abiEntry !== undefined) {
+      if (typeof abiEntry.value.value !== "number") {
+        throw new CompileError(
+          "E0905",
+          "unsupported '[prebuilt] abi' version; must be integer 1",
+          abiEntry.value.start,
+          abiEntry.value.end,
+        );
+      }
+      if (abiEntry.value.value !== 1) {
+        throw new CompileError(
+          "E0905",
+          `unsupported '[prebuilt] abi' version ${abiEntry.value.value}; supported stable ABI version is 1`,
+          abiEntry.value.start,
+          abiEntry.value.end,
+        );
+      }
+      cfg.abi = 1;
+    }
+    const kindEntry = textIn(prebuiltTable.keys, "kind", false);
+    if (kindEntry !== undefined) {
+      if (kindEntry.value !== "static" && kindEntry.value !== "shared") {
+        throw new CompileError(
+          "E0905",
+          `'[prebuilt] kind' must be "static" or "shared", not '${kindEntry.value}'`,
+          kindEntry.start,
+          kindEntry.end,
+        );
+      }
+      cfg.kind = kindEntry.value === "shared" ? "shared" : "static";
+    }
+    made.prebuilt = cfg;
+  }
   const dist = tables.get("dist");
   const distTargets =
     dist === undefined || Array.isArray(dist)
