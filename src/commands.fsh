@@ -11,9 +11,10 @@ export const COMMANDS: Command[] = [
   {
     name: "build",
     summary:
-      "compile a program, a library, a Node addon, a Python module, a Postgres extension or a mobile module",
+      "compile a program, a library, a desktop app, a Node addon, a Python module, a Postgres extension or a mobile module",
     usage: [
       "fishc build [<file.fsh>] [-p <member>] [-o <out>] [--release[=size]] [--opt=0|1|2|3|s|z] [--target-cpu native|<cpu>] [--overflow-checks] [-g] [--locked] [--offline] [--panic=unwind|abort] [--link <library>]... [--lib[=static|shared]] [--target <triple>] [--sysroot <dir>] [--arena <bytes>] [--static [--dockerfile [--expose <port>]... [--ca-certs]]] [--leaks | --copies] [--sim] [--timings[=functions]] [--error-format human|github] [--explain] [--emit-llvm | --emit-asm | --emit-obj] [--emit-unit-manifest <path>] [--sbom] [--sign [<key>] [--sign-out <path>]] [--attest [<path>] [--sign-key <key>]] [--json] [--deny-warnings] [--check-all] [--sandbox [--allow-cap <cap>]...] [--profile] [--heap-profile] [--trace-runtime] [--fn-reach] [--sanitize address|thread|undefined|memory|ownership] [--allocator mimalloc|jemalloc] [--pgo-instrument | --pgo <profile>... | --pgo-from <pprof>] [--linker system|lld|mold] [--backend native|llvm] [--runtime-unit <unit>=<c|fish>]... [--timings-json <path>] [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--move-workers <n>] [--trace-comptime [--trace-format tree|json] [--trace-filter <name>]] [--flag <name>[=<value>]]...",
+      "fishc build --app [<file.fsh>] [-o <dir>] [--release] [-g]",
       "fishc build --addon <file.fsh> [-o <out.node>] [--release] [-g]",
       "fishc build --addon <file.fsh> --cache [--release]",
       "fishc build --npm [<file.fsh>] [-o <dir>] [--release] [-g] [--npm-name <name>] [--npm-version <version>] [--npm-platform-pkg]",
