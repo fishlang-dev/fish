@@ -9727,6 +9727,15 @@ export function runtimeUnits(
     if (spec.name === "reactor") {
       unitInputs.push(join(sourceRoot(), "src/runtime/fish/reactor_core.fsh"));
     }
+    if (spec.name === "fs") {
+      unitInputs.push(join(sourceRoot(), "src/runtime/fish/fs_core.fsh"));
+    }
+    if (spec.name === "net") {
+      unitInputs.push(join(sourceRoot(), "src/runtime/fish/net_core.fsh"));
+    }
+    if (spec.name === "process") {
+      unitInputs.push(join(sourceRoot(), "src/runtime/fish/process_core.fsh"));
+    }
     fishPorts.push({
       name: `runtime-fish-${spec.name}`,
       args: [
