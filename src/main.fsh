@@ -116,6 +116,21 @@ import {
   inspectBoundaries,
 } from "./boundaries.fsh";
 import {
+  computePackageInterfaceHashFromDir,
+  formatCompilerPackageGraphJson,
+  formatCompilerPackageGraphText,
+  generateWorkspacePlan,
+  parseWorkspaceCache,
+  planPackageRebuild,
+  serializeWorkspaceCache,
+  verifyCompilerSplit,
+  type PackageCacheEntry,
+  type PackageFingerprint,
+  type PackageNode,
+  type RebuildPlan,
+  type WorkspacePackageGraph,
+} from "./pkg_split.fsh";
+import {
   drawTree,
   graphOf,
   localDependency,
@@ -2819,6 +2834,249 @@ export function consumePrebuiltPackage(
     manifest: checked.manifest,
     libraryPath: checked.libraryPath,
     bindingPath: outPath,
+  };
+}
+
+export type WorkspaceBuildMember = {
+  name: string;
+  kind: "lib" | "app";
+  dir: string;
+  entryFile: string;
+  sourceFiles: string[];
+  dependsOn: string[];
+};
+
+export type WorkspaceBuildResult = {
+  plan: RebuildPlan;
+  rebuilt: string[];
+  skipped: string[];
+  artifacts: Map<string, string>;
+  cachePath: string;
+};
+
+function hasTransitiveRebuiltLib(
+  pkgName: string,
+  byName: Ref<Map<string, usize>>,
+  members: Ref<WorkspaceBuildMember[]>,
+  rebuiltLibs: Ref<Set<string>>,
+): boolean {
+  let visited = new Set<string>();
+  let queue: string[] = [pkgName];
+  visited.add(pkgName);
+  let head: usize = 0;
+  while (head < queue.length) {
+    const curr = queue[head]!;
+    head++;
+    const idx = byName.get(curr);
+    if (idx === undefined) continue;
+    for (const dep of members[idx!]!.dependsOn) {
+      if (rebuiltLibs.has(dep)) return true;
+      if (!visited.has(dep)) {
+        visited.add(dep);
+        queue.push(dep);
+      }
+    }
+  }
+  return false;
+}
+
+// Incrementally builds a multi-package workspace in topological order using interface-hash
+// invalidation and stable-ABI prebuilt libraries. Body-only edits rebuild only the edited
+// package and skip unaffected downstream libraries; static executables relink when a
+// transitive library dependency was rebuilt.
+/** @throws {CompileError | Error | IoError | JsonError} */
+export function buildWorkspacePackages(
+  makeSession: () => BuildSession,
+  rootDir: string,
+  members: Ref<WorkspaceBuildMember[]>,
+  outDir: string,
+  linkKind: AbiLinkKind = "shared",
+  target: Target = hostTarget(),
+): WorkspaceBuildResult {
+  for (const m of members) {
+    if (!isSafePackageName(m.name)) {
+      throw new Error(
+        `workspace build: unsafe package name '${m.name}'`,
+      );
+    }
+  }
+  mkdirSync(outDir, { recursive: true });
+  const triple = resolvedAbiTriple(target);
+  const cachePath = join(outDir, ".fish-pkg-cache.json");
+  let prevMap = new Map<string, PackageFingerprint>();
+  let prevEntries = new Map<string, PackageCacheEntry>();
+  if (existsSync(cachePath)) {
+    const cached = parseWorkspaceCache(readFileSync(cachePath, "utf8"));
+    if (
+      cached.ok &&
+      cached.schemaVersion === 1 &&
+      cached.linkKind === linkKind &&
+      cached.targetTriple === triple
+    ) {
+      for (const entry of cached.packages) {
+        prevMap.set(entry.name, {
+          name: entry.name.clone(),
+          sourceHash: entry.sourceHash.clone(),
+          interfaceHash: entry.interfaceHash.clone(),
+          fileCount: entry.fileCount,
+        });
+        prevEntries.set(entry.name, entry.clone());
+      }
+    }
+  }
+
+  let nodes: PackageNode[] = [];
+  let byName = new Map<string, usize>();
+  let currMap = new Map<string, PackageFingerprint>();
+  for (let i: usize = 0; i < members.length; i++) {
+    const m: Ref<WorkspaceBuildMember> = members[i]!;
+    byName.set(m.name, i);
+    nodes.push({
+      name: m.name.clone(),
+      dir: m.dir.clone(),
+      files: [...m.sourceFiles],
+      dependsOn: [...m.dependsOn],
+    });
+    const fp = computePackageInterfaceHashFromDir(
+      m.name,
+      m.dir,
+      m.sourceFiles,
+    );
+    currMap.set(m.name, fp);
+  }
+
+  const graph: WorkspacePackageGraph = {
+    rootDir: rootDir.clone(),
+    packages: nodes,
+  };
+  const plan = planPackageRebuild(graph, prevMap, currMap);
+  if (!plan.ok) {
+    throw new Error(
+      `workspace package graph is cyclic: ${plan.cycle.join(", ")}`,
+    );
+  }
+
+  let rebuilt: string[] = [];
+  let skipped: string[] = [];
+  let rebuiltLibs = new Set<string>();
+  let artifacts = new Map<string, string>();
+  let nextEntries: PackageCacheEntry[] = [];
+
+  for (const dec of plan.decisions) {
+    const idx = byName.get(dec.name);
+    if (idx === undefined) continue;
+    const m: Ref<WorkspaceBuildMember> = members[idx!]!;
+    const currFp = currMap.get(dec.name)!;
+    const prevEntry = prevEntries.get(dec.name);
+
+    const hasCachedArtifact =
+      prevEntry !== undefined &&
+      prevEntry!.libraryPath !== "" &&
+      existsSync(prevEntry!.libraryPath) &&
+      (m.kind !== "lib" ||
+        (prevEntry!.manifestPath !== "" &&
+          existsSync(prevEntry!.manifestPath) &&
+          existsSync(join(outDir, `${m.name}_abi.fsh`))));
+
+    const needsStaticRelink =
+      m.kind === "app" &&
+      linkKind === "static" &&
+      hasTransitiveRebuiltLib(dec.name, byName, members, rebuiltLibs);
+
+    if (!dec.rebuild && !needsStaticRelink && hasCachedArtifact) {
+      skipped.push(dec.name.clone());
+      artifacts.set(dec.name, prevEntry!.libraryPath.clone());
+      nextEntries.push(prevEntry!.clone());
+      continue;
+    }
+
+    if (m.kind === "lib") {
+      const built = buildPrebuiltPackage(
+        makeSession(),
+        join(m.dir, m.entryFile),
+        join(outDir, m.name),
+        linkKind,
+        false,
+        "unwind",
+        [],
+        target.clone(),
+        false,
+        m.name,
+        "0.1.0",
+      );
+      const _consumed = consumePrebuiltPackage(
+        built.manifestPath,
+        target.clone(),
+        join(outDir, `${m.name}_abi.fsh`),
+      );
+      rebuilt.push(dec.name.clone());
+      rebuiltLibs.add(dec.name.clone());
+      artifacts.set(dec.name, built.libraryPath.clone());
+      nextEntries.push({
+        name: dec.name.clone(),
+        sourceHash: currFp.sourceHash.clone(),
+        interfaceHash: currFp.interfaceHash.clone(),
+        fileCount: currFp.fileCount,
+        abiFingerprint: built.manifest.interfaceFingerprint.clone(),
+        libraryPath: built.libraryPath.clone(),
+        manifestPath: built.manifestPath.clone(),
+      });
+    } else {
+      // Collect all compiled library dependencies in reverse topological order.
+      let libPaths: string[] = [];
+      let revOrder = [...plan.order];
+      revOrder.reverse();
+      for (const depName of revOrder) {
+        if (depName === dec.name) continue;
+        const depIdx = byName.get(depName);
+        if (depIdx === undefined) continue;
+        if (members[depIdx!]!.kind !== "lib") continue;
+        const lp = artifacts.get(depName);
+        if (lp !== undefined) libPaths.push(lp!);
+      }
+      const binOut = join(outDir, m.name);
+      let linkTarget = copyTarget(target);
+      if (linkKind === "shared") {
+        linkTarget.link.push("-Xlinker");
+        linkTarget.link.push("-rpath");
+        linkTarget.link.push("-Xlinker");
+        linkTarget.link.push(resolve(outDir));
+      }
+      build(
+        makeSession(),
+        join(m.dir, m.entryFile),
+        binOut,
+        false,
+        "unwind",
+        [],
+        linkTarget,
+        true,
+        false,
+        false,
+        false,
+        libPaths,
+      );
+      rebuilt.push(dec.name.clone());
+      artifacts.set(dec.name, binOut.clone());
+      nextEntries.push({
+        name: dec.name.clone(),
+        sourceHash: currFp.sourceHash.clone(),
+        interfaceHash: currFp.interfaceHash.clone(),
+        fileCount: currFp.fileCount,
+        abiFingerprint: "",
+        libraryPath: binOut.clone(),
+        manifestPath: "",
+      });
+    }
+  }
+
+  writeFileSync(cachePath, serializeWorkspaceCache(linkKind, triple, nextEntries));
+  return {
+    plan,
+    rebuilt,
+    skipped,
+    artifacts,
+    cachePath,
   };
 }
 
@@ -15157,6 +15415,7 @@ async function main(): Promise<void> {
           "runtime-unit-obj": { type: "boolean" },
           "emit-ast": { type: "boolean" },
           "emit-types": { type: "boolean" },
+          "emit-plan": { type: "boolean" },
           emit: { type: "string" },
           image: { type: "string" },
           namespace: { type: "string" },
@@ -18514,6 +18773,53 @@ async function main(): Promise<void> {
       fail(`fishc boundaries: ${(e as { message: string }).message}`);
     }
     process.exit(ok ? 0 : 1);
+  }
+  if (command === "package-graph") {
+    if (
+      positionals.length > 2 ||
+      flags.some(
+        (k) => k !== "panic" && k !== "json" && k !== "emit-plan",
+      )
+    )
+      fail(usageOf("package-graph"));
+    const targetDir = file ?? join(process.cwd(), "src");
+    try {
+      if (values["emit-plan"] === true) {
+        const plan = generateWorkspacePlan(targetDir);
+        if (values.json === true) {
+          let memParts: string[] = [];
+          for (const m of plan.members) {
+            const depsJson = m.dependsOn
+              .map((d) => JSON.stringify(d))
+              .join(",");
+            memParts.push(
+              `{"packageName":${JSON.stringify(m.packageName)},"path":${JSON.stringify(m.path)},"fileCount":${m.fileCount},"dependsOn":[${depsJson}]}`,
+            );
+          }
+          console.log(
+            `{"ok":${plan.ok ? "true" : "false"},"members":[${memParts.join(",")}]}`,
+          );
+        } else {
+          console.log(plan.rootManifestToml);
+          for (const m of plan.members) {
+            console.log(`# ${m.path}/fish.toml (${m.fileCount} files)`);
+            console.log(m.manifestToml);
+          }
+        }
+        process.exit(plan.ok ? 0 : 1);
+      }
+      const verified = verifyCompilerSplit(targetDir);
+      if (values.json === true) {
+        console.log(formatCompilerPackageGraphJson(verified.report));
+      } else {
+        for (const line of formatCompilerPackageGraphText(verified.report)) {
+          console.log(line);
+        }
+      }
+      process.exit(verified.ok ? 0 : 1);
+    } catch (e) {
+      fail(`fishc package-graph: ${(e as { message: string }).message}`);
+    }
   }
   if (command === "add" || command === "update") {
     const usage = usageOf(command!);
