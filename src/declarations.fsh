@@ -690,6 +690,14 @@ function classMember(c: Mut<Cursor>): ClassMember {
         badContractMethod.start,
         badContractMethod.end,
       );
+    if (badContractMethod !== undefined && member.modifiers.includes("async"))
+      throw catalogued(
+        "E1104",
+        "parser.contractAsync",
+        [contractMarkKind(badContractMethod)!],
+        badContractMethod.start,
+        badContractMethod.end,
+      );
     const badAlign = alignExpr(member.marks);
     if (badAlign !== undefined)
       throw catalogued(

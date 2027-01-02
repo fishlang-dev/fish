@@ -1492,6 +1492,7 @@ function apart(session: BuildSession): { core: Session; caches: Caches } {
       comptimeDepth: session.comptimeDepth,
       layoutSeed: session.layoutSeed,
       moveWorkers: session.moveWorkers,
+      verifyContracts: session.verifyContracts,
       runtimeUnits: session.runtimeUnits,
       buildScripts: session.buildScripts,
     },
@@ -1524,6 +1525,7 @@ function together(core: Session, caches: Caches): BuildSession {
     comptimeDepth: core.comptimeDepth,
     layoutSeed: core.layoutSeed,
     moveWorkers: core.moveWorkers,
+    verifyContracts: core.verifyContracts,
     runtimeUnits: core.runtimeUnits,
     buildScripts: core.buildScripts,
     clang: caches.clang,
@@ -3034,6 +3036,7 @@ function readied(
   // An unchanged program built the same way links from what its last build kept, unchecked.
   const key =
     prepared.key === "" ||
+    prepared.compilation.session.verifyContracts === true ||
     hotPatch ||
     fnReach ||
     emitManifest ||

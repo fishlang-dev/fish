@@ -2249,6 +2249,14 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
       badContract2.start,
       badContract2.end,
     );
+  if (badContract2 !== undefined && s.kind === "function" && s.async)
+    throw catalogued(
+      "E1104",
+      "parser.contractAsync",
+      [markName(badContract2)!],
+      badContract2.start,
+      badContract2.end,
+    );
   const badInv2 = invariantExpr(marks);
   if (badInv2 !== undefined)
     throw catalogued(

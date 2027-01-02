@@ -2110,6 +2110,8 @@ export class Statements<H extends CodegenHost> {
         } else if (s.value !== undefined && this.givesNothing()) {
           // An arrow's expression body may be a call returning nothing.
           this.host.effect(s.value);
+          if (this.host.resuming === undefined)
+            this.host.emitContractExit(undefined);
           this.transfers().settle();
           this.futures().leave(undefined);
         } else {

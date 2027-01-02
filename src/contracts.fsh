@@ -9,7 +9,7 @@ import {
 import type { Tables } from "./compilation.fsh";
 import { bodyWritten, isArray } from "./context.fsh";
 import { catalogued, type CompileError } from "./diag.fsh";
-import { nextId, renumberExpr, type Ids } from "./nodes.fsh";
+import { nextId, renumberExpr, walk, type Ids } from "./nodes.fsh";
 import {
   contractMarkKind,
   type Expr,
@@ -201,7 +201,7 @@ export function runZ3Batch(
   const stdout = new TextDecoder().decode(run.stdout);
   const stderr = new TextDecoder().decode(run.stderr);
   const statusCode = run.status === null ? -1 : run.status!;
-  if (statusCode !== 0 && stdout.trim() === "") {
+  if (statusCode !== 0) {
     return {
       status: "error",
       verdicts: [],
@@ -213,6 +213,14 @@ export function runZ3Batch(
   let verdicts: string[] = [];
   for (const rawLine of stdout.split("\n")) {
     const line = rawLine.trim();
+    if (line.startsWith("(error") || line.startsWith("error:")) {
+      return {
+        status: "error",
+        verdicts: [],
+        raw: stdout,
+        detail: line,
+      };
+    }
     if (
       line === "sat" ||
       line === "unsat" ||
@@ -220,6 +228,17 @@ export function runZ3Batch(
       line === "timeout"
     ) {
       verdicts.push(line);
+    }
+  }
+  for (const rawErr of stderr.split("\n")) {
+    const line = rawErr.trim();
+    if (line.startsWith("(error") || line.startsWith("error:")) {
+      return {
+        status: "error",
+        verdicts: [],
+        raw: stdout,
+        detail: line,
+      };
     }
   }
   return {
@@ -367,6 +386,50 @@ function intRange(t: Type): [string, string] | undefined {
   return typeof t === "string" ? intRangeByName(t) : undefined;
 }
 
+function intRangeBigInt(t: Type): [bigint, bigint] | undefined {
+  switch (t) {
+    case "i8":
+      return [-128n, 127n];
+    case "i16":
+      return [-32768n, 32767n];
+    case "i32":
+      return [-2147483648n, 2147483647n];
+    case "i64":
+    case "isize":
+      return [-9223372036854775808n, 9223372036854775807n];
+    case "u8":
+      return [0n, 255n];
+    case "u16":
+      return [0n, 65535n];
+    case "u32":
+      return [0n, 4294967295n];
+    case "u64":
+    case "usize":
+      return [0n, 18446744073709551615n];
+    default:
+      return undefined;
+  }
+}
+
+function isWideningIntCast(srcT: Type, dstT: Type): boolean {
+  if (srcT === dstT) return true;
+  const sr = intRangeBigInt(srcT);
+  const dr = intRangeBigInt(dstT);
+  if (sr === undefined || dr === undefined) return false;
+  return sr[0] >= dr[0] && sr[1] <= dr[1];
+}
+
+function isPositiveConstInt(smt: string): boolean {
+  return isDigits(smt) && smt !== "0";
+}
+
+function smtTruncDiv(lhs: string, rhs: string): string {
+  if (isPositiveConstInt(rhs)) {
+    return `(ite (>= ${lhs} 0) (div ${lhs} ${rhs}) (- (div (- ${lhs}) ${rhs})))`;
+  }
+  return `(ite (>= ${rhs} 0) (ite (>= ${lhs} 0) (div ${lhs} ${rhs}) (- (div (- ${lhs}) ${rhs}))) (ite (>= ${lhs} 0) (- (div ${lhs} (- ${rhs}))) (div (- ${lhs}) (- ${rhs}))))`;
+}
+
 function smtInt(s: string): string {
   if (s.startsWith("-")) return `(- ${s.slice(1)})`;
   return s;
@@ -422,6 +485,7 @@ type LowerCtx = {
   decls: SmtDecl[];
   declared: Set<string>;
   trackedVars: [string, string][];
+  globalDefs: string[];
   pathConds: string[];
   oldEnv: SymEnv;
   resultSmt: string | undefined;
@@ -477,6 +541,9 @@ function addVc(
   for (const d of ctx.decls) decls.push({ name: d.name, sort: d.sort });
   let tracked: [string, string][] = [];
   for (const t of ctx.trackedVars) tracked.push([t[0], t[1]]);
+  let assumptions: string[] = [];
+  for (const g of ctx.globalDefs) assumptions.push(g);
+  for (const p of ctx.pathConds) assumptions.push(p);
   ctx.vcs.push({
     id,
     instance: ctx.instance,
@@ -486,7 +553,7 @@ function addVc(
     start: at.start,
     end: at.end,
     decls,
-    assumptions: ctx.pathConds.slice(),
+    assumptions,
     goal,
     trackedVars: tracked,
     logic: ctx.logic,
@@ -544,8 +611,7 @@ function lowerExpr(
       const inst = tables.arenas.instanceOf(ctx.instance);
       const local = inst.locals.get(e);
       if (local !== undefined) {
-        const body = bodyOf(tables.arenas, inst);
-        if (body.resultLocal !== undefined && local === body.resultLocal!) {
+        if (inst.resultLocal !== undefined && local === inst.resultLocal!) {
           if (ctx.resultSmt !== undefined) return ctx.resultSmt!;
         }
         const bound = env.locals.get(local);
@@ -637,8 +703,8 @@ function lowerExpr(
         return neg;
       }
       if (e.op === "~") {
-        ctx.logic = strongestLogic(ctx.logic, "ALL");
-        return `(bv2nat (bvnot ((_ int2bv 64) ${inner})))`;
+        noteUnsupported(ctx, "bitwise operator '~'");
+        return undefined;
       }
       noteUnsupported(ctx, `unary '${e.op}'`);
       return undefined;
@@ -683,16 +749,23 @@ function lowerExpr(
                 : nonZero;
             addVc(ctx, "divzero", "/", at, divGoal);
           }
-          return `(ite (>= ${lhs} 0) (div ${lhs} ${rhs}) (- (div (- ${lhs}) ${rhs})))`;
+          return smtTruncDiv(lhs, rhs);
         }
         case "%": {
           if (!isConstantIntExpr(rhs)) {
             ctx.logic = strongestLogic(ctx.logic, "QF_NIA");
           }
           if (checkOps && isInteger(t)) {
-            addVc(ctx, "divzero", "%", at, `(not (= ${rhs} 0))`);
+            const r = intRange(t);
+            const nonZero = `(not (= ${rhs} 0))`;
+            const remGoal =
+              r !== undefined && r[0].startsWith("-")
+                ? `(and ${nonZero} (not (and (= ${lhs} ${smtInt(r[0])}) (= ${rhs} (- 1)))))`
+                : nonZero;
+            addVc(ctx, "divzero", "%", at, remGoal);
           }
-          return `(mod ${lhs} ${rhs})`;
+          const q = smtTruncDiv(lhs, rhs);
+          return `(- ${lhs} (* ${rhs} ${q}))`;
         }
         case "===":
         case "==":
@@ -713,23 +786,13 @@ function lowerExpr(
         case "||":
           return `(or ${lhs} ${rhs})`;
         case "&":
-          ctx.logic = strongestLogic(ctx.logic, "ALL");
-          return `(bv2nat (bvand ((_ int2bv 64) ${lhs}) ((_ int2bv 64) ${rhs})))`;
         case "|":
-          ctx.logic = strongestLogic(ctx.logic, "ALL");
-          return `(bv2nat (bvor ((_ int2bv 64) ${lhs}) ((_ int2bv 64) ${rhs})))`;
         case "^":
-          ctx.logic = strongestLogic(ctx.logic, "ALL");
-          return `(bv2nat (bvxor ((_ int2bv 64) ${lhs}) ((_ int2bv 64) ${rhs})))`;
         case "<<":
-          ctx.logic = strongestLogic(ctx.logic, "ALL");
-          return `(bv2nat (bvshl ((_ int2bv 64) ${lhs}) ((_ int2bv 64) ${rhs})))`;
         case ">>":
-          ctx.logic = strongestLogic(ctx.logic, "ALL");
-          return `(bv2nat (bvashr ((_ int2bv 64) ${lhs}) ((_ int2bv 64) ${rhs})))`;
         case ">>>":
-          ctx.logic = strongestLogic(ctx.logic, "ALL");
-          return `(bv2nat (bvlshr ((_ int2bv 64) ${lhs}) ((_ int2bv 64) ${rhs})))`;
+          noteUnsupported(ctx, `bitwise operator '${e.op}'`);
+          return undefined;
         default:
           noteUnsupported(ctx, `binary operator '${e.op}'`);
           return undefined;
@@ -775,6 +838,11 @@ function lowerExpr(
       if (calleeInstId !== undefined) {
         const calleeInst = tables.arenas.instanceOf(calleeInstId);
         const calleeBody = bodyOf(tables.arenas, calleeInst);
+        // Method calls may mutate receiver state; fall back to runtime checks.
+        if (e.callee.kind === "member" || calleeBody.self !== undefined) {
+          noteUnsupported(ctx, "method call may mutate receiver state");
+          return undefined;
+        }
         if (
           calleeBody.contracts !== undefined &&
           calleeBody.contracts!.length > 0
@@ -809,8 +877,10 @@ function lowerExpr(
             ctx.pathConds.push(rangeConstraint(retSym, r[0], r[1]));
           const savedInst = ctx.instance;
           const savedResult = ctx.resultSmt;
+          const savedOldEnv = cloneEnv(ctx.oldEnv);
           ctx.instance = calleeInstId;
           ctx.resultSmt = retSym;
+          ctx.oldEnv = cloneEnv(calleeEnv);
           const contractCount = calleeBody.contracts!.length;
           for (let ci: usize = 0; ci < contractCount; ci++) {
             const clKind = calleeBody.contracts![ci]!.kind;
@@ -855,6 +925,7 @@ function lowerExpr(
           }
           ctx.instance = savedInst;
           ctx.resultSmt = savedResult;
+          ctx.oldEnv = savedOldEnv;
           return retSym;
         }
       }
@@ -899,7 +970,16 @@ function lowerExpr(
       );
       return e.prefix ? next : cur;
     }
-    case "as":
+    case "as": {
+      const srcRaw = exprType(tables, ctx.instance, e.expr);
+      const srcT =
+        srcRaw !== undefined ? tables.typing.unfold(srcRaw) : undefined;
+      if (srcT !== undefined && isWideningIntCast(srcT, t)) {
+        return lowerExpr(tables, ctx, env, e.expr, checkOps);
+      }
+      noteUnsupported(ctx, "narrowing or sign-changing 'as' cast");
+      return undefined;
+    }
     case "satisfies":
       return lowerExpr(tables, ctx, env, e.expr, checkOps);
     default:
@@ -954,7 +1034,7 @@ function applyAssign(
     const local = tables.arenas.instanceOf(ctx.instance).locals.get(target);
     if (local !== undefined) {
       const ssa = freshSym(ctx, target.name, sort);
-      ctx.pathConds.push(`(= ${ssa} ${val})`);
+      ctx.globalDefs.push(`(= ${ssa} ${val})`);
       env.locals.set(local, ssa);
       return ssa;
     }
@@ -962,7 +1042,7 @@ function applyAssign(
   const key = fieldKeyOf(target);
   if (key !== undefined) {
     const ssa = freshSym(ctx, key, sort);
-    ctx.pathConds.push(`(= ${ssa} ${val})`);
+    ctx.globalDefs.push(`(= ${ssa} ${val})`);
     env.fields.set(key, ssa);
     return ssa;
   }
@@ -970,53 +1050,57 @@ function applyAssign(
   return undefined;
 }
 
-// Collects all locals and `this.field` keys modified inside a list of statements (for loop havoc).
+type ModifiedSet = {
+  locals: Map<LocalId, [string, Type]>;
+  fields: Map<string, Type>;
+  unsupported: string | undefined;
+};
+
+// Recursively collects all locals and `this.field` keys modified inside a list of statements
+// (including all sub-expressions in conditions, updates, calls, and nested blocks).
 function collectModified(
   tables: Ref<Tables>,
   instance: InstanceId,
   stmts: Ref<Stmt[]>,
-  localsOut: Mut<Map<LocalId, [string, Type]>>,
-  fieldsOut: Mut<Map<string, Type>>,
+  out: Mut<ModifiedSet>,
 ): void {
   for (const s of stmts) {
     switch (s.kind) {
       case "expr":
-        collectModifiedExpr(tables, instance, s.expr, localsOut, fieldsOut);
+        collectModifiedExpr(tables, instance, s.expr, out);
         break;
       case "let":
         for (const d of s.declarations) {
           if (d.init !== undefined)
-            collectModifiedExpr(
-              tables,
-              instance,
-              d.init,
-              localsOut,
-              fieldsOut,
-            );
+            collectModifiedExpr(tables, instance, d.init, out);
         }
         break;
+      case "return":
+        if (s.value !== undefined)
+          collectModifiedExpr(tables, instance, s.value, out);
+        break;
       case "if":
-        collectModified(tables, instance, s.then, localsOut, fieldsOut);
+        collectModifiedExpr(tables, instance, s.cond, out);
+        collectModified(tables, instance, s.then, out);
         if (s.else !== undefined)
-          collectModified(tables, instance, s.else, localsOut, fieldsOut);
+          collectModified(tables, instance, s.else, out);
         break;
       case "block":
-        collectModified(tables, instance, s.body, localsOut, fieldsOut);
+        collectModified(tables, instance, s.body, out);
         break;
       case "while":
       case "doWhile":
-        collectModified(tables, instance, s.body, localsOut, fieldsOut);
+        collectModifiedExpr(tables, instance, s.cond, out);
+        collectModified(tables, instance, s.body, out);
         break;
       case "for":
+        if (s.init !== undefined)
+          collectModified(tables, instance, [s.init.clone()], out);
+        if (s.test !== undefined)
+          collectModifiedExpr(tables, instance, s.test, out);
         if (s.update !== undefined)
-          collectModifiedExpr(
-            tables,
-            instance,
-            s.update,
-            localsOut,
-            fieldsOut,
-          );
-        collectModified(tables, instance, s.body, localsOut, fieldsOut);
+          collectModifiedExpr(tables, instance, s.update, out);
+        collectModified(tables, instance, s.body, out);
         break;
       default:
         break;
@@ -1028,29 +1112,90 @@ function collectModifiedExpr(
   tables: Ref<Tables>,
   instance: InstanceId,
   e: Ref<Expr>,
-  localsOut: Mut<Map<LocalId, [string, Type]>>,
-  fieldsOut: Mut<Map<string, Type>>,
+  out: Mut<ModifiedSet>,
 ): void {
   const inst = tables.arenas.instanceOf(instance);
-  if (e.kind === "assign") {
-    const t = exprType(tables, instance, e.target) ?? "i64";
-    if (e.target.kind === "ident") {
-      const local = inst.locals.get(e.target);
-      if (local !== undefined) localsOut.set(local, [e.target.name, t]);
-    } else {
-      const key = fieldKeyOf(e.target);
-      if (key !== undefined) fieldsOut.set(key, t);
+  switch (e.kind) {
+    case "assign": {
+      const t = exprType(tables, instance, e.target) ?? "i64";
+      if (e.target.kind === "ident") {
+        const local = inst.locals.get(e.target);
+        if (local !== undefined) out.locals.set(local, [e.target.name, t]);
+      } else if (e.target.kind === "index") {
+        if (out.unsupported === undefined)
+          out.unsupported = "array element mutation inside loop";
+        collectModifiedExpr(tables, instance, e.target.object, out);
+        collectModifiedExpr(tables, instance, e.target.index, out);
+      } else {
+        const key = fieldKeyOf(e.target);
+        if (key !== undefined) out.fields.set(key, t);
+        else if (out.unsupported === undefined)
+          out.unsupported = "complex assignment target inside loop";
+      }
+      collectModifiedExpr(tables, instance, e.value, out);
+      return;
     }
-    collectModifiedExpr(tables, instance, e.value, localsOut, fieldsOut);
-  } else if (e.kind === "update") {
-    const t = exprType(tables, instance, e.operand) ?? "i64";
-    if (e.operand.kind === "ident") {
-      const local = inst.locals.get(e.operand);
-      if (local !== undefined) localsOut.set(local, [e.operand.name, t]);
-    } else {
-      const key = fieldKeyOf(e.operand);
-      if (key !== undefined) fieldsOut.set(key, t);
+    case "update": {
+      const t = exprType(tables, instance, e.operand) ?? "i64";
+      if (e.operand.kind === "ident") {
+        const local = inst.locals.get(e.operand);
+        if (local !== undefined) out.locals.set(local, [e.operand.name, t]);
+      } else if (e.operand.kind === "index") {
+        if (out.unsupported === undefined)
+          out.unsupported = "array element update inside loop";
+        collectModifiedExpr(tables, instance, e.operand.object, out);
+        collectModifiedExpr(tables, instance, e.operand.index, out);
+      } else {
+        const key = fieldKeyOf(e.operand);
+        if (key !== undefined) out.fields.set(key, t);
+        else if (out.unsupported === undefined)
+          out.unsupported = "complex update target inside loop";
+      }
+      return;
     }
+    case "binary":
+      collectModifiedExpr(tables, instance, e.left, out);
+      collectModifiedExpr(tables, instance, e.right, out);
+      return;
+    case "unary":
+      collectModifiedExpr(tables, instance, e.operand, out);
+      return;
+    case "conditional":
+      collectModifiedExpr(tables, instance, e.cond, out);
+      collectModifiedExpr(tables, instance, e.then, out);
+      collectModifiedExpr(tables, instance, e.else, out);
+      return;
+    case "member":
+      collectModifiedExpr(tables, instance, e.object, out);
+      return;
+    case "index":
+      collectModifiedExpr(tables, instance, e.object, out);
+      collectModifiedExpr(tables, instance, e.index, out);
+      return;
+    case "call": {
+      const isInvariant = tables.loopInvariants.has(e);
+      const isAssert = tables.asserts.has(e);
+      const isPureMath =
+        e.callee.kind === "member" &&
+        e.callee.object.kind === "ident" &&
+        e.callee.object.name === "Math";
+      if (!isInvariant && !isAssert && !isPureMath && e.callee.kind === "member") {
+        if (out.unsupported === undefined)
+          out.unsupported = "method call inside loop";
+      }
+      collectModifiedExpr(tables, instance, e.callee, out);
+      for (const a of e.args) collectModifiedExpr(tables, instance, a, out);
+      return;
+    }
+    case "as":
+    case "satisfies":
+      collectModifiedExpr(tables, instance, e.expr, out);
+      return;
+    case "sequence":
+      for (const x of e.exprs) collectModifiedExpr(tables, instance, x, out);
+      return;
+    default:
+      return;
   }
 }
 
@@ -1271,7 +1416,7 @@ function lowerStmt(
             const rawT = exprType(tables, ctx.instance, d.init) ?? "i64";
             const sort = smtSortOf(tables, rawT) ?? "Int";
             const ssa = freshSym(ctx, d.target.name, sort);
-            ctx.pathConds.push(`(= ${ssa} ${val})`);
+            ctx.globalDefs.push(`(= ${ssa} ${val})`);
             env.locals.set(local, ssa);
           }
         }
@@ -1289,6 +1434,8 @@ function lowerStmt(
     case "if": {
       const cond = lowerExpr(tables, ctx, env, s.cond, true);
       if (cond === undefined) return false;
+      const preLocals = new Map<LocalId, string>([...env.locals]);
+      const preFields = new Map<string, string>([...env.fields]);
       const savedPathLen = ctx.pathConds.length;
       let thenEnv = cloneEnv(env);
       ctx.pathConds.push(cond);
@@ -1318,16 +1465,33 @@ function lowerStmt(
         env.arrayLens = thenEnv.arrayLens;
         return false;
       }
-      for (const [loc, tVal] of thenEnv.locals) {
-        const eVal = elseEnv.locals.get(loc);
-        if (eVal !== undefined && tVal !== eVal) {
-          env.locals.set(loc, `(ite ${cond} ${tVal} ${eVal})`);
+      // Merge over the union of local and field keys from both branches.
+      let allLocals = new Set<LocalId>();
+      for (const k of thenEnv.locals.keys()) allLocals.add(k);
+      for (const k of elseEnv.locals.keys()) allLocals.add(k);
+      for (const loc of allLocals) {
+        const tVal = thenEnv.locals.get(loc) ?? preLocals.get(loc);
+        const eVal = elseEnv.locals.get(loc) ?? preLocals.get(loc);
+        if (tVal !== undefined && eVal !== undefined) {
+          if (tVal !== eVal)
+            env.locals.set(loc, `(ite ${cond} ${tVal} ${eVal})`);
+          else env.locals.set(loc, tVal);
+        } else {
+          env.locals.delete(loc);
         }
       }
-      for (const [fk, tVal] of thenEnv.fields) {
-        const eVal = elseEnv.fields.get(fk);
-        if (eVal !== undefined && tVal !== eVal) {
-          env.fields.set(fk, `(ite ${cond} ${tVal} ${eVal})`);
+      let allFields = new Set<string>();
+      for (const k of thenEnv.fields.keys()) allFields.add(k);
+      for (const k of elseEnv.fields.keys()) allFields.add(k);
+      for (const fk of allFields) {
+        const tVal = thenEnv.fields.get(fk) ?? preFields.get(fk);
+        const eVal = elseEnv.fields.get(fk) ?? preFields.get(fk);
+        if (tVal !== undefined && eVal !== undefined) {
+          if (tVal !== eVal)
+            env.fields.set(fk, `(ite ${cond} ${tVal} ${eVal})`);
+          else env.fields.set(fk, tVal);
+        } else {
+          env.fields.delete(fk);
         }
       }
       return false;
@@ -1340,15 +1504,23 @@ function lowerStmt(
       // 1. Base case: every loop invariant holds on entry.
       lowerLoopInvAsGoal(tables, ctx, env, s.body);
 
-      // 2. Inductive step: havoc modified variables, assume invariants & loop condition,
-      //    execute loop body, and prove invariants are preserved.
-      let modLocals = new Map<LocalId, [string, Type]>();
-      let modFields = new Map<string, Type>();
-      collectModified(tables, ctx.instance, s.body, modLocals, modFields);
+      // 2. Inductive step: havoc all variables modified in condition or body, assume invariants
+      //    and loop condition, execute loop body, and prove invariants are preserved.
+      let mod: ModifiedSet = {
+        locals: new Map<LocalId, [string, Type]>(),
+        fields: new Map<string, Type>(),
+        unsupported: undefined,
+      };
+      collectModifiedExpr(tables, ctx.instance, s.cond, mod);
+      collectModified(tables, ctx.instance, s.body, mod);
+      if (mod.unsupported !== undefined) {
+        noteUnsupported(ctx, mod.unsupported!);
+        return false;
+      }
 
       const savedPathLen = ctx.pathConds.length;
       let stepEnv = cloneEnv(env);
-      havocModified(tables, ctx, stepEnv, modLocals, modFields, "");
+      havocModified(tables, ctx, stepEnv, mod.locals, mod.fields, "");
       assumeLoopInvs(tables, ctx, stepEnv, s.body);
       const condStep = lowerExpr(tables, ctx, stepEnv, s.cond, true);
       if (condStep !== undefined) ctx.pathConds.push(condStep);
@@ -1357,7 +1529,7 @@ function lowerStmt(
       ctx.pathConds.splice(savedPathLen as i64);
 
       // 3. Loop exit: havoc modified variables, assume invariants & negated loop condition.
-      havocModified(tables, ctx, env, modLocals, modFields, "_exit");
+      havocModified(tables, ctx, env, mod.locals, mod.fields, "_exit");
       assumeLoopInvs(tables, ctx, env, s.body);
       const condExit = lowerExpr(tables, ctx, env, s.cond, false);
       if (condExit !== undefined) ctx.pathConds.push(`(not ${condExit})`);
@@ -1371,21 +1543,24 @@ function lowerStmt(
       }
       lowerLoopInvAsGoal(tables, ctx, env, s.body);
 
-      let modLocals = new Map<LocalId, [string, Type]>();
-      let modFields = new Map<string, Type>();
-      collectModified(tables, ctx.instance, s.body, modLocals, modFields);
+      let mod: ModifiedSet = {
+        locals: new Map<LocalId, [string, Type]>(),
+        fields: new Map<string, Type>(),
+        unsupported: undefined,
+      };
+      if (s.test !== undefined)
+        collectModifiedExpr(tables, ctx.instance, s.test, mod);
       if (s.update !== undefined)
-        collectModifiedExpr(
-          tables,
-          ctx.instance,
-          s.update,
-          modLocals,
-          modFields,
-        );
+        collectModifiedExpr(tables, ctx.instance, s.update, mod);
+      collectModified(tables, ctx.instance, s.body, mod);
+      if (mod.unsupported !== undefined) {
+        noteUnsupported(ctx, mod.unsupported!);
+        return false;
+      }
 
       const savedPathLen = ctx.pathConds.length;
       let stepEnv = cloneEnv(env);
-      havocModified(tables, ctx, stepEnv, modLocals, modFields, "");
+      havocModified(tables, ctx, stepEnv, mod.locals, mod.fields, "");
       assumeLoopInvs(tables, ctx, stepEnv, s.body);
       if (s.test !== undefined) {
         const condStep = lowerExpr(tables, ctx, stepEnv, s.test, true);
@@ -1399,7 +1574,7 @@ function lowerStmt(
       }
       ctx.pathConds.splice(savedPathLen as i64);
 
-      havocModified(tables, ctx, env, modLocals, modFields, "_exit");
+      havocModified(tables, ctx, env, mod.locals, mod.fields, "_exit");
       assumeLoopInvs(tables, ctx, env, s.body);
       if (s.test !== undefined) {
         const condExit = lowerExpr(tables, ctx, env, s.test, false);
@@ -1437,6 +1612,7 @@ export function verifyContracts(
   let allVcs: SmtVc[] = [];
   let nextVcId: usize = 0;
   let unsupportedByInst = new Map<InstanceId, string>();
+  let vcCountByInst = new Map<InstanceId, usize>();
   let fnNames = new Map<InstanceId, string>();
   let fnSpans = new Map<InstanceId, Span>();
 
@@ -1460,6 +1636,7 @@ export function verifyContracts(
       decls: [],
       declared: new Set<string>(),
       trackedVars: [],
+      globalDefs: [],
       pathConds: [],
       oldEnv: cloneEnv(env),
       resultSmt: undefined,
@@ -1520,6 +1697,31 @@ export function verifyContracts(
       }
     }
 
+    // Pre-declare any `this.<field>` referenced in `@ensures` or `@invariant` so `old(this.x)`
+    // aliases the exact initial field symbol before the body executes.
+    for (let ci: usize = 0; ci < cCount; ci++) {
+      walk({ of: "expr", node: body.contracts![ci]!.expr }, (n) => {
+        if (n.of === "expr" && n.node.kind === "member") {
+          const fk = fieldKeyOf(n.node);
+          if (fk !== undefined && !env.fields.has(fk)) {
+            const ftRaw = exprType(tables, id, n.node);
+            if (ftRaw !== undefined) {
+              const ft = tables.typing.unfold(ftRaw);
+              const fSort = smtSortOf(tables, ft);
+              if (fSort !== undefined) {
+                const fSym = freshSym(ctx, fk, fSort);
+                ctx.trackedVars.push([fk, fSym]);
+                const fr = intRange(ft);
+                if (fr !== undefined)
+                  ctx.pathConds.push(rangeConstraint(fSym, fr[0], fr[1]));
+                env.fields.set(fk, fSym);
+              }
+            }
+          }
+        }
+      });
+    }
+
     // Snapshot pre-state for `old(...)` in `@ensures(...)`.
     ctx.oldEnv = cloneEnv(env);
 
@@ -1534,6 +1736,7 @@ export function verifyContracts(
     if (ctx.unsupported !== undefined) {
       unsupportedByInst.set(id, ctx.unsupported!);
     }
+    vcCountByInst.set(id, ctx.vcs.length);
     for (const vc of ctx.vcs) allVcs.push(vc.clone());
   }
 
@@ -1571,7 +1774,11 @@ export function verifyContracts(
     }
     return;
   }
-  if (res.status === "error") {
+  if (res.status === "error" || res.verdicts.length !== allVcs.length) {
+    const detail =
+      res.status === "error"
+        ? res.detail
+        : `expected ${allVcs.length} solver verdicts, got ${res.verdicts.length}`;
     for (const id of contracted) {
       const sp = fnSpans.get(id)!;
       pushWarning(
@@ -1579,7 +1786,7 @@ export function verifyContracts(
         catalogued(
           "W0001",
           "contract.unproved",
-          ["contract", fnNames.get(id)!, res.detail],
+          ["contract", fnNames.get(id)!, detail],
           sp.start,
           sp.end,
         ),
@@ -1692,7 +1899,11 @@ export function verifyContracts(
   if (firstErr !== undefined) throw firstErr!;
 
   for (const id of contracted) {
-    if (!unprovedInsts.has(id) && !unsupportedByInst.has(id)) {
+    if (
+      (vcCountByInst.get(id) ?? 0) > 0 &&
+      !unprovedInsts.has(id) &&
+      !unsupportedByInst.has(id)
+    ) {
       tables.verifiedContracts.add(id);
     }
   }

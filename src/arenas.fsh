@@ -458,6 +458,8 @@ export type Instance = {
   depth: usize;
   // Its return type, written or inferred.
   returns: Type;
+  // Synthetic local slot bound to `result` when checking and emitting `@ensures(...)` clauses.
+  resultLocal?: LocalId;
   // Its parameters' and return types with their brands kept, which lowering forgets, for the
   // type of a closure made from it.
   branded?: { params: Map<LocalId, Type>; returns: Type };
@@ -694,8 +696,6 @@ export type Body = Span &
     signalSafe?: true;
     // `@requires(...)`, `@ensures(...)`, and class `@invariant(...)` clauses attached to this body.
     contracts?: ContractClause[];
-    // Synthetic local slot bound to `result` when checking and emitting `@ensures(...)` clauses.
-    resultLocal?: LocalId;
     // The LLVM attributes its `@inline` and `@cold` marks ask for.
     hints?: string[];
     // Whether `@probe` marks it: a C-less declaration whose calls fire a USDT tracepoint.

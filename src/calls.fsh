@@ -26,6 +26,7 @@ import {
   ASYNC_ITERATOR,
   DISPOSE,
   ITERATOR,
+  isFloat,
   isInteger,
   isNumeric,
   leastArgs,
@@ -670,6 +671,15 @@ export class Calls<C extends Context> {
       throw catalogued("E0504", "expr.oldArgs", [], e.start, e.end);
     const inner: Ref<Expr> = e.args[0]!;
     const t = this.ctx.read(inner);
+    const storedT = this.typing().unfold(t);
+    if (!isInteger(storedT) && !isFloat(storedT) && storedT !== "boolean")
+      throw catalogued(
+        "E0612",
+        "expr.oldNonCopy",
+        [this.typing().show(t)],
+        inner.start,
+        inner.end,
+      );
     this.ctx.tables().contractOlds.addId(e.id);
     return { type: t, what: "'old'" };
   }

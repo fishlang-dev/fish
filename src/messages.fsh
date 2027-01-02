@@ -116,6 +116,7 @@ export const ENGLISH: Record<string, string> = {
   "parser.signalSafeArg": "'@signalSafe' takes no arguments",
   "parser.contractArg": "'@{0}' takes one boolean expression, as in '@{0}(x > 0)'",
   "parser.contractTarget": "'@{0}' marks a function, method, or constructor with a body",
+  "parser.contractAsync": "'@{0}' cannot mark an 'async' function or method",
   "parser.invariantTarget": "'@invariant' marks a class",
   "parser.markNames":
     "'@{0}' takes the names of warnings as strings, as in '@{0}(\"unused\")'",
@@ -5187,6 +5188,8 @@ export const ENGLISH: Record<string, string> = {
     "'old' takes one expression, as in 'old(x)'",
   "expr.oldOutsideEnsures":
     "'old(...)' can only be used inside '@ensures(...)'",
+  "expr.oldNonCopy":
+    "'old(...)' requires a Copy type (such as an integer or boolean), not '{0}'",
   "contract.refuted":
     "contract '{0}' on '{1}' does not hold",
   "contract.refutedWithModel":

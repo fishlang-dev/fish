@@ -488,12 +488,160 @@ function main(): void {
     `expected 'contract failed (requires)' in stderr, got: ${failed.stderr}`,
   );
 
-  // Release build elides runtime checks for statically proved contracts when z3 is present.
+  // Release build elides proved `@ensures` checks, but NEVER elides `@requires` checks
+  // because uncontracted or external callers may violate preconditions.
   if (findZ3() !== undefined) {
     const relIr = emitIr(validProg, true);
     assert(
-      !relIr.includes("contract failed (requires)"),
-      "expected proved contract runtime check to be elided in release mode",
+      !relIr.includes("contract failed (ensures)"),
+      "expected proved @ensures check to be elided in release mode",
+    );
+    assert(
+      relIr.includes("contract failed (requires)"),
+      "expected @requires check to stay active in release mode",
+    );
+    const relBad = compileAndRun(badCallProg, true);
+    assert(
+      relBad.status !== 0 && relBad.stderr.includes("contract failed (requires)"),
+      `expected @requires to panic in release mode, got status=${relBad.status} stderr=${relBad.stderr}`,
     );
   }
+});
+
+test("soundness regressions: signed %, narrowing as-cast, if-branch SSA, loop cond mutation, and old(this.x)", () => {
+  // async function with @requires rejected
+  const asyncContract = checkResult(`
+@requires(x > 0)
+async function f(x: i64): Promise<i64> { return x; }
+async function main(): Promise<void> { await f(1); }
+`);
+  assert(asyncContract.error !== undefined);
+  same(asyncContract.error!.code, "E1104", "async contract rejected");
+
+  // non-Copy old(...) rejected
+  const nonCopyOld = checkResult(`
+@ensures(result === old(s).length)
+function f(s: string): usize { return s.length; }
+function main(): void { console.log(f("hi")); }
+`);
+  assert(nonCopyOld.error !== undefined);
+  same(nonCopyOld.error!.code, "E0612", "non-Copy old rejected");
+
+  if (findZ3() === undefined) return;
+
+  // 1. Signed remainder `x % 2` can be negative (e.g. -1 % 2 === -1): must be REFUTED.
+  const remNeg = checkResult(`
+@ensures(result >= 0)
+function modTwo(x: i64): i64 {
+  return x % 2;
+}
+function main(): void { console.log(modTwo(-3)); }
+`);
+  assert(remNeg.error !== undefined, "expected signed x % 2 >= 0 to be refuted");
+  same(remNeg.error!.code, "E0612", "signed remainder refuted");
+
+  // 2. Narrowing cast `x as i8` must NOT be falsely proved unsat.
+  const narrowCast = checkResult(`
+@requires(x > 0)
+@ensures(result > 0)
+function toByte(x: i64): i8 {
+  return x as i8;
+}
+function main(): void { console.log(toByte(200)); }
+`);
+  assert(
+    narrowCast.verifiedCount === 0,
+    `narrowing cast must not be marked verified, got ${narrowCast.verifiedCount}`,
+  );
+  assert(
+    narrowCast.warnings.some((w) => w.includes("unsupported")),
+    `expected unsupported warning for narrowing cast, got: ${narrowCast.warnings.join("; ")}`,
+  );
+
+  // 3. Reassignment inside `if` branch preserves SSA definition across merge.
+  const ifSsa = checkResult(`
+@requires(x > i64.MIN)
+@ensures(result >= 0)
+function absBranch(x: i64): i64 {
+  let r: i64 = x;
+  if (x < 0) {
+    r = -x;
+  }
+  return r;
+}
+function main(): void { console.log(absBranch(-9)); }
+`);
+  assert(
+    ifSsa.error === undefined && ifSsa.verifiedCount === 1,
+    `expected if-branch SSA abs to prove, got err=${ifSsa.error?.message ?? ""} verified=${ifSsa.verifiedCount}`,
+  );
+
+  // 4. Mutation inside `while (i++ < n)` condition must havoc `i`, never falsely proving `result === 0`.
+  const condMut = checkResult(`
+@requires(n >= 0 && n <= 100)
+@ensures(result === 0)
+function badLoopCond(n: i64): i64 {
+  let i: i64 = 0;
+  while (i++ < n) {
+    invariant(i >= 0 && i <= n + 1);
+  }
+  return i;
+}
+function main(): void { console.log(badLoopCond(3)); }
+`);
+  assert(
+    condMut.error !== undefined,
+    "expected while (i++ < n) with ensures(result === 0) to be refuted",
+  );
+  same(condMut.error!.code, "E0612", "loop cond mutation refuted");
+
+  // 5. `old(this.x)` aliases pre-state `this.x` even when `this.x` is not mentioned in `@requires`.
+  const oldField = checkResult(`
+class Counter {
+  x: i64;
+  constructor(x: i64) { this.x = x; }
+  @requires(delta >= 0 && delta <= 100)
+  @ensures(this.x === old(this.x) + delta)
+  add(this: Mut<this>, delta: i64): void {
+    if (this.x <= 1000000) {
+      this.x = this.x + delta;
+    } else {
+      return;
+    }
+  }
+}
+function main(): void {
+  let c = new Counter(5);
+  c.add(3);
+  console.log(c.x);
+}
+`);
+  // Because the `else` branch returns early without adding `delta`, `this.x === old(this.x) + delta`
+  // must be REFUTED when `delta > 0`!
+  assert(
+    oldField.error !== undefined,
+    "expected early-return Counter.add to be refuted for old(this.x) + delta",
+  );
+  same(oldField.error!.code, "E0612", "old(this.x) refuted on early return");
+
+  const oldFieldValid = checkResult(`
+class Counter2 {
+  x: i64;
+  constructor(x: i64) { this.x = x; }
+  @requires(this.x <= 1000000 && delta >= 0 && delta <= 100)
+  @ensures(this.x === old(this.x) + delta)
+  add(this: Mut<this>, delta: i64): void {
+    this.x = this.x + delta;
+  }
+}
+function main(): void {
+  let c = new Counter2(5);
+  c.add(3);
+  console.log(c.x);
+}
+`);
+  assert(
+    oldFieldValid.error === undefined && oldFieldValid.verifiedCount === 1,
+    `expected valid old(this.x) to prove, got err=${oldFieldValid.error?.message ?? ""} verified=${oldFieldValid.verifiedCount}`,
+  );
 });

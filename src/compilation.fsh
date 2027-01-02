@@ -383,6 +383,8 @@ export function scriptSettings(session: Ref<Session>): ScriptSettings {
     comptimeSteps: session.comptimeSteps,
     comptimeDepth: session.comptimeDepth,
     layoutSeed: session.layoutSeed,
+    moveWorkers: session.moveWorkers,
+    verifyContracts: session.verifyContracts,
     runtimeUnits:
       session.runtimeUnits === undefined
         ? undefined
@@ -533,6 +535,8 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
       comptimeSteps: c.session.comptimeSteps,
       comptimeDepth: c.session.comptimeDepth,
       layoutSeed: c.session.layoutSeed,
+      moveWorkers: c.session.moveWorkers,
+      verifyContracts: c.session.verifyContracts,
       runtimeUnits:
         c.session.runtimeUnits === undefined
           ? undefined

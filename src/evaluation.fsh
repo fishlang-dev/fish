@@ -1759,7 +1759,8 @@ export class Evaluation<H extends CodegenHost> {
       b.foreign === true ||
       b.comptime !== undefined ||
       b.async === true ||
-      b.generator === true
+      b.generator === true ||
+      (b.contracts !== undefined && b.contracts!.length > 0)
     )
       return undefined;
     const type = this.host.typeAt(e);

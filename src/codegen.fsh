@@ -6555,6 +6555,8 @@ class Codegen implements PrintHost, CodegenHost {
   }
 
   // Emits `@requires(...)` runtime checks and captures `old(...)` pre-state slots at function entry.
+  // `@requires(...)` is always enforced at runtime (callers may be uncontracted); `@ensures(...)`
+  // and `@invariant(...)` checks are elided in release builds when statically proved.
   emitContractEntry(this: Mut<this>, instance: InstanceId): void {
     this.contractOldSlots.clear();
     const count =
@@ -6562,42 +6564,51 @@ class Codegen implements PrintHost, CodegenHost {
         ? (0 as usize)
         : this.bodyAt(instance).contracts!.length;
     if (count === 0) return;
-    if (this.release && this.tables.verifiedContracts.has(instance)) return;
-    const resLocal = this.bodyAt(instance).resultLocal;
+    const elidePost =
+      this.release && this.tables.verifiedContracts.has(instance);
+    const resLocal = this.inst(instance).resultLocal;
     const isMethod =
       this.bodyAt(instance).self !== undefined &&
       !this.bodyAt(instance).self!.constructor;
-    if (resLocal !== undefined) {
+    if (!elidePost && resLocal !== undefined) {
       const resType = this.loc(resLocal).type;
       const resSlot = this.slot(resLocal);
       this.allocas.push(`  ${resSlot} = alloca ${this.llvm(resType)}`);
     }
+    // Pass 1: enforce all `@requires` (always) and method-entry `@invariant` (unless proved in release)
+    // before evaluating any `old(...)` expressions.
     for (let i: usize = 0; i < count; i++) {
       const clKind = this.bodyAt(instance).contracts![i]!.kind;
       const clStart = this.bodyAt(instance).contracts![i]!.start;
       const clEnd = this.bodyAt(instance).contracts![i]!.end;
-      if (clKind === "requires" || (clKind === "invariant" && isMethod)) {
+      if (clKind === "requires" || (clKind === "invariant" && isMethod && !elidePost)) {
         const expr = cloneExpr(this.bodyAt(instance).contracts![i]!.expr);
         this.emitContractCheck(clKind, expr, { start: clStart, end: clEnd });
       }
-      if (clKind === "ensures") {
-        const expr = cloneExpr(this.bodyAt(instance).contracts![i]!.expr);
-        walk({ of: "expr", node: expr }, (n) => {
-          if (
-            n.of === "expr" &&
-            n.node.kind === "call" &&
-            this.tables.contractOlds.has(n.node) &&
-            n.node.args.length === 1
-          ) {
-            const inner = cloneExpr(n.node.args[0]!);
-            const val = this.value(inner, false);
-            const t = this.valueType(inner);
-            const slot = this.temp();
-            this.allocas.push(`  ${slot} = alloca ${this.llvm(t)}`);
-            this.emit(`store ${this.llvm(t)} ${val}, ptr ${slot}`);
-            this.contractOldSlots.set(n.node.id, [slot, t]);
-          }
-        });
+    }
+    // Pass 2: capture `old(...)` pre-state slots for `@ensures` runtime checks.
+    if (!elidePost) {
+      for (let i: usize = 0; i < count; i++) {
+        const clKind = this.bodyAt(instance).contracts![i]!.kind;
+        if (clKind === "ensures") {
+          const expr = cloneExpr(this.bodyAt(instance).contracts![i]!.expr);
+          walk({ of: "expr", node: expr }, (n) => {
+            if (
+              n.of === "expr" &&
+              n.node.kind === "call" &&
+              this.tables.contractOlds.has(n.node) &&
+              n.node.args.length === 1
+            ) {
+              const inner = cloneExpr(n.node.args[0]!);
+              const val = this.value(inner, false);
+              const t = this.valueType(inner);
+              const slot = this.temp();
+              this.allocas.push(`  ${slot} = alloca ${this.llvm(t)}`);
+              this.emit(`store ${this.llvm(t)} ${val}, ptr ${slot}`);
+              this.contractOldSlots.set(n.node.id, [slot, t]);
+            }
+          });
+        }
       }
     }
   }
@@ -6611,7 +6622,7 @@ class Codegen implements PrintHost, CodegenHost {
         : this.bodyAt(instance).contracts!.length;
     if (count === 0) return;
     if (this.release && this.tables.verifiedContracts.has(instance)) return;
-    const resLocal = this.bodyAt(instance).resultLocal;
+    const resLocal = this.inst(instance).resultLocal;
     if (returnedValue !== undefined && resLocal !== undefined) {
       const resType = this.loc(resLocal).type;
       const resSlot = this.slot(resLocal);

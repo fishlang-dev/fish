@@ -12115,7 +12115,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         this.st.inEnsures = true;
         try {
           if (gives !== "void" && !this.cx.tables.typing.isNever(gives)) {
-            const existing = this.cx.tables.arenas.bodyOf(bodyId).resultLocal;
+            const existing = this.instance().resultLocal;
             if (existing !== undefined) {
               this.innerScope().set("result", existing);
             } else {
@@ -12127,7 +12127,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
                 end,
               };
               const resLocal = this.bind("result", gives, synth);
-              this.cx.tables.arenas.bodyMut(bodyId).resultLocal = resLocal;
+              this.instance().resultLocal = resLocal;
             }
           }
           const t = this.exprs().read(exprCopy);
