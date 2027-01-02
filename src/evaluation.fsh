@@ -694,12 +694,69 @@ export class Evaluation<H extends CodegenHost> {
         const pattern = this.host.recOf(held);
         if (pattern?.kind === "regex") {
           const t = pattern;
-          if (e.name === "source") return this.host.text(t.source);
-          if (e.name === "flags")
-            return this.host.text(
-              [..."dgimsuvy"].filter((f) => t.flags.includes(f)).join(""),
-            );
-          return t.flags.includes(REGEX_FLAGS[e.name]!) ? "1" : "0";
+          const emitRegexMember = (cg: Mut<H>): string => {
+            let raw: string;
+            let rawType: Type;
+            if (t.any === true) {
+              const re = cg.value(e.object, false);
+              if (e.name === "source" || e.name === "flags") {
+                const [fieldPtr, strVal] = [cg.temp(), cg.temp()];
+                cg.emit(
+                  `${fieldPtr} = getelementptr i8, ptr ${re}, i64 ${e.name === "source" ? 8 : 16}`,
+                );
+                cg.emit(`${strVal} = load ptr, ptr ${fieldPtr}`);
+                raw = strVal;
+                rawType = "string";
+              } else {
+                const bit =
+                  e.name === "hasIndices"
+                    ? 512
+                    : e.name === "global"
+                      ? 32
+                      : e.name === "ignoreCase"
+                        ? 64
+                        : e.name === "multiline"
+                          ? 128
+                          : e.name === "dotAll"
+                            ? 256
+                            : e.name === "unicode"
+                              ? 2048
+                              : e.name === "unicodeSets"
+                                ? 1024
+                                : 2;
+                const [flagsPtr, bits, masked, yes] = [
+                  cg.temp(),
+                  cg.temp(),
+                  cg.temp(),
+                  cg.temp(),
+                ];
+                cg.emit(`${flagsPtr} = getelementptr i8, ptr ${re}, i64 32`);
+                cg.emit(`${bits} = load i32, ptr ${flagsPtr}`);
+                cg.emit(`${masked} = and i32 ${bits}, ${bit}`);
+                cg.emit(`${yes} = icmp ne i32 ${masked}, 0`);
+                raw = yes;
+                rawType = "boolean";
+              }
+            } else if (e.name === "source") {
+              raw = cg.text(t.source);
+              rawType = "string";
+            } else if (e.name === "flags") {
+              raw = cg.text(
+                [..."dgimsuvy"].filter((f) => t.flags.includes(f)).join(""),
+              );
+              rawType = "string";
+            } else {
+              raw = t.flags.includes(REGEX_FLAGS[e.name]!) ? "1" : "0";
+              rawType = "boolean";
+            }
+            const dest = cg.typeAt(e);
+            return dest !== undefined && dest !== rawType
+              ? cg.convert(raw, rawType, dest)
+              : raw;
+          };
+          return this.host.unwraps(e.object)
+            ? this.transfers().link(e, e.object, emitRegexMember)!
+            : emitRegexMember(this.host);
         }
         return this.host.unwraps(e.object)
           ? this.transfers().link(e, e.object, (cg) =>
@@ -1759,7 +1816,8 @@ export class Evaluation<H extends CodegenHost> {
       b.foreign === true ||
       b.comptime !== undefined ||
       b.async === true ||
-      b.generator === true
+      b.generator === true ||
+      (b.contracts !== undefined && b.contracts!.length > 0)
     )
       return undefined;
     const type = this.host.typeAt(e);

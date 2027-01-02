@@ -824,6 +824,13 @@ const char *fsh_rt_unwinding(void) {
   return fsh_unwinding ? fsh_reason : NULL;
 }
 
+// Clears panic unwinding state after a host boundary catches a panic and transfers control back.
+void fsh_rt_unwind_clear(void) {
+  fsh_unwinding = 0;
+  fsh_reason[0] = 0;
+  fsh_reason_given = 0;
+}
+
 // Once every sibling is cancelled: the first panic's reason is the one reported, and it goes on
 // unwinding, by the caller's own pad when that is `padding`.
 void fsh_rt_cancel_end(char **first, int32_t padding) {

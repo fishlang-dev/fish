@@ -914,7 +914,10 @@ export class Operations<C extends Context> {
     if (rx !== undefined) {
       if (object !== through) this.ctx.coercions().set(e.object, object);
       const lowered = this.ctx.tables().typing.lower(object);
-      return this.library().regexMember(e, rx, lowered !== rx);
+      const prop = this.library().regexMember(e, rx, lowered !== rx);
+      return this.receivers().linked(e)
+        ? this.receivers().optional(prop, { start: e.start, end: e.end })
+        : prop;
     }
     if (
       orKind === "union" &&

@@ -2110,6 +2110,8 @@ export class Statements<H extends CodegenHost> {
         } else if (s.value !== undefined && this.givesNothing()) {
           // An arrow's expression body may be a call returning nothing.
           this.host.effect(s.value);
+          if (this.host.resuming === undefined)
+            this.host.emitContractExit(undefined);
           this.transfers().settle();
           this.futures().leave(undefined);
         } else {
@@ -2130,6 +2132,8 @@ export class Statements<H extends CodegenHost> {
           } else {
             v = undefined;
           }
+          if (this.host.resuming === undefined)
+            this.host.emitContractExit(v);
           this.transfers().settle();
           this.futures().leave(v);
         }
@@ -4006,9 +4010,14 @@ export class Statements<H extends CodegenHost> {
 
   // Runs the regex `re` on `text`, writing the groups to `slots`: whether it found a match.
   regexFound(this: Mut<this>, re: string, text: string, slots: string): string {
-    const [found, yes] = [this.host.temp(), this.host.temp()];
+    const [code, found, yes] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
+    this.host.emit(`${code} = getelementptr i8, ptr ${re}, i64 24`);
     this.host.emit(
-      `${found} = call i32 @fsh_rt_regex_match(ptr ${re}, ptr ${text}, ptr ${slots})`,
+      `${found} = call i32 @fsh_rt_regex_match(ptr ${code}, ptr ${text}, ptr ${slots})`,
     );
     this.host.emit(`${yes} = icmp ne i32 ${found}, 0`);
     return yes;
@@ -4492,6 +4501,10 @@ export class Statements<H extends CodegenHost> {
       this.host.emit(`call void @fsh_rt_handle_retain(ptr ${v})`);
       return v;
     }
+    if (r?.kind === "regex") {
+      this.host.emit(`call void @fsh_rt_regex_retain(ptr ${v})`);
+      return v;
+    }
     // A copy may panic part way, on a Dyn whose value can't be copied.
     return this.copiedWhole(v, type as Exclude<Type, string>);
   }
@@ -4564,6 +4577,10 @@ export class Statements<H extends CodegenHost> {
     }
     if (r?.kind === "handle") {
       this.host.emit(`call void @fsh_rt_handle_drop(ptr ${v})`);
+      return;
+    }
+    if (r?.kind === "regex") {
+      this.host.emit(`call void @fsh_rt_regex_release(ptr ${v})`);
       return;
     }
     const rust = rustClassOf(this.host.tables.typing, type);

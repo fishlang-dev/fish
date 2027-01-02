@@ -63,6 +63,22 @@ const PLAIN = new Map<string, string[]>([
     ],
   ],
   ["services", ["image"]],
+  [
+    "embedded_store",
+    [
+      "code",
+      "endKey",
+      "indexName",
+      "key",
+      "message",
+      "path",
+      "prefix",
+      "startKey",
+      "tableName",
+      "v",
+      "value",
+    ],
+  ],
   ["git", ["dir", "fromRef", "message", "path", "paths", "ref", "toRef"]],
   [
     "Bun",

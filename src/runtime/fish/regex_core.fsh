@@ -1633,3 +1633,130 @@ export function regexMatchAll(
   regexClose(it);
   return rxReadI64(out, offLen) > 0 ? 1 : 0;
 }
+
+const RX_OBJ_COUNT: i64 = 0;
+const RX_OBJ_SOURCE: i64 = 8;
+const RX_OBJ_FLAGS: i64 = 16;
+const RX_OBJ_HEADER_SIZE: i64 = 24;
+const RX_OBJ_MAX_WORDS: i64 = (9223372036854775807 - RX_OBJ_HEADER_SIZE) / 4;
+
+// Synchronizes runtime RegExp reference-count updates across threads.
+const RX_RC_LOCK: Lock<i32> = new Lock<i32>(0);
+
+export function regexNew(
+  source: MutPtr<u8>,
+  flags: MutPtr<u8>,
+  code: Ptr<i32>,
+  length: i64,
+): MutPtr<u8> {
+  if (length < 4 || length > RX_OBJ_MAX_WORDS) {
+    panic("invalid regex program length");
+  }
+  const rx = unsafe { fsh_rt_alloc(RX_OBJ_HEADER_SIZE + length * 4) };
+  rxWriteI64(rx, RX_OBJ_COUNT, 1);
+  rxWritePtr(rx, RX_OBJ_SOURCE, source);
+  rxWritePtr(rx, RX_OBJ_FLAGS, flags);
+  rxSafeMemcpy(
+    unsafe { rx.offset(RX_OBJ_HEADER_SIZE) },
+    unsafe { code as Ptr<u8> },
+    length * 4,
+  );
+  return rx;
+}
+
+export function regexRetain(rx: MutPtr<u8>): void {
+  if (unsafe { rx.isNull() }) return;
+  RX_RC_LOCK.update((_) => {
+    const count = rxReadI64(rx, RX_OBJ_COUNT);
+    if (count >= 0) {
+      rxWriteI64(rx, RX_OBJ_COUNT, count + 1);
+    }
+  });
+}
+
+export function regexRelease(rx: MutPtr<u8>): void {
+  if (unsafe { rx.isNull() }) return;
+  const shouldFree = RX_RC_LOCK.update((_) => {
+    const count = rxReadI64(rx, RX_OBJ_COUNT);
+    if (count < 0) return false;
+    const next = count - 1;
+    rxWriteI64(rx, RX_OBJ_COUNT, next);
+    return next === 0;
+  });
+  if (shouldFree) {
+    const src = rxReadPtr(rx, RX_OBJ_SOURCE);
+    const flg = rxReadPtr(rx, RX_OBJ_FLAGS);
+    unsafe {
+      fsh_rt_str_release(src);
+      fsh_rt_str_release(flg);
+      fsh_rt_free(rx);
+    }
+  }
+}
+
+export function regexCaptures(
+  out: MutPtr<u8>,
+  s: MutPtr<u8>,
+  slots: Ptr<i64>,
+  groups: i32,
+  tagged: i32,
+  nullTag: i32,
+  stringTag: i32,
+): void {
+  const offLen = rxArrOffLength();
+  const offCap = rxArrOffCapacity();
+  rxWritePtr(out, 0, unsafe { nullPtr<u8>() });
+  rxWriteI64(out, offLen, 0);
+  rxWriteI64(out, offCap, 0);
+  for (let g: i32 = 1; g < groups; g++) {
+    const gs = unsafe { slots.offset((g as i64) * 2).read() };
+    const ge = unsafe { slots.offset((g as i64) * 2 + 1).read() };
+    const cap =
+      gs < 0
+        ? unsafe { nullPtr<u8>() }
+        : unsafe { fsh_rt_str_slice(s, gs, ge, 1) };
+    rxListPush(out, cap, tagged, nullTag, stringTag);
+  }
+}
+
+export function regexMatchAny(
+  out: MutPtr<u8>,
+  code: Ptr<i32>,
+  s: MutPtr<u8>,
+  tagged: i32,
+  nullTag: i32,
+  stringTag: i32,
+): i32 {
+  const offLen = rxArrOffLength();
+  const offCap = rxArrOffCapacity();
+  rxWritePtr(out, 0, unsafe { nullPtr<u8>() });
+  rxWriteI64(out, offLen, 0);
+  rxWriteI64(out, offCap, 0);
+  const flags = unsafe { code.offset(2).read() };
+  if ((flags & RX_FLAG_GLOBAL) !== 0) {
+    const it = regexIter(code, s, 1);
+    while (regexNext(it) !== 0) {
+      rxListPush(out, regexCapture(it, 0), tagged, nullTag, stringTag);
+    }
+    regexClose(it);
+    return rxReadI64(out, offLen) > 0 ? 1 : 0;
+  }
+  const groups = unsafe { code.offset(0).read() };
+  const slots = unsafe { fsh_rt_alloc((groups as i64) * 16) as MutPtr<i64> };
+  const matched = regexMatch(code, s, slots);
+  if (matched !== 0) {
+    for (let g: i32 = 0; g < groups; g++) {
+      const gs = unsafe { slots.offset((g as i64) * 2).read() };
+      const ge = unsafe { slots.offset((g as i64) * 2 + 1).read() };
+      const cap =
+        gs < 0
+          ? unsafe { nullPtr<u8>() }
+          : unsafe { fsh_rt_str_slice(s, gs, ge, 1) };
+      rxListPush(out, cap, tagged, nullTag, stringTag);
+    }
+  }
+  unsafe {
+    fsh_rt_free(slots as MutPtr<u8>);
+  }
+  return matched;
+}

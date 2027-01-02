@@ -230,8 +230,10 @@ import {
   type NpmPackageMeta,
 } from "./npm.fsh";
 import { pythonOf, PYTHON_SHIM_C } from "./python.fsh";
+import { PG_PANIC_HOOK, pgExtensionOf } from "./pgext.fsh";
 import { componentOf } from "./component.fsh";
 import { JNI_SHIM_C, mobileOf, typeName, type Mobile } from "./mobile.fsh";
+import { desktopBundleOf, resolveAppSpec } from "./desktop.fsh";
 import {
   bareMetalRefusal,
   boardSource,
@@ -354,6 +356,11 @@ import {
   type Allowed,
   type SandboxOs,
 } from "./sandbox.fsh";
+import {
+  parseSandboxCapability,
+  SANDBOX_CAPABILITIES,
+  type SandboxCapability,
+} from "./isolation.fsh";
 import { planAll, queriesOf, type PlannedQuery } from "./dbcheck.fsh";
 import {
   cancelWorkflow,
@@ -1492,8 +1499,10 @@ function apart(session: BuildSession): { core: Session; caches: Caches } {
       comptimeDepth: session.comptimeDepth,
       layoutSeed: session.layoutSeed,
       moveWorkers: session.moveWorkers,
+      verifyContracts: session.verifyContracts,
       runtimeUnits: session.runtimeUnits,
       buildScripts: session.buildScripts,
+      sandbox: session.sandbox,
     },
     caches: {
       clang: session.clang,
@@ -1524,8 +1533,10 @@ function together(core: Session, caches: Caches): BuildSession {
     comptimeDepth: core.comptimeDepth,
     layoutSeed: core.layoutSeed,
     moveWorkers: core.moveWorkers,
+    verifyContracts: core.verifyContracts,
     runtimeUnits: core.runtimeUnits,
     buildScripts: core.buildScripts,
+    sandbox: core.sandbox,
     clang: caches.clang,
     clangCc: caches.clangCc,
     cc: caches.cc,
@@ -1756,6 +1767,7 @@ function compiledIn(
   ownership: boolean = false,
   sampleProfile: boolean = false,
   fnReach: boolean = false,
+  exportPanicHook?: string,
 ): Compiled {
   let program = compilation;
   program.session.build = buildFor(program.session.build, undefined, release);
@@ -1789,6 +1801,7 @@ function compiledIn(
     failed,
     keep,
     fnReach,
+    exportPanicHook,
   });
 }
 
@@ -2052,6 +2065,8 @@ export function buildLibrary(
   glue?: string,
   glueFlags: string[] = [],
   glueShim?: string,
+  exportPanicHook?: string,
+  bundleLoader?: string,
 ): { warnings: CompileError[]; looked: string[] } {
   const src = readFileSync(file, "utf8");
   let { core, caches } = apart(session);
@@ -2071,6 +2086,13 @@ export function buildLibrary(
     false,
     debug,
     looked,
+    false,
+    false,
+    false,
+    false,
+    false,
+    false,
+    exportPanicHook,
   );
   const pieces: Ref<string[]> = made.ir;
   const ir = pieces.join("\n");
@@ -2155,6 +2177,7 @@ export function buildLibrary(
       const extension = darwin ? "dylib" : "so";
       const cGluePath =
         glue !== undefined && !glue!.endsWith(".fsh") ? glue! : glueShim;
+      const useBundle = darwin && bundleLoader !== undefined;
       const glued =
         glue === undefined
           ? [...none]
@@ -2162,8 +2185,13 @@ export function buildLibrary(
               ...(cGluePath !== undefined
                 ? [...glueFlags, "-x", "c", cGluePath!, "-x", "none"]
                 : none),
-              ...(darwin ? ["-undefined", "dynamic_lookup"] : none),
+              ...(darwin && !useBundle
+                ? ["-undefined", "dynamic_lookup"]
+                : none),
             ];
+      const sharedKind = useBundle
+        ? ["-bundle", "-bundle_loader", bundleLoader!]
+        : ["-shared"];
       const written =
         glue === undefined
           ? join(dirname(out), `lib${name}.${extension}`)
@@ -2176,7 +2204,7 @@ export function buildLibrary(
           ...target.link,
           ...chosen,
           ...reproducibleFlags(target, chosen),
-          "-shared",
+          ...sharedKind,
           "-fPIC",
           "-pthread",
           "-x",
@@ -3032,8 +3060,21 @@ function readied(
   for (const l of packageLinks(prepared.loaded.fish, []))
     if (!links.includes(l)) links.push(l);
   // An unchanged program built the same way links from what its last build kept, unchecked.
+  const sandboxed =
+    (prepared.compilation.session.sandbox !== undefined &&
+      prepared.compilation.session.sandbox!.enabled) ||
+    (prepared.loaded.fish !== undefined &&
+      prepared.loaded.fish!.some(
+        (p) =>
+          p.manifest.isolated === true ||
+          p.manifest.dependencies.some((d) => d.isolated === true) ||
+          (p.manifest.devDependencies !== undefined &&
+            p.manifest.devDependencies!.some((d) => d.isolated === true)),
+      ));
   const key =
     prepared.key === "" ||
+    prepared.compilation.session.verifyContracts === true ||
+    sandboxed ||
     hotPatch ||
     fnReach ||
     emitManifest ||
@@ -12431,6 +12472,155 @@ function buildPython(
   }
 }
 
+// Runs `pg_config <flag>` and returns its trimmed stdout, or undefined on failure.
+function pgConfigQuery(pgConfig: string, flag: string): string | undefined {
+  const res = spawnSync(pgConfig, [flag]);
+  if (res.status !== 0) return undefined;
+  return new TextDecoder().decode(res.stdout).trim();
+}
+
+// Splits `pg_config --cppflags` into individual compiler flags, skipping any `-isysroot <dir>`
+// whose SDK path does not exist on the host.
+function pgCppFlags(raw: string): string[] {
+  let parts = raw
+    .split(/\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  let out: string[] = [];
+  let i: usize = 0;
+  while (i < parts.length) {
+    const token = parts[i]!;
+    if (token === "-isysroot" && i + 1 < parts.length) {
+      const sdk = parts[i + 1]!;
+      if (existsSync(sdk)) {
+        out.push(token);
+        out.push(sdk);
+      }
+      i += 2;
+      continue;
+    }
+    out.push(token);
+    i++;
+  }
+  return out;
+}
+
+// `fishc build --pg-extension`: builds a PostgreSQL C extension from a Fish file's `@pg` or
+// exported functions, writing `<name>.dylib` (or `<name>.so`), `<name>.control`, and
+// `<name>--<version>.sql` into `out` (or beside `file` when omitted). Gives the exit code.
+/** @throws {IoError} */
+function buildPgExtension(
+  session: BuildSession,
+  file: string,
+  out: string | undefined,
+  release: boolean,
+  debug: boolean,
+): i64 {
+  const src = readFileSync(file, "utf8");
+  const outDir = resolve(out ?? dirname(file));
+  const extName = basename(file, ".fsh");
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(extName)) {
+    console.error(
+      `fishc build: a Postgres extension name must be a SQL identifier, which '${extName}' isn't; rename the file`,
+    );
+    return 1;
+  }
+
+  let version = "0.1.0";
+  const manifestFile = findManifest(dirname(resolve(file)));
+  if (manifestFile !== undefined) {
+    try {
+      const m = loadManifest(manifestFile!);
+      if (m.version.length > 0) version = m.version;
+    } catch {
+      // Keep default version when no valid manifest version is present.
+    }
+  }
+
+  let glueFlags: string[] = [];
+  let bundleLoader: string | undefined = undefined;
+  const customInclude = process.env.FISH_PG_INCLUDEDIR;
+  if (customInclude !== undefined && customInclude!.trim().length > 0) {
+    glueFlags.push(`-I${customInclude!.trim()}`);
+  } else {
+    const pgConfig = which("pg_config");
+    if (pgConfig === undefined) {
+      console.error(
+        "fishc build: '--pg-extension' needs Postgres server headers from 'pg_config' on PATH (or set FISH_PG_INCLUDEDIR to a Postgres server include directory)",
+      );
+      return 1;
+    }
+    const incServer = pgConfigQuery(pgConfig!, "--includedir-server");
+    if (incServer === undefined || incServer!.length === 0) {
+      console.error(
+        "fishc build: 'pg_config --includedir-server' failed; install PostgreSQL server development headers",
+      );
+      return 1;
+    }
+    glueFlags.push(`-I${incServer!}`);
+    const cpp = pgConfigQuery(pgConfig!, "--cppflags");
+    if (cpp !== undefined && cpp!.length > 0) {
+      for (const f of pgCppFlags(cpp!)) glueFlags.push(f);
+    }
+    if (process.platform === "darwin") {
+      const binDir = pgConfigQuery(pgConfig!, "--bindir");
+      if (binDir !== undefined && binDir!.length > 0) {
+        const pgBin = join(binDir!, "postgres");
+        if (existsSync(pgBin)) bundleLoader = pgBin;
+      }
+    }
+  }
+
+  const dir = scratchDir("fishc-pg-");
+  const entry = join(dir, "pgext.fsh");
+  const gluePath = join(dir, "pgext_glue.c");
+  try {
+    mkdirSync(outDir, { recursive: true });
+    const from = relative(dir, resolve(file));
+    const made = pgExtensionOf(
+      src,
+      from.startsWith(".") ? from : `./${from}`,
+      extName,
+      version,
+    );
+    writeFileSync(entry, made.fish);
+    writeFileSync(gluePath, made.glue);
+    const suffix = process.platform === "darwin" ? "dylib" : "so";
+    const libPath = join(outDir, `${extName}.${suffix}`);
+    const warnings = buildLibrary(
+      session,
+      entry,
+      libPath,
+      "shared",
+      release,
+      "unwind",
+      [],
+      hostTarget(),
+      debug,
+      gluePath,
+      glueFlags,
+      undefined,
+      PG_PANIC_HOOK,
+      bundleLoader,
+    ).warnings;
+    for (const w of warnings) console.error(painted(w, file, src, "warning"));
+    writeFileSync(join(outDir, `${extName}.control`), made.control);
+    writeFileSync(join(outDir, `${extName}--${version}.sql`), made.sql);
+    return 0;
+  } catch (e) {
+    if (e instanceof CompileError)
+      console.error(
+        existsSync(entry)
+          ? painted(e, entry, readFileSync(entry, "utf8"))
+          : painted(e, file, src),
+      );
+    else console.error((e as { message: string }).message);
+    return 1;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // `fishc build --target wasm32-wasip2`: the file's `@component.export` classes as a WebAssembly
 // component, importing its `@component.import` interfaces, `<name>.wasm` unless `out` says where,
 // with the WIT it is typed by beside it, `.wit` in place of `.wasm`. The file's exports are a
@@ -12621,6 +12811,151 @@ function witFile(file: string): never {
     process.exit(1);
   }
   return process.exit(0);
+}
+
+// `fishc build --app`: packages a Fish HTTP/JSX server binary together with a native system
+// webview launcher (macOS .app bundle with WKWebView, Linux WebKitGTK, or Windows WebView2).
+/** @throws {IoError} */
+function buildDesktopApp(
+  session: BuildSession,
+  file: string,
+  manifest: Ref<Manifest | undefined>,
+  out: string | undefined,
+  release: boolean,
+  debug: boolean,
+): i64 {
+  const src = readFileSync(file, "utf8");
+  const spec = resolveAppSpec(file, manifest);
+  const bundle = desktopBundleOf(spec);
+  const dir = scratchDir("fishc-desktop-");
+  try {
+    let warnings: CompileError[];
+    if (process.platform === "darwin") {
+      const bundleDir =
+        out !== undefined
+          ? out.endsWith(".app")
+            ? resolve(out)
+            : join(resolve(out), `${spec.name}.app`)
+          : join(dirname(resolve(file)), `${spec.name}.app`);
+      const contentsDir = join(bundleDir, "Contents");
+      const macosDir = join(contentsDir, "MacOS");
+      const resourcesDir = join(contentsDir, "Resources");
+      mkdirSync(macosDir, { recursive: true });
+      mkdirSync(resourcesDir, { recursive: true });
+      writeFileSync(join(contentsDir, "Info.plist"), bundle.infoPlist);
+      if (spec.icon !== undefined) {
+        const iconBase =
+          manifest !== undefined ? manifest!.dir : dirname(resolve(file));
+        const iconSrc = join(iconBase, spec.icon!);
+        if (existsSync(iconSrc)) {
+          writeFileSync(
+            join(resourcesDir, basename(spec.icon!)),
+            readFileSync(iconSrc),
+          );
+        }
+      }
+      const serverOut = join(macosDir, `${spec.name}-server`);
+      warnings = build(
+        session,
+        file,
+        serverOut,
+        release,
+        "unwind",
+        [],
+        hostTarget(),
+        false,
+        debug,
+      );
+      const hostSrc = join(dir, "host.m");
+      writeFileSync(hostSrc, bundle.macosHostM);
+      const hostOut = join(macosDir, spec.name);
+      let ccArgs: string[] = [
+        "clang",
+        "-fobjc-arc",
+        release ? "-O2" : "-O0",
+      ];
+      if (debug) ccArgs.push("-g");
+      ccArgs.push(hostSrc);
+      ccArgs.push("-framework");
+      ccArgs.push("Cocoa");
+      ccArgs.push("-framework");
+      ccArgs.push("WebKit");
+      ccArgs.push("-o");
+      ccArgs.push(hostOut);
+      run(ccArgs);
+      console.log(bundleDir);
+    } else if (process.platform === "linux") {
+      const outDir = resolve(
+        out ?? join(dirname(resolve(file)), `${spec.name}-app`),
+      );
+      mkdirSync(outDir, { recursive: true });
+      const serverOut = join(outDir, `${spec.name}-server`);
+      warnings = build(
+        session,
+        file,
+        serverOut,
+        release,
+        "unwind",
+        [],
+        hostTarget(),
+        false,
+        debug,
+      );
+      writeFileSync(join(outDir, `${spec.name}.desktop`), bundle.linuxDesktopEntry);
+      const hostSrc = join(dir, "host.c");
+      writeFileSync(hostSrc, bundle.linuxHostC);
+      let pkgFlags: string[] | undefined = undefined;
+      for (const pkg of ["webkit2gtk-4.1", "webkit2gtk-4.0"]) {
+        const probe = spawnSync("pkg-config", ["--cflags", "--libs", pkg, "gtk+-3.0"]);
+        if (probe.status === 0) {
+          const raw = new TextDecoder().decode(probe.stdout).trim();
+          if (raw !== "") {
+            pkgFlags = raw.split(/\s+/).filter((s) => s !== "");
+            break;
+          }
+        }
+      }
+      if (pkgFlags !== undefined) {
+        let ccArgs: string[] = ["clang", "-pthread", release ? "-O2" : "-O0"];
+        if (debug) ccArgs.push("-g");
+        ccArgs.push(hostSrc);
+        ccArgs.push("-o");
+        ccArgs.push(join(outDir, spec.name));
+        for (const f of pkgFlags!) ccArgs.push(f);
+        run(ccArgs);
+      } else {
+        writeFileSync(join(outDir, `${spec.name}-host.c`), bundle.linuxHostC);
+      }
+      console.log(outDir);
+    } else {
+      const outDir = resolve(
+        out ?? join(dirname(resolve(file)), `${spec.name}-app`),
+      );
+      mkdirSync(outDir, { recursive: true });
+      const serverOut = join(outDir, `${spec.name}-server.exe`);
+      warnings = build(
+        session,
+        file,
+        serverOut,
+        release,
+        "unwind",
+        [],
+        hostTarget(),
+        false,
+        debug,
+      );
+      writeFileSync(join(outDir, `${spec.name}-host.cpp`), bundle.windowsHostCpp);
+      console.log(outDir);
+    }
+    for (const w of warnings) console.error(painted(w, file, src, "warning"));
+    return 0;
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, src));
+    else console.error((e as { message: string }).message);
+    return 1;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 // `fishc build --mobile ios|android|react-native`: the file's exports as a module an app calls, in
@@ -13390,6 +13725,8 @@ async function main(): Promise<void> {
   const linting = given.find((a) => !a.startsWith("-")) === "lint";
   const benching = given.find((a) => !a.startsWith("-")) === "bench";
   const envCmd = given.find((a) => !a.startsWith("-")) === "env";
+  // build's --app is a boolean flag while trace-to-test's takes a file[:function] value.
+  const building = given.find((a) => !a.startsWith("-")) === "build";
   // load's --json takes an output file path, while other commands' --json is a boolean flag.
   const loading = given.find((a) => !a.startsWith("-")) === "load";
   // db migrate's --status is a boolean flag while durable list's takes a status name.
@@ -13411,7 +13748,9 @@ async function main(): Promise<void> {
         args: argsWithTimings.flatMap((a, i) =>
           a === "--lib"
             ? ["--lib=static"]
-            : a === "--release=size"
+            : building && a === "--app"
+              ? ["--app="]
+              : a === "--release=size"
               ? ["--release", "--release-size"]
               : formatting && a === "--diff"
                 ? ["--diff="]
@@ -13495,6 +13834,7 @@ async function main(): Promise<void> {
           "target-cpu": { type: "string" },
           opt: { type: "string" },
           "overflow-checks": { type: "boolean" },
+          "verify-contracts": { type: "boolean" },
           panic: { type: "string", default: "unwind" },
           link: { type: "string", multiple: true },
           lib: { type: "string" },
@@ -13511,6 +13851,7 @@ async function main(): Promise<void> {
           "npm-version": { type: "string" },
           "npm-platform-pkg": { type: "boolean" },
           python: { type: "boolean" },
+          "pg-extension": { type: "boolean" },
           mobile: { type: "string" },
           arena: { type: "string" },
           types: { type: "boolean" },
@@ -13590,6 +13931,8 @@ async function main(): Promise<void> {
           "no-check-cache": { type: "boolean" },
           "no-cache": { type: "boolean" },
           "check-all": { type: "boolean" },
+          sandbox: { type: "boolean" },
+          "allow-cap": { type: "string", multiple: true },
           "comptime-steps": { type: "string" },
           "comptime-depth": { type: "string" },
           "layout-seed": { type: "string" },
@@ -13828,8 +14171,26 @@ async function main(): Promise<void> {
       : undefined;
   const overflowChecks =
     values["overflow-checks"] === true ? true : profiled?.overflowChecks;
+  const verifyContractsFlag = values["verify-contracts"] === true;
   const tracing = values["trace-comptime"] === true;
   const traceFormat = values["trace-format"] ?? "tree";
+  const sandboxEnabled = values.sandbox === true;
+  let sandboxAllowed: SandboxCapability[] = [];
+  const rawAllowCaps: Ref<string[] | undefined> = values["allow-cap"];
+  if (rawAllowCaps !== undefined && rawAllowCaps.length > 0 && !sandboxEnabled)
+    fail(
+      `fishc ${command ?? ""}: '--allow-cap' requires '--sandbox'`,
+    );
+  if (rawAllowCaps !== undefined) {
+    for (const rawCap of rawAllowCaps) {
+      const parsedCap = parseSandboxCapability(rawCap);
+      if (parsedCap === undefined)
+        fail(
+          `fishc ${command ?? ""}: unknown sandbox capability '${rawCap}'; valid capabilities are ${SANDBOX_CAPABILITIES.join(", ")}`,
+        );
+      if (!sandboxAllowed.includes(parsedCap)) sandboxAllowed.push(parsedCap);
+    }
+  }
   const sessionFor = (): BuildSession => {
     let made = sessionWith(
       locked,
@@ -13845,8 +14206,16 @@ async function main(): Promise<void> {
     made.comptimeDepth = comptimeDepth;
     made.layoutSeed = layoutSeed;
     made.moveWorkers = moveWorkers;
+    if (verifyContractsFlag) {
+      made.verifyContracts = true;
+      made.checkCache = false;
+    }
     if (runtimeUnitOverrides.length > 0)
       made.runtimeUnits = copyRuntimeUnitOverrides(runtimeUnitOverrides);
+    if (sandboxEnabled) {
+      made.sandbox = { enabled: true, allowed: [...sandboxAllowed] };
+      made.checkCache = false;
+    }
     // A check made under other limits, layout seeds, or runtime units may differ, so none is read or kept.
     if (
       comptimeSteps !== undefined ||
@@ -17629,9 +17998,11 @@ async function main(): Promise<void> {
     command === "build" &&
     (llvm ||
       values.mobile !== undefined ||
+      values.app !== undefined ||
       values.addon === true ||
       values.npm === true ||
       values.python === true ||
+      values["pg-extension"] === true ||
       values.target === "js")
   )
     fail(
@@ -17646,9 +18017,11 @@ async function main(): Promise<void> {
     (command !== "build" ||
       llvm ||
       values.mobile !== undefined ||
+      values.app !== undefined ||
       values.addon === true ||
       values.npm === true ||
       values.python === true ||
+      values["pg-extension"] === true ||
       values.target === "js")
   )
     fail(
@@ -17669,9 +18042,11 @@ async function main(): Promise<void> {
       values["emit-ast"] === true ||
       values["emit-types"] === true ||
       values.mobile !== undefined ||
+      values.app !== undefined ||
       values.addon === true ||
       values.npm === true ||
       values.python === true ||
+      values["pg-extension"] === true ||
       values.target === "js" ||
       values.target === "wasm32-wasip2")
   )
@@ -17698,9 +18073,11 @@ async function main(): Promise<void> {
       values["emit-ast"] === true ||
       values["emit-types"] === true ||
       values.mobile !== undefined ||
+      values.app !== undefined ||
       values.addon === true ||
       values.npm === true ||
       values.python === true ||
+      values["pg-extension"] === true ||
       values.target === "js" ||
       values.target === "wasm32-wasip2")
   )
@@ -17715,6 +18092,7 @@ async function main(): Promise<void> {
   if (
     deny &&
     (values.mobile !== undefined ||
+      values.app !== undefined ||
       values.addon === true ||
       values.npm === true)
   )
@@ -17729,9 +18107,11 @@ async function main(): Promise<void> {
       values["emit-ast"] === true ||
       values["emit-types"] === true ||
       values.mobile !== undefined ||
+      values.app !== undefined ||
       values.addon === true ||
       values.npm === true ||
       values.python === true ||
+      values["pg-extension"] === true ||
       values.target === "js" ||
       values.target === "wasm32-wasip2")
   )
@@ -17786,7 +18166,9 @@ async function main(): Promise<void> {
       "emit-ast",
       "emit-types",
       "mobile",
+      "app",
       "python",
+      "pg-extension",
       "addon",
       "cache",
       "npm",
@@ -17801,6 +18183,8 @@ async function main(): Promise<void> {
       "timings-json",
       "no-check-cache",
       "check-all",
+      "sandbox",
+      "allow-cap",
       "backend",
       "flag",
       "comptime-steps",
@@ -17809,6 +18193,7 @@ async function main(): Promise<void> {
       "move-workers",
       "runtime-unit",
       "overflow-checks",
+      "verify-contracts",
       "trace-comptime",
       "trace-format",
       "trace-filter",
@@ -17930,6 +18315,7 @@ async function main(): Promise<void> {
     flags.every((k) => plainFlags.includes(k)) &&
     opt === undefined &&
     overflowChecks === undefined &&
+    !verifyContractsFlag &&
     process.env.FISH_BACKEND === undefined;
   if (delegable) {
     const request: DaemonRequest = {
@@ -17967,6 +18353,8 @@ async function main(): Promise<void> {
       "timings-json",
       "no-check-cache",
       "check-all",
+      "sandbox",
+      "allow-cap",
       "backend",
       "flag",
       "comptime-steps",
@@ -17975,6 +18363,7 @@ async function main(): Promise<void> {
       "move-workers",
       "runtime-unit",
       "overflow-checks",
+      "verify-contracts",
       "trace-comptime",
       "trace-format",
       "trace-filter",
@@ -18039,6 +18428,8 @@ async function main(): Promise<void> {
       "timings-json",
       "no-check-cache",
       "check-all",
+      "sandbox",
+      "allow-cap",
       "backend",
       "flag",
       "comptime-steps",
@@ -18047,6 +18438,7 @@ async function main(): Promise<void> {
       "move-workers",
       "runtime-unit",
       "overflow-checks",
+      "verify-contracts",
       "trace-comptime",
       "trace-format",
       "trace-filter",
@@ -18215,6 +18607,8 @@ async function main(): Promise<void> {
       "timings-json",
       "no-check-cache",
       "check-all",
+      "sandbox",
+      "allow-cap",
       "backend",
       "flag",
       "comptime-steps",
@@ -18223,6 +18617,7 @@ async function main(): Promise<void> {
       "move-workers",
       "runtime-unit",
       "overflow-checks",
+      "verify-contracts",
       "error-format",
       "all-errors",
       "explain-errors",
@@ -18253,6 +18648,8 @@ async function main(): Promise<void> {
       "timings-json",
       "no-check-cache",
       "check-all",
+      "sandbox",
+      "allow-cap",
       "backend",
       "flag",
       "comptime-steps",
@@ -18261,6 +18658,7 @@ async function main(): Promise<void> {
       "move-workers",
       "runtime-unit",
       "overflow-checks",
+      "verify-contracts",
       "clear",
       "debounce",
       "watch-path",
@@ -18388,6 +18786,64 @@ async function main(): Promise<void> {
       },
     });
   }
+  if (command === "build" && values.app !== undefined) {
+    let entryFile = file;
+    let appManifest: Manifest | undefined = undefined;
+    if (entryFile === undefined) {
+      const found = findManifest(process.cwd());
+      if (found !== undefined) {
+        try {
+          const m = loadManifest(found!);
+          const candidate = join(m.dir, m.entry);
+          if (existsSync(candidate)) entryFile = candidate;
+          appManifest = m;
+        } catch (e) {
+          fail((e as { message: string }).message);
+        }
+      }
+    } else {
+      const found = findManifest(dirname(resolve(entryFile!)));
+      if (found !== undefined) {
+        try {
+          appManifest = loadManifest(found!);
+        } catch (e) {
+          fail((e as { message: string }).message);
+        }
+      }
+    }
+    if (
+      values.app !== "" ||
+      entryFile === undefined ||
+      values.mobile !== undefined ||
+      values.addon === true ||
+      values.npm === true ||
+      values.python === true ||
+      values["pg-extension"] === true ||
+      lib !== undefined ||
+      llvm ||
+      values.static === true ||
+      values.target !== undefined ||
+      values.sanitize !== undefined ||
+      values["pgo-instrument"] === true ||
+      values.pgo !== undefined ||
+      values["pgo-from"] !== undefined ||
+      cpu !== undefined ||
+      leaks ||
+      profile !== false ||
+      links.length > 0
+    )
+      fail(usageOf("build"));
+    process.exit(
+      buildDesktopApp(
+        sessionFor(),
+        entryFile!,
+        appManifest,
+        values.out,
+        release,
+        debugInfo,
+      ),
+    );
+  }
   if (command === "build" && values.mobile !== undefined) {
     const platform = values.mobile!;
     if (
@@ -18398,6 +18854,7 @@ async function main(): Promise<void> {
       values.addon === true ||
       values.npm === true ||
       values.python === true ||
+      values["pg-extension"] === true ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
@@ -18430,6 +18887,7 @@ async function main(): Promise<void> {
       file === undefined ||
       values.addon === true ||
       values.npm === true ||
+      values["pg-extension"] === true ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
@@ -18445,6 +18903,29 @@ async function main(): Promise<void> {
       fail(usageOf("build"));
     process.exit(
       buildPython(sessionFor(), file!, values.out, release, debugInfo),
+    );
+  }
+  if (command === "build" && values["pg-extension"] === true) {
+    if (
+      file === undefined ||
+      values.addon === true ||
+      values.npm === true ||
+      values.python === true ||
+      lib !== undefined ||
+      llvm ||
+      values.static === true ||
+      values.target !== undefined ||
+      values.sanitize !== undefined ||
+      values["pgo-instrument"] === true ||
+      values.pgo !== undefined ||
+      values["pgo-from"] !== undefined ||
+      leaks ||
+      profile !== false ||
+      links.length > 0
+    )
+      fail(usageOf("build"));
+    process.exit(
+      buildPgExtension(sessionFor(), file!, values.out, release, debugInfo),
     );
   }
   if (

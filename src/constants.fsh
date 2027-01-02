@@ -11,6 +11,7 @@ import { ARRAY } from "./layout.fsh";
 import { nullPointerMember } from "./sizes.fsh";
 import { made } from "./match.fsh";
 import {
+  ANY_REGEX,
   isLock,
   type ClosureType,
   type ArrayType,
@@ -427,6 +428,62 @@ export class Constants<H extends CodegenHost> {
     return result;
   }
 
+  // Pointer to the 32-bit VM bytecode inside a `fsh_regex` object (after the 24-byte header).
+  regexCode(this: Mut<this>, re: string): string {
+    const code = this.host.temp();
+    this.host.emit(`${code} = getelementptr i8, ptr ${re}, i64 24`);
+    return code;
+  }
+
+  // Runtime `new RegExp(pattern, flags?)`: invokes the pure-Fish compiler helper, wraps its
+  // source, flags, and bytecode in a refcounted `fsh_regex` object, and disposes the temporary.
+  dynamicRegexNew(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    compiledT: ObjectType,
+  ): string {
+    const target = this.host.callOf(e)!;
+    const args = this.transfers().delivered((cg) => {
+      let tr = new Transfers(cg);
+      return [`ptr ${tr.owned(e.args[0]!)}`, `ptr ${tr.owned(e.args[1]!)}`];
+    });
+    const compiled = this.transfers().invoke(
+      target,
+      undefined,
+      args,
+      exprKey(e),
+    )!;
+    const llvmT = this.host.llvm(compiledT);
+    const [src, flg, codeArr, codePtr, codeLen, rx] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
+    this.host.emit(
+      `${src} = extractvalue ${llvmT} ${compiled}, ${this.host.tables.typing.fieldPath(compiledT, "source").join(", ")}`,
+    );
+    this.host.emit(
+      `${flg} = extractvalue ${llvmT} ${compiled}, ${this.host.tables.typing.fieldPath(compiledT, "flags").join(", ")}`,
+    );
+    this.host.emit(
+      `${codeArr} = extractvalue ${llvmT} ${compiled}, ${this.host.tables.typing.fieldPath(compiledT, "code").join(", ")}`,
+    );
+    this.host.emit(`${codePtr} = extractvalue ${ARRAY} ${codeArr}, 0`);
+    this.host.emit(`${codeLen} = extractvalue ${ARRAY} ${codeArr}, 1`);
+    this.host.emit(`call void @fsh_rt_str_retain(ptr ${src})`);
+    this.host.emit(`call void @fsh_rt_str_retain(ptr ${flg})`);
+    this.host.emit(
+      `${rx} = call ptr @fsh_rt_regex_new(ptr ${src}, ptr ${flg}, ptr ${codePtr}, i64 ${codeLen})`,
+    );
+    this.host.dispose(compiled, compiledT);
+    if (!this.host.typed(e))
+      this.host.pending.push({ v: rx, type: ANY_REGEX });
+    return rx;
+  }
+
   // The first match of a regex in s from the code unit `from` on, or null.
   execOf(
     this: Mut<this>,
@@ -439,16 +496,31 @@ export class Constants<H extends CodegenHost> {
     const match = this.host.tables.typing
       .rec(option)
       .members.find((m) => m !== "null") as ObjectType;
-    const groups = this.host.tables.typing.rec(regexT).captures.length + 1;
-    const [out, found, yes] = [
-      this.host.alloca(`[${groups * 2} x i64]`),
-      this.host.temp(),
-      this.host.temp(),
-    ];
+    const isAny = this.host.tables.typing.rec(regexT).any === true;
+    const code = this.regexCode(re);
+    let out: string;
+    let dynamicGroups = "";
+    if (isAny) {
+      const [g32, g64, bytes] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+      ];
+      this.host.emit(`${g32} = load i32, ptr ${code}`);
+      this.host.emit(`${g64} = zext i32 ${g32} to i64`);
+      this.host.emit(`${bytes} = mul i64 ${g64}, 16`);
+      out = this.host.temp();
+      this.host.emit(`${out} = call ptr @fsh_rt_alloc(i64 ${bytes})`);
+      dynamicGroups = g32;
+    } else {
+      const groups = this.host.tables.typing.rec(regexT).captures.length + 1;
+      out = this.host.alloca(`[${groups * 2} x i64]`);
+    }
+    const [found, yes] = [this.host.temp(), this.host.temp()];
     this.host.emit(
       from === "0"
-        ? `${found} = call i32 @fsh_rt_regex_match(ptr ${re}, ptr ${s}, ptr ${out})`
-        : `${found} = call i32 @fsh_rt_regex_match_at(ptr ${re}, ptr ${s}, i64 ${from}, ptr ${out})`,
+        ? `${found} = call i32 @fsh_rt_regex_match(ptr ${code}, ptr ${s}, ptr ${out})`
+        : `${found} = call i32 @fsh_rt_regex_match_at(ptr ${code}, ptr ${s}, i64 ${from}, ptr ${out})`,
     );
     this.host.emit(`${yes} = icmp ne i32 ${found}, 0`);
     const [made, none, done] = [
@@ -458,11 +530,20 @@ export class Constants<H extends CodegenHost> {
     ];
     this.host.emit(`br i1 ${yes}, label %${made}, label %${none}`);
     this.host.startBlock(made);
-    const matchValue2 = this.matchValue(regexT, match, s, out);
+    const matchValue2 = this.matchValue(
+      regexT,
+      match,
+      s,
+      out,
+      "string",
+      dynamicGroups,
+    );
+    if (isAny) this.host.emit(`call void @fsh_rt_free(ptr ${out})`);
     const some = this.host.convert(matchValue2, match, option);
     const filled = this.host.block;
     this.host.emit(`br label %${done}`);
     this.host.startBlock(none);
+    if (isAny) this.host.emit(`call void @fsh_rt_free(ptr ${out})`);
     const nothing = this.host.convert("zeroinitializer", "null", option);
     this.host.emit(`br label %${done}`);
     this.host.startBlock(done);
@@ -483,6 +564,7 @@ export class Constants<H extends CodegenHost> {
     s: string,
     slots: string,
     part: Type = "string",
+    dynamicGroups: string = "",
   ): string {
     const at = (cg: Mut<H>, k: usize) => {
       const [p, v] = [cg.temp(), cg.temp()];
@@ -550,7 +632,28 @@ export class Constants<H extends CodegenHost> {
       let v: string;
       if (/^\d+$/.test(f.name))
         v = capture(this.host, [parseInt(f.name)! as usize], f.type);
-      else if (f.name === "index") v = at(this.host, 0);
+      else if (f.name === "...") {
+        const outArr = this.host.alloca(ARRAY);
+        const elementType = this.host.tables.typing.rec(
+          f.type as ArrayType,
+        ).element;
+        const element = this.host.recOf(elementType);
+        const tagged =
+          element?.kind === "union" &&
+          nullPointerMember(this.host.tables.typing, elementType) === undefined;
+        const tags =
+          tagged && element !== undefined && element.kind === "union"
+            ? [
+                element.members.indexOf("null"),
+                element.members.indexOf("string"),
+              ]
+            : [0, 0];
+        this.host.emit(
+          `call void @fsh_rt_regex_captures(ptr ${outArr}, ptr ${s}, ptr ${slots}, i32 ${dynamicGroups}, i32 ${tagged ? 1 : 0}, i32 ${tags[0]!}, i32 ${tags[1]!})`,
+        );
+        v = this.host.temp();
+        this.host.emit(`${v} = load ${ARRAY}, ptr ${outArr}`);
+      } else if (f.name === "index") v = at(this.host, 0);
       else if (f.name === "input") v = this.host.copied(s, "string");
       else if (f.name === "indices") {
         const pair = this.host.tables.typing.tupleType(["i64", "i64"]);
@@ -608,18 +711,48 @@ export class Constants<H extends CodegenHost> {
       return v;
     };
     let result: string;
-    if (name === "search")
-      result = call(this.host, `i64 @fsh_rt_regex_search(ptr ${re}, ptr ${s})`);
-    else if (
+    if (name === "search") {
+      const code = this.regexCode(re);
+      result = call(
+        this.host,
+        `i64 @fsh_rt_regex_search(ptr ${code}, ptr ${s})`,
+      );
+    } else if (name === "match" && any) {
+      const code = this.regexCode(re);
+      const out = this.host.alloca(ARRAY);
+      const maybeStr = this.host.tables.typing.unionType(["string", "null"]);
+      const arrType = this.host.tables.typing.arrayType(maybeStr);
+      const elementType = this.host.tables.typing.rec(arrType).element;
+      const element = this.host.recOf(elementType);
+      const tagged =
+        element?.kind === "union" &&
+        nullPointerMember(this.host.tables.typing, elementType) === undefined;
+      const tags =
+        tagged && element !== undefined && element.kind === "union"
+          ? [element.members.indexOf("null"), element.members.indexOf("string")]
+          : [0, 0];
+      const found = call(
+        this.host,
+        `i32 @fsh_rt_regex_match_any(ptr ${out}, ptr ${code}, ptr ${s}, i32 ${tagged ? 1 : 0}, i32 ${tags[0]!}, i32 ${tags[1]!})`,
+      );
+      const [yes, list] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${yes} = icmp ne i32 ${found}, 0`);
+      this.host.emit(`${list} = load ${ARRAY}, ptr ${out}`);
+      const v = this.host.temp();
+      const line2 = `${v} = select i1 ${yes}, ${this.host.llvm(type)} ${this.host.convert(list, arrType, type)}, ${this.host.llvm(type)} ${this.host.convert("zeroinitializer", "null", type)}`;
+      this.host.emit(line2);
+      result = v;
+    } else if (
       name === "match" &&
       !this.host.tables.typing.rec(regexT).flags.includes("g")
     )
       result = this.execOf(regexT, type as UnionType, re, s);
     else if (name === "match") {
+      const code = this.regexCode(re);
       const out = this.host.alloca(ARRAY);
       const found = call(
         this.host,
-        `i32 @fsh_rt_regex_match_all(ptr ${out}, ptr ${re}, ptr ${s})`,
+        `i32 @fsh_rt_regex_match_all(ptr ${out}, ptr ${code}, ptr ${s})`,
       );
       const [yes, list] = [this.host.temp(), this.host.temp()];
       this.host.emit(`${yes} = icmp ne i32 ${found}, 0`);
@@ -630,6 +763,7 @@ export class Constants<H extends CodegenHost> {
       this.host.emit(line2);
       result = v;
     } else if (name === "split") {
+      const code = this.regexCode(re);
       const out = this.host.alloca(ARRAY);
       const elementType = this.host.tables.typing.rec(type as ArrayType).element;
       const element = this.host.recOf(elementType);
@@ -643,7 +777,7 @@ export class Constants<H extends CodegenHost> {
       const limit =
         e.args.length > 1 ? this.host.value(e.args[1]!, false) : "-1";
       this.host.emit(
-        `call void @fsh_rt_regex_split(ptr ${out}, ptr ${re}, ptr ${s}, i64 ${limit}, i32 ${tagged ? 1 : 0}, i32 ${tags[0]!}, i32 ${tags[1]!})`,
+        `call void @fsh_rt_regex_split(ptr ${out}, ptr ${code}, ptr ${s}, i64 ${limit}, i32 ${tagged ? 1 : 0}, i32 ${tags[0]!}, i32 ${tags[1]!})`,
       );
       result = this.host.temp();
       this.host.emit(`${result} = load ${ARRAY}, ptr ${out}`);
@@ -671,11 +805,13 @@ export class Constants<H extends CodegenHost> {
     type: Type,
   ): string {
     // A regex whose flags aren't known here says in its program whether it is global.
+    const isAny = this.host.tables.typing.rec(regexT).any === true;
     const global =
       name === "matchAll" ||
+      name === "replaceAll" ||
       this.host.tables.typing.rec(regexT).flags.includes("g")
         ? 1
-        : this.host.tables.typing.rec(regexT).any === true
+        : isAny
           ? -1
           : 0;
     const called = e.args.length > 1 && e.args[1]!.kind === "arrow";
@@ -691,9 +827,15 @@ export class Constants<H extends CodegenHost> {
       name.startsWith("replace") && !called
         ? this.host.value(e.args[1]!, false)
         : undefined;
+    const code = this.regexCode(re);
+    let dynamicGroups = "";
+    if (isAny) {
+      dynamicGroups = this.host.temp();
+      this.host.emit(`${dynamicGroups} = load i32, ptr ${code}`);
+    }
     const it = this.host.temp();
     this.host.emit(
-      `${it} = call ptr @fsh_rt_regex_iter(ptr ${re}, ptr ${s}, i32 ${global})`,
+      `${it} = call ptr @fsh_rt_regex_iter(ptr ${code}, ptr ${s}, i32 ${global})`,
     );
     const list = name === "matchAll" ? this.host.alloca(ARRAY) : undefined;
     if (list !== undefined && list !== "")
@@ -719,6 +861,8 @@ export class Constants<H extends CodegenHost> {
         this.host.tables.typing.rec(type as ArrayType).element as ObjectType,
         s,
         slots,
+        "string",
+        dynamicGroups,
       );
       this.arrays().appended(
         list,
@@ -732,7 +876,14 @@ export class Constants<H extends CodegenHost> {
     else {
       const target = this.host.callOf(e.args[1]!)!;
       const match = this.host.tables.typing.matchType(regexT);
-      const whole = this.matchValue(regexT, match, s, slots);
+      const whole = this.matchValue(
+        regexT,
+        match,
+        s,
+        slots,
+        "string",
+        dynamicGroups,
+      );
       const parts = this.host.tables.typing.elementsOf(match);
       const groups = this.host.tables.typing.field(match, "groups");
       const kept =
@@ -839,9 +990,15 @@ export class Constants<H extends CodegenHost> {
         new CompileError("E0508", (err as RegexSyntaxError).message, 0, 0),
       );
     }
+    const rec = this.host.tables.typing.rec(t);
+    const srcPtr = this.host.text(rec.source);
+    const sortedFlags = [..."dgimsuvy"]
+      .filter((f) => rec.flags.includes(f))
+      .join("");
+    const flagsPtr = this.host.text(sortedFlags);
     const name = `@.regex.${this.host.stableId("regex", key, key)}`;
     this.host.globals.push(
-      `${name} = private unnamed_addr constant [${program.length} x i32] [${program.map((w) => `i32 ${w | 0}`).join(", ")}]`,
+      `${name} = private unnamed_addr constant { i64, ptr, ptr, [${program.length} x i32] } { i64 -1, ptr ${srcPtr}, ptr ${flagsPtr}, [${program.length} x i32] [${program.map((w) => `i32 ${w | 0}`).join(", ")}] }`,
     );
     this.host.regexes.set(key, name);
     return name;

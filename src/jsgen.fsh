@@ -71,6 +71,7 @@ import {
   undigested,
   takenFrom,
 } from "./typing.fsh";
+import { integerMethod } from "./context.fsh";
 import { SHOW, jsMethods, jsRuntime, jsValues, usedOf } from "./jsruntime.fsh";
 import { placeName } from "./comptime.fsh";
 import { brief, jsonFieldsOf } from "./emit.fsh";
@@ -4767,6 +4768,13 @@ class JsEmitter {
 
   /** @throws {CompileError} */
   called(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
+    if (this.checked.tables.dynamicRegexCalls.has(e)) {
+      const p = this.expr(e.args[0]!);
+      const f = e.args.length > 1 ? this.expr(e.args[1]!) : undefined;
+      return f !== undefined && f !== '""'
+        ? `new RegExp(${p}, ${f})`
+        : `new RegExp(${p})`;
+    }
     const callee: Ref<Expr> = e.callee;
     if (callee.kind === "super") {
       const run = this.hir(this.current).callOf(e.id);
@@ -4884,6 +4892,25 @@ class JsEmitter {
     if (this.checked.tables.stringBuilds.has(e))
       return `${this.expr(callee)}(...${this.expr(e.args[0]!)})`;
     this.refuseNative(e);
+    if (this.checked.tables.integerCalls.has(e) && callee.kind === "member") {
+      const named = integerMethod(callee.name);
+      const t = this.integer(this.typeOf(callee.object));
+      if (named !== undefined && t !== undefined) {
+        const [family, op] = named;
+        const rhs = e.args.length > 0 ? this.value(e.args[0]!) : "undefined";
+        const call = `$fsh.intOp(${JSON.stringify(family)}, ${JSON.stringify(op)}, ${this.value(callee.object)}, ${rhs}, ${JSON.stringify(t)}, ${this.place(e)})`;
+        return family === "overflowing" && this.tells()
+          ? `$fsh.tag(${call})`
+          : call;
+      }
+    }
+    if (
+      this.checked.tables.integerConversions.has(e) &&
+      callee.kind === "member" &&
+      callee.object.kind === "ident" &&
+      e.args.length === 1
+    )
+      return `$fsh.intConv(${JSON.stringify(callee.name)}, ${this.value(e.args[0]!)}, ${JSON.stringify(callee.object.name)}, ${this.place(e)})`;
     if (this.checked.tables.kindTests.get(e) === "Array")
       return this.arrayTest(e.args[0]!);
     if (this.checked.tables.kindTests.get(e) === "Error") {
@@ -4904,16 +4931,19 @@ class JsEmitter {
       return `$fsh.most(${JSON.stringify(callee.name)}, [${this.args(e.args)}], ${this.place(e)})`;
     const target = this.hir(this.current).callOf(e.id);
     if (target !== undefined) this.calls(target!, e);
-    // An Error's frames are the native runtime's, so a js build records none and its stack is the
-    // header alone.
+    // An Error captures JS stack frames in dev mode and formats them with its name and message.
     if (target !== undefined && this.bodyAt(target!).start >= STD_BASE) {
       const named = this.bodyAt(target!).name;
       if (named === "__stackCapture" || named === "__stackCaptureFrom")
-        return "[]";
+        return this.release ? "[]" : "$fsh.stack()";
       if (named === "__stackShort") return "false";
       if (named === "__stackText") {
-        const [name, message] = [this.expr(e.args[0]!), this.expr(e.args[1]!)];
-        return `(${message} === "" ? ${name} : ${name} + ": " + ${message})`;
+        const [name, message, frames] = [
+          this.expr(e.args[0]!),
+          this.expr(e.args[1]!),
+          this.expr(e.args[2]!),
+        ];
+        return `$fsh.stackText(${name}, ${message}, ${frames})`;
       }
     }
     const json = this.checked.tables.jsonCalls.get(e);
@@ -5319,6 +5349,30 @@ class JsEmitter {
     if (e.callee.kind !== "member") return undefined;
     const name = e.callee.name;
     const t = this.integer(this.typeOf(e));
+    if (name === "imul" || name === "clz32") {
+      const hasBig = e.args.some((a) => {
+        const at = this.integer(this.typeOf(a));
+        return at !== undefined && heldAs(at!) === "big";
+      });
+      const converted = e.args.map((a) => {
+        const at = this.integer(this.typeOf(a));
+        if (at !== undefined && heldAs(at!) === "big")
+          return name === "imul"
+            ? `Number(BigInt.asIntN(32, ${this.value(a)}))`
+            : `Number(BigInt.asUintN(32, ${this.value(a)}))`;
+        return this.value(a);
+      });
+      const call = `Math.${name}(${converted.join(", ")})`;
+      if (t === "u32" || t === "usize") return `((${call}) >>> 0)`;
+      if (t === "u64" || t === "u128") return `BigInt((${call}) >>> 0)`;
+      if (t === "i128") return `BigInt(${call})`;
+      if (t === "u8") return `((${call}) & 255)`;
+      if (t === "i8") return `(((${call}) << 24) >> 24)`;
+      if (t === "u16") return `((${call}) & 65535)`;
+      if (t === "i16") return `(((${call}) << 16) >> 16)`;
+      if (t === undefined && this.single(e)) return `$fsh.f32(${call})`;
+      return hasBig ? call : undefined;
+    }
     if (
       t !== undefined &&
       (name === "floor" ||
@@ -5451,14 +5505,28 @@ class JsEmitter {
     const built = this.builtIn(this.typeOf(callee.object));
     const toFixed =
       name === "toFixed" && e.args.length === 1 && built === "number";
+    const toPrecision =
+      name === "toPrecision" && e.args.length === 1 && built === "number";
+    const toExponential =
+      name === "toExponential" && e.args.length === 1 && built === "number";
     const toRadix =
       name === "toString" &&
       e.args.length === 1 &&
       (built === "number" || built === "bigint");
+    const bigAsN =
+      !chained &&
+      callee.object.kind === "ident" &&
+      callee.object.name === "BigInt" &&
+      this.hir(this.current).localOf(callee.object.id) === undefined &&
+      (name === "asIntN" || name === "asUintN") &&
+      e.args.length === 2;
     if (
       !writes &&
       !toFixed &&
+      !toPrecision &&
+      !toExponential &&
       !toRadix &&
+      !bigAsN &&
       !(on === "map" && map) &&
       !(
         listed &&
@@ -5477,18 +5545,23 @@ class JsEmitter {
     if (chained && /\b(?:await|yield)\b/.test(args))
       throw this.refused("chainedHelpers", e, [name]);
     const place = this.place(e);
+    if (bigAsN) return `$fsh.${name}(${args}, ${place})`;
     const held = chained ? "$fshO" : object;
     const text = toFixed
       ? `$fsh.toFixed(${held}, ${args}, ${place})`
-      : toRadix
-        ? `$fsh.toRadix(${held}, ${args}, ${place})`
-        : sorts
-          ? `$fsh.sorted(${held}${name === "sort" ? "" : ".slice()"}, ${args})`
-          : folds
-            ? `$fsh.full(${held}, ${place}).${name}(${args})`
-            : name === "with" || name === "reserve"
-              ? `$fsh.${name}(${held}, ${args}, ${place})`
-              : `$fsh.${name}(${held}, ${args}${this.checked.tables.entryUpdates.has(e) ? `, ${place}` : ""})`;
+      : toPrecision
+        ? `$fsh.toPrecision(${held}, ${args}, ${place})`
+        : toExponential
+          ? `$fsh.toExponential(${held}, ${args}, ${place})`
+          : toRadix
+            ? `$fsh.toRadix(${held}, ${args}, ${place}${this.floats(this.typeOf(callee.object)) ? ", true" : ""})`
+            : sorts
+              ? `$fsh.sorted(${held}${name === "sort" ? "" : ".slice()"}, ${args})`
+              : folds
+                ? `$fsh.full(${held}, ${place}).${name}(${args})`
+                : name === "with" || name === "reserve"
+                  ? `$fsh.${name}(${held}, ${args}, ${place})`
+                  : `$fsh.${name}(${held}, ${args}${this.checked.tables.entryUpdates.has(e) ? `, ${place}` : ""})`;
     return chained
       ? `(($fshO) => ($fshO == null ? null : ${text}))(${object})`
       : text;
@@ -5501,10 +5574,7 @@ class JsEmitter {
     const at: Span = { start: e.start, end: e.end };
     if (t.jsCalls.has(e) || t.jsStatics.has(e))
       throw this.refused("npmPackages", at);
-    if (t.integerCalls.has(e)) throw this.refused("integerMethods", at);
     if (t.bitCalls.has(e)) throw this.refused("bits", at);
-    if (t.integerConversions.has(e))
-      throw this.refused("integerConversions", at);
     if (t.floatBits.has(e)) throw this.refused("floatBits", at);
     if (
       t.maths.has(e) &&
@@ -5639,8 +5709,11 @@ class JsEmitter {
     const op = e.op === "++" ? "+" : "-";
     const named = JSON.stringify(t);
     const place = this.place(e);
+    const fast = this.release && (t === "i64" || t === "isize");
     const step = (old: string) =>
-      `$fsh.ar("${op}", ${old}, ${one}, ${named}, ${place})`;
+      fast
+        ? `$fsh.${op === "+" ? "sadd" : "ssub"}(${old}, ${one}, ${place})`
+        : `$fsh.ar("${op}", ${old}, ${one}, ${named}, ${place})`;
     return this.changed(e.operand, step, !e.prefix);
   }
 
@@ -5708,8 +5781,22 @@ class JsEmitter {
     const left = this.value(e.left);
     if (this.inst(this.current).unrun?.has(e.right) === true) return left;
     const right = this.value(e.right);
-    if (t !== undefined && ARITHMETIC.has(op))
+    if (t !== undefined && ARITHMETIC.has(op)) {
+      if (this.release && (t === "i64" || t === "isize") && op !== "**") {
+        const helper =
+          op === "+"
+            ? "sadd"
+            : op === "-"
+              ? "ssub"
+              : op === "*"
+                ? "smul"
+                : op === "/"
+                  ? "sdiv"
+                  : "srem";
+        return `$fsh.${helper}(${left}, ${right}, ${this.place(e)})`;
+      }
       return `$fsh.ar("${op}", ${left}, ${right}, ${JSON.stringify(t)}, ${this.place(e)})`;
+    }
     if (t !== undefined && BITWISE.has(op))
       return `$fsh.bit("${op}", ${left}, ${right}, ${JSON.stringify(t)}, ${this.place(e)})`;
     if (operand !== undefined && SHIFTS.has(op))
@@ -5965,6 +6052,21 @@ class JsEmitter {
       const value = this.value(e.value);
       const place = this.place(e);
       const named = JSON.stringify(t);
+      const fast =
+        this.release &&
+        (t === "i64" || t === "isize") &&
+        ARITHMETIC.has(bare) &&
+        bare !== "**"
+          ? bare === "+"
+            ? "sadd"
+            : bare === "-"
+              ? "ssub"
+              : bare === "*"
+                ? "smul"
+                : bare === "/"
+                  ? "sdiv"
+                  : "srem"
+          : undefined;
       const helper = ARITHMETIC.has(bare)
         ? "ar"
         : BITWISE.has(bare)
@@ -5973,7 +6075,9 @@ class JsEmitter {
       return this.changed(
         target,
         (old: string) =>
-          `$fsh.${helper}("${bare}", ${old}, ${value}, ${named}, ${place})`,
+          fast !== undefined
+            ? `$fsh.${fast}(${old}, ${value}, ${place})`
+            : `$fsh.${helper}("${bare}", ${old}, ${value}, ${named}, ${place})`,
         false,
       );
     }

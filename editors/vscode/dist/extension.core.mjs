@@ -40,7 +40,7 @@ const $fsh = (() => {
   }
   function ar(op, a, b, t, at, verb) {
     const v = verb === undefined ? VERB[op] : verb;
-    if ((op === "/" || op === "%") && (b === 0 || b === 0n)) return panic(op === "/" ? "attempt to divide by zero" : "attempt to calculate the remainder with a divisor of zero", at);
+    if ((op === "/" || op === "%") && (b === 0 || b === 0n)) return panic(t === "bigint" ? "Division by zero" : op === "/" ? "attempt to divide by zero" : "attempt to calculate the remainder with a divisor of zero", at);
     if (SAFE[t] === true) {
       const r = (op === "+" ? a + b : op === "-" ? a - b : op === "*" ? a * b : op === "**" ? a ** b : op === "/" ? (a - (a % b)) / b : a % b) + 0;
       if (!G.Number.isSafeInteger(r) || (t === "usize" && r < 0)) return panic("attempt to " + v + " with overflow", at);

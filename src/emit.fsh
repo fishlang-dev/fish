@@ -74,6 +74,7 @@ export interface CodegenHost extends PrintHost {
   targetFeatures: Set<string>;
   panic: "unwind" | "abort";
   library: boolean;
+  exportPanicHook: string | undefined;
   sources: Source[];
   newlines: Map<string, usize[]>;
   refusals: Map<string, usize>;
@@ -113,6 +114,9 @@ export interface CodegenHost extends PrintHost {
   stackArrays: Set<usize>;
   // Where the Option an optional chain's link reads through lives, and what it is stored as.
   homes: Map<usize, [string, Type]>;
+  // Pre-state `old(...)` slots captured at function entry for `@ensures(...)` runtime checks.
+  contractOldSlots: Map<usize, [string, Type]>;
+  emitContractExit(this: Mut<this>, returnedValue: string | undefined): void;
   // The operand of the `!` or narrowing `as` being evaluated as where its member lives.
   placing: usize | undefined;
   recording: Map<usize, Recording>;
@@ -1631,6 +1635,7 @@ export type Options = {
   release: boolean;
   panic: "unwind" | "abort";
   library?: boolean;
+  exportPanicHook?: string;
   fuzz?: boolean;
   sources?: Source[];
   harness?: boolean;

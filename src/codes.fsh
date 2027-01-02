@@ -875,6 +875,9 @@ function main() {
   E0611: {
     title: "a '@signalSafe' function performs an operation that is not async-signal-safe",
   },
+  E0612: {
+    title: "a verified contract could not be proved or was refuted by the SMT solver",
+  },
   E0609: {
     title: "a '@noPanic' function may panic",
     long: {
@@ -1041,6 +1044,15 @@ To fix it, grant the capability if the package should have it, have the macro ke
   E0913: {
     title:
       "an import of 'build:' with no build script, or a build script that failed",
+  },
+  E0914: {
+    title:
+      "an isolated or sandboxed module using unsafe code, FFI, raw pointers, or an ungranted ambient capability",
+    long: {
+      text: `A module compiled with '--sandbox' or marked isolated in fish.toml runs without ambient authority. It may not use 'unsafe' blocks or expressions, 'declare function', '@c' structs, raw pointers ('Ptr', 'MutPtr', 'ptrOf', 'mutPtrOf', 'nullPtr'), 'rust:' crates, 'npm:'/'pkg:' packages, 'std:ffi', or ambient host capabilities (filesystem, network, process spawning, environment variables, process control, OS metadata, stdio, runtime introspection, or nested execution engines) unless explicitly granted.
+
+To fix it, pass any needed authority explicitly as typed capability parameters (such as interfaces or closures from the host), or explicitly grant the capability with '--allow-cap <name>' or in fish.toml.`,
+    },
   },
 
   E1001: { title: "an operation that needs 'unsafe'" },

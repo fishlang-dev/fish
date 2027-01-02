@@ -475,12 +475,14 @@ function fromWorkspace(
         : given !== undefined
           ? [...given]
           : undefined;
+    const isolated = d.isolated ?? shared.isolated;
     if ("version" in shared)
       deps.push({
         name: d.name,
         start: d.start,
         end: d.end,
         capabilities,
+        isolated,
         version: shared.version,
       });
     else if ("path" in shared) {
@@ -490,6 +492,7 @@ function fromWorkspace(
         start: d.start,
         end: d.end,
         capabilities,
+        isolated,
         path: near !== "" ? near : ".",
       });
     } else if ("git" in shared)
@@ -498,6 +501,7 @@ function fromWorkspace(
         start: d.start,
         end: d.end,
         capabilities,
+        isolated,
         git: shared.git,
         rev: shared.rev,
       });

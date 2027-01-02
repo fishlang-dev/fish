@@ -42,19 +42,20 @@ import {
   type Typing,
   redundantBang,
 } from "./typing.fsh";
-import type {
-  ArrayType,
-  GeneratorType,
-  LiteralType,
-  Numeric,
-  UnionType,
-  ClassType,
-  ClosureType,
-  Field,
-  ObjectType,
-  RefType,
-  RegexType,
-  Type,
+import {
+  ANY_REGEX,
+  type ArrayType,
+  type GeneratorType,
+  type LiteralType,
+  type Numeric,
+  type UnionType,
+  type ClassType,
+  type ClosureType,
+  type Field,
+  type ObjectType,
+  type RefType,
+  type RegexType,
+  type Type,
 } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import {
@@ -215,7 +216,28 @@ export class Coercion<C extends Context> {
       throw catalogued("E0508", "expr.regExpArgs", [], e.start, e.end);
     const known = list.map((a) => knownText(a));
     if (known.some((k) => k === undefined)) {
-      throw catalogued("E0508", "expr.regExpLiterals", [], e.start, e.end);
+      const patternArg = cloneExpr(list[0]!);
+      const flagsArg: Expr =
+        list.length > 1
+          ? cloneExpr(list[1]!)
+          : {
+              id: nextId(this.ctx.tables().ids),
+              kind: "string",
+              value: "",
+              start: e.end,
+              end: e.end,
+            };
+      const call = this.interop().stdHelper(
+        "new RegExp",
+        "regexp compile",
+        [patternArg, flagsArg],
+        e,
+      );
+      const made = this.ctx.tables().rewrites.replace(e, call);
+      const compiled = this.receivers().callMade(made).type as ObjectType;
+      this.ctx.tables().dynamicRegexCalls.setId(made.id, compiled);
+      this.ctx.types().set(made, ANY_REGEX);
+      return ANY_REGEX;
     }
     // Text folded from calls, as `RegExp.escape("a.b")`'s is, stands in their place, so nothing
     // after the check sees a call it never checked.

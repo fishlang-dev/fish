@@ -615,6 +615,22 @@ export class StdCalls<H extends CodegenHost> {
       return this.numbers().bitCall(e, this.host.tables.bitCalls.get(e)!);
     if (this.host.tables.hintCalls.has(e))
       return this.numbers().hintCall(e, this.host.tables.hintCalls.get(e)!);
+    if (this.host.tables.loopInvariants.has(e))
+      return this.numbers().invariantCall(e);
+    if (this.host.tables.contractOlds.has(e)) {
+      const saved = this.host.contractOldSlots.get(e.id);
+      if (saved !== undefined) {
+        const out = this.host.temp();
+        this.host.emit(
+          `${out} = load ${this.host.llvm(saved[1])}, ptr ${saved[0]}`,
+        );
+        return out;
+      }
+      return this.host.value(e.args[0]!, false);
+    }
+    const dynamicRegex = this.host.tables.dynamicRegexCalls.get(e);
+    if (dynamicRegex !== undefined)
+      return this.constants().dynamicRegexNew(e, dynamicRegex);
     if (
       e.callee.kind === "ident" &&
       e.callee.name === "__openapiText" &&
@@ -1462,12 +1478,13 @@ export class StdCalls<H extends CodegenHost> {
           (e.callee as Extract<Expr, { kind: "member" }>).object,
           false,
         );
+        const code = this.constants().regexCode(re);
         const [found, yes] = [this.host.temp(), this.host.temp()];
         const text = this.host.value(e.args[0]!, false);
         const line7 =
           e.args.length > 1
-            ? `${found} = call i32 @fsh_rt_regex_test_at(ptr ${re}, ptr ${text}, i64 ${this.host.value(e.args[1]!, false)})`
-            : `${found} = call i32 @fsh_rt_regex_test(ptr ${re}, ptr ${text})`;
+            ? `${found} = call i32 @fsh_rt_regex_test_at(ptr ${code}, ptr ${text}, i64 ${this.host.value(e.args[1]!, false)})`
+            : `${found} = call i32 @fsh_rt_regex_test(ptr ${code}, ptr ${text})`;
         this.host.emit(line7);
         this.host.emit(`${yes} = icmp ne i32 ${found}, 0`);
         return this.transfers().chained(e, yes, "boolean");

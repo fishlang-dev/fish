@@ -29,10 +29,11 @@ function main() {
   const re = /a/gg;
 }
 // case: regex_runtime
-// error: a regex is compiled while compiling, so 'new RegExp' takes its pattern and flags as string literals; for a pattern known only when the program runs, Fish has no regex
-function main() {
+// expect: true a+
+function main() throws SyntaxError {
   const p = "a+";
   const re = new RegExp(p);
+  console.log(re.test("aaa"), re.source);
 }
 // case: regex_lastindex
 // error: a Fish regex keeps no state, so it has no 'lastIndex'; use 'matchAll' to go through every match
@@ -213,7 +214,7 @@ function main() {
   }
 }
 // case: regex_source_unknown
-// error: 'source' is known from a regex's pattern, which isn't known for a 'RegExp' kept here
+// expect: a
 class Holder {
   re: RegExp;
   constructor(re: RegExp) { this.re = re; }
@@ -283,7 +284,7 @@ function main() {
   console.log(/a{0,60000}b/.test("aab"), /(?:b|){100000}c/.test("c"), /(?:a?){20000}b/.test("aab"));
 }
 // case: regex_exec_unknown_pattern
-// error: 'exec' types its match from the regex's pattern, which isn't known for a 'RegExp' kept here
+// expect: abcdef 0 a f
 class Holder {
   re: RegExp;
   constructor(re: RegExp) { this.re = re; }
@@ -291,15 +292,15 @@ class Holder {
 function main() {
   const h = new Holder(/(a)(b)(c)(d)(e)(f)/);
   const m = h.re.exec("abcdef");
-  if (m !== null) console.log(m[0], m.index);
+  if (m !== null) console.log(m[0], m.index, m[1] ?? "", m[6] ?? "");
 }
 // case: regex_exec_unknown_pattern_returned
-// error: 'exec' types its match from the regex's pattern, which isn't known for a 'RegExp' kept here
+// expect: abcdef 2 a f
 function make(): RegExp { return /(a)(b)(c)(d)(e)(f)/; }
 function main() {
   const r = make();
   const m2 = r.exec("xxabcdef");
-  if (m2 !== null) console.log(m2[0], m2.index);
+  if (m2 !== null) console.log(m2[0], m2.index, m2[1] ?? "", m2[6] ?? "");
 }
 // case: regex_string_methods
 // expect: 1 -1 5
@@ -398,11 +399,11 @@ function main() {
   console.log("a".match("("));
 }
 // case: regex_method_unknown
-// error: 'matchAll' types its matches from the regex's pattern, which isn't known for a 'RegExp' kept here; call it where the regex is written, or pass the regex as a parameter
+// expect: 2
 class H {
   re: RegExp;
   constructor(re: RegExp) { this.re = re; }
-  all(s: string): i64 { return s.matchAll(this.re).length; }
+  all(s: string): i64 { return s.matchAll(this.re).length as i64; }
 }
 function main() {
   console.log(new H(/a/g).all("aa"));

@@ -2573,17 +2573,21 @@ export class Futures<H extends CodegenHost> {
       }
       lines.push(`  ret i32 ${value}`);
     } else lines.push(`  ret ${this.host.llvm(returns)} %r`);
+    const panicCall =
+      this.host.exportPanicHook !== undefined
+        ? `  call void @"${this.host.exportPanicHook!}"()`
+        : "  call void @abort()";
     for (const l of [
       "pad:",
       "  %caught = landingpad { ptr, i32 } cleanup",
-      "  call void @abort()",
+      panicCall,
       "  unreachable",
     ])
       lines.push(l);
     if (
       types.some((t) => cEnumMembers(this.host.tables.typing, t) !== undefined)
     )
-      for (const l of ["bad:", "  call void @abort()", "  unreachable"])
+      for (const l of ["bad:", panicCall, "  unreachable"])
         lines.push(l);
     const weak = this.host.bodyAt(i).weak === true;
     if (viaC) this.exportShim(name, types, returns, weak);

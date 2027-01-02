@@ -1070,6 +1070,13 @@ class Loader {
     path: string,
     s: Ref<Stmt>,
   ): Module {
+    if (
+      (cx.session.sandbox !== undefined && cx.session.sandbox!.enabled) ||
+      (this.fish !== undefined &&
+        this.fish!.length > 0 &&
+        this.fish![0]!.manifest.isolated === true)
+    )
+      throw catalogued("E0914", "isolation.buildScript", [], s.start, s.end);
     const known = this.byPath.get(BUILD_MODULE);
     if (known !== undefined) return known;
     const add = `add a '${BUILD_SCRIPT}' beside fish.toml exporting 'function build(): string'`;
@@ -1205,6 +1212,95 @@ class Loader {
     ownerName: string,
     type: string,
   ): Module {
+    if (
+      cx.session.sandbox !== undefined &&
+      cx.session.sandbox!.enabled &&
+      !cx.session.sandbox!.allowed.includes("fs")
+    )
+      throw catalogued(
+        "E0914",
+        "isolation.embedFile",
+        [specifier],
+        s.start,
+        s.end,
+      );
+    if (this.fish !== undefined && this.fish!.length > 0) {
+      const importerPkg = dependencyOf(this.fish!, path) ?? this.fish![0]!;
+      let blockedByManifest = false;
+      if (
+        this.fish![0]!.manifest.isolated === true &&
+        !this.fish![0]!.manifest.capabilities.includes("fs")
+      ) {
+        blockedByManifest = true;
+      } else if (
+        importerPkg.manifest.isolated === true &&
+        !importerPkg.manifest.capabilities.includes("fs")
+      ) {
+        blockedByManifest = true;
+      } else {
+        // Check whether any ancestor package marks a dependency leading to `importerPkg` isolated without `fs`.
+        for (const p of this.fish!) {
+          let depList: { dir: string; isolated: boolean; grantsFs: boolean }[] =
+            [];
+          for (const d of p.manifest.dependencies) {
+            const dDir = p.deps.get(d.name);
+            if (dDir !== undefined)
+              depList.push({
+                dir: dDir,
+                isolated: d.isolated === true,
+                grantsFs:
+                  d.capabilities !== undefined &&
+                  d.capabilities!.includes("fs"),
+              });
+          }
+          if (p.manifest.devDependencies !== undefined) {
+            for (const d of p.manifest.devDependencies!) {
+              const dDir = p.devDeps.get(d.name);
+              if (dDir !== undefined)
+                depList.push({
+                  dir: dDir,
+                  isolated: d.isolated === true,
+                  grantsFs:
+                    d.capabilities !== undefined &&
+                    d.capabilities!.includes("fs"),
+                });
+            }
+          }
+          for (const entry of depList) {
+            if (!entry.isolated || entry.grantsFs) continue;
+            // BFS from entry.dir to see if importerPkg.dir is reachable.
+            let seen = new Set<string>();
+            let queue: string[] = [entry.dir];
+            while (queue.length > 0) {
+              const cur = queue.pop()!;
+              if (cur === importerPkg.dir) {
+                blockedByManifest = true;
+                break;
+              }
+              if (seen.has(cur)) continue;
+              seen.add(cur);
+              for (const q of this.fish!) {
+                if (q.dir !== cur) continue;
+                for (const nextDir of q.deps.values())
+                  if (!seen.has(nextDir)) queue.push(nextDir);
+                for (const nextDir of q.devDeps.values())
+                  if (!seen.has(nextDir)) queue.push(nextDir);
+              }
+            }
+            if (blockedByManifest) break;
+          }
+          if (blockedByManifest) break;
+        }
+      }
+      if (blockedByManifest)
+        throw catalogued(
+          "E0914",
+          "isolation.embedFile",
+          [specifier],
+          s.start,
+          s.end,
+        );
+    }
     const target = join(dirname(path), specifier);
     cx.looked.push(resolve(target));
     if (!existsSync(target) || !statSync(target).isFile())

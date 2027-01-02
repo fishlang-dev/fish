@@ -42,10 +42,12 @@ import {
   startOf,
   type Source,
 } from "./diag.fsh";
+import { cloneExpr } from "./rebuild.fsh";
 import {
   FILE_SPAN,
   fileIndexAt,
   stdModuleAt,
+  textAt,
   writtenAt,
 } from "./program.fsh";
 import {
@@ -296,6 +298,7 @@ class Codegen implements PrintHost, CodegenHost {
   overflowWraps: boolean;
   panic: "unwind" | "abort";
   library: boolean;
+  exportPanicHook: string | undefined;
   sources: Source[];
   // Where each line of each file starts, by the file, so a place is found without rescanning it.
   newlines: Map<string, usize[]>;
@@ -438,6 +441,8 @@ class Codegen implements PrintHost, CodegenHost {
   lasting = false;
   // The slot a value a loop's choice makes is kept in while the loop runs, by its expression's id.
   loopHomes: Map<usize, string> = new Map<usize, string>();
+  // Pre-state `old(...)` slots captured at function entry for `@ensures(...)` runtime checks.
+  contractOldSlots: Map<usize, [string, Type]> = new Map<usize, [string, Type]>();
   jsonWriters: TypeMap<Type, string>;
   jsonReaders: TypeMap<Type, string>;
   inspectors: TypeMap<Type, string>;
@@ -557,6 +562,7 @@ class Codegen implements PrintHost, CodegenHost {
     this.release = options.release;
     this.panic = options.panic;
     this.library = options.library ?? false;
+    this.exportPanicHook = options.exportPanicHook;
     this.hotPatch = options.hotPatch === true && !(options.library ?? false);
     this.hotPatchSlots = new Map<string, string>();
     this.fnReach = options.fnReach === true && !(options.library ?? false);
@@ -1368,6 +1374,7 @@ class Codegen implements PrintHost, CodegenHost {
         const statements = this.tables.arenas.takeTree(tree);
         try {
           this.statements().closedHere();
+          this.emitContractEntry(instance);
           for (const each of statements) this.statements().statement(each);
         } finally {
           this.tables.arenas.setTree(tree, statements);
@@ -1379,9 +1386,10 @@ class Codegen implements PrintHost, CodegenHost {
           end: this.bodyAt(instance).end,
         };
         // The last block is unreachable when every path returned; the checker guarantees it for values.
-        if (type === "void" || this.resuming !== undefined)
+        if (type === "void" || this.resuming !== undefined) {
+          if (this.resuming === undefined) this.emitContractExit(undefined);
           this.futures().leave(undefined);
-        else this.emit("unreachable");
+        } else this.emit("unreachable");
         if (this.resuming !== undefined) {
           // Each `next()` or poll goes on from where the last stopped: the start, a `yield` or an
           // `await`, or the end. A finished future is never polled again.
@@ -1667,12 +1675,18 @@ class Codegen implements PrintHost, CodegenHost {
       this.release && !this.leaks && !this.heapProfile && !this.ownership
         ? withAllocatorAttrs(baseRuntimeDecls)
         : baseRuntimeDecls;
+    const panicHookDecl: string[] =
+      this.exportPanicHook !== undefined &&
+      !definedByStart.has(this.exportPanicHook!)
+        ? [`declare void @"${this.exportPanicHook!}"() noreturn`]
+        : [];
     const module = [
       ...this.globals.toSorted(),
       ...abort,
       ...cShimText(this.cLines, this.cShims),
       "",
       ...runtimeDecls,
+      ...panicHookDecl,
       ...[...this.intrinsics]
         .filter((line) => !this.foreign.has(/@([\w.]+)\(/.exec(line)![1]!))
         .toSorted(),
@@ -6546,6 +6560,109 @@ class Codegen implements PrintHost, CodegenHost {
 
   slot(this: Mut<this>, local: LocalId): string {
     return this.statements().slot(local);
+  }
+
+  // Emits `@requires(...)` runtime checks and captures `old(...)` pre-state slots at function entry.
+  // `@requires(...)` is always enforced at runtime (callers may be uncontracted); `@ensures(...)`
+  // and `@invariant(...)` checks are elided in release builds when statically proved.
+  emitContractEntry(this: Mut<this>, instance: InstanceId): void {
+    this.contractOldSlots.clear();
+    const count =
+      this.bodyAt(instance).contracts === undefined
+        ? (0 as usize)
+        : this.bodyAt(instance).contracts!.length;
+    if (count === 0) return;
+    const elidePost =
+      this.release && this.tables.verifiedContracts.has(instance);
+    const resLocal = this.inst(instance).resultLocal;
+    const isMethod =
+      this.bodyAt(instance).self !== undefined &&
+      !this.bodyAt(instance).self!.constructor;
+    if (!elidePost && resLocal !== undefined) {
+      const resType = this.loc(resLocal).type;
+      const resSlot = this.slot(resLocal);
+      this.allocas.push(`  ${resSlot} = alloca ${this.llvm(resType)}`);
+    }
+    // Pass 1: enforce all `@requires` (always) and method-entry `@invariant` (unless proved in release)
+    // before evaluating any `old(...)` expressions.
+    for (let i: usize = 0; i < count; i++) {
+      const clKind = this.bodyAt(instance).contracts![i]!.kind;
+      const clStart = this.bodyAt(instance).contracts![i]!.start;
+      const clEnd = this.bodyAt(instance).contracts![i]!.end;
+      if (clKind === "requires" || (clKind === "invariant" && isMethod && !elidePost)) {
+        const expr = cloneExpr(this.bodyAt(instance).contracts![i]!.expr);
+        this.emitContractCheck(clKind, expr, { start: clStart, end: clEnd });
+      }
+    }
+    // Pass 2: capture `old(...)` pre-state slots for `@ensures` runtime checks.
+    if (!elidePost) {
+      for (let i: usize = 0; i < count; i++) {
+        const clKind = this.bodyAt(instance).contracts![i]!.kind;
+        if (clKind === "ensures") {
+          const expr = cloneExpr(this.bodyAt(instance).contracts![i]!.expr);
+          walk({ of: "expr", node: expr }, (n) => {
+            if (
+              n.of === "expr" &&
+              n.node.kind === "call" &&
+              this.tables.contractOlds.has(n.node) &&
+              n.node.args.length === 1
+            ) {
+              const inner = cloneExpr(n.node.args[0]!);
+              const val = this.value(inner, false);
+              const t = this.valueType(inner);
+              const slot = this.temp();
+              this.allocas.push(`  ${slot} = alloca ${this.llvm(t)}`);
+              this.emit(`store ${this.llvm(t)} ${val}, ptr ${slot}`);
+              this.contractOldSlots.set(n.node.id, [slot, t]);
+            }
+          });
+        }
+      }
+    }
+  }
+
+  // Emits `@ensures(...)` and class `@invariant(...)` runtime checks before returning.
+  emitContractExit(this: Mut<this>, returnedValue: string | undefined): void {
+    const instance = this.current;
+    const count =
+      this.bodyAt(instance).contracts === undefined
+        ? (0 as usize)
+        : this.bodyAt(instance).contracts!.length;
+    if (count === 0) return;
+    if (this.release && this.tables.verifiedContracts.has(instance)) return;
+    const resLocal = this.inst(instance).resultLocal;
+    if (returnedValue !== undefined && resLocal !== undefined) {
+      const resType = this.loc(resLocal).type;
+      const resSlot = this.slot(resLocal);
+      this.emit(`store ${this.llvm(resType)} ${returnedValue}, ptr ${resSlot}`);
+    }
+    for (let i: usize = 0; i < count; i++) {
+      const clKind = this.bodyAt(instance).contracts![i]!.kind;
+      const clStart = this.bodyAt(instance).contracts![i]!.start;
+      const clEnd = this.bodyAt(instance).contracts![i]!.end;
+      if (clKind === "ensures" || clKind === "invariant") {
+        const expr = cloneExpr(this.bodyAt(instance).contracts![i]!.expr);
+        this.emitContractCheck(clKind, expr, { start: clStart, end: clEnd });
+      }
+    }
+  }
+
+  private emitContractCheck(
+    this: Mut<this>,
+    kind: string,
+    expr: Ref<Expr>,
+    at: Span,
+  ): void {
+    const holds = this.value(expr, false);
+    const [fail, ok] = [this.label(), this.label()];
+    this.emit(`br i1 ${holds}, label %${ok}, label %${fail}`);
+    this.startBlock(fail);
+    const place = this.where(at);
+    const text = textAt(this.tables.files, { start: expr.start, end: expr.end });
+    const line = `call void @fsh_rt_panic(ptr ${this.cString(`panicked at ${place}:\ncontract failed (${kind}): ${text}\n`)})`;
+    this.transfers().unwinding(line);
+    this.emit("unreachable");
+    this.startBlock(ok);
   }
 
   statement(this: Mut<this>, s: Ref<Stmt>): void {

@@ -100,7 +100,6 @@ import {
   stringMethods,
   tuplePartsNow,
   typedElement,
-  untypedMatches,
   voidStands,
 } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
@@ -467,14 +466,7 @@ export class Library<C extends Context> {
         e.end,
       );
     }
-    // What these give, or whether they may run, depends on the flags, which a 'RegExp' kept here
-    // doesn't show.
-    if (
-      !typed &&
-      (name === "match" || name === "matchAll" || name === "replaceAll")
-    )
-      throw untypedMatches(what, e);
-    if ((name === "matchAll" || name === "replaceAll") && !global)
+    if (typed && (name === "matchAll" || name === "replaceAll") && !global)
       throw catalogued(
         "E0508",
         "expr.regexNeedsGlobal",
@@ -482,7 +474,6 @@ export class Library<C extends Context> {
         e.args[0]!.start,
         e.args[0]!.end,
       );
-    if (name === "matchAll" && !typed) throw untypedMatches(what, e);
     if (name === "split" && e.args.length > 1) {
       const t = this.ctx.read(e.args[1]!);
       if (
@@ -524,9 +515,9 @@ export class Library<C extends Context> {
     this: Mut<this>,
     given: Ref<Expr>,
     rx: RegexType,
-    typed: boolean,
-    what: string,
-    call: Ref<Call>,
+    _typed: boolean,
+    _what: string,
+    _call: Ref<Call>,
   ): Type {
     if (given.kind !== "arrow") {
       const t = this.ctx.read(given);
@@ -558,7 +549,6 @@ export class Library<C extends Context> {
       if (t !== "string") this.ctx.coerce(given, t, "string", "");
       return "string";
     }
-    if (!typed) throw untypedMatches(what, call);
     const match = this.ctx.tables().typing.matchType(rx);
     const groups = this.typing().field(match, "groups")?.type;
     let params: Type[] = ["string"];
@@ -3421,7 +3411,7 @@ export class Library<C extends Context> {
     e: Ref<Call>,
     callee: Ref<Extract<Expr, { kind: "member" }>>,
     t: RegexType,
-    generic: boolean,
+    _generic: boolean,
   ): { type: Type; what: string } {
     const what = `'${callee.name}'`;
     const at = callee.name === "testAt" || callee.name === "execAt";
@@ -3491,15 +3481,6 @@ export class Library<C extends Context> {
     const arg3675_1 = this.ctx.held().types.get(callee.object)!;
     this.coercion().loaded(callee.object, arg3675_1);
     const exec = callee.name === "exec" || callee.name === "execAt";
-    if (exec && this.typing().rec(t).any !== undefined && !generic) {
-      throw catalogued(
-        "E0508",
-        "expr.regexMatchUnknown",
-        [what],
-        e.start,
-        e.end,
-      );
-    }
     this.ctx
       .tables()
       .regexCalls.setId(
@@ -3529,27 +3510,14 @@ export class Library<C extends Context> {
       : undefined;
   }
 
-  // `re.source`, `re.flags` and the flag properties, known from its type.
+  // `re.source`, `re.flags` and the flag properties, known from its type or read from a runtime regex.
   /** @throws {CompileError} */
   regexMember(
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "member" }>>,
     t: RegexType,
-    generic: boolean,
+    _generic: boolean,
   ): Type {
-    if (
-      this.typing().rec(t).any !== undefined &&
-      !generic &&
-      (e.name === "source" || e.name === "flags" || e.name in REGEX_FLAGS)
-    ) {
-      throw catalogued(
-        "E0508",
-        "expr.regexPropertyUnknown",
-        [e.name],
-        e.start,
-        e.end,
-      );
-    }
     if (e.name === "source" || e.name === "flags") return "string";
     if (e.name in REGEX_FLAGS) return "boolean";
     if (e.name === "lastIndex")

@@ -616,6 +616,8 @@ export class ContextState {
   unsafe: boolean = false;
   // The `cString(...)` calls written straight as a C function's arguments.
   cArgs: NodeSet<Expr> = new NodeSet<Expr>();
+  // Whether the checker is currently inside an `@ensures(...)` contract expression.
+  inEnsures: boolean = false;
 }
 
 // How deep a body's check stands where a statement of it starts, for one that fails part way.
@@ -1228,9 +1230,15 @@ export function regexStringType(
 ): Type {
   if (name === "search") return "i64";
   if (name === "match") {
-    const each: Type = typing.rec(rx).flags.includes("g")
-      ? typing.arrayType("string")
-      : typing.matchType(rx);
+    let each: Type;
+    if (unknown) {
+      const elem = typing.unionType(["string", "null"]);
+      each = typing.arrayType(elem);
+    } else if (typing.rec(rx).flags.includes("g")) {
+      each = typing.arrayType("string");
+    } else {
+      each = typing.matchType(rx);
+    }
     return typing.unionType([each, "null"]);
   }
   if (name === "matchAll") {

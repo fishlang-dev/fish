@@ -202,6 +202,12 @@ export const DEPENDENCY_KEY_SPECS: ManifestKeySpec[] = [
     values: CAPABILITY_VALUES.clone(),
   },
   {
+    name: "isolated",
+    doc: "Set to `true` to enforce strict sandbox isolation on this dependency and its transitive dependencies.",
+    valueType: "boolean",
+    values: BOOLEAN_VALUES.clone(),
+  },
+  {
     name: "workspace",
     doc: "Set to `true` to inherit this dependency's source from `[workspace.dependencies]`.",
     valueType: "boolean",
@@ -306,6 +312,12 @@ export const MANIFEST_SECTIONS: ManifestSectionSpec[] = [
         doc: "Capabilities this package uses (`\"net\"`, `\"fs\"`, `\"ffi\"`, `\"unsafe\"`, `\"spawn\"`). Dependents must grant these.",
         valueType: "string[]",
         values: CAPABILITY_VALUES.clone(),
+      },
+      {
+        name: "isolated",
+        doc: "Set to `true` to enforce strict sandbox isolation on this package.",
+        valueType: "boolean",
+        values: BOOLEAN_VALUES.clone(),
       },
       {
         name: "include",
@@ -553,6 +565,48 @@ export const MANIFEST_SECTIONS: ManifestSectionSpec[] = [
         name: "allowPackages",
         doc: "CamelCase alias for `allow-packages`.",
         valueType: "string[]",
+      },
+    ],
+  },
+  {
+    name: "app",
+    doc: "Desktop webview application settings for `fishc build --app`.",
+    keys: [
+      {
+        name: "title",
+        doc: "Window title and display name for the desktop application.",
+        valueType: "string",
+      },
+      {
+        name: "identifier",
+        doc: "Reverse-DNS bundle identifier, e.g. `\"com.example.myapp\"`.",
+        valueType: "string",
+      },
+      {
+        name: "bundle-id",
+        doc: "Alias for `identifier`.",
+        valueType: "string",
+      },
+      {
+        name: "width",
+        doc: "Initial window width in pixels (integer from 100 to 16384, defaults to 1024).",
+        valueType: "integer",
+      },
+      {
+        name: "height",
+        doc: "Initial window height in pixels (integer from 100 to 16384, defaults to 768).",
+        valueType: "integer",
+      },
+      {
+        name: "resizable",
+        doc: "Whether the application window can be resized (defaults to `true`).",
+        valueType: "boolean",
+        values: BOOLEAN_VALUES.clone(),
+      },
+      {
+        name: "icon",
+        doc: "Relative path to an application icon file inside the package.",
+        valueType: "string",
       },
     ],
   },

@@ -736,3 +736,72 @@ int fsh_rt_regex_match_all(fsh_array *out, const int32_t *code, fsh_str *s) {
   fsh_rt_regex_close(it);
   return out->length > 0;
 }
+
+// Refcounted regex object header: compile-time constants have count < 0 and are immortal;
+// runtime-compiled regexes start with count = 1 and own their source and flags strings.
+typedef struct {
+  int64_t count;
+  fsh_str *source;
+  fsh_str *flags;
+  int32_t code[];
+} fsh_regex;
+
+// Allocates a runtime regex object taking ownership of the caller-retained source and flags.
+fsh_regex *fsh_rt_regex_new(fsh_str *source, fsh_str *flags, const int32_t *code, int64_t length) {
+  if (length < 4 || length > (INT64_MAX - (int64_t)sizeof(fsh_regex)) / (int64_t)sizeof(int32_t))
+    fsh_rt_panic("invalid regex program length");
+  fsh_regex *rx = fsh_rt_alloc((int64_t)sizeof(fsh_regex) + length * (int64_t)sizeof(int32_t));
+  rx->count = 1;
+  rx->source = source;
+  rx->flags = flags;
+  memcpy(rx->code, code, (size_t)length * sizeof(int32_t));
+  return rx;
+}
+
+void fsh_rt_regex_retain(fsh_regex *rx) {
+  if (rx && __atomic_load_n(&rx->count, __ATOMIC_RELAXED) >= 0)
+    __atomic_fetch_add(&rx->count, 1, __ATOMIC_RELAXED);
+}
+
+void fsh_rt_regex_release(fsh_regex *rx) {
+  if (rx && __atomic_load_n(&rx->count, __ATOMIC_RELAXED) >= 0 &&
+      __atomic_sub_fetch(&rx->count, 1, __ATOMIC_ACQ_REL) == 0) {
+    fsh_rt_str_release(rx->source);
+    fsh_rt_str_release(rx->flags);
+    fsh_rt_free(rx);
+  }
+}
+
+// Builds the `(string | null)[]` array of capture groups 1..groups-1 from matched slots.
+void fsh_rt_regex_captures(fsh_array *out, fsh_str *s, const int64_t *slots, int32_t groups, int32_t tagged, int32_t null_tag, int32_t string_tag) {
+  out->data = NULL;
+  out->length = out->capacity = 0;
+  for (int32_t g = 1; g < groups; g++) {
+    int64_t from = slots[g * 2], to = slots[g * 2 + 1];
+    fsh_rx_list_push(out, from < 0 ? NULL : fsh_rt_str_slice(s, from, to, 1), tagged, null_tag, string_tag);
+  }
+}
+
+// s.match(re) for a runtime RegExp whose flags are not known at compile time:
+// with 'g' returns all full matches; without 'g' returns [match, cap1, ...] with null for unmatched groups.
+int fsh_rt_regex_match_any(fsh_array *out, const int32_t *code, fsh_str *s, int32_t tagged, int32_t null_tag, int32_t string_tag) {
+  out->data = NULL;
+  out->length = out->capacity = 0;
+  if (code[2] & 32) {
+    fsh_rx_iter *it = fsh_rt_regex_iter(code, s, 1);
+    while (fsh_rt_regex_next(it)) fsh_rx_list_push(out, fsh_rt_regex_capture(it, 0), tagged, null_tag, string_tag);
+    fsh_rt_regex_close(it);
+    return out->length > 0;
+  }
+  int32_t groups = code[0];
+  int64_t *slots = fsh_rt_alloc((int64_t)groups * 2 * (int64_t)sizeof(int64_t));
+  int matched = fsh_rt_regex_match(code, s, slots);
+  if (matched) {
+    for (int32_t g = 0; g < groups; g++) {
+      int64_t from = slots[g * 2], to = slots[g * 2 + 1];
+      fsh_rx_list_push(out, from < 0 ? NULL : fsh_rt_str_slice(s, from, to, 1), tagged, null_tag, string_tag);
+    }
+  }
+  fsh_rt_free(slots);
+  return matched;
+}

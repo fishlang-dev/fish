@@ -114,6 +114,10 @@ export const ENGLISH: Record<string, string> = {
   "parser.constantTimeArg": "'@constantTime' takes no arguments",
   "parser.signalSafe": "'@signalSafe' marks a function, method, or 'declare function'",
   "parser.signalSafeArg": "'@signalSafe' takes no arguments",
+  "parser.contractArg": "'@{0}' takes one boolean expression, as in '@{0}(x > 0)'",
+  "parser.contractTarget": "'@{0}' marks a function, method, or constructor with a body",
+  "parser.contractAsync": "'@{0}' cannot mark an 'async' function or method",
+  "parser.invariantTarget": "'@invariant' marks a class",
   "parser.markNames":
     "'@{0}' takes the names of warnings as strings, as in '@{0}(\"unused\")'",
   "parser.inlineArg":
@@ -4447,6 +4451,36 @@ export const ENGLISH: Record<string, string> = {
     "the package '{0}' uses {1} here, by {2}, and its fish.toml states no capabilities list; add one under [package] naming what it uses, as in capabilities = [{3}]",
   "capabilities.unlistedThrough":
     "the package '{0}' uses {1} here, through its dependency '{4}', by {2}, and its fish.toml states no capabilities list; add one under [package] naming what it uses, as in capabilities = [{3}]",
+  "isolation.unsafeBlock":
+    "isolated code may not use an unsafe block (capability 'unsafe' is denied in sandbox mode)",
+  "isolation.unsafeExpr":
+    "isolated code may not use an unsafe expression (capability 'unsafe' is denied in sandbox mode)",
+  "isolation.rawPointer":
+    "isolated code may not use raw pointer '{0}' (capability 'unsafe' is denied in sandbox mode)",
+  "isolation.cFunction":
+    "isolated code may not declare foreign function '{0}' (capability 'ffi' is denied in sandbox mode)",
+  "isolation.cDeclare":
+    "isolated code may not use ambient declare declaration '{0}' (capability 'ffi' is denied in sandbox mode)",
+  "isolation.cStruct":
+    "isolated code may not declare @c struct '{0}' (capability 'ffi' is denied in sandbox mode)",
+  "isolation.initHook":
+    "isolated code may not use '@init' startup hook '{0}' (capability 'process-control' is denied in sandbox mode)",
+  "isolation.weakSymbol":
+    "isolated code may not use '@weak' symbol override '{0}' (capability 'ffi' is denied in sandbox mode)",
+  "isolation.buildScript":
+    "isolated code may not import 'build:' build scripts (arbitrary host build execution is denied in sandbox mode)",
+  "isolation.embedFile":
+    "isolated code may not embed host file '{0}' via import attributes (requires capability 'fs', which is not granted)",
+  "isolation.importCrate":
+    "isolated code may not import Rust crate '{0}' (capability 'ffi' is denied in sandbox mode)",
+  "isolation.importNpm":
+    "isolated code may not import npm package '{0}' (capability 'ffi' is denied in sandbox mode)",
+  "isolation.import":
+    "isolated code may not import '{0}' (requires capability '{1}', which is not granted; pass authority as a typed parameter or grant it explicitly)",
+  "isolation.name":
+    "isolated code may not use '{0}' (requires capability '{1}', which is not granted; pass authority as a typed parameter or grant it explicitly)",
+  "isolation.unclassified":
+    "isolated code may not use '{0}', which is not classified as pure for sandboxed execution",
   "parseargs.camelCase":
     "'parseArgs<T>()' reads fields named in camelCase, which it gives as --kebab-case options; '{0}' isn't",
   "parseargs.defaultArray":
@@ -5174,6 +5208,40 @@ export const ENGLISH: Record<string, string> = {
     "'@signalSafe' function '{0}' may panic here ({1}); panics allocate, lock stderr, and unwind",
   "ss.lazy":
     "'@signalSafe' function '{0}' cannot read lazy or runtime-initialized const '{1}'",
+  "check.contractBoolean":
+    "'@{0}' condition must be a boolean, not '{1}'",
+  "expr.invariantArgs":
+    "'invariant' takes one boolean expression, as in 'invariant(i >= 0)'",
+  "expr.invariantBoolean":
+    "'invariant' condition must be a boolean, not '{0}'",
+  "expr.oldArgs":
+    "'old' takes one expression, as in 'old(x)'",
+  "expr.oldOutsideEnsures":
+    "'old(...)' can only be used inside '@ensures(...)'",
+  "expr.oldNonCopy":
+    "'old(...)' requires a Copy type (such as an integer or boolean), not '{0}'",
+  "contract.refuted":
+    "contract '{0}' on '{1}' does not hold",
+  "contract.refutedWithModel":
+    "contract '{0}' on '{1}' does not hold (counterexample: {2})",
+  "contract.overflowRefuted":
+    "arithmetic '{0}' in '{1}' may overflow its integer range",
+  "contract.overflowRefutedWithModel":
+    "arithmetic '{0}' in '{1}' may overflow its integer range (counterexample: {2})",
+  "contract.divZeroRefuted":
+    "division or remainder in '{0}' may divide by zero or overflow",
+  "contract.divZeroRefutedWithModel":
+    "division or remainder in '{0}' may divide by zero or overflow (counterexample: {1})",
+  "contract.boundsRefuted":
+    "array index in '{0}' may be out of bounds",
+  "contract.boundsRefutedWithModel":
+    "array index in '{0}' may be out of bounds (counterexample: {1})",
+  "contract.solverMissing":
+    "SMT solver 'z3' was not found on PATH; contracts on '{0}' will be checked at runtime",
+  "contract.unproved":
+    "SMT solver could not prove contract '{0}' on '{1}' ({2}); falling back to runtime check",
+  "contract.unsupported":
+    "contract verification on '{0}' encountered an unsupported construct ({1}); falling back to runtime check",
   "nopanic.assertion":
     "'@noPanic' function '{0}' may panic here: this assertion can't be proven to hold",
   "nopanic.await":
