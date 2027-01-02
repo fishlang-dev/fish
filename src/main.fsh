@@ -232,6 +232,7 @@ import {
 import { pythonOf, PYTHON_SHIM_C } from "./python.fsh";
 import { componentOf } from "./component.fsh";
 import { JNI_SHIM_C, mobileOf, typeName, type Mobile } from "./mobile.fsh";
+import { desktopBundleOf, resolveAppSpec } from "./desktop.fsh";
 import {
   bareMetalRefusal,
   boardSource,
@@ -12623,6 +12624,151 @@ function witFile(file: string): never {
   return process.exit(0);
 }
 
+// `fishc build --app`: packages a Fish HTTP/JSX server binary together with a native system
+// webview launcher (macOS .app bundle with WKWebView, Linux WebKitGTK, or Windows WebView2).
+/** @throws {IoError} */
+function buildDesktopApp(
+  session: BuildSession,
+  file: string,
+  manifest: Ref<Manifest | undefined>,
+  out: string | undefined,
+  release: boolean,
+  debug: boolean,
+): i64 {
+  const src = readFileSync(file, "utf8");
+  const spec = resolveAppSpec(file, manifest);
+  const bundle = desktopBundleOf(spec);
+  const dir = scratchDir("fishc-desktop-");
+  try {
+    let warnings: CompileError[];
+    if (process.platform === "darwin") {
+      const bundleDir =
+        out !== undefined
+          ? out.endsWith(".app")
+            ? resolve(out)
+            : join(resolve(out), `${spec.name}.app`)
+          : join(dirname(resolve(file)), `${spec.name}.app`);
+      const contentsDir = join(bundleDir, "Contents");
+      const macosDir = join(contentsDir, "MacOS");
+      const resourcesDir = join(contentsDir, "Resources");
+      mkdirSync(macosDir, { recursive: true });
+      mkdirSync(resourcesDir, { recursive: true });
+      writeFileSync(join(contentsDir, "Info.plist"), bundle.infoPlist);
+      if (spec.icon !== undefined) {
+        const iconBase =
+          manifest !== undefined ? manifest!.dir : dirname(resolve(file));
+        const iconSrc = join(iconBase, spec.icon!);
+        if (existsSync(iconSrc)) {
+          writeFileSync(
+            join(resourcesDir, basename(spec.icon!)),
+            readFileSync(iconSrc),
+          );
+        }
+      }
+      const serverOut = join(macosDir, `${spec.name}-server`);
+      warnings = build(
+        session,
+        file,
+        serverOut,
+        release,
+        "unwind",
+        [],
+        hostTarget(),
+        false,
+        debug,
+      );
+      const hostSrc = join(dir, "host.m");
+      writeFileSync(hostSrc, bundle.macosHostM);
+      const hostOut = join(macosDir, spec.name);
+      let ccArgs: string[] = [
+        "clang",
+        "-fobjc-arc",
+        release ? "-O2" : "-O0",
+      ];
+      if (debug) ccArgs.push("-g");
+      ccArgs.push(hostSrc);
+      ccArgs.push("-framework");
+      ccArgs.push("Cocoa");
+      ccArgs.push("-framework");
+      ccArgs.push("WebKit");
+      ccArgs.push("-o");
+      ccArgs.push(hostOut);
+      run(ccArgs);
+      console.log(bundleDir);
+    } else if (process.platform === "linux") {
+      const outDir = resolve(
+        out ?? join(dirname(resolve(file)), `${spec.name}-app`),
+      );
+      mkdirSync(outDir, { recursive: true });
+      const serverOut = join(outDir, `${spec.name}-server`);
+      warnings = build(
+        session,
+        file,
+        serverOut,
+        release,
+        "unwind",
+        [],
+        hostTarget(),
+        false,
+        debug,
+      );
+      writeFileSync(join(outDir, `${spec.name}.desktop`), bundle.linuxDesktopEntry);
+      const hostSrc = join(dir, "host.c");
+      writeFileSync(hostSrc, bundle.linuxHostC);
+      let pkgFlags: string[] | undefined = undefined;
+      for (const pkg of ["webkit2gtk-4.1", "webkit2gtk-4.0"]) {
+        const probe = spawnSync("pkg-config", ["--cflags", "--libs", pkg, "gtk+-3.0"]);
+        if (probe.status === 0) {
+          const raw = new TextDecoder().decode(probe.stdout).trim();
+          if (raw !== "") {
+            pkgFlags = raw.split(/\s+/).filter((s) => s !== "");
+            break;
+          }
+        }
+      }
+      if (pkgFlags !== undefined) {
+        let ccArgs: string[] = ["clang", release ? "-O2" : "-O0"];
+        if (debug) ccArgs.push("-g");
+        ccArgs.push(hostSrc);
+        ccArgs.push("-o");
+        ccArgs.push(join(outDir, spec.name));
+        for (const f of pkgFlags!) ccArgs.push(f);
+        run(ccArgs);
+      } else {
+        writeFileSync(join(outDir, `${spec.name}-host.c`), bundle.linuxHostC);
+      }
+      console.log(outDir);
+    } else {
+      const outDir = resolve(
+        out ?? join(dirname(resolve(file)), `${spec.name}-app`),
+      );
+      mkdirSync(outDir, { recursive: true });
+      const serverOut = join(outDir, `${spec.name}-server.exe`);
+      warnings = build(
+        session,
+        file,
+        serverOut,
+        release,
+        "unwind",
+        [],
+        hostTarget(),
+        false,
+        debug,
+      );
+      writeFileSync(join(outDir, `${spec.name}-host.cpp`), bundle.windowsHostCpp);
+      console.log(outDir);
+    }
+    for (const w of warnings) console.error(painted(w, file, src, "warning"));
+    return 0;
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, src));
+    else console.error((e as { message: string }).message);
+    return 1;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // `fishc build --mobile ios|android|react-native`: the file's exports as a module an app calls, in
 // `<name>-<platform>` beside it unless `out` says where. A panic aborts, since unwinding into Swift
 // or JNI frames is undefined. Gives the exit code.
@@ -13390,6 +13536,8 @@ async function main(): Promise<void> {
   const linting = given.find((a) => !a.startsWith("-")) === "lint";
   const benching = given.find((a) => !a.startsWith("-")) === "bench";
   const envCmd = given.find((a) => !a.startsWith("-")) === "env";
+  // build's --app is a boolean flag while trace-to-test's takes a file[:function] value.
+  const building = given.find((a) => !a.startsWith("-")) === "build";
   // load's --json takes an output file path, while other commands' --json is a boolean flag.
   const loading = given.find((a) => !a.startsWith("-")) === "load";
   // db migrate's --status is a boolean flag while durable list's takes a status name.
@@ -13411,7 +13559,9 @@ async function main(): Promise<void> {
         args: argsWithTimings.flatMap((a, i) =>
           a === "--lib"
             ? ["--lib=static"]
-            : a === "--release=size"
+            : building && a === "--app"
+              ? ["--app="]
+              : a === "--release=size"
               ? ["--release", "--release-size"]
               : formatting && a === "--diff"
                 ? ["--diff="]
@@ -17629,6 +17779,7 @@ async function main(): Promise<void> {
     command === "build" &&
     (llvm ||
       values.mobile !== undefined ||
+      values.app !== undefined ||
       values.addon === true ||
       values.npm === true ||
       values.python === true ||
@@ -17646,6 +17797,7 @@ async function main(): Promise<void> {
     (command !== "build" ||
       llvm ||
       values.mobile !== undefined ||
+      values.app !== undefined ||
       values.addon === true ||
       values.npm === true ||
       values.python === true ||
@@ -17669,6 +17821,7 @@ async function main(): Promise<void> {
       values["emit-ast"] === true ||
       values["emit-types"] === true ||
       values.mobile !== undefined ||
+      values.app !== undefined ||
       values.addon === true ||
       values.npm === true ||
       values.python === true ||
@@ -17698,6 +17851,7 @@ async function main(): Promise<void> {
       values["emit-ast"] === true ||
       values["emit-types"] === true ||
       values.mobile !== undefined ||
+      values.app !== undefined ||
       values.addon === true ||
       values.npm === true ||
       values.python === true ||
@@ -17715,6 +17869,7 @@ async function main(): Promise<void> {
   if (
     deny &&
     (values.mobile !== undefined ||
+      values.app !== undefined ||
       values.addon === true ||
       values.npm === true)
   )
@@ -17729,6 +17884,7 @@ async function main(): Promise<void> {
       values["emit-ast"] === true ||
       values["emit-types"] === true ||
       values.mobile !== undefined ||
+      values.app !== undefined ||
       values.addon === true ||
       values.npm === true ||
       values.python === true ||
@@ -17786,6 +17942,7 @@ async function main(): Promise<void> {
       "emit-ast",
       "emit-types",
       "mobile",
+      "app",
       "python",
       "addon",
       "cache",
@@ -18387,6 +18544,63 @@ async function main(): Promise<void> {
         }
       },
     });
+  }
+  if (command === "build" && values.app !== undefined) {
+    let entryFile = file;
+    let appManifest: Manifest | undefined = undefined;
+    if (entryFile === undefined) {
+      const found = findManifest(process.cwd());
+      if (found !== undefined) {
+        try {
+          const m = loadManifest(found!);
+          const candidate = join(m.dir, m.entry);
+          if (existsSync(candidate)) entryFile = candidate;
+          appManifest = m;
+        } catch (e) {
+          fail((e as { message: string }).message);
+        }
+      }
+    } else {
+      const found = findManifest(dirname(resolve(entryFile!)));
+      if (found !== undefined) {
+        try {
+          appManifest = loadManifest(found!);
+        } catch (e) {
+          fail((e as { message: string }).message);
+        }
+      }
+    }
+    if (
+      values.app !== "" ||
+      entryFile === undefined ||
+      values.mobile !== undefined ||
+      values.addon === true ||
+      values.npm === true ||
+      values.python === true ||
+      lib !== undefined ||
+      llvm ||
+      values.static === true ||
+      values.target !== undefined ||
+      values.sanitize !== undefined ||
+      values["pgo-instrument"] === true ||
+      values.pgo !== undefined ||
+      values["pgo-from"] !== undefined ||
+      cpu !== undefined ||
+      leaks ||
+      profile !== false ||
+      links.length > 0
+    )
+      fail(usageOf("build"));
+    process.exit(
+      buildDesktopApp(
+        sessionFor(),
+        entryFile!,
+        appManifest,
+        values.out,
+        release,
+        debugInfo,
+      ),
+    );
   }
   if (command === "build" && values.mobile !== undefined) {
     const platform = values.mobile!;

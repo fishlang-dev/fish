@@ -87,6 +87,15 @@ function sampleValueFor(section: string, key: string): string {
     if (key === "allow-packages" || key === "allowPackages")
       return '["demo-dep"]';
   }
+  if (section === "app") {
+    if (key === "title") return '"Demo App"';
+    if (key === "identifier" || key === "bundle-id")
+      return '"com.example.demo"';
+    if (key === "width") return "1024";
+    if (key === "height") return "768";
+    if (key === "resizable") return "true";
+    if (key === "icon") return '"assets/icon.icns"';
+  }
   return '""';
 }
 
@@ -132,6 +141,7 @@ test("schema parity: every section and fixed key in MANIFEST_SECTIONS is accepte
         `key '${sec.name}.${k.name}' is missing docs`,
       );
       if (sec.name === "licenses" && k.name === "allowPackages") continue;
+      if (sec.name === "app" && k.name === "bundle-id") continue;
       lines.push(`${k.name} = ${sampleValueFor(sec.name, k.name)}`);
     }
     const src = lines.join("\n") + "\n";

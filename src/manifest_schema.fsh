@@ -556,6 +556,48 @@ export const MANIFEST_SECTIONS: ManifestSectionSpec[] = [
       },
     ],
   },
+  {
+    name: "app",
+    doc: "Desktop webview application settings for `fishc build --app`.",
+    keys: [
+      {
+        name: "title",
+        doc: "Window title and display name for the desktop application.",
+        valueType: "string",
+      },
+      {
+        name: "identifier",
+        doc: "Reverse-DNS bundle identifier, e.g. `\"com.example.myapp\"`.",
+        valueType: "string",
+      },
+      {
+        name: "bundle-id",
+        doc: "Alias for `identifier`.",
+        valueType: "string",
+      },
+      {
+        name: "width",
+        doc: "Initial window width in pixels (integer from 100 to 16384, defaults to 1024).",
+        valueType: "integer",
+      },
+      {
+        name: "height",
+        doc: "Initial window height in pixels (integer from 100 to 16384, defaults to 768).",
+        valueType: "integer",
+      },
+      {
+        name: "resizable",
+        doc: "Whether the application window can be resized (defaults to `true`).",
+        valueType: "boolean",
+        values: BOOLEAN_VALUES.clone(),
+      },
+      {
+        name: "icon",
+        doc: "Relative path to an application icon file inside the package.",
+        valueType: "string",
+      },
+    ],
+  },
 ];
 
 // Look up a section spec by exact table name (including `""` and `"profile"`).
