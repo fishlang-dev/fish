@@ -32,6 +32,18 @@ import {
   symbolicateCrash,
 } from "./crash.fsh";
 import {
+  compilerFingerprint,
+  finalizeUnitManifest,
+  irDefinedSymbols,
+  linkableExternalSymbols,
+  loadUnitManifest,
+  prepareManifestUnits,
+  selectManifestObjects,
+  writeUnitManifest,
+  type PreparedUnitInfo,
+  type UnitManifestFlags,
+} from "./unitmanifest.fsh";
+import {
   bisectBench,
   defaultNoiseRules,
   formatBisectJson,
@@ -2769,6 +2781,63 @@ export function build(
   ).warnings;
 }
 
+function profileKey(profile: Profiling): string {
+  return profile === "heap" || profile === "trace" || profile === "copies"
+    ? profile
+    : profile
+      ? "cpu"
+      : "none";
+}
+
+function buildFlagsKey(build: Ref<BuildInfo | undefined>): string {
+  if (build === undefined || build!.flags.length === 0) return "";
+  let parts: string[] = [];
+  for (const f of build!.flags)
+    parts.push(f.value === null ? f.name.clone() : `${f.name}=${f.value!}`);
+  parts.sort();
+  return parts.join("\0");
+}
+
+// Manifest flags describing the ABI and compiler configuration for reusable split units.
+function manifestFlags(
+  cc: string,
+  layoutSeed: u64 | undefined,
+  runtimeUnitsKey: string,
+  build: Ref<BuildInfo | undefined>,
+  target: Ref<Target>,
+  release: boolean,
+  debug: boolean,
+  leaks: boolean,
+  panic: Panic,
+  profile: Profiling,
+  hotPatch: boolean,
+): UnitManifestFlags {
+  const overflowChecks =
+    build !== undefined && build!.overflowChecks !== undefined
+      ? build!.overflowChecks!
+      : !release;
+  return {
+    target: target.triple.clone(),
+    release,
+    debug,
+    leaks,
+    sanitize: target.sanitize === undefined ? "" : target.sanitize!.clone(),
+    panic: panic === "abort" ? "abort" : "unwind",
+    cc: cc.clone(),
+    compileFlags: target.compile.join(" "),
+    layoutSeed: layoutSeed === undefined ? "" : `${layoutSeed!}`,
+    runtimeUnits: runtimeUnitsKey.clone(),
+    profile: profileKey(profile),
+    hotPatch,
+    overflowChecks,
+    opt: target.opt === undefined ? "" : target.opt!.clone(),
+    size: target.size === true,
+    ownership: target.ownership === true,
+    buildFlags: buildFlagsKey(build),
+    compilerFingerprint: compilerFingerprint(),
+  };
+}
+
 type SamplePgoInput = { path: string; decoded: DecodedPprof };
 
 function remapPartSymbols(
@@ -2809,6 +2878,7 @@ export function built(
   sim: boolean = false,
   samplePgo: SamplePgoInput | undefined = undefined,
   fnReach: boolean = false,
+  emitManifest?: string,
 ): {
   warnings: CompileError[];
   session: BuildSession;
@@ -2834,10 +2904,26 @@ export function built(
     sim,
     samplePgo,
     fnReach,
+    emitManifest !== undefined,
   );
-  let { natives, split, shim, warnings, building, names, npm, sampleTarget } =
-    ready;
-  linked(
+  let {
+    natives,
+    split,
+    shim,
+    warnings,
+    building,
+    names,
+    npm,
+    sources,
+    sampleTarget,
+  } = ready;
+  let preparedUnits: PreparedUnitInfo[] = [];
+  let programDefs = new Set<string>();
+  if (emitManifest !== undefined) {
+    preparedUnits = prepareManifestUnits(split.cached);
+    programDefs = irDefinedSymbols(split.program);
+  }
+  const collected = linked(
     building,
     natives,
     split,
@@ -2849,7 +2935,36 @@ export function built(
     leaks,
     debug,
     undefined,
+    [],
+    emitManifest !== undefined,
   );
+  if (emitManifest !== undefined) {
+    const rtKey =
+      building.runtimeUnits === undefined
+        ? ""
+        : runtimeUnitCacheKey(building.runtimeUnits!);
+    const flags = manifestFlags(
+      target.cc ?? building.cc ?? "clang",
+      building.layoutSeed,
+      rtKey,
+      building.build,
+      target,
+      release,
+      debug,
+      leaks,
+      panic,
+      profile,
+      hotPatch,
+    );
+    const manifest = finalizeUnitManifest(
+      flags,
+      sources,
+      preparedUnits,
+      collected,
+      programDefs,
+    );
+    writeUnitManifest(emitManifest!, manifest);
+  }
   writeFileSync(`${out}.fshnames`, names);
   return { warnings, session: building, tls: natives.tls, npm };
 }
@@ -2874,6 +2989,7 @@ function readied(
   sim: boolean = false,
   samplePgo: SamplePgoInput | undefined = undefined,
   fnReach: boolean = false,
+  emitManifest: boolean = false,
 ): {
   natives: Natives;
   split: { cached: Unit[]; program: string; times: [string, f64][] };
@@ -2882,6 +2998,7 @@ function readied(
   building: BuildSession;
   names: string;
   npm: NpmPart[];
+  sources: string[];
   sampleTarget: Target | undefined;
 } {
   let queries = new Queries(file, undefined, new Map<string, string>());
@@ -2891,6 +3008,13 @@ function readied(
   // Whether arithmetic overflow panics: a profile or a flag can set it either way, else only a dev build checks.
   const checks = given.build?.overflowChecks ?? !release;
   let prepared = queries.prepared(given, looked);
+  let sourcePaths: string[] = [];
+  if (emitManifest) {
+    for (const m of prepared.loaded.modules) {
+      if (!m.path.startsWith("std:") && existsSync(m.path))
+        sourcePaths.push(m.path.clone());
+    }
+  }
   // The C libraries its packages declare are read before the output cache, so a kept build links them.
   for (const l of packageLinks(prepared.loaded.fish, []))
     if (!links.includes(l)) links.push(l);
@@ -2899,6 +3023,7 @@ function readied(
     prepared.key === "" ||
     hotPatch ||
     fnReach ||
+    emitManifest ||
     samplePgo !== undefined ||
     prepared.compilation.session.reachableOnly !== true
       ? ""
@@ -2937,6 +3062,7 @@ function readied(
       building: cached.building,
       names: cached.names,
       npm: cached.npm,
+      sources: sourcePaths,
       sampleTarget: undefined,
     };
   }
@@ -3012,6 +3138,7 @@ function readied(
     made.kept.checked,
     release,
     debug || sampleMode,
+    emitManifest,
   );
   const symbols =
     spgoRenames !== undefined
@@ -3033,6 +3160,7 @@ function readied(
     debug || sampleMode,
     made.defines,
     keeping,
+    emitManifest,
   );
   stageEnd(session, "split", splitting);
   if (session.timings !== undefined)
@@ -3051,6 +3179,11 @@ function readied(
     building.runtimeUnits ?? [],
     sim,
   );
+  if (emitManifest) {
+    for (const p of looked) {
+      if (!p.startsWith("std:") && existsSync(p)) sourcePaths.push(p.clone());
+    }
+  }
   return {
     natives,
     split,
@@ -3059,6 +3192,7 @@ function readied(
     building,
     names,
     npm: npmPartsIn(linesWith([marks], NPM_MARK)),
+    sources: sourcePaths,
     sampleTarget,
   };
 }
@@ -3084,6 +3218,7 @@ function linkedFrom(
   building: BuildSession;
   names: string;
   npm: NpmPart[];
+  sources: string[];
 } {
   let { compilation } = prepared;
   let session = compilation.session;
@@ -3111,6 +3246,7 @@ function linkedFrom(
     building: together(session, caches),
     names: found.names,
     npm,
+    sources: [],
   };
 }
 
@@ -3867,8 +4003,10 @@ function parts(
   debug = false,
   defines: Functions = new Functions(0),
   keeping = false,
+  forceSplit = false,
+  external: Set<string> = new Set<string>(),
 ): { cached: Unit[]; program: string; times: [string, f64][] } {
-  if (release && lengthOf(pieces) < RELEASE_MODULE_LENGTH) {
+  if (release && !forceSplit && lengthOf(pieces) < RELEASE_MODULE_LENGTH) {
     const joined = pieces.join("\n");
     const program = debug ? joined : foldIdenticalFunctions(joined).ir;
     return { cached: [], program, times: [] };
@@ -3889,6 +4027,7 @@ function parts(
     instruments(target) ? new Functions(0) : defines,
     withoutGlobalIsel(release, target),
     (text) => (keeping ? keptUnit(foldUnit(text)) : foldUnit(text)),
+    external,
   );
   const args = [
     ...target.compile,
@@ -3930,8 +4069,9 @@ function partSymbols(
   checked: Ref<Checked>,
   release: boolean,
   debug = false,
+  forceSplit = false,
 ): PartSymbols {
-  if (release && lengthOf(pieces) < RELEASE_MODULE_LENGTH)
+  if (release && !forceSplit && lengthOf(pieces) < RELEASE_MODULE_LENGTH)
     return { std: [], own: [], byFile: new Map<string, string[]>(), ms: 0 };
   const naming = performance.now();
   const arenas: Ref<Arenas> = checked.tables.arenas;
@@ -3954,6 +4094,7 @@ function partSymbols(
     }
     for (const symbol of symbols) own.push(symbol);
     if (debug) continue;
+    if (forceSplit && body.name === "main") continue;
     const file = fileAt(checked.tables.files, body.start);
     const had = byFile.get(file);
     if (had === undefined) byFile.set(file, [...symbols]);
@@ -4014,7 +4155,10 @@ function linked(
   leaks: boolean,
   debug: boolean,
   known: Mut<Map<string, string[]>> | undefined,
-) {
+  extraObjects: string[] = [],
+  collectObjects: boolean = false,
+): Map<string, string> {
+  let collected = new Map<string, string>();
   const started = stageStart(session);
   const none: string[] = [];
   // A split program's own part is a unit beside the others, so every unit is compiled in one batch
@@ -4028,6 +4172,11 @@ function linked(
     program = "";
   }
   for (const u of natives.units) units.push(u.clone());
+  const cachedOffset: usize = units.length;
+  let cachedNames: string[] = [];
+  if (collectObjects) {
+    for (const u of cached) cachedNames.push(u.name.clone());
+  }
   units = units.concat(cached);
   for (const u of mathUnits(session, [...target.compile]))
     units.push(u.clone());
@@ -4035,6 +4184,11 @@ function linked(
     alongside && nativeBuild(session, release, leaks, target)
       ? nativeObjects(session, units, known)
       : knownObjects(session, units, known);
+  if (collectObjects) {
+    for (let i: usize = 0; i < cachedNames.length; i++)
+      collected.set(cachedNames[i]!, objects[cachedOffset + i]!);
+  }
+  for (const o of extraObjects) objects.push(o);
   stageEnd(session, "runtime", started);
   if (session.timings !== undefined)
     session.timings.notes.set("runtime", objectsNote(session.timings));
@@ -4057,7 +4211,7 @@ function linked(
       ...tls,
     ]);
     stageEnd(session, "link", linking);
-    return;
+    return collected;
   }
   if (session.timings === undefined && !debug) {
     clang(
@@ -4076,7 +4230,7 @@ function linked(
       ],
       program,
     );
-    return;
+    return collected;
   }
   // Timed, the program is compiled and linked by two clang calls, so each is measured on its own.
   // A `-g` build is too, so the object macOS's debug map names has a name of fishc's choosing.
@@ -4132,6 +4286,7 @@ function linked(
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+  return collected;
 }
 
 // Whether `target` links ELF executables: Linux's, not macOS's, Windows' or WebAssembly's.
@@ -4470,6 +4625,7 @@ export function buildTests(
   read?: (path: string) => string | undefined,
   checkUnsafe = false,
   sim = false,
+  linkUnits?: string,
 ): BuiltTests {
   // The harness is read as the manifest's path, which every package has and no `.fsh` file is, so
   // the files' names are written from the package's directory.
@@ -4481,6 +4637,8 @@ export function buildTests(
   let compilation = newCompilation(core);
   compilation.tests = true;
   const texts = expectingTexts(files, read);
+  const hasReadOverride = read !== undefined;
+  const hasTextOverride = texts.size > 0;
   const given = read;
   // The lines `// fish-expect-error` comments expect errors on are checked apart, by `expectedErrors`.
   const reading = move (path: string): string | undefined =>
@@ -4551,9 +4709,68 @@ export function buildTests(
   const shim = rustShim(made.loaded.rust, made.checked);
   const libs = packageLinks(made.loaded.fish, []);
   if (shim !== undefined) refuseForeignRust(target);
+  const envManifest = process.env.FISH_LINK_UNITS;
+  const manifestPath =
+    linkUnits !== undefined && linkUnits !== ""
+      ? linkUnits
+      : envManifest !== undefined && envManifest !== ""
+        ? envManifest
+        : undefined;
+  const expectedCc = target.cc ?? caches.cc ?? "clang";
+  const expectedRtKey =
+    made.checked.tables.session.runtimeUnits === undefined
+      ? ""
+      : runtimeUnitCacheKey(made.checked.tables.session.runtimeUnits!);
+  const loadedManifest =
+    !coverage &&
+    !debug &&
+    !hasReadOverride &&
+    !hasTextOverride &&
+    manifestPath !== undefined
+      ? loadUnitManifest(
+          manifestPath!,
+          manifestFlags(
+            expectedCc,
+            made.checked.tables.session.layoutSeed,
+            expectedRtKey,
+            made.checked.tables.session.build,
+            target,
+            release,
+            debug,
+            false,
+            "unwind",
+            false,
+            false,
+          ),
+        )
+      : undefined;
   let halves: { cached: Unit[]; program: string } = { cached: [], program: "" };
+  let extraObjects: string[] = [];
   if (coverage) halves.program = made.ir.join("\n");
-  else {
+  else if (loadedManifest !== undefined) {
+    const linkable = linkableExternalSymbols(loadedManifest!, made.ir);
+    const useExternal = linkable.external.size > 0;
+    const split = parts(
+      made.ir,
+      partSymbols(made.ir, made.checked, release, debug, useExternal),
+      release,
+      target,
+      debug,
+      new Functions(0),
+      false,
+      useExternal,
+      linkable.external,
+    );
+    halves = { cached: split.cached, program: split.program };
+    if (useExternal) {
+      extraObjects = selectManifestObjects(
+        loadedManifest!,
+        linkable.safeUnits,
+        halves.program,
+        halves.cached,
+      );
+    }
+  } else {
     const split = parts(
       made.ir,
       partSymbols(made.ir, made.checked, release, debug),
@@ -4587,6 +4804,7 @@ export function buildTests(
     false,
     debug,
     known,
+    extraObjects,
   );
   return { tests, ran };
 }
@@ -5321,6 +5539,7 @@ async function testsBuilt(
       undefined,
       options.checkUnsafe,
       options.sim,
+      options.linkUnits,
     );
     const tests = built.tests;
     if (tests.length === 0) {
@@ -5404,6 +5623,7 @@ async function testsBuilt(
             undefined,
             options.checkUnsafe,
             options.sim,
+            options.linkUnits,
           );
           let indices = new Map<usize, usize>();
           for (const t of chosen) {
@@ -12750,6 +12970,8 @@ async function main(): Promise<void> {
           "emit-llvm": { type: "boolean" },
           "emit-asm": { type: "boolean" },
           "emit-obj": { type: "boolean" },
+          "emit-unit-manifest": { type: "string" },
+          "link-units": { type: "string" },
           "runtime-unit-obj": { type: "boolean" },
           "emit-ast": { type: "boolean" },
           "emit-types": { type: "boolean" },
@@ -14889,7 +15111,8 @@ async function main(): Promise<void> {
           k !== "target" &&
           k !== "sysroot" &&
           k !== "check-all" &&
-          k !== "list",
+          k !== "list" &&
+          k !== "link-units",
       ) ||
       values.panic !== "unwind" ||
       (values.watch === true && (interpreting || values.shard !== undefined))
@@ -15067,6 +15290,7 @@ async function main(): Promise<void> {
     options.interpret = interpreting;
     options.checkUnsafe = values["check-unsafe"] === true;
     options.showOutput = values["show-output"] === true;
+    options.linkUnits = values["link-units"];
     if (values.sim === true) {
       options.sim = true;
       if (values.seed !== undefined)
@@ -17044,6 +17268,7 @@ async function main(): Promise<void> {
       "emit-llvm",
       "emit-asm",
       "emit-obj",
+      "emit-unit-manifest",
       "runtime-unit-obj",
       "emit-ast",
       "emit-types",
@@ -18284,6 +18509,7 @@ async function main(): Promise<void> {
             values.sim === true,
             samplePgo,
             values["fn-reach"] === true,
+            values["emit-unit-manifest"],
           );
           reportTimings(
             made.session,

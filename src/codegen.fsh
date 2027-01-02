@@ -42,7 +42,12 @@ import {
   startOf,
   type Source,
 } from "./diag.fsh";
-import { stdModuleAt } from "./program.fsh";
+import {
+  FILE_SPAN,
+  fileIndexAt,
+  stdModuleAt,
+  writtenAt,
+} from "./program.fsh";
 import {
   comptimeBlock,
   comptimeBody,
@@ -3946,7 +3951,14 @@ class Codegen implements PrintHost, CodegenHost {
     const made = this.fnIdGlobals.get(bodyId);
     if (made !== undefined) return made;
     const body = this.tables.arenas.bodyOf(bodyId);
-    const key = `fnid:${body.name}@${body.start}`;
+    const at = writtenAt(this.tables.files, body.start);
+    const fi = fileIndexAt(this.tables.files, at);
+    const localOffset =
+      fi >= 0 &&
+      at - this.tables.files[fi as usize]!.base < (FILE_SPAN as usize)
+        ? at - this.tables.files[fi as usize]!.base
+        : at;
+    const key = `fnid:${body.name}@${localOffset}`;
     const n = this.stableId("fnid", key, key);
     const name = `@fsh.fnid.${n}`;
     this.fnIdGlobals.set(bodyId, name);

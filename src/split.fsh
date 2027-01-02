@@ -399,12 +399,18 @@ function shared(
   found: Item[],
   own: Ref<Set<string>>,
   functions: Ref<Functions>,
+  external: Ref<Set<string>>,
 ): Item[] throws IoError {
   let all = found;
   let groups = new Map<string, usize[]>();
   for (let i: usize = 0; i < all.length; i++) {
     const item: Ref<Item> = all[i]!;
-    if (item.kind !== "define" || !own.has(item.key) || !item.key.includes("#"))
+    if (
+      item.kind !== "define" ||
+      !own.has(item.key) ||
+      !item.key.includes("#") ||
+      external.has(item.key)
+    )
       continue;
     const name = written(item.key);
     const had = groups.get(name);
@@ -593,6 +599,7 @@ export function split(
   defines: Functions,
   unwind: boolean,
   stored: Stored,
+  external: Set<string> = new Set<string>(),
 ): {
   std: string[];
   groups: Map<string, string>;
@@ -607,7 +614,7 @@ export function split(
   let functions = defines;
   functions.sync = unwind;
   let { found, types, metadata } = items(ir, functions, unwind);
-  const all = shared(found, own, functions);
+  const all = shared(found, own, functions, external);
   const read = performance.now();
   // Where each key's item sits in `all`; of two items with one key, the later.
   let byName = new Map<string, usize>();
@@ -662,12 +669,21 @@ export function split(
     reached.add(name);
     for (const r of item.refs) work.push(r);
   }
-  // Which part defines each name: STD for std's, a group's name for its functions, and none for the
-  // program's.
+  // Which part defines each name: STD for std's, a group's name for its functions, EXTERNAL for
+  // functions already provided by prebuilt units, and none for the program's.
   let where = new Map<string, string>();
   for (const name of reached) where.set(name, STD);
   for (const [group, symbols] of groups)
     for (const k of keysOf(symbols)) if (!reached.has(k)) where.set(k, group);
+  const hasExternal = external.size > 0;
+  if (hasExternal) {
+    for (const item of all)
+      if (
+        (item.kind === "define" || (item.kind === "global" && !copied(item))) &&
+        external.has(item.key)
+      )
+        where.set(item.key, EXTERNAL);
+  }
   let divided = new Map<string, i64>();
   if (limit > 0) {
     let filled = new Map<string, usize>();
@@ -677,6 +693,7 @@ export function split(
     for (const item of all) {
       if (item.kind !== "define") continue;
       const group = where.get(item.key) ?? "";
+      if (group === EXTERNAL) continue;
       if (group !== "" && group !== STD && !groups.has(group)) continue;
       let n = divided.get(group) ?? 1;
       let size = filled.get(group) ?? 0;
@@ -712,41 +729,40 @@ export function split(
       reading.earlier[k]!.push(i);
     }
     if (item.kind === "declare" || copied(item)) continue;
-    const l = bucket(reading.labels, reading.owned, where.get(item.key) ?? "");
+    const owner = where.get(item.key) ?? "";
+    if (owner === EXTERNAL) continue;
+    const l = bucket(reading.labels, reading.owned, owner);
     reading.owned[l]!.push(i);
   }
   let out = new Map<string, string>();
   for (const group of groups.keys()) {
-    out.set(
-      group,
-      stored(part(all, byName, where, types, reading, functions, group)),
-    );
-    const n = divided.get(group) ?? 1;
-    for (let more: i64 = 2; more <= n; more++)
+    if (!hasExternal || reading.labels.has(group))
       out.set(
-        `${group}#${more}`,
-        stored(
-          part(
-            all,
-            byName,
-            where,
-            types,
-            reading,
-            functions,
-            `${group}#${more}`,
-          ),
-        ),
+        group,
+        stored(part(all, byName, where, types, reading, functions, group)),
+      );
+    const n = divided.get(group) ?? 1;
+    for (let more: i64 = 2; more <= n; more++) {
+      const label = `${group}#${more}`;
+      if (!hasExternal || reading.labels.has(label))
+        out.set(
+          label,
+          stored(part(all, byName, where, types, reading, functions, label)),
+        );
+    }
+  }
+  let stdParts: string[] = [];
+  if (!hasExternal || reading.labels.has(STD))
+    stdParts.push(
+      stored(part(all, byName, where, types, reading, functions, STD)),
+    );
+  for (let more: i64 = 2; more <= (divided.get(STD) ?? 1); more++) {
+    const label = `${STD}#${more}`;
+    if (!hasExternal || reading.labels.has(label))
+      stdParts.push(
+        stored(part(all, byName, where, types, reading, functions, label)),
       );
   }
-  let stdParts = [
-    stored(part(all, byName, where, types, reading, functions, STD)),
-  ];
-  for (let more: i64 = 2; more <= (divided.get(STD) ?? 1); more++)
-    stdParts.push(
-      stored(
-        part(all, byName, where, types, reading, functions, `${STD}#${more}`),
-      ),
-    );
   const programPart = part(
     all,
     byName,
@@ -780,6 +796,9 @@ export function split(
 // Std's part's name in `where`, which no group of the program's can have, since groups are named
 // by files.
 const STD = "\u0000std";
+// Prebuilt external unit symbols' sentinel in `where`: never emitted as a part, only declared where
+// referenced.
+const EXTERNAL = "\u0000ext";
 
 function keysOf(symbols: Ref<string[]>): Set<string> {
   let out = new Set<string>();
