@@ -4252,6 +4252,22 @@ export const ENGLISH: Record<string, string> = {
     "'{0}' needs {1} '{2}' module{3}, which a package's JS can't use in Fish yet",
   "erase.unsupported":
     "{0} aren't supported in a .ts file run in the JS engine yet",
+  "islands.args": "'@client' takes no arguments",
+  "islands.async":
+    "'@client' component '{0}' can't be async or a generator",
+  "islands.generic":
+    "'@client' component '{0}' can't have type parameters",
+  "islands.mutProps":
+    "'@client' component '{0}' props can't be Mut; props cross from server to browser as immutable JSON",
+  "islands.none": "no '@client' island components found in '{0}'",
+  "islands.nonSerializable":
+    "'@client' component '{0}' prop '{1}' has non-serializable type '{2}'; only JSON-serializable primitives, strings, booleans, arrays, and plain objects can cross from server to browser",
+  "islands.params":
+    "'@client' component '{0}' can take at most one props parameter",
+  "islands.target":
+    "'@client' can only decorate a top-level JSX component function",
+  "islands.untypedProps":
+    "'@client' component '{0}' needs a type annotation on its props parameter so its props can be checked for JSON serialization",
   "js.declarationImport":
     "'{0}' from '{1}' is a declaration, which can't be imported from a package yet",
   "js.namespaceImport":

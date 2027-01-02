@@ -340,9 +340,23 @@ export type Session = {
   // Runs a package's build script for `build:`. The CLI's sessions set it to `runBuildScript`;
   // loading can't import that, since running a script loads and checks a program of its own.
   buildScripts?: BuildScripts;
+  // Probes whether an npm package's TypeScript source passes Fish's checker natively.
+  npmNativeProbe?: NpmNativeProbe;
+  // Real paths of npm package directories whose `.ts` files compile as native Fish edition.
+  nativeNpmRoots?: string[];
   // When set and enabled, enforces strict sandbox isolation across the compiled module graph.
   sandbox?: IsolationConfig;
 };
+
+// Outcome of probing an npm package's TypeScript source entry for native Fish compilation.
+export type NpmNativeProbeOutcome = {
+  ok: boolean;
+  error?: string;
+};
+export type NpmNativeProbe = (
+  entryFile: string,
+  packageDir: string,
+) => NpmNativeProbeOutcome;
 
 // What running a build script gave: the source it returned, or the error saying why it gave none,
 // with every file loading it read or looked for either way, which a rebuild depends on.

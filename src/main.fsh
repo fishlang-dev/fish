@@ -497,6 +497,12 @@ import {
   type OwnershipHit,
 } from "./ts_ownership.fsh";
 import {
+  checkTsProject,
+  formatTsCheckHuman,
+  formatTsCheckJson,
+  isAutoTsCheckTarget,
+} from "./ts_check.fsh";
+import {
   keepCompiler,
   keepFailed,
   keepShardTimes,
@@ -768,6 +774,7 @@ import { coverageReport, parseMinCoverage, withCoverage } from "./coverage.fsh";
 import { mutantsIn, mutated } from "./mutate.fsh";
 import { emitC } from "./cgen.fsh";
 import { jsModule, type JsModule } from "./jsgen.fsh";
+import { islandsBundleOf } from "./islands.fsh";
 import {
   listening,
   nextChanges,
@@ -1547,6 +1554,8 @@ function apart(session: BuildSession): { core: Session; caches: Caches } {
       verifyContracts: session.verifyContracts,
       runtimeUnits: session.runtimeUnits,
       buildScripts: session.buildScripts,
+      npmNativeProbe: session.npmNativeProbe,
+      nativeNpmRoots: session.nativeNpmRoots,
       sandbox: session.sandbox,
     },
     caches: {
@@ -1581,6 +1590,8 @@ function together(core: Session, caches: Caches): BuildSession {
     verifyContracts: core.verifyContracts,
     runtimeUnits: core.runtimeUnits,
     buildScripts: core.buildScripts,
+    npmNativeProbe: core.npmNativeProbe,
+    nativeNpmRoots: core.nativeNpmRoots,
     sandbox: core.sandbox,
     clang: caches.clang,
     clangCc: caches.clangCc,
@@ -7970,6 +7981,22 @@ function lintOwnership(paths: Ref<string[]>, json: boolean): i64 {
   return totalHits > 0 ? 1 : code;
 }
 
+// `fishc check --ts` (and automatic TS mode for `.ts`/`.tsx` or `tsconfig.json` projects):
+// type-checks plain TypeScript with TypeScript semantics, no ownership errors, and no binary.
+function runTsCheck(target: string, json: boolean): i64 {
+  const result = checkTsProject(target);
+  for (const msg of result.problems) console.error(msg);
+  if (json) {
+    console.log(formatTsCheckJson(result, (p) => fromHere(p)));
+  } else if (result.diagnostics.length > 0) {
+    console.error(formatTsCheckHuman(result, (p) => fromHere(p)));
+    console.error(
+      `Found ${result.diagnostics.length} TypeScript error${result.diagnostics.length === 1 ? "" : "s"} in ${result.files.length} file${result.files.length === 1 ? "" : "s"}.`,
+    );
+  }
+  return result.diagnostics.length > 0 || result.problems.length > 0 ? 1 : 0;
+}
+
 /** @throws {IoError} */
 function lintPaths(
   paths: string[],
@@ -13189,6 +13216,84 @@ function buildPgExtension(
   }
 }
 
+// `fishc build --islands`: compiles `@client`-decorated JSX components via the JS backend
+// (`src/jsgen.fsh`) into browser ESM modules paired with a lightweight hydration runtime,
+// TypeScript declarations, and an HTML host shell.
+/** @throws {IoError} */
+export function buildIslands(
+  session: BuildSession,
+  file: string,
+  out: string | undefined,
+  release: boolean,
+): i64 {
+  const src = readFileSync(file, "utf8");
+  const name = basename(file, ".fsh");
+  const outDir = resolve(out ?? join(dirname(resolve(file)), `${name}-islands`));
+  const dir = scratchDir("fishc-islands-");
+  const entry = join(dir, "islands_entry.fsh");
+  try {
+    const from = relative(dir, resolve(file));
+    const specifier = from.startsWith(".") ? from : `./${from}`;
+    const bundle = islandsBundleOf(src, specifier, name);
+    writeFileSync(entry, bundle.entryFish);
+
+    let compilation = newCompilation(plain(session));
+    compilation.session.build = buildFor(
+      compilation.session.build,
+      "js",
+      release,
+    );
+    let looked: string[] = [];
+    const none = new Set<string>();
+    const made = checkedSource(
+      compilation,
+      entry,
+      bundle.entryFish,
+      none,
+      looked,
+    );
+    const sources = [...made.loaded.sources];
+    const names = copyNames(made.checked.tables.names);
+    let warnings = [...made.checked.warnings];
+    let module: JsModule;
+    const jsRelease = !(
+      made.checked.tables.session.build?.overflowChecks ?? !release
+    );
+    try {
+      module = jsModule(made.checked, {
+        src: bundle.entryFish,
+        file: entry,
+        sources: [...sources],
+        release: jsRelease,
+        library: true,
+      });
+    } catch (e) {
+      throw sourced(e, names, sources);
+    }
+    for (const w of module.warnings) warnings.push(w.clone());
+
+    mkdirSync(outDir, { recursive: true });
+    writeFileSync(join(outDir, bundle.componentsFile), module.js);
+    writeFileSync(join(outDir, bundle.jsFile), bundle.runtimeJs);
+    writeFileSync(join(outDir, bundle.dtsFile), bundle.dts);
+    writeFileSync(join(outDir, bundle.htmlFile), bundle.html);
+    for (const w of warnings) console.error(painted(w, file, src, "warning"));
+    console.log(outDir);
+    return 0;
+  } catch (e) {
+    if (e instanceof CompileError)
+      console.error(
+        existsSync(entry)
+          ? painted(e, entry, readFileSync(entry, "utf8"))
+          : painted(e, file, src),
+      );
+    else console.error((e as { message: string }).message);
+    return 1;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // `fishc build --wasm-ui`: compiles a Fish UI / JSX component into a WebAssembly reactor `.wasm`
 // module paired with a browser ES module DOM bridge, TypeScript declarations, and an HTML host.
 /** @throws {IoError} */
@@ -14495,6 +14600,7 @@ async function main(): Promise<void> {
           python: { type: "boolean" },
           "pg-extension": { type: "boolean" },
           "wasm-ui": { type: "boolean" },
+          islands: { type: "boolean" },
           mobile: { type: "string" },
           arena: { type: "string" },
           types: { type: "boolean" },
@@ -14509,6 +14615,7 @@ async function main(): Promise<void> {
           version: { type: "string" },
           rank: { type: "boolean" },
           try: { type: "boolean" },
+          ts: { type: "boolean" },
           ownership: { type: "boolean" },
           skeleton: { type: "boolean" },
           converge: { type: "boolean" },
@@ -14991,6 +15098,25 @@ async function main(): Promise<void> {
       sysroot: values.sysroot,
     });
     return;
+  }
+  if (values.ts === true && command !== "check")
+    fail(
+      `fishc ${command ?? ""}: '--ts' checks a plain TypeScript project for type errors alone; run it as 'fishc check --ts [<file.ts|dir>]'`,
+    );
+  if (
+    command === "check" &&
+    (values.ts === true ||
+      (values.files !== true &&
+        values.update !== true &&
+        values.package === undefined &&
+        isAutoTsCheckTarget(named, process.cwd())))
+  ) {
+    if (
+      positionals.length > 2 ||
+      flags.some((k) => k !== "panic" && k !== "ts" && k !== "json")
+    )
+      fail(usageOf("check"));
+    process.exit(runTsCheck(named ?? ".", values.json === true));
   }
   throughWorkspace(
     command,
@@ -18733,6 +18859,7 @@ async function main(): Promise<void> {
       values.python === true ||
       values["pg-extension"] === true ||
       values["wasm-ui"] === true ||
+      values.islands === true ||
       values.target === "js")
   )
     fail(
@@ -18754,6 +18881,7 @@ async function main(): Promise<void> {
       values.python === true ||
       values["pg-extension"] === true ||
       values["wasm-ui"] === true ||
+      values.islands === true ||
       values.target === "js")
   )
     fail(
@@ -18781,6 +18909,7 @@ async function main(): Promise<void> {
       values.python === true ||
       values["pg-extension"] === true ||
       values["wasm-ui"] === true ||
+      values.islands === true ||
       values.target === "js" ||
       values.target === "wasm32-wasip2")
   )
@@ -18814,6 +18943,7 @@ async function main(): Promise<void> {
       values.python === true ||
       values["pg-extension"] === true ||
       values["wasm-ui"] === true ||
+      values.islands === true ||
       values.target === "js" ||
       values.target === "wasm32-wasip2")
   )
@@ -18850,6 +18980,7 @@ async function main(): Promise<void> {
       values.python === true ||
       values["pg-extension"] === true ||
       values["wasm-ui"] === true ||
+      values.islands === true ||
       values.target === "js" ||
       values.target === "wasm32-wasip2")
   )
@@ -18911,6 +19042,7 @@ async function main(): Promise<void> {
       "python",
       "pg-extension",
       "wasm-ui",
+      "islands",
       "addon",
       "cache",
       "npm",
@@ -19640,6 +19772,7 @@ async function main(): Promise<void> {
       values.python === true ||
       values["pg-extension"] === true ||
       values["wasm-ui"] === true ||
+      values.islands === true ||
       values.prebuilt !== undefined ||
       allocator !== undefined ||
       values.linker !== undefined ||
@@ -19680,6 +19813,7 @@ async function main(): Promise<void> {
       values.python === true ||
       values["pg-extension"] === true ||
       values["wasm-ui"] === true ||
+      values.islands === true ||
       values.prebuilt !== undefined ||
       allocator !== undefined ||
       values.linker !== undefined ||
@@ -19717,6 +19851,7 @@ async function main(): Promise<void> {
       values.npm === true ||
       values["pg-extension"] === true ||
       values["wasm-ui"] === true ||
+      values.islands === true ||
       values.prebuilt !== undefined ||
       allocator !== undefined ||
       values.linker !== undefined ||
@@ -19744,6 +19879,7 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["wasm-ui"] === true ||
+      values.islands === true ||
       values.prebuilt !== undefined ||
       allocator !== undefined ||
       values.linker !== undefined ||
@@ -19771,6 +19907,7 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["pg-extension"] === true ||
+      values.islands === true ||
       values.mobile !== undefined ||
       values.app !== undefined ||
       values.prebuilt !== undefined ||
@@ -19802,6 +19939,35 @@ async function main(): Promise<void> {
         values.sysroot ?? (fromEnv !== "" ? fromEnv : undefined),
       ),
     );
+  }
+  if (command === "build" && values.islands === true) {
+    if (
+      file === undefined ||
+      values.addon === true ||
+      values.npm === true ||
+      values.python === true ||
+      values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
+      values.mobile !== undefined ||
+      values.app !== undefined ||
+      values.prebuilt !== undefined ||
+      allocator !== undefined ||
+      values.linker !== undefined ||
+      lib !== undefined ||
+      llvm ||
+      values.static === true ||
+      values.target !== undefined ||
+      values.sanitize !== undefined ||
+      values["pgo-instrument"] === true ||
+      values.pgo !== undefined ||
+      values["pgo-from"] !== undefined ||
+      cpu !== undefined ||
+      leaks ||
+      profile !== false ||
+      links.length > 0
+    )
+      fail(usageOf("build"));
+    process.exit(buildIslands(sessionFor(), file!, values.out, release));
   }
   if (
     values.cache === true &&
