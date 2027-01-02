@@ -59,6 +59,14 @@ type MergeTarget = {
   toName: string;
 };
 
+type BufferedGroup = {
+  group: string;
+  partNum: i64;
+  isStd: boolean;
+  isProgram: boolean;
+  owned: StreamItem[];
+};
+
 export function stripQuotes(name: string): string {
   return name.length >= 2 && name.startsWith('"') && name.endsWith('"')
     ? name.slice(1, -1)
@@ -204,8 +212,7 @@ export class StreamUnits {
   currentOwnedKeys: Set<string>;
   programOverflowPart: i64;
 
-  bufferedUnits: EmittedUnit[];
-  bufferedOwned: StreamItem[];
+  bufferedGroups: BufferedGroup[];
   readyUnits: EmittedUnit[];
   emittedUnits: EmittedUnit[];
   flushedBeforeProgram: usize;
@@ -243,8 +250,7 @@ export class StreamUnits {
     this.currentOwnedKeys = new Set<string>();
     this.programOverflowPart = 1;
 
-    this.bufferedUnits = [];
-    this.bufferedOwned = [];
+    this.bufferedGroups = [];
     this.readyUnits = [];
     this.emittedUnits = [];
     this.flushedBeforeProgram = 0;
@@ -378,9 +384,11 @@ export class StreamUnits {
     if (this.deferring) {
       // Total emitted IR stayed below deferUntilBytes: emit one combined module without splitting.
       let allOwned: StreamItem[] = [];
-      let buf = this.bufferedOwned.splice(0);
-      while (buf.length > 0) allOwned.push(buf.shift()!);
-      this.bufferedUnits = [];
+      let groups = this.bufferedGroups.splice(0);
+      while (groups.length > 0) {
+        let bg = groups.shift()!;
+        while (bg.owned.length > 0) allOwned.push(bg.owned.shift()!);
+      }
       let cur = this.currentOwned.splice(0);
       while (cur.length > 0) allOwned.push(cur.shift()!);
       this.currentOwnedKeys.clear();
@@ -410,12 +418,24 @@ export class StreamUnits {
     if (!this.deferring || this.totalEmittedBytes < this.deferUntilBytes)
       return;
     this.deferring = false;
-    this.bufferedOwned = [];
-    let queued = this.bufferedUnits.splice(0);
-    while (queued.length > 0) {
-      const u = queued.shift()!;
+    let groups = this.bufferedGroups.splice(0);
+    while (groups.length > 0) {
+      let bg = groups.shift()!;
+      let rewritten: StreamItem[] = [];
+      while (bg.owned.length > 0)
+        rewritten.push(this.applyMerges(bg.owned.shift()!));
+      const text = this.formatUnitItems(rewritten, bg.isStd, false);
+      const digest = createHash("sha256").update(text).digest("hex");
+      const u: EmittedUnit = {
+        name: unitFileName(bg.group, bg.partNum),
+        label: unitLabel(bg.group, bg.partNum),
+        text,
+        isStd: bg.isStd,
+        isProgram: bg.isProgram,
+        digest,
+      };
       this.emittedUnits.push(u.clone());
-      this.flushedBeforeProgram++;
+      if (!bg.isProgram) this.flushedBeforeProgram++;
       this.readyUnits.push(u);
     }
   }
@@ -521,10 +541,20 @@ export class StreamUnits {
     let text = item.text;
     let seen = new Set<string>();
     for (const r of item.refs) {
-      const m = this.mergedTo.get(r);
-      if (m !== undefined) {
-        text = text.replaceAll(m.fromName, m.toName);
-        seen.add(m.toKey);
+      let cur = r;
+      let firstFrom: string | undefined = undefined;
+      let finalToName: string | undefined = undefined;
+      let hops: usize = 0;
+      while (this.mergedTo.has(cur) && hops < 64) {
+        const m = this.mergedTo.get(cur)!;
+        if (firstFrom === undefined) firstFrom = m.fromName;
+        finalToName = m.toName;
+        cur = m.toKey;
+        hops++;
+      }
+      if (firstFrom !== undefined && finalToName !== undefined) {
+        text = text.replaceAll(firstFrom!, finalToName!);
+        seen.add(cur);
       } else {
         seen.add(r);
       }
@@ -585,13 +615,20 @@ export class StreamUnits {
     }
     if (owned.length === 0) return;
 
-    if (this.deferring) {
-      for (const it of owned) this.bufferedOwned.push(it.clone());
-    }
-
     const partNum = isProgramOverflow
       ? this.programOverflowPart + 1
       : this.currentPart;
+    if (this.deferring) {
+      this.bufferedGroups.push({
+        group: this.currentGroup.clone(),
+        partNum,
+        isStd,
+        isProgram: isProgramOverflow,
+        owned,
+      });
+      return;
+    }
+
     const text = this.formatUnitItems(owned, isStd, false);
     const digest = createHash("sha256").update(text).digest("hex");
     const unit: EmittedUnit = {
@@ -602,13 +639,9 @@ export class StreamUnits {
       isProgram: isProgramOverflow,
       digest,
     };
-    if (this.deferring) {
-      this.bufferedUnits.push(unit);
-    } else {
-      this.emittedUnits.push(unit.clone());
-      if (!isProgramOverflow) this.flushedBeforeProgram++;
-      this.readyUnits.push(unit);
-    }
+    this.emittedUnits.push(unit.clone());
+    if (!isProgramOverflow) this.flushedBeforeProgram++;
+    this.readyUnits.push(unit);
   }
 
   // Separates std glue that transitively references any program symbol into `deferredProgram`.
@@ -720,6 +753,23 @@ export class StreamUnits {
         const toKey = items[kept]!.key;
         const fromName = `@${items[dropped]!.name}`;
         const toName = `@${items[kept]!.name}`;
+        let chained: [string, MergeTarget][] = [];
+        for (const [k, prev] of this.mergedTo) {
+          if (prev.toKey === fromKey) {
+            chained.push([
+              k,
+              {
+                toKey: toKey.clone(),
+                fromName: prev.fromName.clone(),
+                toName: toName.clone(),
+              },
+            ]);
+          }
+        }
+        while (chained.length > 0) {
+          const [k, u] = chained.pop()!;
+          this.mergedTo.set(k, u);
+        }
         this.mergedTo.set(fromKey, { toKey, fromName, toName });
         for (let i: usize = 0; i < items.length; i++) {
           if (gone.has(i)) continue;
@@ -785,8 +835,9 @@ export class StreamUnits {
       if (c !== undefined) {
         if (seenCopied.has(r)) continue;
         seenCopied.add(r);
-        usedCopied.push(c.clone());
-        for (const cr of c.refs) pending.push(cr);
+        const rewritten = this.applyMerges(c.clone());
+        for (const cr of rewritten.refs) pending.push(cr);
+        usedCopied.push(rewritten);
         continue;
       }
       extKeys.add(r);
@@ -849,8 +900,9 @@ export class StreamUnits {
       if (c !== undefined) {
         if (seenCopied.has(r)) continue;
         seenCopied.add(r);
-        usedCopied.push(c.clone());
-        for (const cr of c.refs) pending.push(cr);
+        const rewritten = this.applyMerges(c.clone());
+        for (const cr of rewritten.refs) pending.push(cr);
+        usedCopied.push(rewritten);
         continue;
       }
       extKeys.add(r);

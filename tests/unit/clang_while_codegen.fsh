@@ -639,3 +639,194 @@ test("codegenCheckedWithSink streaming emits deterministic units that compile cl
     assert(false, e.message);
   }
 });
+
+test("chained generic merges and copiedGlobals referencing merged symbols rewrite transitively", () => {
+  let units: EmittedUnit[] = [];
+  let su = new StreamUnits({
+    stdKeys: new Set<string>(),
+    ownKeys: new Set<string>([
+      "fsh.leaf#aaaaaa",
+      "fsh.leaf#bbbbbb",
+      "fsh.leaf#cccccc",
+      "fsh.wrap#aaaaaa",
+      "fsh.wrap#bbbbbb",
+      "fsh.wrap#cccccc",
+      "fsh.main",
+    ]),
+    limit: 0 as usize,
+    unwind: false,
+    fold: false,
+  });
+
+  su.beginGroup("chain.fsh");
+  su.addInstanceOutput(
+    [
+      'define internal i64 @"fsh.leaf#cccccc"(i64 %x) {\nentry:\n  ret i64 %x\n}',
+      'define internal i64 @"fsh.leaf#bbbbbb"(i64 %x) {\nentry:\n  ret i64 %x\n}',
+      'define internal i64 @"fsh.leaf#aaaaaa"(i64 %x) {\nentry:\n  ret i64 %x\n}',
+      'define internal i64 @"fsh.wrap#cccccc"(i64 %x) {\nentry:\n  %r = call i64 @"fsh.leaf#cccccc"(i64 %x)\n  ret i64 %r\n}',
+      'define internal i64 @"fsh.wrap#bbbbbb"(i64 %x) {\nentry:\n  %r = call i64 @"fsh.leaf#bbbbbb"(i64 %x)\n  ret i64 %r\n}',
+      'define internal i64 @"fsh.wrap#aaaaaa"(i64 %x) {\nentry:\n  %r = call i64 @"fsh.leaf#aaaaaa"(i64 %x)\n  ret i64 %r\n}',
+    ],
+    [
+      '@.tbl = private unnamed_addr constant [2 x ptr] [ptr @"fsh.wrap#cccccc", ptr @"fsh.leaf#bbbbbb"]',
+    ],
+    [],
+    [],
+  );
+  su.finishGroup();
+  for (const u of su.takeReady()) units.push(u.clone());
+
+  const res = su.finishProgram(
+    [
+      'define internal ptr @"fsh.main"() {\nentry:\n  %a = call i64 @"fsh.wrap#cccccc"(i64 1)\n  %b = call i64 @"fsh.wrap#bbbbbb"(i64 %a)\n  ret ptr @.tbl\n}',
+    ],
+    [],
+    [],
+    [],
+    [],
+  );
+
+  const chainUnit = units.find((u) => u.name === "file-chain.fsh")!;
+  assert(
+    chainUnit.text.includes('define i64 @"fsh.leaf#aaaaaa"') &&
+      chainUnit.text.includes('define i64 @"fsh.wrap#aaaaaa"') &&
+      !chainUnit.text.includes("#bbbbbb") &&
+      !chainUnit.text.includes("#cccccc"),
+    `chained merges left duplicates:\n${chainUnit.text}`,
+  );
+  assert(
+    res.program.includes('call i64 @"fsh.wrap#aaaaaa"(i64 1)') &&
+      res.program.includes('[ptr @"fsh.wrap#aaaaaa", ptr @"fsh.leaf#aaaaaa"]') &&
+      !res.program.includes("#bbbbbb") &&
+      !res.program.includes("#cccccc"),
+    `copiedGlobals and later calls must rewrite transitively:\n${res.program}`,
+  );
+});
+
+test("streaming program with dropping lazy constant declares madeDrop in early units and compiles cleanly", () => {
+  try {
+    const src = [
+      "function makeItems(): string[] {",
+      '  return ["alpha", "beta"];',
+      "}",
+      "const ITEMS: string[] = makeItems();",
+      "function countItems(): i64 {",
+      "  return ITEMS.length as i64;",
+      "}",
+      "function main(): i32 {",
+      "  return countItems() as i32;",
+      "}",
+      "",
+    ].join("\n");
+
+    const analyzed = analyze(newSession(), src, "stream_lazy_const.fsh");
+    let sink: Dyn<UnitSink> = new CollectingSink();
+    const done = codegenCheckedWithSink(
+      analyzed.checked,
+      {
+        src,
+        file: "stream_lazy_const.fsh",
+        release: false,
+        panic: "abort",
+        stream: {
+          limit: (2 * 1024 * 1024) as usize,
+          unwind: false,
+          fold: false,
+          forceSplit: false,
+          deferUntilBytes: 0 as usize,
+        },
+      },
+      sink,
+    );
+    assert(done.streamed !== undefined && done.streamed!.splitMode, "expected split mode");
+
+    const dir = mkdtempSync(join(tmpdir(), "fish-stream-const-"));
+    const prevCache = process.env.FISH_CACHE_DIR;
+    process.env.FISH_CACHE_DIR = join(dir, "cache");
+    try {
+      let session = cachedSession();
+      let pool = new StreamingClangPool();
+      const args = ["-x", "ir", "-", "-O0", "-funwind-tables"];
+      for (const u of done.streamed!.units) {
+        pool.submit(
+          session,
+          { name: u.name, args: [...args], stdin: u.text, inputs: [] },
+          true,
+        );
+      }
+      pool.submit(
+        session,
+        {
+          name: "program",
+          args: [...args],
+          stdin: done.streamed!.program,
+          inputs: [],
+        },
+        false,
+      );
+      const objs = pool.finish();
+      assert(objs.length === done.streamed!.units.length + 1, "expected all objects compiled");
+      for (const o of objs) {
+        assert(existsSync(o) && statSync(o).size > 0, `missing object ${o}`);
+      }
+    } finally {
+      if (prevCache === undefined) delete process.env.FISH_CACHE_DIR;
+      else process.env.FISH_CACHE_DIR = prevCache;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  } catch (e) {
+    assert(false, e.message);
+  }
+});
+
+test("StreamingClangPool propagates error cleanly when another job is concurrently in flight", () => {
+  try {
+    const dir = mkdtempSync(join(tmpdir(), "fish-stream-multi-err-"));
+    const prevCache = process.env.FISH_CACHE_DIR;
+    process.env.FISH_CACHE_DIR = join(dir, "cache");
+    try {
+      let session = cachedSession();
+      let pool = new StreamingClangPool({ cores: 2 as usize });
+      const good: Unit = {
+        name: "concurrent-good",
+        args: ["-x", "ir", "-", "-O0", "-funwind-tables"],
+        stdin: 'define i64 @"concurrent_good_fn"(i64 %x) {\nentry:\n  ret i64 %x\n}\n',
+        inputs: [],
+      };
+      const bad: Unit = {
+        name: "concurrent-bad",
+        args: ["-x", "ir", "-", "-O0"],
+        stdin: "invalid llvm ir @@@\n",
+        inputs: [],
+      };
+      const queued: Unit = {
+        name: "concurrent-queued",
+        args: ["-x", "ir", "-", "-O0", "-funwind-tables"],
+        stdin: 'define i64 @"concurrent_queued_fn"(i64 %x) {\nentry:\n  ret i64 %x\n}\n',
+        inputs: [],
+      };
+      pool.submit(session, good, true);
+      pool.submit(session, bad, true);
+      pool.submit(session, queued, true);
+      const workDir = pool.work.clone();
+      let threw = false;
+      try {
+        pool.finish();
+      } catch (e) {
+        threw = e.message.includes("clang failed building concurrent-bad");
+      }
+      assert(threw, "expected error for concurrent-bad");
+      assert(
+        workDir === "" || !existsSync(workDir),
+        `work dir not cleaned after multi-job failure: ${workDir}`,
+      );
+    } finally {
+      if (prevCache === undefined) delete process.env.FISH_CACHE_DIR;
+      else process.env.FISH_CACHE_DIR = prevCache;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  } catch (e) {
+    assert(false, e.message);
+  }
+});

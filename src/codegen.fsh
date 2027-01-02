@@ -3349,6 +3349,14 @@ class Codegen implements PrintHost, CodegenHost {
         b.self !== undefined ||
         x.generator !== undefined ||
         x.future !== undefined ||
+        x.tailEnv === true ||
+        x.unreached !== undefined ||
+        x.unrun !== undefined ||
+        x.absent !== undefined ||
+        x.raises.size > 0 ||
+        x.caught.size > 0 ||
+        x.patterns.size > 0 ||
+        x.spelled !== undefined ||
         x.coercions.size > 0 ||
         x.setters.size > 0 ||
         b.params.some((p) => p.comptime)
@@ -3373,12 +3381,7 @@ class Codegen implements PrintHost, CodegenHost {
         }
       }
       if (!eligible) continue;
-      const scalarTag = (t: Type): string =>
-        needsDrop(this.tables.typing, t)
-          ? this.tables.typing.keyId(t)
-          : isNumeric(t)
-            ? `${t}`
-            : `${llvmOf(this.tables.typing, t)}:${byteSize(this.tables.typing, t)}`;
+      const scalarTag = (t: Type): string => this.tables.typing.keyId(t);
       let parts: string[] = [
         `${b.name}@${b.start}`,
         scalarTag(x.returns),
@@ -3388,6 +3391,15 @@ class Codegen implements PrintHost, CodegenHost {
         const lt = this.loc(x.locals.get(p)!).type;
         parts.push(scalarTag(lt));
       }
+      let localKeys: string[] = [];
+      for (const [node, localId] of x.locals) {
+        const loc = this.loc(localId);
+        localKeys.push(
+          `${node.start}:${node.end}:${loc.name}=${scalarTag(loc.type)}`,
+        );
+      }
+      localKeys.sort();
+      parts.push(`locals=${localKeys.join(",")}`);
       let callKeys: string[] = [];
       for (const [node, target] of x.calls) {
         const resolved =
@@ -3631,10 +3643,13 @@ class Codegen implements PrintHost, CodegenHost {
       `${name} = ${gLinkage}global ${this.llvm(part)} ${data ?? "zeroinitializer"}${gAlign !== undefined ? `, align ${gAlign}` : ""}`,
     );
     const inTurn = data === undefined && this.dropRuns(part);
-    if (inTurn)
+    if (inTurn) {
       this.globals.push(
         `${madeNode(name)} = ${gLinkage}global { ptr, ptr } { ptr null, ptr ${madeDrop(name)} }`,
       );
+      if (this.streamConfig !== undefined)
+        this.intrinsics.add(`declare void ${madeDrop(name)}()`);
+    }
     // One filled before main is ready from the start, and has a state only to tell once it is gone.
     if (lazily || this.startUpConsts.has(c))
       this.globals.push(`${lazyState(name)} = ${gLinkage}global i32 0`);

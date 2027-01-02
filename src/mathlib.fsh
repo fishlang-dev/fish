@@ -742,6 +742,15 @@ type RunningCompile = {
   kind: "clang" | "native" | "fishc";
 };
 
+function childPidAlive(pid: i64): boolean {
+  if (pid <= 0) return false;
+  try {
+    return process.kill(pid, 0);
+  } catch (e) {
+    return (e as IoError).code === "EPERM";
+  }
+}
+
 // Compiles units concurrently as they are submitted while codegen continues, respecting the
 // same memory budget (`CLANG_MEMORY` or half machine memory), core count, and object cache keys
 // as `cachedObjects`.
@@ -879,6 +888,26 @@ export class StreamingClangPool {
     while (active.length > 0) {
       const job = active.shift()!;
       if (!existsSync(job.codePath)) {
+        if (!childPidAlive(job.child.pid) && !existsSync(job.codePath)) {
+          this.held -= job.cost;
+          if (this.held < 0) this.held = 0;
+          try {
+            rmSync(job.temp, { force: true });
+          } catch (_e) {}
+          const stderr = existsSync(job.errPath)
+            ? readFileSync(job.errPath, "utf8")
+            : "";
+          if (this.failed === undefined) {
+            const tool =
+              job.kind === "native"
+                ? "the native backend"
+                : job.kind === "fishc"
+                  ? "fishc"
+                  : "clang";
+            this.failed = `${tool} failed building ${job.name} (process exited before writing status):\n${stderr}`;
+          }
+          continue;
+        }
         still.push(job);
         continue;
       }
@@ -988,10 +1017,12 @@ export class StreamingClangPool {
     if (this.closed) return;
     this.closed = true;
     for (const job of this.running) {
-      try {
-        process.kill(-job.child.pid, 9);
-      } catch (_e) {
-        job.child.kill("SIGKILL");
+      if (job.child.pid > 0) {
+        try {
+          process.kill(-job.child.pid, 9);
+        } catch (_e) {
+          job.child.kill("SIGKILL");
+        }
       }
       try {
         rmSync(job.temp, { force: true });
