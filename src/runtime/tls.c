@@ -62,17 +62,20 @@ static int fsh_sim_bio_write_ex(BIO *b, const char *buf, size_t dlen, size_t *wr
     return 0;
   }
   int64_t len = (int64_t)dlen;
-  int64_t at = fsh_sim_next_deliver_at(st);
   const char *sh = st->is_unix ? st->unix_path : st->host;
   const char *ph = st->peer->is_unix ? st->peer->unix_path : st->peer->host;
-  if (fsh_sim_is_partitioned(sh, st->port, ph, st->peer->port)) {
-    st->peer_reset = 1;
-    fsh_sim_sock_retain(st->peer);
-    fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_RESET, 0, st->peer, NULL, NULL, 0, "", 0 });
+  int64_t at = fsh_sim_next_deliver_at_for(st, sh, st->port, ph, st->peer->port);
+  int part = fsh_sim_is_partitioned(sh, st->port, ph, st->peer->port);
+  if (part) {
+    if (part == 1) {
+      st->peer_reset = 1;
+      fsh_sim_sock_retain(st->peer);
+      fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_RESET, 0, st->peer, NULL, NULL, 0, "", 0 });
+    }
     errno = EHOSTUNREACH;
     return 0;
   }
-  if (fsh_sim_should_drop()) {
+  if (fsh_sim_should_drop_for(sh, st->port, ph, st->peer->port)) {
     st->peer_reset = 1;
     fsh_sim_sock_retain(st->peer);
     fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_RESET, 0, st->peer, NULL, NULL, 0, "", 0 });

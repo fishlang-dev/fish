@@ -754,7 +754,26 @@ typedef struct {
 typedef struct {
   char a[96];
   char b[96];
+  int directional;
 } fsh_sim_partition_rule;
+
+typedef struct {
+  char host[96];
+  char ip[64];
+} fsh_sim_dns_entry;
+
+typedef struct {
+  char src[96];
+  char dst[96];
+  int directional;
+  int has_delay;
+  int64_t delay_min_ms;
+  int64_t delay_max_ms;
+  int has_drop;
+  double drop_rate;
+  int has_reorder;
+  double reorder_rate;
+} fsh_sim_link_rule;
 
 static fsh_sim_sock **fsh_sim_listeners = NULL;
 static int64_t fsh_sim_listener_count = 0, fsh_sim_listener_cap = 0;
@@ -764,6 +783,10 @@ static fsh_sim_event *fsh_sim_events = NULL;
 static int64_t fsh_sim_event_count = 0, fsh_sim_event_cap = 0;
 static fsh_sim_partition_rule *fsh_sim_partitions = NULL;
 static int64_t fsh_sim_partition_count = 0, fsh_sim_partition_cap = 0;
+static fsh_sim_dns_entry *fsh_sim_dns = NULL;
+static int64_t fsh_sim_dns_count = 0, fsh_sim_dns_cap = 0;
+static fsh_sim_link_rule *fsh_sim_links = NULL;
+static int64_t fsh_sim_link_count = 0, fsh_sim_link_cap = 0;
 static int64_t fsh_sim_delay_min_ms = 0, fsh_sim_delay_max_ms = 0;
 static double fsh_sim_drop_rate = 0.0;
 static uint16_t fsh_sim_next_port = 10000;
@@ -835,10 +858,12 @@ static fsh_sim_event fsh_sim_event_pop(void) {
   return taken;
 }
 
-static int64_t fsh_sim_sample_delay_ns(void) {
-  if (fsh_sim_delay_max_ms <= 0) return 0;
-  uint64_t span = (uint64_t)(fsh_sim_delay_max_ms - fsh_sim_delay_min_ms);
-  int64_t ms = fsh_sim_delay_min_ms;
+static int64_t fsh_sim_sample_delay_range_ns(int64_t min_ms, int64_t max_ms) {
+  if (max_ms <= 0) return 0;
+  if (min_ms < 0) min_ms = 0;
+  if (max_ms < min_ms) max_ms = min_ms;
+  uint64_t span = (uint64_t)(max_ms - min_ms);
+  int64_t ms = min_ms;
   if (span > 0) {
     uint64_t range = span + 1ULL;
     uint64_t off = range == 0 ? fsh_sim_next_u64(fsh_sim_sched_rng) : (fsh_sim_next_u64(fsh_sim_sched_rng) % range);
@@ -849,18 +874,8 @@ static int64_t fsh_sim_sample_delay_ns(void) {
   return ms * 1000000LL;
 }
 
-static int64_t fsh_sim_next_deliver_at(fsh_sim_sock *sender) {
-  int64_t d = fsh_sim_sample_delay_ns();
-  int64_t at = fsh_sim_now_ns + d;
-  if (sender && at < sender->last_deliver_at) at = sender->last_deliver_at;
-  if (sender) sender->last_deliver_at = at;
-  return at;
-}
-
-static int fsh_sim_should_drop(void) {
-  if (fsh_sim_drop_rate <= 0.0) return 0;
-  if (fsh_sim_drop_rate >= 1.0) return 1;
-  return fsh_sim_next_f64(fsh_sim_sched_rng) < fsh_sim_drop_rate;
+static int64_t fsh_sim_sample_delay_ns(void) {
+  return fsh_sim_sample_delay_range_ns(fsh_sim_delay_min_ms, fsh_sim_delay_max_ms);
 }
 
 static int fsh_sim_endpoint_match(const char *rule, const char *host, uint16_t port) {
@@ -876,16 +891,179 @@ static int fsh_sim_endpoint_match(const char *rule, const char *host, uint16_t p
   return 0;
 }
 
+static int fsh_sim_link_match(const fsh_sim_link_rule *r, const char *sh, uint16_t sp, const char *dh, uint16_t dp) {
+  if (fsh_sim_endpoint_match(r->src, sh, sp) && fsh_sim_endpoint_match(r->dst, dh, dp)) return 1;
+  if (!r->directional && fsh_sim_endpoint_match(r->src, dh, dp) && fsh_sim_endpoint_match(r->dst, sh, sp)) return 1;
+  return 0;
+}
+
+static int64_t fsh_sim_sample_delay_ns_for(const char *sh, uint16_t sp, const char *dh, uint16_t dp) {
+  for (int64_t i = fsh_sim_link_count - 1; i >= 0; i--) {
+    if (fsh_sim_links[i].has_delay && fsh_sim_link_match(&fsh_sim_links[i], sh, sp, dh, dp)) {
+      return fsh_sim_sample_delay_range_ns(fsh_sim_links[i].delay_min_ms, fsh_sim_links[i].delay_max_ms);
+    }
+  }
+  return fsh_sim_sample_delay_ns();
+}
+
+static int64_t fsh_sim_next_deliver_at(fsh_sim_sock *sender) {
+  int64_t d = fsh_sim_sample_delay_ns();
+  int64_t at = fsh_sim_now_ns + d;
+  if (sender && at < sender->last_deliver_at) at = sender->last_deliver_at;
+  if (sender) sender->last_deliver_at = at;
+  return at;
+}
+
+static int64_t fsh_sim_next_deliver_at_for(fsh_sim_sock *sender, const char *sh, uint16_t sp, const char *dh, uint16_t dp) {
+  int64_t d = fsh_sim_sample_delay_ns_for(sh, sp, dh, dp);
+  int64_t at = d > INT64_MAX - fsh_sim_now_ns ? INT64_MAX : fsh_sim_now_ns + d;
+  if (sender && at < sender->last_deliver_at) at = sender->last_deliver_at;
+  if (sender) sender->last_deliver_at = at;
+  return at;
+}
+
+static int fsh_sim_should_drop_rate(double rate) {
+  if (rate <= 0.0) return 0;
+  if (rate >= 1.0) return 1;
+  return fsh_sim_next_f64(fsh_sim_sched_rng) < rate;
+}
+
+static int fsh_sim_should_drop(void) {
+  return fsh_sim_should_drop_rate(fsh_sim_drop_rate);
+}
+
+static int fsh_sim_should_drop_for(const char *sh, uint16_t sp, const char *dh, uint16_t dp) {
+  for (int64_t i = fsh_sim_link_count - 1; i >= 0; i--) {
+    if (fsh_sim_links[i].has_drop && fsh_sim_link_match(&fsh_sim_links[i], sh, sp, dh, dp)) {
+      return fsh_sim_should_drop_rate(fsh_sim_links[i].drop_rate);
+    }
+  }
+  return fsh_sim_should_drop();
+}
+
+static int64_t fsh_sim_reorder_extra_ns_for(const char *sh, uint16_t sp, const char *dh, uint16_t dp) {
+  for (int64_t i = fsh_sim_link_count - 1; i >= 0; i--) {
+    if (fsh_sim_links[i].has_reorder && fsh_sim_link_match(&fsh_sim_links[i], sh, sp, dh, dp)) {
+      double rate = fsh_sim_links[i].reorder_rate;
+      if (rate <= 0.0) return 0;
+      if (rate >= 1.0 || fsh_sim_next_f64(fsh_sim_sched_rng) < rate) {
+        return fsh_sim_sample_delay_range_ns(1, 40);
+      }
+      return 0;
+    }
+  }
+  return 0;
+}
+
+// Returns 1 if blocked by a symmetric partition, 2 if blocked only by a directional partition
+// (h1 -> h2), and 0 if not partitioned.
 static int fsh_sim_is_partitioned(const char *h1, uint16_t p1, const char *h2, uint16_t p2) {
+  int dir_hit = 0;
   for (int64_t i = 0; i < fsh_sim_partition_count; i++) {
     const char *a = fsh_sim_partitions[i].a;
     const char *b = fsh_sim_partitions[i].b;
-    if ((fsh_sim_endpoint_match(a, h1, p1) && fsh_sim_endpoint_match(b, h2, p2)) ||
-        (fsh_sim_endpoint_match(a, h2, p2) && fsh_sim_endpoint_match(b, h1, p1))) {
+    if (fsh_sim_partitions[i].directional) {
+      if (fsh_sim_endpoint_match(a, h1, p1) && fsh_sim_endpoint_match(b, h2, p2)) {
+        dir_hit = 2;
+      }
+    } else {
+      if ((fsh_sim_endpoint_match(a, h1, p1) && fsh_sim_endpoint_match(b, h2, p2)) ||
+          (fsh_sim_endpoint_match(a, h2, p2) && fsh_sim_endpoint_match(b, h1, p1))) {
+        return 1;
+      }
+    }
+  }
+  return dir_hit;
+}
+
+static void fsh_sim_dns_set(const char *host, const char *ip) {
+  if (!host || !host[0]) return;
+  if (!ip || !ip[0]) {
+    for (int64_t i = 0; i < fsh_sim_dns_count;) {
+      if (strcmp(fsh_sim_dns[i].host, host) == 0) {
+        fsh_sim_dns[i] = fsh_sim_dns[--fsh_sim_dns_count];
+      } else {
+        i++;
+      }
+    }
+    return;
+  }
+  for (int64_t i = 0; i < fsh_sim_dns_count; i++) {
+    if (strcmp(fsh_sim_dns[i].host, host) == 0) {
+      snprintf(fsh_sim_dns[i].ip, sizeof fsh_sim_dns[i].ip, "%s", ip);
+      return;
+    }
+  }
+  if (fsh_sim_dns_count == fsh_sim_dns_cap) {
+    int64_t cap = fsh_sim_dns_cap ? fsh_sim_dns_cap * 2 : 8;
+    fsh_sim_dns = fsh_xrealloc(fsh_sim_dns, (size_t)cap * sizeof(fsh_sim_dns_entry));
+    fsh_sim_dns_cap = cap;
+  }
+  snprintf(fsh_sim_dns[fsh_sim_dns_count].host, sizeof fsh_sim_dns[0].host, "%s", host);
+  snprintf(fsh_sim_dns[fsh_sim_dns_count].ip, sizeof fsh_sim_dns[0].ip, "%s", ip);
+  fsh_sim_dns_count++;
+}
+
+static void fsh_sim_dns_remove(const char *host) {
+  if (!host || !host[0]) {
+    fsh_sim_dns_count = 0;
+    return;
+  }
+  fsh_sim_dns_set(host, "");
+}
+
+static int fsh_sim_dns_resolve(const char *host, int64_t family, char out[64]) {
+  if (!host || !host[0]) return 0;
+  for (int64_t i = 0; i < fsh_sim_dns_count; i++) {
+    if (strcmp(fsh_sim_dns[i].host, host) == 0) {
+      int is_v6 = strchr(fsh_sim_dns[i].ip, ':') != NULL;
+      if (family == 4 && is_v6) continue;
+      if (family == 6 && !is_v6) continue;
+      snprintf(out, 64, "%s", fsh_sim_dns[i].ip);
       return 1;
     }
   }
   return 0;
+}
+
+static fsh_sim_link_rule *fsh_sim_link_upsert(const char *src, const char *dst, int directional) {
+  for (int64_t i = 0; i < fsh_sim_link_count; i++) {
+    if (fsh_sim_links[i].directional == directional &&
+        ((strcmp(fsh_sim_links[i].src, src) == 0 && strcmp(fsh_sim_links[i].dst, dst) == 0) ||
+         (!directional && strcmp(fsh_sim_links[i].src, dst) == 0 && strcmp(fsh_sim_links[i].dst, src) == 0))) {
+      return &fsh_sim_links[i];
+    }
+  }
+  if (fsh_sim_link_count == fsh_sim_link_cap) {
+    int64_t cap = fsh_sim_link_cap ? fsh_sim_link_cap * 2 : 8;
+    fsh_sim_links = fsh_xrealloc(fsh_sim_links, (size_t)cap * sizeof(fsh_sim_link_rule));
+    fsh_sim_link_cap = cap;
+  }
+  fsh_sim_link_rule *r = &fsh_sim_links[fsh_sim_link_count++];
+  memset(r, 0, sizeof *r);
+  snprintf(r->src, sizeof r->src, "%s", src);
+  snprintf(r->dst, sizeof r->dst, "%s", dst);
+  r->directional = directional;
+  return r;
+}
+
+static int fsh_sim_parse_pipe_prefix(const char *spec, char src[96], char dst[96], int *dir, const char **rest) {
+  const char *p1 = strchr(spec, '|');
+  if (!p1) return 0;
+  const char *p2 = strchr(p1 + 1, '|');
+  if (!p2) return 0;
+  size_t n1 = (size_t)(p1 - spec);
+  if (n1 >= 96) n1 = 95;
+  memcpy(src, spec, n1);
+  src[n1] = '\0';
+  size_t n2 = (size_t)(p2 - (p1 + 1));
+  if (n2 >= 96) n2 = 95;
+  memcpy(dst, p1 + 1, n2);
+  dst[n2] = '\0';
+  const char *p3 = strchr(p2 + 1, '|');
+  *dir = (p2[1] == '1') ? 1 : 0;
+  *rest = p3 ? (p3 + 1) : "";
+  return 1;
 }
 
 static int fsh_sim_host_matches(const char *listener_host, const char *target_host) {
@@ -1218,11 +1396,27 @@ static void fsh_sim_free_globals(void) {
   free(fsh_sim_partitions);
   fsh_sim_partitions = NULL;
   fsh_sim_partition_count = fsh_sim_partition_cap = 0;
+  free(fsh_sim_dns);
+  fsh_sim_dns = NULL;
+  fsh_sim_dns_count = fsh_sim_dns_cap = 0;
+  free(fsh_sim_links);
+  fsh_sim_links = NULL;
+  fsh_sim_link_count = fsh_sim_link_cap = 0;
+  fsh_sim_root_ip[0] = '\0';
   fsh_sim_fs_free();
 }
 
 static int fsh_sim_normalize_host(fsh_str *host, int64_t port, char out[64], int allow_localhost, fsh_str **message) {
   char *text = fsh_rt_str_cstring(host);
+  if (text && fsh_sim_dns_resolve(text, 0, out)) {
+    fsh_rt_free(text);
+    if (port < 0 || port > 65535) {
+      struct sockaddr_storage dummy;
+      fsh_address(host, port, &dummy, message);
+      return 0;
+    }
+    return 1;
+  }
   if (allow_localhost && text && strcmp(text, "localhost") == 0) {
     fsh_rt_free(text);
     if (port < 0 || port > 65535) {
@@ -1271,12 +1465,73 @@ void fsh_rt_sim_advance(int64_t ms) {
 void fsh_rt_sim_partition(const char *a, const char *b) {
   fsh_sim_init();
   if (!FSH_VIRTUAL || !a || !b) return;
+  if (strcmp(a, "@node.ip") == 0) {
+    char *dst_ip = fsh_current ? fsh_current->sim_node_ip : fsh_sim_root_ip;
+    snprintf(dst_ip, 64, "%s", b);
+    return;
+  }
+  if (strncmp(a, "@dns:", 5) == 0) {
+    fsh_sim_dns_set(a + 5, b);
+    return;
+  }
+  if (strcmp(a, "@link.delay") == 0) {
+    char src[96], dst[96];
+    int dir = 0;
+    const char *rest = "";
+    if (fsh_sim_parse_pipe_prefix(b, src, dst, &dir, &rest)) {
+      const char *sep = strchr(rest, '|');
+      int64_t min_ms = strtoll(rest, NULL, 10);
+      int64_t max_ms = sep ? strtoll(sep + 1, NULL, 10) : min_ms;
+      if (min_ms < 0) min_ms = 0;
+      if (max_ms < min_ms) max_ms = min_ms;
+      fsh_sim_link_rule *r = fsh_sim_link_upsert(src, dst, dir);
+      r->has_delay = 1;
+      r->delay_min_ms = min_ms;
+      r->delay_max_ms = max_ms;
+    }
+    return;
+  }
+  if (strcmp(a, "@link.drop") == 0) {
+    char src[96], dst[96];
+    int dir = 0;
+    const char *rest = "";
+    if (fsh_sim_parse_pipe_prefix(b, src, dst, &dir, &rest)) {
+      double rate = strtod(rest, NULL);
+      if (isnan(rate) || rate < 0.0) rate = 0.0;
+      if (rate > 1.0) rate = 1.0;
+      fsh_sim_link_rule *r = fsh_sim_link_upsert(src, dst, dir);
+      r->has_drop = 1;
+      r->drop_rate = rate;
+    }
+    return;
+  }
+  if (strcmp(a, "@link.reorder") == 0) {
+    char src[96], dst[96];
+    int dir = 0;
+    const char *rest = "";
+    if (fsh_sim_parse_pipe_prefix(b, src, dst, &dir, &rest)) {
+      double rate = strtod(rest, NULL);
+      if (isnan(rate) || rate < 0.0) rate = 0.0;
+      if (rate > 1.0) rate = 1.0;
+      fsh_sim_link_rule *r = fsh_sim_link_upsert(src, dst, dir);
+      r->has_reorder = 1;
+      r->reorder_rate = rate;
+    }
+    return;
+  }
+  int directional = 0;
+  const char *ea = a;
+  if (strncmp(a, "@dir:", 5) == 0) {
+    directional = 1;
+    ea = a + 5;
+  }
   char ka[96], kb[96];
-  snprintf(ka, sizeof ka, "%s", a);
+  snprintf(ka, sizeof ka, "%s", ea);
   snprintf(kb, sizeof kb, "%s", b);
   for (int64_t i = 0; i < fsh_sim_partition_count; i++) {
-    if ((strcmp(fsh_sim_partitions[i].a, ka) == 0 && strcmp(fsh_sim_partitions[i].b, kb) == 0) ||
-        (strcmp(fsh_sim_partitions[i].a, kb) == 0 && strcmp(fsh_sim_partitions[i].b, ka) == 0)) {
+    if (fsh_sim_partitions[i].directional == directional &&
+        ((strcmp(fsh_sim_partitions[i].a, ka) == 0 && strcmp(fsh_sim_partitions[i].b, kb) == 0) ||
+         (!directional && strcmp(fsh_sim_partitions[i].a, kb) == 0 && strcmp(fsh_sim_partitions[i].b, ka) == 0))) {
       return;
     }
   }
@@ -1287,18 +1542,55 @@ void fsh_rt_sim_partition(const char *a, const char *b) {
   }
   snprintf(fsh_sim_partitions[fsh_sim_partition_count].a, sizeof fsh_sim_partitions[0].a, "%s", ka);
   snprintf(fsh_sim_partitions[fsh_sim_partition_count].b, sizeof fsh_sim_partitions[0].b, "%s", kb);
+  fsh_sim_partitions[fsh_sim_partition_count].directional = directional;
   fsh_sim_partition_count++;
 }
 
 void fsh_rt_sim_heal(const char *a, const char *b) {
   fsh_sim_init();
   if (!FSH_VIRTUAL || !a || !b) return;
+  if (strcmp(a, "@dns") == 0) {
+    fsh_sim_dns_remove("");
+    return;
+  }
+  if (strncmp(a, "@dns:", 5) == 0) {
+    fsh_sim_dns_remove(a + 5);
+    return;
+  }
+  if (strcmp(a, "@link") == 0) {
+    if (!b[0]) {
+      fsh_sim_link_count = 0;
+      return;
+    }
+    char src[96], dst[96];
+    int dir = 0;
+    const char *rest = "";
+    if (fsh_sim_parse_pipe_prefix(b, src, dst, &dir, &rest)) {
+      for (int64_t i = 0; i < fsh_sim_link_count;) {
+        if (fsh_sim_links[i].directional == dir &&
+            ((strcmp(fsh_sim_links[i].src, src) == 0 && strcmp(fsh_sim_links[i].dst, dst) == 0) ||
+             (!dir && strcmp(fsh_sim_links[i].src, dst) == 0 && strcmp(fsh_sim_links[i].dst, src) == 0))) {
+          fsh_sim_links[i] = fsh_sim_links[--fsh_sim_link_count];
+        } else {
+          i++;
+        }
+      }
+    }
+    return;
+  }
+  int directional = 0;
+  const char *ea = a;
+  if (strncmp(a, "@dir:", 5) == 0) {
+    directional = 1;
+    ea = a + 5;
+  }
   char ka[96], kb[96];
-  snprintf(ka, sizeof ka, "%s", a);
+  snprintf(ka, sizeof ka, "%s", ea);
   snprintf(kb, sizeof kb, "%s", b);
   for (int64_t i = 0; i < fsh_sim_partition_count;) {
-    if ((strcmp(fsh_sim_partitions[i].a, ka) == 0 && strcmp(fsh_sim_partitions[i].b, kb) == 0) ||
-        (strcmp(fsh_sim_partitions[i].a, kb) == 0 && strcmp(fsh_sim_partitions[i].b, ka) == 0)) {
+    if (fsh_sim_partitions[i].directional == directional &&
+        ((strcmp(fsh_sim_partitions[i].a, ka) == 0 && strcmp(fsh_sim_partitions[i].b, kb) == 0) ||
+         (!directional && strcmp(fsh_sim_partitions[i].a, kb) == 0 && strcmp(fsh_sim_partitions[i].b, ka) == 0))) {
       fsh_sim_partitions[i] = fsh_sim_partitions[--fsh_sim_partition_count];
     } else {
       i++;
@@ -1327,6 +1619,7 @@ void fsh_rt_sim_reset_faults(void) {
   fsh_sim_init();
   if (!FSH_VIRTUAL) return;
   fsh_sim_partition_count = 0;
+  fsh_sim_link_count = 0;
   fsh_sim_delay_min_ms = 0;
   fsh_sim_delay_max_ms = 0;
   fsh_sim_drop_rate = 0.0;
