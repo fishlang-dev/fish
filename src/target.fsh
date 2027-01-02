@@ -10,6 +10,11 @@ import {
 } from "std:fs";
 import { basename, dirname, join, resolve } from "std:path";
 import { WASM_STACK, type BuildInfo } from "./compilation.fsh";
+import {
+  UNIKERNEL_TARGETS,
+  unikernelArch,
+  unikernelToolchain,
+} from "./unikernel.fsh";
 import { homedir, tmpdir } from "std:os";
 
 // Build targets: the four v1 platforms and Linux over musl for static binaries, named by their
@@ -33,6 +38,9 @@ export const TARGETS = [
   "js",
   "thumbv7em-none-eabihf",
   "riscv32imc-unknown-none-elf",
+  "unikernel",
+  "aarch64-none-unikernel",
+  "x86_64-none-unikernel",
 ];
 
 // A WebAssembly module over WASI preview 1, the same module with a JavaScript loader giving it
@@ -58,6 +66,10 @@ export const isWindows = (triple: string) =>
 export const isBareMetal = (triple: string) =>
   triple === "thumbv7em-none-eabihf" ||
   triple === "riscv32imc-unknown-none-elf";
+
+// A 64-bit bare-metal unikernel image for QEMU or Firecracker.
+export const isUnikernel = (triple: string) =>
+  UNIKERNEL_TARGETS.includes(triple);
 
 // `compile` goes to every clang compile, and `compile` then `link` to the final link. The host's
 // own target has both empty, so its builds and cache keys are what they were before targets.
@@ -115,7 +127,7 @@ export function copyTarget(target: Ref<Target>): Target {
   };
 }
 
-export const LINKERS = ["system", "lld", "mold"];
+export const LINKERS = ["system", "lld", "mold", "fish"];
 
 // The linkers searched for when none is chosen, fastest first, by OS. On macOS Apple's own links
 // faster than lld, so none is.
@@ -147,6 +159,7 @@ export function linkerFlags(
       (isWasm(triple) ||
         isWindows(triple) ||
         isBareMetal(triple) ||
+        isUnikernel(triple) ||
         isLambda(triple)));
   if (target.linker === undefined && own) return none;
   const os = triple === undefined ? "Linux" : osOf(triple);
@@ -158,6 +171,14 @@ export function linkerFlags(
       throw new Error(
         `fishc: unknown linker '${target.linker}'; use one of ${LINKERS.join(", ")}`,
       );
+    if (target.linker === "fish") {
+      const effective = triple ?? hostTriple();
+      if (effective !== "aarch64-apple-darwin")
+        throw new Error(
+          `fishc: '--linker fish' currently supports macOS arm64 (aarch64-apple-darwin), not '${effective ?? `${process.platform}/${process.arch}`}'`,
+        );
+      return none;
+    }
     if (!found(target.linker))
       throw new Error(
         `fishc: '--linker ${target.linker}' links with '${binary(target.linker)}', which isn't on PATH; install ${target.linker}, or leave out '--linker' to use the fastest linker found`,
@@ -207,6 +228,7 @@ export function icfFlags(
       isWindows(triple) ||
       triple.includes("-windows-") ||
       isBareMetal(triple) ||
+      isUnikernel(triple) ||
       isLambda(triple))
   )
     return [];
@@ -271,6 +293,8 @@ export function resolveTarget(
     return windowsTarget(triple, sysroot, found);
   if (triple !== undefined && isBareMetal(triple))
     return bareMetalTarget(triple, which, found);
+  if (triple !== undefined && isUnikernel(triple))
+    return unikernelTarget(triple, which, found);
   if (triple !== undefined && isLambda(triple))
     return {
       ...staticTarget(
@@ -590,6 +614,24 @@ function bareMetalTarget(
   };
 }
 
+// A 64-bit bare-metal unikernel build for QEMU or Firecracker: freestanding ELF compiled by
+// clang and linked by lld with no host libc or OS runtime.
+/** @throws {Error} */
+function unikernelTarget(
+  triple: string,
+  which?: (tool: string) => string | null,
+  found?: (path: string) => boolean,
+): Target {
+  const tc = unikernelToolchain(triple, which, found);
+  return {
+    triple: tc.triple,
+    compile: tc.compile,
+    link: tc.link,
+    ar: tc.ar,
+    cc: tc.cc,
+  };
+}
+
 // The Docker image and platform `fishc test --target` runs a Linux target's tests in: Debian's for
 // glibc, as the sysroots are taken from, and Alpine's for musl, whose test builds link statically.
 // `user`, `<uid>:<gid>`, is who the container runs as, so what a test writes into the mounts on a
@@ -612,6 +654,7 @@ export function testImage(
     isWasm(triple) ||
     isWindows(triple) ||
     isBareMetal(triple) ||
+    isUnikernel(triple) ||
     isLambda(triple)
   ) {
     throw new Error(
@@ -1390,6 +1433,8 @@ export function buildFacts(info: Ref<BuildInfo>): {
 } {
   const triple = info.triple !== "" ? info.triple : (hostTriple() ?? "");
   if (isWasm(triple)) return { os: "wasi", arch: "wasm32", libc: "wasi" };
+  if (isUnikernel(triple))
+    return { os: "linux", arch: unikernelArch(triple), libc: "musl" };
   if (isLambda(triple))
     return { os: "linux", arch: lambdaCpu(triple), libc: "musl" };
   if (isWindows(triple))

@@ -516,11 +516,11 @@ __attribute__((weak)) const int32_t fsh_panic_abort = 0;
 
 // The stack of the process.exit() running exit's listeners on this thread, NULL outside one.
 static _Thread_local char *fsh_exit_frame = NULL;
+
+#ifndef __wasi__
 // Guard for catching secondary panics during task frame drops on panic/abort.
 static _Thread_local jmp_buf *fsh_drop_catch = NULL;
 static _Thread_local char *fsh_drop_frame = NULL;
-
-#ifndef __wasi__
 static _Unwind_Reason_Code fsh_unwound(int version, _Unwind_Action actions, _Unwind_Exception_Class kind,
                                        struct _Unwind_Exception *exception, struct _Unwind_Context *context, void *data) {
   (void)version, (void)kind, (void)exception, (void)data;

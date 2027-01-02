@@ -22,7 +22,9 @@
 #include <sys/stat.h>
 #include <dirent.h>
 #include <signal.h>
+#ifndef __wasi__
 #include <setjmp.h>
+#endif
 
 static void *fsh_xmalloc(size_t size) {
   void *p = malloc(size ? size : 1);
