@@ -490,6 +490,12 @@ import {
   type OwnershipHit,
 } from "./ts_ownership.fsh";
 import {
+  checkTsProject,
+  formatTsCheckHuman,
+  formatTsCheckJson,
+  isAutoTsCheckTarget,
+} from "./ts_check.fsh";
+import {
   keepCompiler,
   keepFailed,
   keepShardTimes,
@@ -7930,6 +7936,22 @@ function lintOwnership(paths: Ref<string[]>, json: boolean): i64 {
   return totalHits > 0 ? 1 : code;
 }
 
+// `fishc check --ts` (and automatic TS mode for `.ts`/`.tsx` or `tsconfig.json` projects):
+// type-checks plain TypeScript with TypeScript semantics, no ownership errors, and no binary.
+function runTsCheck(target: string, json: boolean): i64 {
+  const result = checkTsProject(target);
+  for (const msg of result.problems) console.error(msg);
+  if (json) {
+    console.log(formatTsCheckJson(result, (p) => fromHere(p)));
+  } else if (result.diagnostics.length > 0) {
+    console.error(formatTsCheckHuman(result, (p) => fromHere(p)));
+    console.error(
+      `Found ${result.diagnostics.length} TypeScript error${result.diagnostics.length === 1 ? "" : "s"} in ${result.files.length} file${result.files.length === 1 ? "" : "s"}.`,
+    );
+  }
+  return result.diagnostics.length > 0 || result.problems.length > 0 ? 1 : 0;
+}
+
 /** @throws {IoError} */
 function lintPaths(
   paths: string[],
@@ -14460,6 +14482,7 @@ async function main(): Promise<void> {
           version: { type: "string" },
           rank: { type: "boolean" },
           try: { type: "boolean" },
+          ts: { type: "boolean" },
           ownership: { type: "boolean" },
           skeleton: { type: "boolean" },
           converge: { type: "boolean" },
@@ -14942,6 +14965,25 @@ async function main(): Promise<void> {
       sysroot: values.sysroot,
     });
     return;
+  }
+  if (values.ts === true && command !== "check")
+    fail(
+      `fishc ${command ?? ""}: '--ts' checks a plain TypeScript project for type errors alone; run it as 'fishc check --ts [<file.ts|dir>]'`,
+    );
+  if (
+    command === "check" &&
+    (values.ts === true ||
+      (values.files !== true &&
+        values.update !== true &&
+        values.package === undefined &&
+        isAutoTsCheckTarget(named, process.cwd())))
+  ) {
+    if (
+      positionals.length > 2 ||
+      flags.some((k) => k !== "panic" && k !== "ts" && k !== "json")
+    )
+      fail(usageOf("check"));
+    process.exit(runTsCheck(named ?? ".", values.json === true));
   }
   throughWorkspace(
     command,
