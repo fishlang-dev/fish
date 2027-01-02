@@ -232,6 +232,7 @@ import {
 import { pythonOf, PYTHON_SHIM_C } from "./python.fsh";
 import { PG_PANIC_HOOK, pgExtensionOf } from "./pgext.fsh";
 import { componentOf } from "./component.fsh";
+import { wasmUiOf } from "./wasm_ui.fsh";
 import { JNI_SHIM_C, mobileOf, typeName, type Mobile } from "./mobile.fsh";
 import { desktopBundleOf, resolveAppSpec } from "./desktop.fsh";
 import {
@@ -12739,6 +12740,70 @@ function buildPgExtension(
   }
 }
 
+// `fishc build --wasm-ui`: compiles a Fish UI / JSX component into a WebAssembly reactor `.wasm`
+// module paired with a browser ES module DOM bridge, TypeScript declarations, and an HTML host.
+/** @throws {IoError} */
+export function buildWasmUi(
+  session: BuildSession,
+  file: string,
+  out: string | undefined,
+  release: boolean,
+  size: boolean,
+  debug: boolean,
+  sysroot: string | undefined,
+): i64 {
+  const src = readFileSync(file, "utf8");
+  const name = basename(file, ".fsh");
+  const outDir = resolve(out ?? join(dirname(resolve(file)), `${name}-ui`));
+  const dir = scratchDir("fishc-wasm-ui-");
+  const entry = join(dir, "component.fsh");
+  try {
+    let target = resolveTarget("wasm32-wasip1", sysroot);
+    target.size = size;
+    const from = relative(dir, resolve(file));
+    const made = wasmUiOf(
+      src,
+      from.startsWith(".") ? from : `./${from}`,
+      packageName(file),
+      name,
+    );
+    writeFileSync(entry, made.component.fish);
+    const glue = join(dir, "glue.fsh");
+    writeFileSync(glue, made.component.glue);
+    const shim = join(dir, "shim.c");
+    writeFileSync(shim, made.component.shim);
+    mkdirSync(outDir, { recursive: true });
+    const wasmOut = join(outDir, made.wasmFile);
+    const warnings = linkedReactor(
+      session,
+      entry,
+      wasmOut,
+      glue,
+      shim,
+      release,
+      target,
+      debug,
+    );
+    writeFileSync(join(outDir, made.jsFile), made.js);
+    writeFileSync(join(outDir, made.dtsFile), made.dts);
+    writeFileSync(join(outDir, made.htmlFile), made.html);
+    for (const w of warnings) console.error(painted(w, file, src, "warning"));
+    console.log(outDir);
+    return 0;
+  } catch (e) {
+    if (e instanceof CompileError)
+      console.error(
+        existsSync(entry)
+          ? painted(e, entry, readFileSync(entry, "utf8"))
+          : painted(e, file, src),
+      );
+    else console.error((e as { message: string }).message);
+    return 1;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // `fishc build --target wasm32-wasip2`: the file's `@component.export` classes as a WebAssembly
 // component, importing its `@component.import` interfaces, `<name>.wasm` unless `out` says where,
 // with the WIT it is typed by beside it, `.wit` in place of `.wasm`. The file's exports are a
@@ -13970,6 +14035,7 @@ async function main(): Promise<void> {
           "npm-platform-pkg": { type: "boolean" },
           python: { type: "boolean" },
           "pg-extension": { type: "boolean" },
+          "wasm-ui": { type: "boolean" },
           mobile: { type: "string" },
           arena: { type: "string" },
           types: { type: "boolean" },
@@ -18121,6 +18187,7 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
       values.target === "js")
   )
     fail(
@@ -18140,6 +18207,7 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
       values.target === "js")
   )
     fail(
@@ -18165,6 +18233,7 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
       values.target === "js" ||
       values.target === "wasm32-wasip2")
   )
@@ -18196,6 +18265,7 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
       values.target === "js" ||
       values.target === "wasm32-wasip2")
   )
@@ -18230,6 +18300,7 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
       values.target === "js" ||
       values.target === "wasm32-wasip2")
   )
@@ -18287,6 +18358,7 @@ async function main(): Promise<void> {
       "app",
       "python",
       "pg-extension",
+      "wasm-ui",
       "addon",
       "cache",
       "npm",
@@ -18938,6 +19010,7 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
@@ -18974,6 +19047,7 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
@@ -19007,6 +19081,7 @@ async function main(): Promise<void> {
       values.addon === true ||
       values.npm === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
@@ -19030,6 +19105,7 @@ async function main(): Promise<void> {
       values.addon === true ||
       values.npm === true ||
       values.python === true ||
+      values["wasm-ui"] === true ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
@@ -19045,6 +19121,42 @@ async function main(): Promise<void> {
       fail(usageOf("build"));
     process.exit(
       buildPgExtension(sessionFor(), file!, values.out, release, debugInfo),
+    );
+  }
+  if (command === "build" && values["wasm-ui"] === true) {
+    if (
+      file === undefined ||
+      values.addon === true ||
+      values.npm === true ||
+      values.python === true ||
+      values["pg-extension"] === true ||
+      values.mobile !== undefined ||
+      values.app !== undefined ||
+      lib !== undefined ||
+      llvm ||
+      values.static === true ||
+      values.target !== undefined ||
+      values.sanitize !== undefined ||
+      values["pgo-instrument"] === true ||
+      values.pgo !== undefined ||
+      values["pgo-from"] !== undefined ||
+      cpu !== undefined ||
+      leaks ||
+      profile !== false ||
+      links.length > 0
+    )
+      fail(usageOf("build"));
+    const fromEnv = process.env.FISH_SYSROOT ?? "";
+    process.exit(
+      buildWasmUi(
+        sessionFor(),
+        file!,
+        values.out,
+        release,
+        size,
+        debugInfo,
+        values.sysroot ?? (fromEnv !== "" ? fromEnv : undefined),
+      ),
     );
   }
   if (
