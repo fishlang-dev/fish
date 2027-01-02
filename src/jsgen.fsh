@@ -4768,6 +4768,13 @@ class JsEmitter {
 
   /** @throws {CompileError} */
   called(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
+    if (this.checked.tables.dynamicRegexCalls.has(e)) {
+      const p = this.expr(e.args[0]!);
+      const f = e.args.length > 1 ? this.expr(e.args[1]!) : undefined;
+      return f !== undefined && f !== '""'
+        ? `new RegExp(${p}, ${f})`
+        : `new RegExp(${p})`;
+    }
     const callee: Ref<Expr> = e.callee;
     if (callee.kind === "super") {
       const run = this.hir(this.current).callOf(e.id);

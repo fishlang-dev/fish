@@ -3,15 +3,20 @@
 // standalone runtime object (`--lib --runtime-unit-obj --emit-obj`).
 import {
   regexCapture,
+  regexCaptures,
   regexClose,
   regexFinish,
   regexIter,
   regexMatch,
   regexMatchAll,
+  regexMatchAny,
   regexMatchAt,
+  regexNew,
   regexNext,
   regexPut,
   regexPutPattern,
+  regexRelease,
+  regexRetain,
   regexSearch,
   regexSlots,
   regexSplit,
@@ -112,4 +117,44 @@ export function fsh_rt_regex_match_all(
   s: MutPtr<u8>,
 ): i32 {
   return regexMatchAll(out, code, s);
+}
+
+export function fsh_rt_regex_new(
+  source: MutPtr<u8>,
+  flags: MutPtr<u8>,
+  code: Ptr<i32>,
+  length: i64,
+): MutPtr<u8> {
+  return regexNew(source, flags, code, length);
+}
+
+export function fsh_rt_regex_retain(rx: MutPtr<u8>): void {
+  regexRetain(rx);
+}
+
+export function fsh_rt_regex_release(rx: MutPtr<u8>): void {
+  regexRelease(rx);
+}
+
+export function fsh_rt_regex_captures(
+  out: MutPtr<u8>,
+  s: MutPtr<u8>,
+  slots: Ptr<i64>,
+  groups: i32,
+  tagged: i32,
+  null_tag: i32,
+  string_tag: i32,
+): void {
+  regexCaptures(out, s, slots, groups, tagged, null_tag, string_tag);
+}
+
+export function fsh_rt_regex_match_any(
+  out: MutPtr<u8>,
+  code: Ptr<i32>,
+  s: MutPtr<u8>,
+  tagged: i32,
+  null_tag: i32,
+  string_tag: i32,
+): i32 {
+  return regexMatchAny(out, code, s, tagged, null_tag, string_tag);
 }

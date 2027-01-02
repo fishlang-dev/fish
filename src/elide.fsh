@@ -10,10 +10,11 @@ const RELEASES = new Map<string, string>([
   ["fsh_rt_str_retain", "fsh_rt_str_release"],
   ["fsh_rt_big_retain", "fsh_rt_big_release"],
   ["fsh_rt_handle_retain", "fsh_rt_handle_drop"],
+  ["fsh_rt_regex_retain", "fsh_rt_regex_release"],
 ]);
 
 const RETAIN =
-  /^\s*call void @(fsh_rt_(?:str|big|handle)_retain)\(ptr (%(?:"[^"]*"|[\w.$-]+))\)(?:, !dbg !\d+)?$/;
+  /^\s*call void @(fsh_rt_(?:str|big|handle|regex)_retain)\(ptr (%(?:"[^"]*"|[\w.$-]+))\)(?:, !dbg !\d+)?$/;
 const CALL =
   /^\s*call void @(fsh_rt_\w+)\(ptr (%(?:"[^"]*"|[\w.$-]+))\)(?:, !dbg !\d+)?$/;
 

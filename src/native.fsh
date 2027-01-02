@@ -23,6 +23,8 @@ import { UNICODE_TABLES } from "./unicode.fsh";
 // A float is written as JavaScript's `String(x)` writes a number: the fewest digits that read
 // back as the same value, in plain notation for exponents from -7 to 20 and in exponent
 // notation otherwise. An f32 takes the fewest digits that read back as the same f32.
+const REGEX_C = readText("src/runtime/regex.c");
+
 const CORE_C_UNITS: [string, string][] = [
   ["prelude", readText("src/runtime/prelude.c")],
   ["strings", readText("src/runtime/strings.c")],
@@ -46,7 +48,7 @@ const CORE_C_UNITS: [string, string][] = [
   ["net", readText("src/runtime/net.c")],
   ["inspector", readText("src/runtime/inspector.c")],
   ["start", readText("src/runtime/start.c")],
-  ["regex", readText("src/runtime/regex.c")],
+  ["regex", REGEX_C],
 ];
 
 export const NATIVE =
@@ -73,7 +75,7 @@ export const NATIVE =
   readText("src/runtime/net.c") +
   readText("src/runtime/inspector.c") +
   readText("src/runtime/start.c") +
-  readText("src/runtime/regex.c");
+  REGEX_C;
 
 // Builds the core C runtime source with any units switched to Fish omitted so their Fish port
 // objects supply those symbols at link time.
