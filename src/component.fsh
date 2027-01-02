@@ -1116,8 +1116,8 @@ function entryOf(specifier: string, exports: Ref<Exported[]>): string {
 
 // Fish canonical ABI glue: arena allocation for host-visible buffers, bitcast helpers, and
 // flat-value marshaling. Compiled through Fish's --lib C-ABI pipeline.
-const GLUE = String.raw`declare function malloc(size: usize): MutPtr<u8>;
-declare function realloc(p: MutPtr<u8>, size: usize): MutPtr<u8>;
+const GLUE = String.raw`declare function malloc(size: u32): MutPtr<u8>;
+declare function realloc(p: MutPtr<u8>, size: u32): MutPtr<u8>;
 declare function free(p: MutPtr<u8>): void;
 declare function abort(): void;
 
@@ -1127,7 +1127,7 @@ const _fishwit_room = new Atomic<u32>(0);
 
 export function fishwit_alloc(size: u32, align: u32): u32 {
   if (size === 0) return align;
-  const p = unsafe { malloc(size as usize) };
+  const p = unsafe { malloc(size) };
   if (unsafe { (p as usize) === 0 }) {
     unsafe { abort() };
     return 0;
@@ -1136,7 +1136,7 @@ export function fishwit_alloc(size: u32, align: u32): u32 {
   const room = _fishwit_room.load();
   let held = unsafe { _fishwit_held.load() as MutPtr<usize> };
   if (count === room) {
-    if (room >= 0x10000000) {
+    if (room >= 0x08000000) {
       unsafe {
         free(p);
         abort();
@@ -1145,7 +1145,7 @@ export function fishwit_alloc(size: u32, align: u32): u32 {
     }
     const nextRoom: u32 = room === 0 ? 16 : room * 2;
     const nextHeld = unsafe {
-      realloc(held as MutPtr<u8>, (nextRoom as usize) * 8) as MutPtr<usize>
+      realloc(held as MutPtr<u8>, nextRoom * 8) as MutPtr<usize>
     };
     if (unsafe { (nextHeld as usize) === 0 }) {
       unsafe {
@@ -1184,11 +1184,11 @@ export function fishwit_free(p: u32): void {
 
 export function fishwit_cabi_realloc(
   old: MutPtr<u8>,
-  _oldSize: usize,
-  align: usize,
-  size: usize,
+  _oldSize: u32,
+  align: u32,
+  size: u32,
 ): MutPtr<u8> {
-  if (size === 0) return unsafe { align as MutPtr<u8> };
+  if (size === 0) return unsafe { (align as usize) as MutPtr<u8> };
   return unsafe { realloc(old, size) };
 }
 

@@ -18,6 +18,7 @@ import { basename, dirname, join, relative, resolve, sep } from "std:path";
 import { parseArgs } from "std:util";
 import { bodyOf, type Arenas, type Instance } from "./arenas.fsh";
 import { C_KEYWORDS } from "./check.fsh";
+import { linkMachOFiles, validateFishLinkerFlags } from "./macholink.fsh";
 import { codegenChecked } from "./codegen.fsh";
 import {
   demangled,
@@ -232,6 +233,7 @@ import {
 import { pythonOf, PYTHON_SHIM_C } from "./python.fsh";
 import { PG_PANIC_HOOK, pgExtensionOf } from "./pgext.fsh";
 import { componentOf } from "./component.fsh";
+import { wasmUiOf } from "./wasm_ui.fsh";
 import { JNI_SHIM_C, mobileOf, typeName, type Mobile } from "./mobile.fsh";
 import { desktopBundleOf, resolveAppSpec } from "./desktop.fsh";
 import {
@@ -240,6 +242,13 @@ import {
   linkerScript,
   startupShim,
 } from "./mcu.fsh";
+import {
+  DEFAULT_UNIKERNEL_ARENA,
+  unikernelBoardSource,
+  unikernelLinkerScript,
+  unikernelRefusal,
+  unikernelStartupShim,
+} from "./unikernel.fsh";
 import { bundleKept, NPM_MARK, npmPartsIn, type NpmPart } from "./bundle.fsh";
 import { JS_NATIVE } from "./js_native.fsh";
 import {
@@ -297,6 +306,7 @@ import {
   copyTarget,
   dockerfile,
   isBareMetal,
+  isUnikernel,
   dockerfilePath,
   findAllocator,
   findBrotli,
@@ -2812,6 +2822,110 @@ function buildBareMetal(
   return made.checked.warnings;
 }
 
+// A unikernel build: the program's IR, the pure-Fish unikernel board library, and the hardware
+// boot shim linked by lld at `out` as a single 64-bit bare-metal ELF image for QEMU or Firecracker.
+/** @throws {CompileError | Error | IoError | JsonError} */
+function buildUnikernel(
+  session: BuildSession,
+  file: string,
+  out: string,
+  release: boolean,
+  target: Target,
+  arena: usize | undefined,
+  debug: boolean,
+): CompileError[] {
+  const src = readFileSync(file, "utf8");
+  let { core } = apart(session);
+  core.build = buildFor(core.build, target.triple, release);
+  let looked: string[] = [];
+  const made = compiledIn(
+    newCompilation(core),
+    src,
+    file,
+    release,
+    "abort",
+    false,
+    false,
+    debug,
+    looked,
+  );
+  // A unikernel runs single-core with no TLS; replace thread_local frame chain with a plain global.
+  const ir = made.ir
+    .join("\n")
+    .replace(
+      "@fsh_rt_frames = external thread_local global ptr",
+      "@fsh_rt_frames = global ptr null",
+    );
+  const arenaSize = arena ?? DEFAULT_UNIKERNEL_ARENA;
+  const dir = scratchDir("fishc-unikernel-");
+  try {
+    const boardFsh = join(dir, "board.fsh");
+    const boardIr = join(dir, "board.ll");
+    const startup = join(dir, "startup.c");
+    const script = join(dir, "link.ld");
+    const boardText = unikernelBoardSource(arenaSize);
+    writeFileSync(boardFsh, boardText);
+    let boardCore = newSession();
+    boardCore.build = buildFor(boardCore.build, target.triple, release);
+    let boardLooked: string[] = [];
+    const boardMade = compiledIn(
+      newCompilation(boardCore),
+      boardText,
+      boardFsh,
+      release,
+      "abort",
+      true,
+      false,
+      debug,
+      boardLooked,
+    );
+    writeFileSync(
+      boardIr,
+      boardMade.ir
+        .join("\n")
+        .replace(
+          "@fsh_rt_frames = external thread_local global ptr",
+          "@fsh_rt_frames = global ptr null",
+        ),
+    );
+    writeFileSync(startup, unikernelStartupShim(arenaSize));
+    writeFileSync(script, unikernelLinkerScript(target.triple));
+    const none: string[] = [];
+    const args = [
+      target.cc ?? "clang",
+      ...target.compile,
+      "-x",
+      "ir",
+      "-",
+      boardIr,
+      "-x",
+      "c",
+      startup,
+      "-x",
+      "none",
+      `-Wl,-T,${script}`,
+      ...target.link,
+      "-o",
+      out,
+      release ? "-O2" : "-O0",
+      ...(debug ? ["-g"] : none),
+    ];
+    const done = spawnSync(args[0]!, args.slice(1), { input: ir });
+    if (done.status !== 0) {
+      const err = new TextDecoder().decode(done.stderr);
+      let missing: string[] = [];
+      for (const m of err.matchAll(/undefined symbol: ([\w.$]+)/g))
+        missing.push(m[1]!);
+      if (missing.length > 0)
+        throw new Error(unikernelRefusal(target.triple, missing));
+      throw new Error(`clang failed:\n${err}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  return made.checked.warnings;
+}
+
 // Runs a command to its end with `stdin` as its input when given, throwing its stderr if it fails.
 /** @throws {Error | IoError} */
 function run(args: string[], stdin?: string): void {
@@ -4463,6 +4577,61 @@ function linked(
   const g = debug ? ["-g"] : none;
   const tls = [...natives.links];
   const cc = session.cc ?? "clang";
+  if (target.linker === "fish") {
+    let extraFlags: string[] = [];
+    for (const f of target.link) extraFlags.push(f);
+    for (const f of tls) extraFlags.push(f);
+    if (shim !== undefined) {
+      for (const f of shim.links) extraFlags.push(f);
+    }
+    const sysroot = validateFishLinkerFlags(links, extraFlags, target.compile);
+    const linkInputs =
+      shim !== undefined ? [...objects, shim.lib] : [...objects];
+    if (alongside) {
+      const linking = stageStart(session);
+      linkMachOFiles(linkInputs, out, { sysroot });
+      stageEnd(session, "link", linking);
+      return collected;
+    }
+    const dir = scratchDir("fishc-");
+    try {
+      const object = join(dir, "program.o");
+      const compiling = stageStart(session);
+      if (nativeBuild(session, release, leaks, target)) {
+        writeFileSync(
+          object,
+          nativeObjectForTarget(
+            new TextEncoder().encode(program),
+            target.triple === "" ? undefined : target.triple,
+          ),
+        );
+      } else {
+        clang(
+          [
+            cc,
+            ...target.compile,
+            "-c",
+            "-x",
+            "ir",
+            "-",
+            "-o",
+            object,
+            "-funwind-tables",
+            ...optimization(release, target),
+            ...g,
+          ],
+          program,
+        );
+      }
+      stageEnd(session, "compile", compiling);
+      const linking = stageStart(session);
+      linkMachOFiles([object, ...linkInputs], out, { sysroot });
+      stageEnd(session, "link", linking);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    return collected;
+  }
   if (alongside) {
     const linking = stageStart(session);
     clang([
@@ -8722,7 +8891,13 @@ function wasmUnits(target: Ref<Target>, flags: Ref<string[]>): Unit[] {
       : triple.startsWith("x86_64")
         ? "X86_64"
         : "";
-  if (cpu === "" || isWasm(triple) || isWindows(triple) || isBareMetal(triple))
+  if (
+    cpu === "" ||
+    isWasm(triple) ||
+    isWindows(triple) ||
+    isBareMetal(triple) ||
+    isUnikernel(triple)
+  )
     throw new IoError(
       `fishc build: std:wasm's plugin runtime isn't built for ${triple === "" ? "this machine" : triple}; build for macOS or Linux on ARM64 or x86-64`,
     );
@@ -12835,6 +13010,70 @@ function buildPgExtension(
   }
 }
 
+// `fishc build --wasm-ui`: compiles a Fish UI / JSX component into a WebAssembly reactor `.wasm`
+// module paired with a browser ES module DOM bridge, TypeScript declarations, and an HTML host.
+/** @throws {IoError} */
+export function buildWasmUi(
+  session: BuildSession,
+  file: string,
+  out: string | undefined,
+  release: boolean,
+  size: boolean,
+  debug: boolean,
+  sysroot: string | undefined,
+): i64 {
+  const src = readFileSync(file, "utf8");
+  const name = basename(file, ".fsh");
+  const outDir = resolve(out ?? join(dirname(resolve(file)), `${name}-ui`));
+  const dir = scratchDir("fishc-wasm-ui-");
+  const entry = join(dir, "component.fsh");
+  try {
+    let target = resolveTarget("wasm32-wasip1", sysroot);
+    target.size = size;
+    const from = relative(dir, resolve(file));
+    const made = wasmUiOf(
+      src,
+      from.startsWith(".") ? from : `./${from}`,
+      packageName(file),
+      name,
+    );
+    writeFileSync(entry, made.component.fish);
+    const glue = join(dir, "glue.fsh");
+    writeFileSync(glue, made.component.glue);
+    const shim = join(dir, "shim.c");
+    writeFileSync(shim, made.component.shim);
+    mkdirSync(outDir, { recursive: true });
+    const wasmOut = join(outDir, made.wasmFile);
+    const warnings = linkedReactor(
+      session,
+      entry,
+      wasmOut,
+      glue,
+      shim,
+      release,
+      target,
+      debug,
+    );
+    writeFileSync(join(outDir, made.jsFile), made.js);
+    writeFileSync(join(outDir, made.dtsFile), made.dts);
+    writeFileSync(join(outDir, made.htmlFile), made.html);
+    for (const w of warnings) console.error(painted(w, file, src, "warning"));
+    console.log(outDir);
+    return 0;
+  } catch (e) {
+    if (e instanceof CompileError)
+      console.error(
+        existsSync(entry)
+          ? painted(e, entry, readFileSync(entry, "utf8"))
+          : painted(e, file, src),
+      );
+    else console.error((e as { message: string }).message);
+    return 1;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // `fishc build --target wasm32-wasip2`: the file's `@component.export` classes as a WebAssembly
 // component, importing its `@component.import` interfaces, `<name>.wasm` unless `out` says where,
 // with the WIT it is typed by beside it, `.wit` in place of `.wasm`. The file's exports are a
@@ -14067,6 +14306,7 @@ async function main(): Promise<void> {
           "npm-platform-pkg": { type: "boolean" },
           python: { type: "boolean" },
           "pg-extension": { type: "boolean" },
+          "wasm-ui": { type: "boolean" },
           mobile: { type: "string" },
           arena: { type: "string" },
           types: { type: "boolean" },
@@ -14554,6 +14794,14 @@ async function main(): Promise<void> {
       values.out!,
       nativeObjectForTarget(readFileSync(0), values.target),
     );
+    return;
+  }
+  if (command === "macho-link") {
+    if (values.out === undefined || positionals.length < 2)
+      fail("usage: fishc macho-link -o <out> <input.o|archive.a>...");
+    linkMachOFiles(positionals.slice(1), values.out!, {
+      sysroot: values.sysroot,
+    });
     return;
   }
   throughWorkspace(
@@ -18218,6 +18466,7 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
       values.target === "js")
   )
     fail(
@@ -18237,6 +18486,7 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
       values.target === "js")
   )
     fail(
@@ -18262,6 +18512,7 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
       values.target === "js" ||
       values.target === "wasm32-wasip2")
   )
@@ -18293,6 +18544,7 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
       values.target === "js" ||
       values.target === "wasm32-wasip2")
   )
@@ -18327,6 +18579,7 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
       values.target === "js" ||
       values.target === "wasm32-wasip2")
   )
@@ -18384,6 +18637,7 @@ async function main(): Promise<void> {
       "app",
       "python",
       "pg-extension",
+      "wasm-ui",
       "addon",
       "cache",
       "npm",
@@ -18426,6 +18680,7 @@ async function main(): Promise<void> {
       triple !== undefined &&
       (isWasm(triple) ||
         isBareMetal(triple) ||
+        isUnikernel(triple) ||
         isLambda(triple) ||
         isWindows(triple) ||
         triple === "js");
@@ -19050,6 +19305,7 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
@@ -19086,6 +19342,7 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
@@ -19119,6 +19376,7 @@ async function main(): Promise<void> {
       values.addon === true ||
       values.npm === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
@@ -19142,6 +19400,7 @@ async function main(): Promise<void> {
       values.addon === true ||
       values.npm === true ||
       values.python === true ||
+      values["wasm-ui"] === true ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
@@ -19157,6 +19416,42 @@ async function main(): Promise<void> {
       fail(usageOf("build"));
     process.exit(
       buildPgExtension(sessionFor(), file!, values.out, release, debugInfo),
+    );
+  }
+  if (command === "build" && values["wasm-ui"] === true) {
+    if (
+      file === undefined ||
+      values.addon === true ||
+      values.npm === true ||
+      values.python === true ||
+      values["pg-extension"] === true ||
+      values.mobile !== undefined ||
+      values.app !== undefined ||
+      lib !== undefined ||
+      llvm ||
+      values.static === true ||
+      values.target !== undefined ||
+      values.sanitize !== undefined ||
+      values["pgo-instrument"] === true ||
+      values.pgo !== undefined ||
+      values["pgo-from"] !== undefined ||
+      cpu !== undefined ||
+      leaks ||
+      profile !== false ||
+      links.length > 0
+    )
+      fail(usageOf("build"));
+    const fromEnv = process.env.FISH_SYSROOT ?? "";
+    process.exit(
+      buildWasmUi(
+        sessionFor(),
+        file!,
+        values.out,
+        release,
+        size,
+        debugInfo,
+        values.sysroot ?? (fromEnv !== "" ? fromEnv : undefined),
+      ),
     );
   }
   if (
@@ -19471,13 +19766,14 @@ async function main(): Promise<void> {
     );
   }
   const bare = values.target !== undefined && isBareMetal(values.target);
-  if (cpu !== undefined && (llvm || values.target === "js" || bare))
+  const unikernel = values.target !== undefined && isUnikernel(values.target);
+  if (cpu !== undefined && (llvm || values.target === "js" || bare || unikernel))
     fail(
-      "fishc build: '--target-cpu' tunes the code clang writes for a CPU, so it doesn't go with '--emit-llvm', a js build or a microcontroller target, which names its own CPU",
+      "fishc build: '--target-cpu' tunes the code clang writes for a CPU, so it doesn't go with '--emit-llvm', a js build or a bare-metal/unikernel target, which names its own CPU",
     );
-  if (values.arena !== undefined && !bare)
+  if (values.arena !== undefined && !bare && !unikernel)
     fail(
-      "fishc build: '--arena' declares a microcontroller build's heap; build with '--target thumbv7em-none-eabihf' or '--target riscv32imc-unknown-none-elf'",
+      "fishc build: '--arena' declares a bare-metal or unikernel build's heap; build with '--target thumbv7em-none-eabihf', '--target riscv32imc-unknown-none-elf', or '--target unikernel'",
     );
   const arenaBytes =
     values.arena === undefined
@@ -19486,8 +19782,8 @@ async function main(): Promise<void> {
         fail(
           `fishc build: '--arena' takes the arena's size in bytes, a whole number above 0, not '${values.arena}'`,
         ));
-  if (bare) {
-    const what = `fishc build: a ${values.target ?? ""} build has no runtime`;
+  if (bare || unikernel) {
+    const what = `fishc build: a ${values.target ?? ""} build has no OS runtime`;
     if (lib !== undefined)
       fail(
         `${what}; it is an image for the board, not a library, so leave out '--lib'`,
@@ -19723,6 +20019,16 @@ async function main(): Promise<void> {
           ).warnings;
         else if (bare)
           warnings = buildBareMetal(
+            sessionFor(),
+            target!,
+            binary,
+            release,
+            copyTarget(platform),
+            arenaBytes,
+            debug,
+          );
+        else if (unikernel)
+          warnings = buildUnikernel(
             sessionFor(),
             target!,
             binary,
