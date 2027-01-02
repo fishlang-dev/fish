@@ -1654,6 +1654,16 @@ export type Options = {
   target?: string;
   hotPatch?: boolean;
   fnReach?: boolean;
+  stream?: StreamConfig;
+};
+
+export type StreamConfig = {
+  limit: usize;
+  unwind: boolean;
+  fold: boolean;
+  forceSplit: boolean;
+  deferUntilBytes: usize;
+  external?: Set<string>;
 };
 
 // The owner a generated symbol is made for, when that is a type.

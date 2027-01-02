@@ -20,7 +20,7 @@ import { bodyOf, type Arenas, type Instance } from "./arenas.fsh";
 import { C_KEYWORDS } from "./check.fsh";
 import { formatEffectsReport, inferEffects } from "./effects.fsh";
 import { linkMachOFiles, validateFishLinkerFlags } from "./macholink.fsh";
-import { codegenChecked } from "./codegen.fsh";
+import { codegenChecked, codegenCheckedWithSink } from "./codegen.fsh";
 import {
   demangled,
   helperName,
@@ -307,10 +307,16 @@ import {
   objectAsync,
   objectPath,
   sourceRoot,
+  StreamingClangPool,
   unitText,
   type BuildSession,
   type Unit,
 } from "./mathlib.fsh";
+import type {
+  EmittedUnit,
+  StreamResult,
+  UnitSink,
+} from "./streamunits.fsh";
 import { RUNTIME } from "./runtime.fsh";
 import {
   ALLOCATORS,
@@ -907,6 +913,7 @@ import {
   symbolNames,
   type Emitted,
   type Options,
+  type StreamConfig,
   itemName,
 } from "./emit.fsh";
 
@@ -1549,6 +1556,7 @@ type Compiled = {
   emitted: Emitted | undefined;
   helpers: Map<string, string>;
   defines: Functions;
+  streamed?: StreamResult;
 };
 
 // A build session apart: what a compilation takes, and the caches only building objects reads.
@@ -1976,6 +1984,67 @@ function compiledIn(
 // codegen made is returned straight from the call: unwrapped from a local after the `try`, the
 // checked program and its IR would be copied whole while the originals stayed alive.
 /** @throws {CompileError | Error | IoError | JsonError} */
+type PoolSinkState = {
+  pools: StreamingClangPool[];
+  poolSession: BuildSession;
+  unitArgs: string[];
+  keeping: boolean;
+  emitManifest: boolean;
+  cachedUnits: Unit[];
+  poolError: string | undefined;
+};
+
+class PoolSinkHolder {
+  lock: Lock<PoolSinkState>;
+  constructor(state: PoolSinkState) {
+    this.lock = new Lock<PoolSinkState>(state);
+  }
+}
+
+// Sink that hands each unit completed during codegen straight to `StreamingClangPool`.
+class PoolUnitSink implements UnitSink {
+  holder: shared<PoolSinkHolder>;
+
+  constructor(holder: shared<PoolSinkHolder>) {
+    this.holder = holder;
+  }
+
+  onUnit(this: Mut<this>, emitted: EmittedUnit): void {
+    this.holder.lock.update((s): void => {
+      if (s.poolError !== undefined || s.pools.length === 0) return;
+      try {
+        const u: Unit = s.keeping
+          ? {
+              name: emitted.name,
+              args: [...s.unitArgs],
+              kept: keptUnit(emitted.text),
+              inputs: [],
+            }
+          : {
+              name: emitted.name,
+              args: [...s.unitArgs],
+              stdin: emitted.text,
+              inputs: [],
+            };
+        s.pools[0]!.submit(s.poolSession, u, true);
+        if (!s.keeping && !s.emitManifest) {
+          s.cachedUnits.push({
+            name: u.name,
+            args: u.args,
+            kept: u.kept,
+            inputs: [],
+          });
+        } else {
+          s.cachedUnits.push(u);
+        }
+      } catch (e) {
+        s.poolError = e.message;
+      }
+    });
+  }
+}
+
+/** @throws {CompileError | Error | IoError | JsonError} */
 function codegenSourced(
   checked: Checked,
   options: Options,
@@ -1987,9 +2056,33 @@ function codegenSourced(
   emitted: Emitted | undefined;
   helpers: Map<string, string>;
   defines: Functions;
+  streamed?: StreamResult;
 } {
   try {
     return codegenChecked(checked, options);
+  } catch (e) {
+    if (e instanceof CompileError) throw sourced(e, names, sources);
+    throw e;
+  }
+}
+
+/** @throws {CompileError | Error | IoError | JsonError} */
+function codegenSourcedWithSink(
+  checked: Checked,
+  options: Options,
+  names: Names,
+  sources: Ref<Source[]>,
+  sink: Mut<Dyn<UnitSink>>,
+): {
+  ir: string[];
+  checked: Checked;
+  emitted: Emitted | undefined;
+  helpers: Map<string, string>;
+  defines: Functions;
+  streamed?: StreamResult;
+} {
+  try {
+    return codegenCheckedWithSink(checked, options, sink);
   } catch (e) {
     if (e instanceof CompileError) throw sourced(e, names, sources);
     throw e;
@@ -2011,6 +2104,19 @@ function generated(
   const coverage = options.coverage === true;
   const started = stageStart(checked.tables.session);
   let done = codegenSourced(checked, options, names, loaded.sources);
+  if (done.streamed !== undefined) {
+    stageEnd(done.checked.tables.session, "codegen", started);
+    stopAfter(done.checked.tables.session, "codegen");
+    return {
+      ir: done.ir,
+      checked: done.checked,
+      loaded,
+      emitted: done.emitted,
+      helpers: done.helpers,
+      defines: done.defines,
+      streamed: done.streamed,
+    };
+  }
   const bundling = partStart(done.checked.tables.session);
   let ir = bundled(done.ir, done.defines.marks, loaded);
   if (coverage)
@@ -3429,12 +3535,18 @@ export function built(
     npm,
     sources,
     sampleTarget,
+    streamPool,
   } = ready;
   let preparedUnits: PreparedUnitInfo[] = [];
   let programDefs = new Set<string>();
-  if (emitManifest !== undefined) {
-    preparedUnits = prepareManifestUnits(split.cached);
-    programDefs = irDefinedSymbols(split.program);
+  try {
+    if (emitManifest !== undefined) {
+      preparedUnits = prepareManifestUnits(split.cached);
+      programDefs = irDefinedSymbols(split.program);
+    }
+  } catch (e) {
+    if (streamPool !== undefined) streamPool.abort();
+    throw e;
   }
   const hasSampleTarget = sampleTarget !== undefined;
   const effectiveTarget = sampleTarget ?? target;
@@ -3452,6 +3564,7 @@ export function built(
     undefined,
     extraObjects,
     emitManifest !== undefined,
+    streamPool,
   );
   if (emitManifest !== undefined) {
     const rtKey =
@@ -3515,6 +3628,7 @@ function readied(
   npm: NpmPart[];
   sources: string[];
   sampleTarget: Target | undefined;
+  streamPool: StreamingClangPool | undefined;
 } {
   let queries = new Queries(file, undefined, new Map<string, string>());
   let given = core;
@@ -3596,9 +3710,221 @@ function readied(
       npm: cached.npm,
       sources: sourcePaths,
       sampleTarget: undefined,
+      streamPool: undefined,
     };
   }
   const sampleMode = samplePgo !== undefined;
+  const forceSplit = emitManifest || (release && target.lto === "thin");
+  const isNativeBackend =
+    (caches.backend ?? DEFAULT_BACKEND) === "native" &&
+    !release &&
+    !leaks &&
+    target.triple === "" &&
+    target.sanitize === undefined &&
+    target.ownership !== true &&
+    (process.platform === "darwin" || process.platform === "linux") &&
+    (process.arch === "arm64" || process.arch === "x64");
+  const canStream =
+    process.env.FISH_STREAM_CLANG !== "0" &&
+    !debug &&
+    !sampleMode &&
+    !instruments(target) &&
+    !hotPatch &&
+    !fnReach &&
+    prepared.loaded.packages.length === 0 &&
+    prepared.compilation.session.timings?.stop === undefined &&
+    !isNativeBackend;
+
+  if (canStream) {
+    const keeping = key !== "" && prepared.loaded.rust.length === 0;
+    const unitArgs = [
+      ...target.compile,
+      "-x",
+      "ir",
+      "-",
+      ...optimization(release, target),
+      ...thinLtoCompileFlags(release, target),
+      "-funwind-tables",
+    ];
+    const sinkHolder = shared(
+      new PoolSinkHolder({
+        pools: [
+          new StreamingClangPool({
+            cc: target.cc ?? caches.cc ?? "clang",
+          }),
+        ],
+        poolSession: {
+          ...newSession(),
+          clang: caches.clang,
+          clangCc: caches.clangCc,
+          cc: target.cc ?? caches.cc,
+          digests: caches.digests.clone(),
+          layoutSeed: prepared.compilation.session.layoutSeed,
+          runtimeUnits:
+            prepared.compilation.session.runtimeUnits === undefined
+              ? undefined
+              : copyRuntimeUnitOverrides(
+                  prepared.compilation.session.runtimeUnits!,
+                ),
+        },
+        unitArgs,
+        keeping,
+        emitManifest,
+        cachedUnits: [],
+        poolError: undefined,
+      }),
+    );
+    try {
+      const streamCfg: StreamConfig = {
+        limit: UNIT_LENGTH,
+        unwind: withoutGlobalIsel(release, target),
+        fold: release,
+        forceSplit,
+        deferUntilBytes: release && !forceSplit ? RELEASE_MODULE_LENGTH : 0,
+      };
+      let start = queries.checkedPrepared(prepared);
+      const failed = start.checked.tables.session.failed;
+      start.checked.tables.session.failed = undefined;
+      const sources = [...start.loaded.sources];
+      const namesForErr = copyNames(start.checked.tables.names);
+      const startedCg = stageStart(start.checked.tables.session);
+      let sinkDyn: Dyn<UnitSink> = new PoolUnitSink(sinkHolder.clone());
+      let done = codegenSourcedWithSink(
+        start.checked,
+        {
+          src: readFileSync(file, "utf8"),
+          file,
+          release,
+          panic,
+          library: false,
+          sources,
+          leaks,
+          profile,
+          debug,
+          sampleProfile: sampleMode,
+          failed,
+          prior: undefined,
+          rechecked: start.rechecked,
+          keep: false,
+          records: true,
+          holds: 0 as usize,
+          hotPatch,
+          fnReach,
+          stream: streamCfg,
+        },
+        namesForErr,
+        start.loaded.sources,
+        sinkDyn,
+      );
+      stageEnd(done.checked.tables.session, "codegen", startedCg);
+      stopAfter(done.checked.tables.session, "codegen");
+      const taken = sinkHolder.lock.update(
+        (
+          s,
+        ): {
+          pool: StreamingClangPool | undefined;
+          cachedUnits: Unit[];
+          poolError: string | undefined;
+          clang: string | undefined;
+          clangCc: string | undefined;
+          joined: boolean;
+        } => {
+          const p = s.pools.pop();
+          const cu = s.cachedUnits.splice(0);
+          return {
+            pool: p,
+            cachedUnits: cu,
+            poolError: s.poolError,
+            clang: s.poolSession.clang,
+            clangCc: s.poolSession.clangCc,
+            joined: s.poolSession.joined === true,
+          };
+        },
+      );
+      let pool = taken.pool;
+      try {
+        if (taken.poolError !== undefined) throw new Error(taken.poolError!);
+        const shim = rustShim(start.loaded.rust, done.checked);
+        if (shim !== undefined) refuseForeignRust(target);
+        const names = namesTable(done.checked, done.helpers);
+        const warnings = [...done.checked.warnings];
+        let session = done.checked.tables.session;
+        const streamed = done.streamed!;
+        const marks = runtimeMarks(streamed.marks);
+        const split: {
+          cached: Unit[];
+          program: string;
+          times: [string, f64][];
+        } = streamed.splitMode
+          ? { cached: taken.cachedUnits, program: streamed.program, times: [] }
+          : { cached: [], program: streamed.program, times: [] };
+        if (!streamed.splitMode && pool !== undefined) pool.abort();
+        if (keeping && streamed.splitMode)
+          writeOutput(
+            key,
+            split.cached,
+            split.program,
+            marks,
+            names,
+            warnings,
+          );
+        let building = together(session, caches);
+        if (taken.clang !== undefined) {
+          building.clang = taken.clang;
+          building.clangCc = taken.clangCc;
+        }
+        if (taken.joined) building.joined = true;
+        if (building.timings !== undefined && pool !== undefined) {
+          building.timings!.objects.cached += pool.cached;
+          for (const b of pool.built)
+            building.timings!.objects.built.push(b);
+        }
+        let chosen: string[] = [marks];
+        if (callsIdentity([marks])) {
+          chosen.push(
+            `; ${createHash("sha256").update(split.program).digest("hex")}`,
+          );
+          for (const eu of streamed.units) chosen.push(`; ${eu.digest}`);
+        }
+        const natives = nativesOf(
+          chosen,
+          release,
+          target,
+          leaks,
+          profile,
+          building.runtimeUnits ?? [],
+          sim,
+        );
+        if (emitManifest) {
+          for (const p of looked) {
+            if (!p.startsWith("std:") && existsSync(p))
+              sourcePaths.push(p.clone());
+          }
+        }
+        return {
+          natives,
+          split,
+          shim,
+          warnings,
+          building,
+          names,
+          npm: npmPartsIn(linesWith([marks], NPM_MARK)),
+          sources: sourcePaths,
+          sampleTarget: undefined,
+          streamPool: streamed.splitMode ? pool : undefined,
+        };
+      } catch (e) {
+        if (pool !== undefined) pool.abort();
+        throw e;
+      }
+    } catch (e) {
+      sinkHolder.lock.update((s): void => {
+        if (s.pools.length > 0) s.pools[0]!.abort();
+      });
+      throw e;
+    }
+  }
+
   let made = generatedKept(
     queries.checkedPrepared(prepared),
     file,
@@ -3665,7 +3991,6 @@ function readied(
   if (shim !== undefined) refuseForeignRust(effectiveTarget);
   stageEnd(made.kept.checked.tables.session, "instrument", instrumenting);
   const splitting = stageStart(made.kept.checked.tables.session);
-  const forceSplit = emitManifest || (release && target.lto === "thin");
   const rawSymbols = partSymbols(
     ir,
     made.kept.checked,
@@ -3727,6 +4052,7 @@ function readied(
     npm: npmPartsIn(linesWith([marks], NPM_MARK)),
     sources: sourcePaths,
     sampleTarget,
+    streamPool: undefined,
   };
 }
 
@@ -4880,6 +5206,7 @@ function linked(
   known: Mut<Map<string, string[]>> | undefined,
   extraObjects: string[] = [],
   collectObjects: boolean = false,
+  streamPool: StreamingClangPool | undefined = undefined,
 ): Map<string, string> {
   let collected = new Map<string, string>();
   const started = stageStart(session);
@@ -4888,28 +5215,57 @@ function linked(
   // and the link compiles nothing; a `-g` build's stays in the link, which gathers its debug info.
   let { cached, program } = halves;
   const alongside = !debug && cached.length > 0;
-  let units: Unit[] = [];
-  if (alongside) {
-    const args = [...cached[0]!.args];
-    units.push({ name: "program", args, stdin: program, inputs: [] });
-    program = "";
-  }
-  for (const u of natives.units) units.push(u.clone());
-  const cachedOffset: usize = units.length;
-  let cachedNames: string[] = [];
-  if (collectObjects) {
-    for (const u of cached) cachedNames.push(u.name.clone());
-  }
-  units = units.concat(cached);
-  for (const u of mathUnits(session, [...target.compile]))
-    units.push(u.clone());
-  let objects =
-    alongside && nativeBuild(session, release, leaks, target)
-      ? nativeObjects(session, units, known)
-      : knownObjects(session, units, known);
-  if (collectObjects) {
-    for (let i: usize = 0; i < cachedNames.length; i++)
-      collected.set(cachedNames[i]!, objects[cachedOffset + i]!);
+  let objects: string[];
+  if (streamPool !== undefined && alongside) {
+    // Cached units (indices 0..cached.length-1) were already submitted to `streamPool` while
+    // codegen ran; submit the remaining program, runtime, and math units now and wait once.
+    try {
+      const args = [...cached[0]!.args];
+      const progUnit: Unit = {
+        name: "program",
+        args,
+        stdin: program,
+        inputs: [],
+      };
+      program = "";
+      streamPool.submit(session, progUnit, false);
+      for (const u of natives.units) streamPool.submit(session, u, false);
+      for (const u of mathUnits(session, [...target.compile]))
+        streamPool.submit(session, u, false);
+      objects = streamPool.finish();
+    } catch (e) {
+      streamPool.abort();
+      throw e;
+    }
+    if (collectObjects) {
+      for (let i: usize = 0; i < cached.length; i++)
+        collected.set(cached[i]!.name.clone(), objects[i]!);
+    }
+  } else {
+    if (streamPool !== undefined) streamPool.abort();
+    let units: Unit[] = [];
+    if (alongside) {
+      const args = [...cached[0]!.args];
+      units.push({ name: "program", args, stdin: program, inputs: [] });
+      program = "";
+    }
+    for (const u of natives.units) units.push(u.clone());
+    const cachedOffset: usize = units.length;
+    let cachedNames: string[] = [];
+    if (collectObjects) {
+      for (const u of cached) cachedNames.push(u.name.clone());
+    }
+    units = units.concat(cached);
+    for (const u of mathUnits(session, [...target.compile]))
+      units.push(u.clone());
+    objects =
+      alongside && nativeBuild(session, release, leaks, target)
+        ? nativeObjects(session, units, known)
+        : knownObjects(session, units, known);
+    if (collectObjects) {
+      for (let i: usize = 0; i < cachedNames.length; i++)
+        collected.set(cachedNames[i]!, objects[cachedOffset + i]!);
+    }
   }
   for (const o of extraObjects) objects.push(o);
   stageEnd(session, "runtime", started);

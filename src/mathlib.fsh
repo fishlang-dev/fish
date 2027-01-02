@@ -703,6 +703,358 @@ export function cachedObjects(
   return outs;
 }
 
+export type StreamingPoolOptions = {
+  budget?: i64;
+  cores?: usize;
+  cc?: string;
+};
+
+export type StreamingPoolStats = {
+  submitted: usize;
+  cached: usize;
+  started: usize;
+  overlapped: usize;
+  built: string[];
+};
+
+type QueuedCompile = {
+  index: usize;
+  name: string;
+  cost: i64;
+  sortKey: i64;
+  scriptPath: string;
+  codePath: string;
+  errPath: string;
+  temp: string;
+  out: string;
+  kind: "clang" | "native" | "fishc";
+};
+
+type RunningCompile = {
+  index: usize;
+  name: string;
+  cost: i64;
+  child: ChildProcess;
+  codePath: string;
+  errPath: string;
+  temp: string;
+  out: string;
+  kind: "clang" | "native" | "fishc";
+};
+
+function childPidAlive(pid: i64): boolean {
+  if (pid <= 0) return false;
+  try {
+    return process.kill(pid, 0);
+  } catch (e) {
+    return (e as IoError).code === "EPERM";
+  }
+}
+
+// Compiles units concurrently as they are submitted while codegen continues, respecting the
+// same memory budget (`CLANG_MEMORY` or half machine memory), core count, and object cache keys
+// as `cachedObjects`.
+export class StreamingClangPool {
+  cc: string;
+  budget: i64;
+  cores: usize;
+  work: string;
+  cwd: string;
+  shared: Shared;
+  held: i64;
+  outs: string[];
+  queued: QueuedCompile[];
+  running: RunningCompile[];
+  failed: string | undefined;
+  closed: boolean;
+  cached: usize;
+  started: usize;
+  overlapped: usize;
+  built: string[];
+  nextJob: usize;
+
+  constructor(options: StreamingPoolOptions = {}) {
+    const half = machineMemory() / 2;
+    const defaultBudget =
+      half > 0 && half < CLANG_MEMORY ? half : CLANG_MEMORY;
+    const defaultCores = availableParallelism() as usize;
+    this.cc = options.cc ?? "clang";
+    this.budget = options.budget ?? defaultBudget;
+    this.cores =
+      options.cores !== undefined && options.cores > 0
+        ? options.cores
+        : defaultCores > 0
+          ? defaultCores
+          : 1;
+    this.work = "";
+    this.cwd = "";
+    this.shared = "miss";
+    this.held = 0;
+    this.outs = [];
+    this.queued = [];
+    this.running = [];
+    this.failed = undefined;
+    this.closed = false;
+    this.cached = 0;
+    this.started = 0;
+    this.overlapped = 0;
+    this.built = [];
+    this.nextJob = 0;
+  }
+
+  private ensureWork(this: Mut<this>): void throws IoError {
+    if (this.work !== "") return;
+    this.work = mkdtempSync(join(tmpdir(), "fish-cc-"));
+    this.cwd = join(this.work, "empty");
+    mkdirSync(this.cwd);
+  }
+
+  // Submits one unit, returning its index in the final `finish()` object list. Cache misses are
+  // dispatched immediately up to `cores` and `budget` while codegen keeps running.
+  /** @throws {Error | IoError} */
+  submit(
+    this: Mut<this>,
+    session: Mut<BuildSession>,
+    u: Ref<Unit>,
+    streaming: boolean = true,
+  ): usize {
+    const index = this.outs.length;
+    const out = objectPath(session, u);
+    if (!existsSync(out)) seedFromBundled(out);
+    if (!existsSync(out))
+      this.shared = this.shared === "down" ? "down" : fromShared(out);
+    this.outs.push(out.clone());
+    if (existsSync(out)) {
+      this.cached++;
+      if (session.timings !== undefined) session.timings!.objects.cached++;
+      return index;
+    }
+    this.built.push(u.name.clone());
+    if (session.timings !== undefined)
+      session.timings!.objects.built.push(u.name.clone());
+
+    if (this.failed !== undefined) return index;
+
+    this.ensureWork();
+    const jobId = this.nextJob;
+    this.nextJob++;
+    const at = join(this.work, `${jobId}`);
+    const temp = partial(out);
+    let from = "/dev/null";
+    if (u.kept !== undefined) from = resolve(u.kept!);
+    else if (u.stdin !== undefined) {
+      from = `${at}.in`;
+      writeFileSync(from, u.stdin!);
+    }
+    const cc = session.cc ?? this.cc;
+    let words: string[] = [];
+    for (const word of command(cc, u, temp)) words.push(quoted(word));
+    const scriptPath = `${at}.sh`;
+    const errPath = `${at}.err`;
+    const codePath = `${at}.code`;
+    writeFileSync(
+      scriptPath,
+      `cd ${quoted(this.cwd)} && ${words.join(" ")} < ${quoted(from)} 2> ${quoted(errPath)}\necho $? > ${quoted(`${at}.code.part`)} && mv ${quoted(`${at}.code.part`)} ${quoted(codePath)}\n`,
+    );
+    const cost = clangBytes(u);
+    const sortKey =
+      u.stdin === undefined && u.kept === undefined ? I64_MAX : cost;
+    const kind: "clang" | "native" | "fishc" = isNative(u)
+      ? "native"
+      : isFishRuntime(u)
+        ? "fishc"
+        : "clang";
+    this.queued.push({
+      index,
+      name: u.name.clone(),
+      cost,
+      sortKey,
+      scriptPath,
+      codePath,
+      errPath,
+      temp,
+      out,
+      kind,
+    });
+    this.pump(streaming);
+    return index;
+  }
+
+  // Reaps any finished jobs and launches queued jobs that fit in `cores` and `budget`.
+  /** @throws {Error | IoError} */
+  pump(this: Mut<this>, streaming: boolean = false): void {
+    let still: RunningCompile[] = [];
+    let active = this.running.splice(0);
+    while (active.length > 0) {
+      const job = active.shift()!;
+      if (!existsSync(job.codePath)) {
+        if (!childPidAlive(job.child.pid) && !existsSync(job.codePath)) {
+          this.held -= job.cost;
+          if (this.held < 0) this.held = 0;
+          try {
+            rmSync(job.temp, { force: true });
+          } catch (_e) {}
+          const stderr = existsSync(job.errPath)
+            ? readFileSync(job.errPath, "utf8")
+            : "";
+          if (this.failed === undefined) {
+            const tool =
+              job.kind === "native"
+                ? "the native backend"
+                : job.kind === "fishc"
+                  ? "fishc"
+                  : "clang";
+            this.failed = `${tool} failed building ${job.name} (process exited before writing status):\n${stderr}`;
+          }
+          continue;
+        }
+        still.push(job);
+        continue;
+      }
+      this.held -= job.cost;
+      if (this.held < 0) this.held = 0;
+      const code =
+        parseInt(readFileSync(job.codePath, "utf8").trim()) ?? 1;
+      if (code === 0) {
+        renameSync(job.temp, job.out);
+        if (this.shared !== "down") toShared(job.out);
+      } else {
+        rmSync(job.temp, { force: true });
+        const stderr = existsSync(job.errPath)
+          ? readFileSync(job.errPath, "utf8")
+          : "";
+        if (this.failed === undefined) {
+          const tool =
+            job.kind === "native"
+              ? "the native backend"
+              : job.kind === "fishc"
+                ? "fishc"
+                : "clang";
+          this.failed = `${tool} failed building ${job.name}:\n${stderr}`;
+        }
+      }
+    }
+    this.running = still;
+
+    while (
+      this.failed === undefined &&
+      this.queued.length > 0 &&
+      this.running.length < this.cores
+    ) {
+      let best: i64 = -1;
+      let bestKey: i64 = -1;
+      for (let i: usize = 0; i < this.queued.length; i++) {
+        const q: Ref<QueuedCompile> = this.queued[i]!;
+        const fits =
+          this.running.length === 0 || this.held + q.cost <= this.budget;
+        if (!fits) continue;
+        if (best < 0 || q.sortKey > bestKey) {
+          best = i as i64;
+          bestKey = q.sortKey;
+        }
+      }
+      if (best < 0) break;
+      let taken = this.queued.splice(best, 1);
+      const q = taken.pop()!;
+      const child = spawn("sh", [q.scriptPath], {
+        stdio: "ignore",
+        detached: true,
+      });
+      this.held += q.cost;
+      this.started++;
+      if (streaming) this.overlapped++;
+      this.running.push({
+        index: q.index,
+        name: q.name,
+        cost: q.cost,
+        child,
+        codePath: q.codePath,
+        errPath: q.errPath,
+        temp: q.temp,
+        out: q.out,
+        kind: q.kind,
+      });
+    }
+  }
+
+  // Waits for all submitted jobs to complete, cleans up temporary files, and returns the
+  // compiled object paths in submission order.
+  /** @throws {Error | IoError} */
+  finish(this: Mut<this>): string[] {
+    try {
+      while (
+        this.running.length > 0 ||
+        (this.queued.length > 0 && this.failed === undefined)
+      ) {
+        this.pump(false);
+        if (
+          this.running.length > 0 ||
+          (this.queued.length > 0 && this.failed === undefined)
+        )
+          Bun.sleepSync(15);
+      }
+      for (const q of this.queued) {
+        try {
+          rmSync(q.temp, { force: true });
+        } catch (_e) {}
+      }
+      this.queued = [];
+      if (this.failed !== undefined) throw new Error(this.failed!);
+      return [...this.outs];
+    } finally {
+      this.closed = true;
+      if (this.work !== "") {
+        try {
+          rmSync(this.work, { recursive: true, force: true });
+        } catch (_e) {}
+        this.work = "";
+      }
+    }
+  }
+
+  // Kills any in-flight compile processes and removes all temporary files and directories.
+  abort(this: Mut<this>): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const job of this.running) {
+      if (job.child.pid > 0) {
+        try {
+          process.kill(-job.child.pid, 9);
+        } catch (_e) {
+          job.child.kill("SIGKILL");
+        }
+      }
+      try {
+        rmSync(job.temp, { force: true });
+      } catch (_e) {}
+    }
+    for (const q of this.queued) {
+      try {
+        rmSync(q.temp, { force: true });
+      } catch (_e) {}
+    }
+    this.running = [];
+    this.queued = [];
+    this.held = 0;
+    if (this.work !== "") {
+      try {
+        rmSync(this.work, { recursive: true, force: true });
+      } catch (_e) {}
+      this.work = "";
+    }
+  }
+
+  stats(): StreamingPoolStats {
+    return {
+      submitted: this.outs.length,
+      cached: this.cached,
+      started: this.started,
+      overlapped: this.overlapped,
+      built: [...this.built],
+    };
+  }
+}
+
 // One unit's object, compiled first if the cache has none.
 /** @throws {Error | IoError} */
 export function cachedObject(session: Mut<BuildSession>, u: Ref<Unit>): string {
