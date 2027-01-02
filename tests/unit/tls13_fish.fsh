@@ -730,3 +730,334 @@ test("TLS 1.3 NewSessionTicket and PSK session resumption", async () => {
     assert(false, "PSK resumption test failed: " + e.message);
   }
 });
+
+// ============================================================================
+// 8. Security Regression Tests
+// ============================================================================
+
+test("X.509 rejects non-CA intermediate without BasicConstraints and unrecognized critical extension", () => {
+  const rootKey: Tls13PrivateKey = { kind: "ed25519", seed: makeSeed(0x51 as u8) };
+  const interKey: Tls13PrivateKey = { kind: "ed25519", seed: makeSeed(0x52 as u8) };
+  const leafKey: Tls13PrivateKey = { kind: "ed25519", seed: makeSeed(0x53 as u8) };
+
+  const rootDer = buildX509Certificate({
+    subjectCn: "Root CA",
+    subjectKey: rootKey.clone(),
+    isCa: true,
+    notBeforeMs: NOT_BEFORE_MS,
+    notAfterMs: NOT_AFTER_MS,
+    serialBytes: [0x01 as u8],
+  });
+  // Intermediate omits BasicConstraints completely (defaults to cA=FALSE per RFC 5280)
+  const nonCaInterDer = buildX509Certificate({
+    subjectCn: "Non-CA Intermediate",
+    issuerCn: "Root CA",
+    subjectKey: interKey.clone(),
+    issuerKey: rootKey.clone(),
+    omitBasicConstraints: true,
+    notBeforeMs: NOT_BEFORE_MS,
+    notAfterMs: NOT_AFTER_MS,
+    serialBytes: [0x02 as u8],
+  });
+  const leafDer = buildX509Certificate({
+    subjectCn: "leaf.example.test",
+    issuerCn: "Non-CA Intermediate",
+    subjectKey: leafKey.clone(),
+    issuerKey: interKey.clone(),
+    dnsNames: ["leaf.example.test"],
+    isCa: false,
+    notBeforeMs: NOT_BEFORE_MS,
+    notAfterMs: NOT_AFTER_MS,
+    serialBytes: [0x03 as u8],
+  });
+
+  let nonCaRejected = false;
+  try {
+    verifyX509Chain(
+      [leafDer, nonCaInterDer],
+      [rootDer.clone()],
+      "leaf.example.test",
+      FIXED_NOW_MS,
+    );
+  } catch (e) {
+    if (e instanceof TlsError) {
+      same(e.code, "bad_certificate", "non-CA intermediate without BasicConstraints code");
+      nonCaRejected = true;
+    }
+  }
+  assert(nonCaRejected, "non-CA intermediate without BasicConstraints must be rejected");
+
+  // Certificate with an unrecognized critical extension (OID 1.2.3.4.5.6)
+  const critExtCertDer = buildX509Certificate({
+    subjectCn: "crit.example.test",
+    issuerCn: "Root CA",
+    subjectKey: leafKey.clone(),
+    issuerKey: rootKey.clone(),
+    dnsNames: ["crit.example.test"],
+    extraExtensions: [
+      {
+        oidBody: [0x2a as u8, 0x03 as u8, 0x04 as u8, 0x05 as u8, 0x06 as u8],
+        critical: true,
+        value: [0x05 as u8, 0x00 as u8],
+      },
+    ],
+    notBeforeMs: NOT_BEFORE_MS,
+    notAfterMs: NOT_AFTER_MS,
+    serialBytes: [0x04 as u8],
+  });
+
+  let critRejected = false;
+  try {
+    parseX509Certificate(critExtCertDer);
+  } catch (e) {
+    if (e instanceof TlsError) {
+      same(e.code, "bad_certificate", "unrecognized critical extension code");
+      critRejected = true;
+    }
+  }
+  assert(critRejected, "unrecognized critical X.509 extension must be rejected");
+});
+
+test("TLS 1.3 rejects plaintext close_notify alert injected after encryption", async () => {
+  try {
+    const pki = makeEd25519Pki();
+    const injectArmed = shared<{ armed: Atomic<i64> }>({ armed: new Atomic(0) });
+    const hookFlag = injectArmed.clone();
+
+    const pair = createMemoryTransportPair(null, (wireBytes: u8[]): u8[] => {
+      if (hookFlag.armed.load() === 1) {
+        // Replace server's encrypted app record with a plaintext close_notify alert
+        return [
+          0x15 as u8,
+          0x03 as u8,
+          0x03 as u8,
+          0x00 as u8,
+          0x02 as u8,
+          0x01 as u8,
+          0x00 as u8,
+        ];
+      }
+      return wireBytes;
+    });
+
+    const srvTransport = pair.server;
+    const leafDer = pki.leafDer.clone();
+    const leafKey = pki.leafKey.clone();
+    const srvFlag = injectArmed.clone();
+    const srvDone = new Channel<string>(1);
+    const srvDoneTx = srvDone.clone();
+
+    spawn(async () => {
+      try {
+        let srv = await tls13ServerHandshake(srvTransport, {
+          certificateChain: [leafDer],
+          privateKey: leafKey,
+        });
+        try {
+          const req = await srv.read(1024);
+          assert(req !== null, "server read trigger");
+          srvFlag.armed.store(1);
+          await srv.write(utf8("should be replaced by plaintext alert"));
+          await srvDoneTx.send("ok");
+        } finally {
+          await srv.close();
+        }
+      } catch (e) {
+        await srvDoneTx.send("err: " + e.message);
+      }
+    });
+
+    let cli = await tls13ClientHandshake(pair.client, {
+      serverName: "localhost",
+      trustedRoots: [pki.caDer.clone()],
+      nowMs: FIXED_NOW_MS,
+    });
+    let rejected = false;
+    try {
+      await cli.write(utf8("go"));
+      await cli.read(1024);
+    } catch (e) {
+      if (e instanceof TlsError) {
+        same(e.code, "unexpected_message", "plaintext alert after encryption code");
+        rejected = true;
+      }
+    } finally {
+      await cli.close();
+    }
+    assert(rejected, "plaintext close_notify after encryption must be rejected");
+    await srvDone.receive();
+  } catch (e) {
+    assert(false, "plaintext alert injection test failed: " + e.message);
+  }
+});
+
+test("TLS 1.3 rejects post-handshake CCS and handshake CCS flood", async () => {
+  try {
+    // 1. Post-handshake CCS rejected
+    {
+      const pki = makeEd25519Pki();
+      const injectCcs = shared<{ armed: Atomic<i64> }>({ armed: new Atomic(0) });
+      const hookFlag = injectCcs.clone();
+      const pair = createMemoryTransportPair(null, (wireBytes: u8[]): u8[] => {
+        if (hookFlag.armed.load() === 1) {
+          return [0x14 as u8, 0x03 as u8, 0x03 as u8, 0x00 as u8, 0x01 as u8, 0x01 as u8];
+        }
+        return wireBytes;
+      });
+      const srvTransport = pair.server;
+      const leafDer = pki.leafDer.clone();
+      const leafKey = pki.leafKey.clone();
+      const srvFlag = injectCcs.clone();
+      const srvDone = new Channel<string>(1);
+      const srvDoneTx = srvDone.clone();
+
+      spawn(async () => {
+        try {
+          let srv = await tls13ServerHandshake(srvTransport, {
+            certificateChain: [leafDer],
+            privateKey: leafKey,
+          });
+          try {
+            await srv.read(1024);
+            srvFlag.armed.store(1);
+            await srv.write(utf8("trigger"));
+            await srvDoneTx.send("ok");
+          } finally {
+            await srv.close();
+          }
+        } catch (e) {
+          await srvDoneTx.send("err: " + e.message);
+        }
+      });
+
+      let cli = await tls13ClientHandshake(pair.client, {
+        serverName: "localhost",
+        trustedRoots: [pki.caDer.clone()],
+        nowMs: FIXED_NOW_MS,
+      });
+      let rejected = false;
+      try {
+        await cli.write(utf8("go"));
+        await cli.read(1024);
+      } catch (e) {
+        if (e instanceof TlsError) {
+          same(e.code, "unexpected_message", "post-handshake CCS code");
+          rejected = true;
+        }
+      } finally {
+        await cli.close();
+      }
+      assert(rejected, "post-handshake CCS must be rejected");
+      await srvDone.receive();
+    }
+
+    // 2. Handshake CCS flood (> 2 CCS records) rejected
+    {
+      const pki = makeEd25519Pki();
+      const injected = shared<{ done: Atomic<i64> }>({ done: new Atomic(0) });
+      const hookFlag = injected.clone();
+      const pair = createMemoryTransportPair(null, (wireBytes: u8[]): u8[] => {
+        if (hookFlag.done.load() === 0) {
+          hookFlag.done.store(1);
+          // Prepend 3 CCS records before ServerHello
+          const ccs: u8[] = [
+            0x14 as u8, 0x03 as u8, 0x03 as u8, 0x00 as u8, 0x01 as u8, 0x01 as u8,
+            0x14 as u8, 0x03 as u8, 0x03 as u8, 0x00 as u8, 0x01 as u8, 0x01 as u8,
+            0x14 as u8, 0x03 as u8, 0x03 as u8, 0x00 as u8, 0x01 as u8, 0x01 as u8,
+          ];
+          let out: u8[] = [];
+          for (let i: usize = 0; i < ccs.length; i++) out.push(ccs[i]!);
+          for (let i: usize = 0; i < wireBytes.length; i++) out.push(wireBytes[i]!);
+          return out;
+        }
+        return wireBytes;
+      });
+      const srvTransport = pair.server;
+      const leafDer = pki.leafDer.clone();
+      const leafKey = pki.leafKey.clone();
+
+      spawn(async () => {
+        try {
+          let srv = await tls13ServerHandshake(srvTransport, {
+            certificateChain: [leafDer],
+            privateKey: leafKey,
+          });
+          await srv.close();
+        } catch (_e) {
+          // Expected
+        }
+      });
+
+      let rejected = false;
+      try {
+        let cli = await tls13ClientHandshake(pair.client, {
+          serverName: "localhost",
+          trustedRoots: [pki.caDer.clone()],
+          nowMs: FIXED_NOW_MS,
+        });
+        await cli.close();
+      } catch (e) {
+        if (e instanceof TlsError) {
+          same(e.code, "unexpected_message", "CCS flood code");
+          rejected = true;
+        }
+      }
+      assert(rejected, "handshake CCS flood must be rejected");
+    }
+  } catch (e) {
+    assert(false, "CCS security regression test failed: " + e.message);
+  }
+});
+
+test("TLS 1.3 rejects coalesced handshake bytes across key-change boundary", async () => {
+  const pki = makeEd25519Pki();
+  const injected = shared<{ done: Atomic<i64> }>({ done: new Atomic(0) });
+  const hookFlag = injected.clone();
+
+  const pair = createMemoryTransportPair(null, (wireBytes: u8[]): u8[] => {
+    if (hookFlag.done.load() === 0 && wireBytes.length >= 5 && wireBytes[0]! === (0x16 as u8)) {
+      hookFlag.done.store(1);
+      // Append 1 trailing handshake byte into the plaintext ServerHello TLS record
+      const origLen: usize = (((wireBytes[3]! as usize) << 8) | (wireBytes[4]! as usize)) as usize;
+      const newLen = origLen + 1;
+      let out = wireBytes.clone();
+      out[3] = ((newLen >> 8) & 0xff) as u8;
+      out[4] = (newLen & 0xff) as u8;
+      out.push(0x08 as u8);
+      return out;
+    }
+    return wireBytes;
+  });
+
+  const srvTransport = pair.server;
+  const leafDer = pki.leafDer.clone();
+  const leafKey = pki.leafKey.clone();
+
+  spawn(async () => {
+    try {
+      let srv = await tls13ServerHandshake(srvTransport, {
+        certificateChain: [leafDer],
+        privateKey: leafKey,
+      });
+      await srv.close();
+    } catch (_e) {
+      // Expected
+    }
+  });
+
+  let rejected = false;
+  try {
+    let cli = await tls13ClientHandshake(pair.client, {
+      serverName: "localhost",
+      trustedRoots: [pki.caDer.clone()],
+      nowMs: FIXED_NOW_MS,
+    });
+    await cli.close();
+  } catch (e) {
+    if (e instanceof TlsError) {
+      same(e.code, "unexpected_message", "coalesced handshake across key boundary code");
+      rejected = true;
+    }
+  }
+  assert(rejected, "coalesced handshake bytes across key-change boundary must be rejected");
+});

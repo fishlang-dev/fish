@@ -81,22 +81,40 @@ export const ALERT_RECORD_OVERFLOW: u8 = 22 as u8;
 export const ALERT_HANDSHAKE_FAILURE: u8 = 40 as u8;
 export const ALERT_BAD_CERTIFICATE: u8 = 42 as u8;
 export const ALERT_CERTIFICATE_EXPIRED: u8 = 45 as u8;
+export const ALERT_ILLEGAL_PARAMETER: u8 = 47 as u8;
 export const ALERT_UNKNOWN_CA: u8 = 48 as u8;
 export const ALERT_DECODE_ERROR: u8 = 50 as u8;
 export const ALERT_DECRYPT_ERROR: u8 = 51 as u8;
 export const ALERT_PROTOCOL_VERSION: u8 = 70 as u8;
 export const ALERT_INTERNAL_ERROR: u8 = 80 as u8;
+export const ALERT_USER_CANCELED: u8 = 90 as u8;
 export const ALERT_MISSING_EXTENSION: u8 = 109 as u8;
+export const ALERT_UNSUPPORTED_EXTENSION: u8 = 110 as u8;
 export const ALERT_NO_APPLICATION_PROTOCOL: u8 = 120 as u8;
 
 const MAX_TLS_SEQ: u64 = (0 as u64).wrappingSub(1 as u64);
 const MAX_PLAINTEXT_RECORD: usize = 16384;
 const MAX_CIPHERTEXT_RECORD: usize = 16640;
+const MAX_CERT_CHAIN_LEN: usize = 10;
+const MAX_HANDSHAKE_CCS: usize = 2;
+const MAX_TICKET_LIFETIME_SECS: u32 = 604800 as u32;
 const AEAD_TAG_LEN: usize = 16;
 const TLS_VERSION_13: u16 = 0x0304 as u16;
 const TLS_LEGACY_VERSION: u16 = 0x0303 as u16;
 const TLS_RECORD_LEGACY_INIT: u16 = 0x0301 as u16;
 const PSK_DHE_KE: u8 = 1 as u8;
+
+// RFC 8446 Section 4.1.3 HelloRetryRequest sentinel random value.
+const HRR_SENTINEL_RANDOM: u8[] = [
+  0xcf as u8, 0x21 as u8, 0xad as u8, 0x74 as u8,
+  0xe5 as u8, 0x9a as u8, 0x61 as u8, 0x11 as u8,
+  0xbe as u8, 0x1d as u8, 0x8c as u8, 0x02 as u8,
+  0x1e as u8, 0x65 as u8, 0xb8 as u8, 0x91 as u8,
+  0xc2 as u8, 0xa2 as u8, 0x11 as u8, 0x16 as u8,
+  0x7a as u8, 0xbb as u8, 0x8c as u8, 0x5e as u8,
+  0x07 as u8, 0x9e as u8, 0x09 as u8, 0xe2 as u8,
+  0xc8 as u8, 0xa8 as u8, 0x33 as u8, 0x9c as u8,
+];
 
 // ============================================================================
 // Errors
@@ -617,15 +635,25 @@ function parseX509Name(
 type ParsedAlgId = {
   oid: string;
   paramOid: string;
-  pssHash: FishHashAlg;
+  pssHash: FishHashAlg | null;
   pssSaltLen: i64;
 };
 
-function hashAlgFromOid(oid: string): FishHashAlg {
+function hashAlgFromOid(oid: string): FishHashAlg | null {
   if (oid === "2.16.840.1.101.3.4.2.1") return "sha256";
   if (oid === "2.16.840.1.101.3.4.2.2") return "sha384";
   if (oid === "2.16.840.1.101.3.4.2.3") return "sha512";
-  return "sha1";
+  return null;
+}
+
+function parseDerBooleanStrict(buf: Ref<u8[]>, tlv: Ref<DerTlv>): boolean throws TlsError {
+  if (tlv.tag !== (0x01 as u8) || tlv.valueEnd - tlv.valueStart !== 1) {
+    throw new TlsError("bad_certificate", "invalid DER BOOLEAN length", ALERT_BAD_CERTIFICATE);
+  }
+  const v = buf[tlv.valueStart]!;
+  if (v === (0x00 as u8)) return false;
+  if (v === (0xff as u8)) return true;
+  throw new TlsError("bad_certificate", "non-canonical DER BOOLEAN value", ALERT_BAD_CERTIFICATE);
 }
 
 function parseAlgorithmIdentifier(
@@ -636,7 +664,7 @@ function parseAlgorithmIdentifier(
   const oidTlv = expectDerTag(buf, seq.valueStart, seq.valueEnd, 0x06 as u8, depth + 1);
   const oid = decodeDerOid(buf, oidTlv.valueStart, oidTlv.valueEnd);
   let paramOid = "";
-  let pssHash: FishHashAlg = "sha1";
+  let pssHash: FishHashAlg | null = null;
   let pssSaltLen: i64 = 20;
   if (oidTlv.nextOff < seq.valueEnd) {
     const paramTlv = parseDerTlv(buf, oidTlv.nextOff, seq.valueEnd, depth + 1);
@@ -650,7 +678,11 @@ function parseAlgorithmIdentifier(
         if (field.tag === (0xa0 as u8)) {
           const hashSeq = expectDerTag(buf, field.valueStart, field.valueEnd, 0x30 as u8, depth + 3);
           const hOid = expectDerTag(buf, hashSeq.valueStart, hashSeq.valueEnd, 0x06 as u8, depth + 4);
-          pssHash = hashAlgFromOid(decodeDerOid(buf, hOid.valueStart, hOid.valueEnd));
+          const parsedHash = hashAlgFromOid(decodeDerOid(buf, hOid.valueStart, hOid.valueEnd));
+          if (parsedHash === null) {
+            throw new TlsError("bad_certificate", "unsupported or weak RSA-PSS hash OID", ALERT_BAD_CERTIFICATE);
+          }
+          pssHash = parsedHash;
         } else if (field.tag === (0xa2 as u8)) {
           const saltInt = expectDerTag(buf, field.valueStart, field.valueEnd, 0x02 as u8, depth + 3);
           pssSaltLen = decodeDerSmallInt(buf, saltInt);
@@ -658,6 +690,9 @@ function parseAlgorithmIdentifier(
         pPos = field.nextOff;
       }
     }
+  }
+  if (oid === "1.2.840.113549.1.1.10" && pssHash === null) {
+    throw new TlsError("bad_certificate", "RSA-PSS without SHA-256/384/512 hash is rejected", ALERT_BAD_CERTIFICATE);
   }
   return { oid, paramOid, pssHash, pssSaltLen };
 }
@@ -673,7 +708,7 @@ export type X509Certificate = {
   version: i64;
   serialNumber: u8[];
   sigAlgOid: string;
-  sigPssHash: FishHashAlg;
+  sigPssHash: FishHashAlg | null;
   sigPssSaltLen: i64;
   issuerRaw: u8[];
   issuer: string;
@@ -683,11 +718,15 @@ export type X509Certificate = {
   notBeforeMs: i64;
   notAfterMs: i64;
   publicKey: X509PublicKey;
+  hasSanExtension: boolean;
   dnsNames: string[];
   ipAddresses: string[];
   isCa: boolean;
   hasBasicConstraints: boolean;
   pathLenConstraint: i64;
+  hasKeyUsage: boolean;
+  keyUsageDigitalSignature: boolean;
+  keyUsageKeyCertSign: boolean;
   signatureValue: u8[];
   fingerprint256: string;
 };
@@ -776,6 +815,7 @@ export function parseX509Certificate(der: Ref<u8[]>): X509Certificate throws Tls
   const tbsRaw = sliceBytes(der, tbsSeq.headerStart, tbsSeq.valueEnd);
 
   const outerSigAlgSeq = expectDerTag(der, tbsSeq.nextOff, certSeq.valueEnd, 0x30 as u8, 1);
+  const outerSigAlgRaw = sliceBytes(der, outerSigAlgSeq.headerStart, outerSigAlgSeq.valueEnd);
   const outerSigAlg = parseAlgorithmIdentifier(der, outerSigAlgSeq, 1);
 
   const sigBitsTlv = expectDerTag(der, outerSigAlgSeq.nextOff, certSeq.valueEnd, 0x03 as u8, 1);
@@ -799,9 +839,10 @@ export function parseX509Certificate(der: Ref<u8[]>): X509Certificate throws Tls
   pos = serialTlv.nextOff;
 
   const innerSigAlgSeq = expectDerTag(der, pos, tbsSeq.valueEnd, 0x30 as u8, 2);
-  const innerSigAlg = parseAlgorithmIdentifier(der, innerSigAlgSeq, 2);
-  if (innerSigAlg.oid !== outerSigAlg.oid) {
-    throw new TlsError("bad_certificate", "signatureAlgorithm mismatch in X.509", ALERT_BAD_CERTIFICATE);
+  const innerSigAlgRaw = sliceBytes(der, innerSigAlgSeq.headerStart, innerSigAlgSeq.valueEnd);
+  const _innerSigAlg = parseAlgorithmIdentifier(der, innerSigAlgSeq, 2);
+  if (!ctEqBytes(innerSigAlgRaw, outerSigAlgRaw)) {
+    throw new TlsError("bad_certificate", "signatureAlgorithm DER mismatch in X.509", ALERT_BAD_CERTIFICATE);
   }
   pos = innerSigAlgSeq.nextOff;
 
@@ -826,11 +867,15 @@ export function parseX509Certificate(der: Ref<u8[]>): X509Certificate throws Tls
   const publicKey = parseSpki(der, spkiSeq, 2);
   pos = spkiSeq.nextOff;
 
+  let hasSanExtension = false;
   let dnsNames: string[] = [];
   let ipAddresses: string[] = [];
   let isCa = false;
   let hasBasicConstraints = false;
   let pathLenConstraint: i64 = -1;
+  let hasKeyUsage = false;
+  let keyUsageDigitalSignature = false;
+  let keyUsageKeyCertSign = false;
 
   while (pos < tbsSeq.valueEnd) {
     const opt = parseDerTlv(der, pos, tbsSeq.valueEnd, 2);
@@ -843,15 +888,17 @@ export function parseX509Certificate(der: Ref<u8[]>): X509Certificate throws Tls
         const extOidTlv = expectDerTag(der, extSeq.valueStart, extSeq.valueEnd, 0x06 as u8, 5);
         const extOid = decodeDerOid(der, extOidTlv.valueStart, extOidTlv.valueEnd);
         let next = parseDerTlv(der, extOidTlv.nextOff, extSeq.valueEnd, 5);
+        let isCritical = false;
         if (next.tag === (0x01 as u8)) {
-          // optional critical BOOLEAN
+          isCritical = parseDerBooleanStrict(der, next);
           next = parseDerTlv(der, next.nextOff, extSeq.valueEnd, 5);
         }
-        if (next.tag !== (0x04 as u8)) {
+        if (next.tag !== (0x04 as u8) || next.nextOff !== extSeq.valueEnd) {
           throw new TlsError("bad_certificate", "extension value must be OCTET STRING", ALERT_BAD_CERTIFICATE);
         }
         if (extOid === "2.5.29.17") {
           // SubjectAltName: SEQUENCE OF GeneralName
+          hasSanExtension = true;
           const sanSeq = expectDerTag(der, next.valueStart, next.valueEnd, 0x30 as u8, 6);
           let sPos = sanSeq.valueStart;
           while (sPos < sanSeq.valueEnd) {
@@ -876,7 +923,7 @@ export function parseX509Certificate(der: Ref<u8[]>): X509Certificate throws Tls
           if (bPos < bcSeq.valueEnd) {
             const firstBc = parseDerTlv(der, bPos, bcSeq.valueEnd, 7);
             if (firstBc.tag === (0x01 as u8)) {
-              isCa = firstBc.valueEnd > firstBc.valueStart && der[firstBc.valueStart]! !== (0 as u8);
+              isCa = parseDerBooleanStrict(der, firstBc);
               bPos = firstBc.nextOff;
             }
           }
@@ -884,6 +931,23 @@ export function parseX509Certificate(der: Ref<u8[]>): X509Certificate throws Tls
             const plTlv = expectDerTag(der, bPos, bcSeq.valueEnd, 0x02 as u8, 7);
             pathLenConstraint = decodeDerSmallInt(der, plTlv);
           }
+        } else if (extOid === "2.5.29.15") {
+          // KeyUsage: BIT STRING (RFC 5280 Section 4.2.1.3)
+          hasKeyUsage = true;
+          const kuTlv = expectDerTag(der, next.valueStart, next.valueEnd, 0x03 as u8, 6);
+          const kuBytes = decodeDerBitString(der, kuTlv);
+          if (kuBytes.length > 0) {
+            const b0 = kuBytes[0]!;
+            // Bit 0 (0x80) = digitalSignature, Bit 5 (0x04) = keyCertSign
+            keyUsageDigitalSignature = (b0 & (0x80 as u8)) !== (0 as u8);
+            keyUsageKeyCertSign = (b0 & (0x04 as u8)) !== (0 as u8);
+          }
+        } else if (isCritical) {
+          throw new TlsError(
+            "bad_certificate",
+            "unrecognized critical X.509 extension: " + extOid,
+            ALERT_BAD_CERTIFICATE,
+          );
         }
         ePos = extSeq.nextOff;
       }
@@ -910,11 +974,15 @@ export function parseX509Certificate(der: Ref<u8[]>): X509Certificate throws Tls
     notBeforeMs,
     notAfterMs,
     publicKey,
+    hasSanExtension,
     dnsNames,
     ipAddresses,
     isCa,
     hasBasicConstraints,
     pathLenConstraint,
+    hasKeyUsage,
+    keyUsageDigitalSignature,
+    keyUsageKeyCertSign,
     signatureValue,
     fingerprint256,
   };
@@ -975,11 +1043,11 @@ export function verifyX509Signature(
     return rsaVerifyPkcs1v15(issuerKey.n, issuerKey.e, "sha512", cert.tbsRaw, cert.signatureValue);
   }
   if (oid === "1.2.840.113549.1.1.10") {
-    if (issuerKey.kind !== "rsa") return false;
+    if (issuerKey.kind !== "rsa" || cert.sigPssHash === null) return false;
     return rsaVerifyPss(
       issuerKey.n,
       issuerKey.e,
-      cert.sigPssHash,
+      cert.sigPssHash!,
       cert.tbsRaw,
       cert.signatureValue,
       cert.sigPssSaltLen,
@@ -1040,7 +1108,7 @@ export function matchHostname(cert: Ref<X509Certificate>, hostname: string): boo
     }
     return false;
   }
-  if (cert.dnsNames.length > 0 || cert.ipAddresses.length > 0) {
+  if (cert.hasSanExtension) {
     for (let i: usize = 0; i < cert.dnsNames.length; i++) {
       if (matchDnsPattern(cert.dnsNames[i]!, h)) return true;
     }
@@ -1071,6 +1139,9 @@ export function verifyX509Chain(
   if (chainDers.length === 0) {
     throw new TlsError("bad_certificate", "empty certificate chain", ALERT_BAD_CERTIFICATE);
   }
+  if (chainDers.length > MAX_CERT_CHAIN_LEN) {
+    throw new TlsError("bad_certificate", "certificate chain exceeds maximum length", ALERT_BAD_CERTIFICATE);
+  }
   const now = nowMs >= 0 ? nowMs : Date.now();
   let chain: X509Certificate[] = [];
   for (let i: usize = 0; i < chainDers.length; i++) {
@@ -1083,6 +1154,13 @@ export function verifyX509Chain(
 
   const leaf: Ref<X509Certificate> = chain[0]!;
   checkValidityWindow(leaf, now);
+  if (leaf.hasKeyUsage && !leaf.keyUsageDigitalSignature) {
+    throw new TlsError(
+      "bad_certificate",
+      "leaf certificate KeyUsage lacks digitalSignature",
+      ALERT_BAD_CERTIFICATE,
+    );
+  }
   if (serverName.length > 0 && !matchHostname(leaf, serverName)) {
     throw new TlsError(
       "hostname_mismatch",
@@ -1120,8 +1198,9 @@ export function verifyX509Chain(
       const root: Ref<X509Certificate> = roots[r]!;
       if (ctEqBytes(cur.issuerRaw, root.subjectRaw)) {
         matchedRootDn = true;
-        checkValidityWindow(root, now);
-        if (root.hasBasicConstraints && !root.isCa) continue;
+        if (now < root.notBeforeMs || now > root.notAfterMs) continue;
+        if (root.version >= 3 && !root.isCa) continue;
+        if (root.hasKeyUsage && !root.keyUsageKeyCertSign) continue;
         if (root.pathLenConstraint >= 0 && intermediatesSeen > root.pathLenConstraint) continue;
         if (verifyX509Signature(cur, root.publicKey)) {
           signedByRoot = true;
@@ -1153,8 +1232,11 @@ export function verifyX509Chain(
     if (!ctEqBytes(cur.issuerRaw, issuer.subjectRaw)) {
       throw new TlsError("bad_certificate", "certificate issuer DN mismatch", ALERT_BAD_CERTIFICATE);
     }
-    if (issuer.hasBasicConstraints && !issuer.isCa) {
+    if (!issuer.isCa) {
       throw new TlsError("bad_certificate", "issuer certificate is not a CA", ALERT_BAD_CERTIFICATE);
+    }
+    if (issuer.hasKeyUsage && !issuer.keyUsageKeyCertSign) {
+      throw new TlsError("bad_certificate", "issuer certificate KeyUsage lacks keyCertSign", ALERT_BAD_CERTIFICATE);
     }
     if (issuer.pathLenConstraint >= 0 && intermediatesSeen > issuer.pathLenConstraint) {
       throw new TlsError("bad_certificate", "CA pathLenConstraint exceeded", ALERT_BAD_CERTIFICATE);
@@ -1331,6 +1413,8 @@ export type X509BuildOptions = {
   dnsNames?: string[];
   ipv4Addresses?: string[];
   isCa?: boolean;
+  omitBasicConstraints?: boolean;
+  extraExtensions?: { oidBody: u8[]; critical: boolean; value: u8[] }[];
   notBeforeMs: i64;
   notAfterMs: i64;
   serialBytes?: u8[];
@@ -1389,16 +1473,35 @@ export function buildX509Certificate(opts: X509BuildOptions): u8[] {
 
   // Extensions
   let extItems: u8[][] = [];
-  const bcBody = isCa
-    ? derSequence([derEncodeTagLen(0x01 as u8, [0xff as u8])])
-    : derSequence([]);
-  extItems.push(
-    derSequence([
-      derOid(OID_BASIC_CONSTRAINTS),
-      derEncodeTagLen(0x01 as u8, [0xff as u8]),
-      derOctetString(bcBody),
-    ]),
-  );
+  if (!(opts.omitBasicConstraints ?? false)) {
+    const bcBody = isCa
+      ? derSequence([derEncodeTagLen(0x01 as u8, [0xff as u8])])
+      : derSequence([]);
+    extItems.push(
+      derSequence([
+        derOid(OID_BASIC_CONSTRAINTS),
+        derEncodeTagLen(0x01 as u8, [0xff as u8]),
+        derOctetString(bcBody),
+      ]),
+    );
+  }
+  if (opts.extraExtensions !== undefined) {
+    const extras = opts.extraExtensions!;
+    for (let i: usize = 0; i < extras.length; i++) {
+      const ex: Ref<{ oidBody: u8[]; critical: boolean; value: u8[] }> = extras[i]!;
+      if (ex.critical) {
+        extItems.push(
+          derSequence([
+            derOid(ex.oidBody),
+            derEncodeTagLen(0x01 as u8, [0xff as u8]),
+            derOctetString(ex.value),
+          ]),
+        );
+      } else {
+        extItems.push(derSequence([derOid(ex.oidBody), derOctetString(ex.value)]));
+      }
+    }
+  }
 
   let sanItems: u8[][] = [];
   if (opts.dnsNames !== undefined) {
@@ -1711,6 +1814,8 @@ class RecordLayer<T extends TlsTransport> {
   #readPos: usize;
   #hsBuf: u8[];
   #hsPos: usize;
+  #handshakeComplete: boolean;
+  #ccsCount: usize;
   readState: TrafficState;
   writeState: TrafficState;
 
@@ -1720,8 +1825,14 @@ class RecordLayer<T extends TlsTransport> {
     this.#readPos = 0;
     this.#hsBuf = [];
     this.#hsPos = 0;
+    this.#handshakeComplete = false;
+    this.#ccsCount = 0;
     this.readState = new TrafficState();
     this.writeState = new TrafficState();
+  }
+
+  markHandshakeComplete(this: Mut<this>): void {
+    this.#handshakeComplete = true;
   }
 
   async #readExact(this: Mut<this>, n: usize): Promise<u8[] | null> throws IoError {
@@ -1834,8 +1945,17 @@ class RecordLayer<T extends TlsTransport> {
       }
       const body = bodyOpt!;
 
-      // Middlebox compatibility: ignore ChangeCipherSpec records.
+      // Middlebox compatibility: allow bounded ChangeCipherSpec only during handshake.
       if (outerType === RECORD_CHANGE_CIPHER_SPEC) {
+        if (this.#handshakeComplete) {
+          await this.sendAlert(ALERT_FATAL, ALERT_UNEXPECTED_MESSAGE);
+          throw new TlsError("unexpected_message", "unexpected ChangeCipherSpec after handshake", ALERT_UNEXPECTED_MESSAGE);
+        }
+        this.#ccsCount += 1;
+        if (this.#ccsCount > MAX_HANDSHAKE_CCS) {
+          await this.sendAlert(ALERT_FATAL, ALERT_UNEXPECTED_MESSAGE);
+          throw new TlsError("unexpected_message", "excessive ChangeCipherSpec records", ALERT_UNEXPECTED_MESSAGE);
+        }
         if (body.length === 1 && body[0]! === (1 as u8)) {
           continue;
         }
@@ -1844,6 +1964,14 @@ class RecordLayer<T extends TlsTransport> {
       }
 
       if (!this.readState.active) {
+        if (len > MAX_PLAINTEXT_RECORD) {
+          await this.sendAlert(ALERT_FATAL, ALERT_RECORD_OVERFLOW);
+          throw new TlsError("record_overflow", "unencrypted TLS record exceeds 16384 bytes", ALERT_RECORD_OVERFLOW);
+        }
+        if ((outerType === RECORD_HANDSHAKE || outerType === RECORD_ALERT) && body.length === 0) {
+          await this.sendAlert(ALERT_FATAL, ALERT_UNEXPECTED_MESSAGE);
+          throw new TlsError("unexpected_message", "zero-length handshake or alert record", ALERT_UNEXPECTED_MESSAGE);
+        }
         if (outerType === RECORD_ALERT) {
           this.#handleAlertPayload(body);
           return { contentType: RECORD_ALERT, payload: body };
@@ -1851,10 +1979,7 @@ class RecordLayer<T extends TlsTransport> {
         return { contentType: outerType, payload: body };
       }
 
-      if (outerType === RECORD_ALERT) {
-        this.#handleAlertPayload(body);
-        return { contentType: RECORD_ALERT, payload: body };
-      }
+      // Once readState is active, all non-CCS records MUST be encrypted application_data.
       if (outerType !== RECORD_APPLICATION_DATA) {
         await this.sendAlert(ALERT_FATAL, ALERT_UNEXPECTED_MESSAGE);
         throw new TlsError(
@@ -1896,6 +2021,14 @@ class RecordLayer<T extends TlsTransport> {
       }
       const innerType = plain[endIdx as usize]!;
       const innerPayload = sliceBytes(plain, 0, endIdx as usize);
+      if (innerPayload.length > MAX_PLAINTEXT_RECORD) {
+        await this.sendAlert(ALERT_FATAL, ALERT_RECORD_OVERFLOW);
+        throw new TlsError("record_overflow", "decrypted TLS plaintext exceeds 16384 bytes", ALERT_RECORD_OVERFLOW);
+      }
+      if ((innerType === RECORD_HANDSHAKE || innerType === RECORD_ALERT) && innerPayload.length === 0) {
+        await this.sendAlert(ALERT_FATAL, ALERT_UNEXPECTED_MESSAGE);
+        throw new TlsError("unexpected_message", "zero-length encrypted handshake or alert record", ALERT_UNEXPECTED_MESSAGE);
+      }
       if (innerType === RECORD_ALERT) {
         this.#handleAlertPayload(innerPayload);
       }
@@ -1910,9 +2043,9 @@ class RecordLayer<T extends TlsTransport> {
     const level = body[0]!;
     const desc = body[1]!;
     if (desc === ALERT_CLOSE_NOTIFY) return;
-    if (level === ALERT_FATAL) {
-      throw new TlsError("peer_alert", "received fatal TLS alert " + String(desc), desc);
-    }
+    if (desc === ALERT_USER_CANCELED && level === ALERT_WARNING) return;
+    // RFC 8446 Section 6: all other alerts MUST be treated as fatal regardless of level.
+    throw new TlsError("peer_alert", "received TLS alert " + String(desc), desc);
   }
 
   pushHandshakeBytes(this: Mut<this>, data: Ref<u8[]>): void {
@@ -1925,8 +2058,19 @@ class RecordLayer<T extends TlsTransport> {
     }
   }
 
-  hasBufferedHandshake(): boolean {
-    return this.#hsBuf.length - this.#hsPos >= 4;
+  hasBufferedHandshakeBytes(): boolean {
+    return this.#hsPos < this.#hsBuf.length;
+  }
+
+  async assertNoBufferedHandshake(this: Mut<this>): Promise<void> throws TlsError {
+    if (this.hasBufferedHandshakeBytes()) {
+      await this.sendAlert(ALERT_FATAL, ALERT_UNEXPECTED_MESSAGE);
+      throw new TlsError(
+        "unexpected_message",
+        "unexpected buffered handshake bytes across traffic key change",
+        ALERT_UNEXPECTED_MESSAGE,
+      );
+    }
   }
 
   tryPopHandshakeMessage(
@@ -2042,6 +2186,8 @@ export class Tls13SessionStore {
     lifetimeSecs: u32,
     alpnProtocol: string | null,
   ): { ticket: u8[]; ticketAgeAdd: u32; nonce: u8[] } {
+    const cappedLifetime =
+      lifetimeSecs > MAX_TICKET_LIFETIME_SECS ? MAX_TICKET_LIFETIME_SECS : lifetimeSecs;
     const ticket = randomBytes(32);
     const nonce = randomBytes(16);
     const ageBytes = randomBytes(4);
@@ -2061,7 +2207,7 @@ export class Tls13SessionStore {
         cipherSuite,
         ticketAgeAdd,
         createdAtMs: now,
-        lifetimeSecs,
+        lifetimeSecs: cappedLifetime,
         alpnProtocol: alpnCopy,
       });
     });
@@ -2079,6 +2225,9 @@ export class Tls13SessionStore {
       if (entry === undefined) return null;
       const maxAgeMs = (entry!.lifetimeSecs as i64) * 1000;
       if (now < entry!.createdAtMs || now - entry!.createdAtMs > maxAgeMs) {
+        let dead = entry!.psk.clone();
+        ctZeroize(dead);
+        m.delete(key);
         return null;
       }
       return {
@@ -2091,6 +2240,9 @@ export class Tls13SessionStore {
 
   clear(): void {
     this.#inner.entries.update((m) => {
+      for (const [_k, v] of m.entries()) {
+        ctZeroize(v.psk);
+      }
       m.clear();
     });
   }
@@ -2209,6 +2361,7 @@ export class Tls13Connection<T extends TlsTransport> {
   #appReadPos: usize;
   #peerEof: boolean;
   #closed: boolean;
+  #nowMs: i64;
 
   constructor(
     records: RecordLayer<T>,
@@ -2220,6 +2373,7 @@ export class Tls13Connection<T extends TlsTransport> {
     peerCertificates: X509Certificate[],
     resumptionMasterSecret: u8[],
     sessionStore: Tls13SessionStore | null,
+    nowMs: i64 = -1,
   ) {
     this.#records = records;
     this.#isServer = isServer;
@@ -2235,6 +2389,7 @@ export class Tls13Connection<T extends TlsTransport> {
     this.#appReadPos = 0;
     this.#peerEof = false;
     this.#closed = false;
+    this.#nowMs = nowMs;
   }
 
   sessionInfo(): Tls13SessionInfo {
@@ -2284,12 +2439,15 @@ export class Tls13Connection<T extends TlsTransport> {
       throw new TlsError("internal_error", "only server can send NewSessionTicket", ALERT_INTERNAL_ERROR);
     }
     if (this.#sessionStore === null) return;
+    const cappedLifetime =
+      lifetimeSecs > MAX_TICKET_LIFETIME_SECS ? MAX_TICKET_LIFETIME_SECS : lifetimeSecs;
     const store = this.#sessionStore!.clone();
     const nonce = randomBytes(16);
-    const psk = hkdfExpandLabel(this.#resumptionMasterSecret, "resumption", nonce, 32);
-    const issued = store.issue(psk, this.#cipherSuite, lifetimeSecs, this.#alpnProtocol);
+    let psk = hkdfExpandLabel(this.#resumptionMasterSecret, "resumption", nonce, 32);
+    const issued = store.issue(psk, this.#cipherSuite, cappedLifetime, this.#alpnProtocol);
+    ctZeroize(psk);
     let w = new ByteWriter();
-    w.writeU32(lifetimeSecs);
+    w.writeU32(cappedLifetime);
     w.writeU32(issued.ticketAgeAdd);
     w.writeVec8(nonce);
     w.writeVec16(issued.ticket);
@@ -2317,14 +2475,22 @@ export class Tls13Connection<T extends TlsTransport> {
         if (!r.eof()) {
           throw new TlsError("decode_error", "trailing bytes in NewSessionTicket", ALERT_DECODE_ERROR);
         }
+        if (lifetime > MAX_TICKET_LIFETIME_SECS) {
+          await this.#records.sendAlert(ALERT_FATAL, ALERT_ILLEGAL_PARAMETER);
+          throw new TlsError("illegal_parameter", "NewSessionTicket lifetime exceeds 7 days", ALERT_ILLEGAL_PARAMETER);
+        }
+        if (lifetime === (0 as u32)) {
+          continue;
+        }
         const psk = hkdfExpandLabel(this.#resumptionMasterSecret, "resumption", nonce, 32);
+        const now = this.#nowMs >= 0 ? this.#nowMs : Date.now();
         this.#tickets.push({
           ticket,
           psk,
           cipherSuite: this.#cipherSuite,
           ticketAgeAdd: ageAdd,
           ticketLifetimeSecs: lifetime,
-          receivedAtMs: Date.now(),
+          receivedAtMs: now,
           serverName: this.#serverName.clone(),
           alpnProtocol: this.#alpnProtocol !== null ? this.#alpnProtocol!.clone() : null,
         });
@@ -2338,6 +2504,7 @@ export class Tls13Connection<T extends TlsTransport> {
           await this.#records.sendAlert(ALERT_FATAL, ALERT_DECODE_ERROR);
           throw new TlsError("decode_error", "invalid KeyUpdate request value", ALERT_DECODE_ERROR);
         }
+        await this.#records.assertNoBufferedHandshake();
         this.#records.readState.updateTrafficSecret();
         if (reqUpdate === (1 as u8)) {
           const reply = frameHandshakeMessage(HS_KEY_UPDATE, [0 as u8]);
@@ -2547,32 +2714,41 @@ export async function tls13ClientHandshake<T extends TlsTransport>(
   let pskBinderLen: usize = 0;
   if (options.resumptionTicket !== undefined) {
     const t = options.resumptionTicket!;
-    offeredPsk = t.psk.clone();
-    offeredPskSuite = t.cipherSuite;
-
-    // psk_key_exchange_modes: [psk_dhe_ke (1)]
-    let pkem = new ByteWriter();
-    pkem.writeU8(1 as u8);
-    pkem.writeU8(PSK_DHE_KE);
-    extsWriter.writeBytes(encodeExtension(EXT_PSK_KEY_EXCHANGE_MODES, pkem.toBytes()));
-
-    // pre_shared_key with 32-byte zero binder placeholder
     const now = options.nowMs !== undefined ? options.nowMs! : Date.now();
-    const ageMs = now > t.receivedAtMs ? ((now - t.receivedAtMs) as u32) : (0 as u32);
-    const obfAge = ageMs.wrappingAdd(t.ticketAgeAdd);
-    let idWriter = new ByteWriter();
-    idWriter.writeVec16(t.ticket);
-    idWriter.writeU32(obfAge);
+    const maxAgeMs = (t.ticketLifetimeSecs as i64) * 1000;
+    const ticketValid =
+      t.ticketLifetimeSecs > (0 as u32) &&
+      t.ticketLifetimeSecs <= MAX_TICKET_LIFETIME_SECS &&
+      now >= t.receivedAtMs &&
+      now - t.receivedAtMs <= maxAgeMs &&
+      t.serverName === serverName;
+    if (ticketValid) {
+      offeredPsk = t.psk.clone();
+      offeredPskSuite = t.cipherSuite;
 
-    let binderWriter = new ByteWriter();
-    binderWriter.writeVec8(zero32());
+      // psk_key_exchange_modes: [psk_dhe_ke (1)]
+      let pkem = new ByteWriter();
+      pkem.writeU8(1 as u8);
+      pkem.writeU8(PSK_DHE_KE);
+      extsWriter.writeBytes(encodeExtension(EXT_PSK_KEY_EXCHANGE_MODES, pkem.toBytes()));
 
-    let pskBody = new ByteWriter();
-    pskBody.writeVec16(idWriter.toBytes());
-    pskBody.writeVec16(binderWriter.toBytes());
-    // Binders section at the end of pre_shared_key is 2 + 1 + 32 = 35 bytes
-    pskBinderLen = 35;
-    extsWriter.writeBytes(encodeExtension(EXT_PRE_SHARED_KEY, pskBody.toBytes()));
+      // pre_shared_key with 32-byte zero binder placeholder
+      const ageMs = now > t.receivedAtMs ? ((now - t.receivedAtMs) as u32) : (0 as u32);
+      const obfAge = ageMs.wrappingAdd(t.ticketAgeAdd);
+      let idWriter = new ByteWriter();
+      idWriter.writeVec16(t.ticket);
+      idWriter.writeU32(obfAge);
+
+      let binderWriter = new ByteWriter();
+      binderWriter.writeVec8(zero32());
+
+      let pskBody = new ByteWriter();
+      pskBody.writeVec16(idWriter.toBytes());
+      pskBody.writeVec16(binderWriter.toBytes());
+      // Binders section at the end of pre_shared_key is 2 + 1 + 32 = 35 bytes
+      pskBinderLen = 35;
+      extsWriter.writeBytes(encodeExtension(EXT_PRE_SHARED_KEY, pskBody.toBytes()));
+    }
   }
 
   // Build ClientHello body
@@ -2613,10 +2789,23 @@ export async function tls13ClientHandshake<T extends TlsTransport>(
     await records.sendAlert(ALERT_FATAL, ALERT_UNEXPECTED_MESSAGE);
     throw new TlsError("unexpected_message", "expected ServerHello", ALERT_UNEXPECTED_MESSAGE);
   }
+  await records.assertNoBufferedHandshake();
   let shReader = new ByteReader(shMsg.body);
-  const _shLegacyVer = shReader.readU16();
-  const _shRandom = shReader.readBytes(32);
-  const _shSessionId = shReader.readVec8();
+  const shLegacyVer = shReader.readU16();
+  if (shLegacyVer !== TLS_LEGACY_VERSION) {
+    await records.sendAlert(ALERT_FATAL, ALERT_PROTOCOL_VERSION);
+    throw new TlsError("protocol_version", "ServerHello legacy_version must be 0x0303", ALERT_PROTOCOL_VERSION);
+  }
+  const shRandom = shReader.readBytes(32);
+  if (ctEqBytes(shRandom, HRR_SENTINEL_RANDOM)) {
+    await records.sendAlert(ALERT_FATAL, ALERT_HANDSHAKE_FAILURE);
+    throw new TlsError("handshake_failure", "HelloRetryRequest is not supported", ALERT_HANDSHAKE_FAILURE);
+  }
+  const shSessionId = shReader.readVec8();
+  if (!ctEqBytes(shSessionId, legacySessionId)) {
+    await records.sendAlert(ALERT_FATAL, ALERT_ILLEGAL_PARAMETER);
+    throw new TlsError("illegal_parameter", "ServerHello legacy_session_id_echo mismatch", ALERT_ILLEGAL_PARAMETER);
+  }
   const selectedSuite = shReader.readU16();
   const shComp = shReader.readU8();
   if (shComp !== (0 as u8)) {
@@ -2693,9 +2882,18 @@ export async function tls13ClientHandshake<T extends TlsTransport>(
   const shHash = transcript.digest();
 
   // Key schedule: Early Secret -> Handshake Secret
-  const pskInput = pskSelected && offeredPsk !== null ? offeredPsk! : zero32();
+  let pskInput: u8[] = zero32();
+  if (offeredPsk !== null) {
+    let pskOwned = offeredPsk!;
+    if (pskSelected) {
+      pskInput = pskOwned;
+    } else {
+      ctZeroize(pskOwned);
+    }
+  }
   const emptySalt: u8[] = [];
   let earlySecret = fishHkdfExtract("sha256", emptySalt, pskInput);
+  ctZeroize(pskInput);
   let derivedEarly = deriveSecret(earlySecret, "derived", emptySha256());
   let handshakeSecret = fishHkdfExtract("sha256", derivedEarly, sharedSecret);
   ctZeroize(sharedSecret);
@@ -2722,22 +2920,24 @@ export async function tls13ClientHandshake<T extends TlsTransport>(
     const extType = eeExtReader.readU16();
     const extData = eeExtReader.readVec16();
     if (extType === EXT_ALPN) {
+      if (options.alpnProtocols === undefined || options.alpnProtocols!.length === 0) {
+        await records.sendAlert(ALERT_FATAL, ALERT_UNSUPPORTED_EXTENSION);
+        throw new TlsError("unsupported_extension", "server sent unsolicited ALPN extension", ALERT_UNSUPPORTED_EXTENSION);
+      }
       const protos = parseAlpnExtension(extData);
       if (protos.length !== 1) {
         await records.sendAlert(ALERT_FATAL, ALERT_DECODE_ERROR);
         throw new TlsError("decode_error", "server ALPN must contain exactly one protocol", ALERT_DECODE_ERROR);
       }
       const chosen = protos[0]!;
-      if (options.alpnProtocols !== undefined) {
-        let matched = false;
-        const offered: Ref<string[]> = options.alpnProtocols!;
-        for (let i: usize = 0; i < offered.length; i++) {
-          if (offered[i]! === chosen) matched = true;
-        }
-        if (!matched) {
-          await records.sendAlert(ALERT_FATAL, ALERT_NO_APPLICATION_PROTOCOL);
-          throw new TlsError("alpn_mismatch", "server selected unoffered ALPN protocol", ALERT_NO_APPLICATION_PROTOCOL);
-        }
+      let matched = false;
+      const offered: Ref<string[]> = options.alpnProtocols!;
+      for (let i: usize = 0; i < offered.length; i++) {
+        if (offered[i]! === chosen) matched = true;
+      }
+      if (!matched) {
+        await records.sendAlert(ALERT_FATAL, ALERT_NO_APPLICATION_PROTOCOL);
+        throw new TlsError("alpn_mismatch", "server selected unoffered ALPN protocol", ALERT_NO_APPLICATION_PROTOCOL);
       }
       alpnNegotiated = chosen;
     }
@@ -2754,7 +2954,11 @@ export async function tls13ClientHandshake<T extends TlsTransport>(
       throw new TlsError("unexpected_message", "expected Certificate", ALERT_UNEXPECTED_MESSAGE);
     }
     let certReader = new ByteReader(certMsg.body);
-    const _reqCtx = certReader.readVec8();
+    const reqCtx = certReader.readVec8();
+    if (reqCtx.length !== 0) {
+      await records.sendAlert(ALERT_FATAL, ALERT_ILLEGAL_PARAMETER);
+      throw new TlsError("illegal_parameter", "server Certificate must have empty request context", ALERT_ILLEGAL_PARAMETER);
+    }
     const certListBytes = certReader.readVec24();
     let listReader = new ByteReader(certListBytes);
     let certDers: u8[][] = [];
@@ -2762,6 +2966,10 @@ export async function tls13ClientHandshake<T extends TlsTransport>(
       const der = listReader.readVec24();
       const _entryExts = listReader.readVec16();
       certDers.push(der);
+      if (certDers.length > MAX_CERT_CHAIN_LEN) {
+        await records.sendAlert(ALERT_FATAL, ALERT_BAD_CERTIFICATE);
+        throw new TlsError("bad_certificate", "server certificate chain exceeds maximum length", ALERT_BAD_CERTIFICATE);
+      }
     }
     if (certDers.length === 0) {
       await records.sendAlert(ALERT_FATAL, ALERT_BAD_CERTIFICATE);
@@ -2835,6 +3043,7 @@ export async function tls13ClientHandshake<T extends TlsTransport>(
     await records.sendAlert(ALERT_FATAL, ALERT_DECRYPT_ERROR);
     throw new TlsError("decrypt_error", "server Finished verify_data mismatch", ALERT_DECRYPT_ERROR);
   }
+  await records.assertNoBufferedHandshake();
   transcript.update(sfMsg.rawMsg);
   const afterSfHash = transcript.digest();
 
@@ -2862,7 +3071,9 @@ export async function tls13ClientHandshake<T extends TlsTransport>(
   // Switch to application traffic keys
   records.readState.setTrafficSecret(selectedSuite, serverAppSecret);
   records.writeState.setTrafficSecret(selectedSuite, clientAppSecret);
+  records.markHandshakeComplete();
 
+  const connNowMs = options.nowMs !== undefined ? options.nowMs! : -1;
   return new Tls13Connection<T>(
     records,
     false,
@@ -2873,6 +3084,7 @@ export async function tls13ClientHandshake<T extends TlsTransport>(
     verifiedChain,
     resumptionMasterSecret,
     null,
+    connNowMs,
   );
 }
 
@@ -2900,6 +3112,7 @@ export async function tls13ServerHandshake<T extends TlsTransport>(
     await records.sendAlert(ALERT_FATAL, ALERT_UNEXPECTED_MESSAGE);
     throw new TlsError("unexpected_message", "expected ClientHello", ALERT_UNEXPECTED_MESSAGE);
   }
+  await records.assertNoBufferedHandshake();
   let chReader = new ByteReader(chMsg.body);
   const _legacyVer = chReader.readU16();
   const _clientRandom = chReader.readBytes(32);
@@ -3009,9 +3222,9 @@ export async function tls13ServerHandshake<T extends TlsTransport>(
     throw new TlsError("protocol_version", "client does not support TLS 1.3", ALERT_PROTOCOL_VERSION);
   }
 
-  // Negotiate ALPN
+  // Negotiate ALPN (RFC 7301 Section 3.2)
   let alpnNegotiated: string | null = null;
-  if (options.alpnProtocols !== undefined && clientAlpn.length > 0) {
+  if (options.alpnProtocols !== undefined && options.alpnProtocols!.length > 0 && clientAlpn.length > 0) {
     const srvAlpn = options.alpnProtocols!;
     for (let i: usize = 0; i < srvAlpn.length; i++) {
       const candidate = srvAlpn[i]!;
@@ -3022,6 +3235,10 @@ export async function tls13ServerHandshake<T extends TlsTransport>(
         }
       }
       if (alpnNegotiated !== null) break;
+    }
+    if (alpnNegotiated === null) {
+      await records.sendAlert(ALERT_FATAL, ALERT_NO_APPLICATION_PROTOCOL);
+      throw new TlsError("no_application_protocol", "no mutually supported ALPN protocol", ALERT_NO_APPLICATION_PROTOCOL);
     }
   }
 
@@ -3125,9 +3342,18 @@ export async function tls13ServerHandshake<T extends TlsTransport>(
   await records.writeRecord(RECORD_HANDSHAKE, shMsg);
 
   // Key schedule: Early Secret -> Handshake Secret
-  const pskInput = resumed && resumedPsk !== null ? resumedPsk! : zero32();
+  let pskInput: u8[] = zero32();
+  if (resumedPsk !== null) {
+    let pskOwned = resumedPsk!;
+    if (resumed) {
+      pskInput = pskOwned;
+    } else {
+      ctZeroize(pskOwned);
+    }
+  }
   const emptySalt: u8[] = [];
   let earlySecret = fishHkdfExtract("sha256", emptySalt, pskInput);
+  ctZeroize(pskInput);
   let derivedEarly = deriveSecret(earlySecret, "derived", emptySha256());
   let handshakeSecret = fishHkdfExtract("sha256", derivedEarly, sharedSecret);
   ctZeroize(sharedSecret);
@@ -3210,6 +3436,7 @@ export async function tls13ServerHandshake<T extends TlsTransport>(
     await records.sendAlert(ALERT_FATAL, ALERT_DECRYPT_ERROR);
     throw new TlsError("decrypt_error", "client Finished verify_data mismatch", ALERT_DECRYPT_ERROR);
   }
+  await records.assertNoBufferedHandshake();
   transcript.update(cfMsg.rawMsg);
   const afterCfHash = transcript.digest();
 
@@ -3220,6 +3447,7 @@ export async function tls13ServerHandshake<T extends TlsTransport>(
 
   // Switch server read state to application traffic key
   records.readState.setTrafficSecret(selectedSuite, clientAppSecret);
+  records.markHandshakeComplete();
 
   const hasStore = options.sessionStore !== undefined;
   const storeOrNull: Tls13SessionStore | null =
