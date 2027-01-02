@@ -655,17 +655,20 @@ static int32_t fsh_tcp_write_once(fsh_socket *s, fsh_array *bytes, int64_t *writ
     }
     if (*written < bytes->length) {
       int64_t len = bytes->length - *written;
-      int64_t at = fsh_sim_next_deliver_at(st);
       const char *sh = st->is_unix ? st->unix_path : st->host;
       const char *ph = st->peer->is_unix ? st->peer->unix_path : st->peer->host;
-      if (fsh_sim_is_partitioned(sh, st->port, ph, st->peer->port)) {
-        st->peer_reset = 1;
-        fsh_sim_sock_retain(st->peer);
-        fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_RESET, 0, st->peer, NULL, NULL, 0, "", 0 });
+      int64_t at = fsh_sim_next_deliver_at_for(st, sh, st->port, ph, st->peer->port);
+      int part = fsh_sim_is_partitioned(sh, st->port, ph, st->peer->port);
+      if (part) {
+        if (part == 1) {
+          st->peer_reset = 1;
+          fsh_sim_sock_retain(st->peer);
+          fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_RESET, 0, st->peer, NULL, NULL, 0, "", 0 });
+        }
         errno = EHOSTUNREACH;
         return fsh_io_failed(message, "can't write", "write");
       }
-      if (fsh_sim_should_drop()) {
+      if (fsh_sim_should_drop_for(sh, st->port, ph, st->peer->port)) {
         st->peer_reset = 1;
         fsh_sim_sock_retain(st->peer);
         fsh_sim_event_push((fsh_sim_event){ at, 0, FSH_SIM_EV_RESET, 0, st->peer, NULL, NULL, 0, "", 0 });
@@ -773,7 +776,13 @@ int32_t fsh_rt_tcp_connect(fsh_socket **socket_at, fsh_str *host, int64_t port, 
           snprintf(target_host, sizeof target_host, "::1");
         }
       }
-      const char *local_host = strchr(target_host, ':') != NULL ? "::1" : "127.0.0.1";
+      int target_v6 = strchr(target_host, ':') != NULL;
+      const char *node_ip = (fsh_current && fsh_current->sim_node_ip[0]) ? fsh_current->sim_node_ip
+                          : (fsh_sim_root_ip[0] ? fsh_sim_root_ip : NULL);
+      const char *local_host = target_v6 ? "::1" : "127.0.0.1";
+      if (node_ip && ((strchr(node_ip, ':') != NULL) == target_v6)) {
+        local_host = node_ip;
+      }
       uint16_t local_port = fsh_sim_alloc_port(local_host);
       if (local_port == 0) {
         errno = EADDRNOTAVAIL;
@@ -784,7 +793,7 @@ int32_t fsh_rt_tcp_connect(fsh_socket **socket_at, fsh_str *host, int64_t port, 
       snprintf(cli->peer_host, sizeof cli->peer_host, "%s", target_host);
       cli->peer_port = (uint16_t)port;
       cli->connect_state = 1;
-      int64_t delay_ns = fsh_sim_sample_delay_ns();
+      int64_t delay_ns = fsh_sim_sample_delay_ns_for(cli->host, cli->port, target_host, (uint16_t)port);
       int64_t at = fsh_sim_now_ns + delay_ns;
       int64_t min_fail_at = fsh_sim_now_ns > INT64_MAX - 1000000LL ? INT64_MAX : fsh_sim_now_ns + 1000000LL;
       int part = l && (fsh_sim_is_partitioned(cli->host, cli->port, l->host, l->port) || fsh_sim_is_partitioned(cli->host, cli->port, target_host, (uint16_t)port));
@@ -795,7 +804,7 @@ int32_t fsh_rt_tcp_connect(fsh_socket **socket_at, fsh_str *host, int64_t port, 
         int64_t fail_at = delay_ns > 0 ? at : min_fail_at;
         fsh_sim_sock_retain(cli);
         fsh_sim_event_push((fsh_sim_event){ fail_at, 0, FSH_SIM_EV_CONN_FAIL, EHOSTUNREACH, cli, NULL, NULL, 0, "", 0 });
-      } else if (fsh_sim_should_drop()) {
+      } else if (fsh_sim_should_drop_for(cli->host, cli->port, target_host, (uint16_t)port)) {
         int64_t fail_at = delay_ns > 0 ? at : min_fail_at;
         fsh_sim_sock_retain(cli);
         fsh_sim_event_push((fsh_sim_event){ fail_at, 0, FSH_SIM_EV_CONN_FAIL, ECONNRESET, cli, NULL, NULL, 0, "", 0 });
@@ -1368,17 +1377,27 @@ int32_t fsh_rt_udp_send(fsh_socket *s, fsh_array *bytes, fsh_str *host, int64_t 
       target_port = st->peer_port;
     }
     const char *src_host = st->host;
-    if (strcmp(src_host, "0.0.0.0") == 0) src_host = "127.0.0.1";
-    else if (strcmp(src_host, "::") == 0) src_host = strchr(target_host, ':') != NULL ? "::1" : "127.0.0.1";
+    int target_v6 = strchr(target_host, ':') != NULL;
+    const char *node_ip = (fsh_current && fsh_current->sim_node_ip[0]) ? fsh_current->sim_node_ip
+                        : (fsh_sim_root_ip[0] ? fsh_sim_root_ip : NULL);
+    if (strcmp(src_host, "0.0.0.0") == 0) {
+      src_host = (node_ip && strchr(node_ip, ':') == NULL) ? node_ip : "127.0.0.1";
+    } else if (strcmp(src_host, "::") == 0) {
+      if (node_ip && ((strchr(node_ip, ':') != NULL) == target_v6)) src_host = node_ip;
+      else src_host = target_v6 ? "::1" : "127.0.0.1";
+    }
     if (fsh_sim_is_partitioned(st->host, st->port, target_host, target_port) ||
         fsh_sim_is_partitioned(src_host, st->port, target_host, target_port)) {
       return 1;
     }
-    if (fsh_sim_should_drop()) return 1;
+    if (fsh_sim_should_drop_for(src_host, st->port, target_host, target_port)) return 1;
     fsh_sim_sock *dst = target_port > 0 ? fsh_sim_udp_find(target_host, target_port) : NULL;
     if (!dst) return 1;
     if (fsh_sim_is_partitioned(src_host, st->port, dst->host, dst->port)) return 1;
-    int64_t delay_ns = fsh_sim_sample_delay_ns();
+    int64_t delay_ns = fsh_sim_sample_delay_ns_for(src_host, st->port, target_host, target_port);
+    int64_t reorder_ns = fsh_sim_reorder_extra_ns_for(src_host, st->port, target_host, target_port);
+    if (reorder_ns > INT64_MAX - delay_ns) delay_ns = INT64_MAX;
+    else delay_ns += reorder_ns;
     int64_t at = delay_ns > INT64_MAX - fsh_sim_now_ns ? INT64_MAX : fsh_sim_now_ns + delay_ns;
     uint8_t *copy = NULL;
     if (bytes->length > 0) {
@@ -1475,6 +1494,25 @@ int32_t fsh_rt_udp_receive(fsh_socket *s, fsh_task *task, fsh_array *out, fsh_st
 // -2 for a resolver that couldn't answer, as Node's ENOTFOUND and EAI_AGAIN. Called on the
 // blocking pool; addresses past the buffer's end are left out.
 int64_t fsh_rt_dns_lookup(const char *host, int64_t family, char *out, int64_t size) {
+  fsh_sim_init();
+  if (FSH_VIRTUAL) {
+    if (!host || !out || size <= 0) return -1;
+    char sim_ip[64];
+    if (fsh_sim_dns_resolve(host, family, sim_ip)) {
+      int64_t n = (int64_t)strlen(sim_ip);
+      if (n + 1 > size) return -1;
+      memcpy(out, sim_ip, (size_t)n + 1);
+      return 1;
+    }
+    if (strcmp(host, "localhost") == 0) {
+      const char *lo = family == 6 ? "::1" : "127.0.0.1";
+      int64_t n = (int64_t)strlen(lo);
+      if (n + 1 > size) return -1;
+      memcpy(out, lo, (size_t)n + 1);
+      return 1;
+    }
+    return -1;
+  }
   struct addrinfo hints, *found = NULL;
   memset(&hints, 0, sizeof hints);
   hints.ai_family = family == 4 ? AF_INET : family == 6 ? AF_INET6 : AF_UNSPEC;
