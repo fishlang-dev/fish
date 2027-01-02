@@ -1539,6 +1539,7 @@ function apart(session: BuildSession): { core: Session; caches: Caches } {
       comptimeDepth: session.comptimeDepth,
       layoutSeed: session.layoutSeed,
       moveWorkers: session.moveWorkers,
+      checkWorkers: session.checkWorkers,
       verifyContracts: session.verifyContracts,
       runtimeUnits: session.runtimeUnits,
       buildScripts: session.buildScripts,
@@ -1573,6 +1574,7 @@ function together(core: Session, caches: Caches): BuildSession {
     comptimeDepth: core.comptimeDepth,
     layoutSeed: core.layoutSeed,
     moveWorkers: core.moveWorkers,
+    checkWorkers: core.checkWorkers,
     verifyContracts: core.verifyContracts,
     runtimeUnits: core.runtimeUnits,
     buildScripts: core.buildScripts,
@@ -1806,6 +1808,62 @@ function checkedFiles(
     `fishc check --files: ${regressed.length} file(s) failed that the baseline doesn't list as failing: ${regressed.join(", ")}; fix them, or record them with 'fishc check --files --update'`,
   );
   return 1;
+}
+
+// Async counterpart of `compiledIn` that runs parallel body and move checking across worker threads.
+@allow("blocking")
+/** @throws {CompileError | Error | IoError | JsonError} */
+async function compiledInAsync(
+  compilation: Compilation,
+  src: string,
+  file: string,
+  release: boolean,
+  panic: Panic,
+  library: boolean,
+  leaks: boolean,
+  debug: boolean,
+  looked: Mut<string[]>,
+  profile: Profiling = false,
+  keep: boolean = false,
+  allowRuntimeExports: boolean = false,
+  ownership: boolean = false,
+  sampleProfile: boolean = false,
+  fnReach: boolean = false,
+  exportPanicHook?: string,
+): Promise<Compiled> {
+  let program = compilation;
+  program.session.build = buildFor(program.session.build, undefined, release);
+  const failed = program.session.failed;
+  program.session.failed = undefined;
+  let made = await checkedSourceAsync(
+    program,
+    file,
+    src,
+    library
+      ? allowRuntimeExports
+        ? new Set<string>()
+        : runtimeNames()
+      : false,
+    looked,
+  );
+  const sources = [...made.loaded.sources];
+  return generated(made.checked, made.loaded, {
+    src,
+    file,
+    release,
+    panic,
+    library,
+    sources,
+    leaks,
+    ownership,
+    profile,
+    debug,
+    sampleProfile,
+    failed,
+    keep,
+    fnReach,
+    exportPanicHook,
+  });
 }
 
 // The program checked and turned into IR, timed as the codegen stage, its packages bundled in and,
@@ -4266,6 +4324,7 @@ const EMIT_C_FLAGS = [
   "offline",
   "flag",
   "move-workers",
+  "check-workers",
 ];
 
 // `fishc build --emit-c`: checks `file` and writes portable C11 to `written`. Gives the exit code.
@@ -4331,6 +4390,7 @@ const EMIT_FLAGS = [
   "flag",
   "layout-seed",
   "move-workers",
+  "check-workers",
 ];
 
 // `fishc build --emit-asm` or `--emit-obj`: the program's IR compiled by clang for `triple`, or
@@ -14633,6 +14693,7 @@ async function main(): Promise<void> {
           "comptime-depth": { type: "string" },
           "layout-seed": { type: "string" },
           "move-workers": { type: "string" },
+          "check-workers": { type: "string" },
           "runtime-unit": { type: "string", multiple: true },
           "trace-comptime": { type: "boolean" },
           "trace-format": { type: "string" },
@@ -14796,6 +14857,14 @@ async function main(): Promise<void> {
         fail(
           `fishc: --move-workers takes a whole number of workers above 0, not '${rawMoveWorkers}'`,
         ));
+  const rawCheckWorkers = values["check-workers"];
+  const checkWorkers =
+    rawCheckWorkers === undefined
+      ? undefined
+      : (wholeNumber(rawCheckWorkers) ??
+        fail(
+          `fishc: --check-workers takes a whole number of workers above 0, not '${rawCheckWorkers}'`,
+        ));
   const rawRuntimeUnits: string[] =
     values["runtime-unit"] === undefined ? [] : [...values["runtime-unit"]!];
   const parsedRuntimeUnits = parseRuntimeUnitFlags(rawRuntimeUnits, {
@@ -14902,6 +14971,7 @@ async function main(): Promise<void> {
     made.comptimeDepth = comptimeDepth;
     made.layoutSeed = layoutSeed;
     made.moveWorkers = moveWorkers;
+    made.checkWorkers = checkWorkers;
     if (verifyContractsFlag) {
       made.verifyContracts = true;
       made.checkCache = false;
@@ -18987,6 +19057,7 @@ async function main(): Promise<void> {
       "comptime-depth",
       "layout-seed",
       "move-workers",
+      "check-workers",
       "runtime-unit",
       "overflow-checks",
       "verify-contracts",
@@ -19174,6 +19245,7 @@ async function main(): Promise<void> {
       "comptime-depth",
       "layout-seed",
       "move-workers",
+      "check-workers",
       "runtime-unit",
       "overflow-checks",
       "verify-contracts",
@@ -19261,6 +19333,7 @@ async function main(): Promise<void> {
       "comptime-depth",
       "layout-seed",
       "move-workers",
+      "check-workers",
       "runtime-unit",
       "overflow-checks",
       "verify-contracts",
@@ -19440,6 +19513,7 @@ async function main(): Promise<void> {
       "comptime-depth",
       "layout-seed",
       "move-workers",
+      "check-workers",
       "runtime-unit",
       "overflow-checks",
       "verify-contracts",
@@ -19481,6 +19555,7 @@ async function main(): Promise<void> {
       "comptime-depth",
       "layout-seed",
       "move-workers",
+      "check-workers",
       "runtime-unit",
       "overflow-checks",
       "verify-contracts",
@@ -20266,7 +20341,7 @@ async function main(): Promise<void> {
         );
       const start = performance.now();
       let looked: string[] = [];
-      const made = compiledIn(
+      const made = await compiledInAsync(
         newCompilation(plain(sessionFor())),
         readFileSync(target!, "utf8"),
         target!,

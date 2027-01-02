@@ -330,6 +330,8 @@ export type Session = {
   layoutSeed?: u64;
   // Worker thread count for parallel move checking (`--move-workers <n>`); 1 forces sequential.
   moveWorkers?: usize;
+  // Worker thread count for parallel body checking (`--check-workers <n>`); 1 forces sequential.
+  checkWorkers?: usize;
   // Whether `--verify-contracts` was explicitly requested on the command line.
   verifyContracts?: boolean;
   // Per-unit runtime backend overrides (`--runtime-unit <unit>=<c|fish>`).
@@ -362,6 +364,8 @@ export type ScriptSettings = {
   layoutSeed?: u64;
   // Worker thread count for parallel move checking (`--move-workers <n>`); 1 forces sequential.
   moveWorkers?: usize;
+  // Worker thread count for parallel body checking (`--check-workers <n>`); 1 forces sequential.
+  checkWorkers?: usize;
   // Whether `--verify-contracts` was explicitly requested on the command line.
   verifyContracts?: boolean;
   // Per-unit runtime backend overrides (`--runtime-unit <unit>=<c|fish>`).
@@ -387,6 +391,7 @@ export function scriptSettings(session: Ref<Session>): ScriptSettings {
     comptimeDepth: session.comptimeDepth,
     layoutSeed: session.layoutSeed,
     moveWorkers: session.moveWorkers,
+    checkWorkers: session.checkWorkers,
     verifyContracts: session.verifyContracts,
     runtimeUnits:
       session.runtimeUnits === undefined
@@ -539,6 +544,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
       comptimeDepth: c.session.comptimeDepth,
       layoutSeed: c.session.layoutSeed,
       moveWorkers: c.session.moveWorkers,
+      checkWorkers: c.session.checkWorkers,
       verifyContracts: c.session.verifyContracts,
       runtimeUnits:
         c.session.runtimeUnits === undefined

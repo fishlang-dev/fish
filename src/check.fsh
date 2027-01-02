@@ -313,6 +313,15 @@ import { localKeys, lowerKeysWith } from "./keys.fsh";
 import { lowerOverloads } from "./overloads.fsh";
 import { lowerThisParams } from "./thisparams.fsh";
 import { checkMoves, type MoveResult, type Origin } from "./moves.fsh";
+import {
+  CheckWorkerOutcome,
+  DEFAULT_PARALLEL_CHECK_THRESHOLD,
+  mergeWorkerOutcomes,
+  partitionCheckWork,
+  resolveCheckWorkers,
+  workerCompilation,
+  type CheckPartition,
+} from "./parallel_check.fsh";
 
 declare function fsh_rt_worker_count(): i64;
 
@@ -3141,14 +3150,119 @@ function checkAll(
   };
 }
 
-/** @throws {CompileError} */
+function copyExportsToC(
+  exportsToC: Ref<Set<string> | false>,
+): Set<string> | false {
+  if (exportsToC === false) return false;
+  let copy = new Set<string>();
+  for (const name of exportsToC) copy.add(name);
+  return copy;
+}
+
+function runCheckWorker(
+  compilation: Compilation,
+  written: Stmt[],
+  exportsToC: Set<string> | false,
+  module: boolean,
+  partition: CheckPartition,
+): CheckWorkerOutcome {
+  let tables = newTables(compilation);
+  tables.checkFloor = defaultCheckFloor();
+  let decls = newDeclarations();
+  let program: Stmt[];
+  let top: TopLevel | undefined;
+  try {
+    program = lowered(tables, written, exportsToC !== false);
+    top = declareTop(tables, program, decls);
+  } catch (e) {
+    if (e instanceof CompileError) {
+      return new CheckWorkerOutcome(
+        partition.workerIndex,
+        0,
+        0,
+        [e],
+        [],
+        [],
+        [],
+        [],
+        false,
+      );
+    }
+    return new CheckWorkerOutcome(
+      partition.workerIndex,
+      0,
+      0,
+      [],
+      [],
+      [],
+      [],
+      [],
+      false,
+    );
+  }
+  let checker = new Checker(
+    tables,
+    program,
+    top!,
+    decls,
+    exportsToC,
+    false,
+    module,
+  );
+  checker.moveWorkers = 1;
+  checker.parallelMoves = false;
+  checker.workerMode = true;
+  try {
+    checker.prepare();
+    const toCheck = checker.setupDeclarations();
+    checker.checkBodyPartition(
+      toCheck,
+      partition.bodyIndices,
+      partition.classIndices,
+    );
+  } catch (e) {
+    if (e instanceof CompileError) checker.recover(e);
+  }
+  let failedList: [BodyId, CompileError][] = [];
+  for (const [b, err] of checker.failed) failedList.push([b, err.clone()]);
+  let bodyCauses: [CompileError, CompileError][] = [];
+  for (const pair of checker.bodyCauses)
+    bodyCauses.push([pair[0].clone(), pair[1].clone()]);
+  let tryCallees: [CompileError, BodyId[]][] = [];
+  for (const pair of checker.tryCallees)
+    tryCallees.push([pair[0].clone(), [...pair[1]]]);
+  return new CheckWorkerOutcome(
+    partition.workerIndex,
+    partition.bodyIndices.length,
+    partition.classIndices.length,
+    checker.errors.map((e) => e.clone()),
+    checker.workerPendingErrors.map((e) => e.clone()),
+    bodyCauses,
+    tryCallees,
+    failedList,
+    checker.unending,
+  );
+}
+
+@allow("blocking")
 async function checkAllAsync(
   compilation: Compilation,
   written: Stmt[],
   exportsToC: Set<string> | false,
   macros: boolean,
   module: boolean,
-): Promise<{ checked: Checked; parts: CheckerParts }> {
+): Promise<{ checked: Checked; parts: CheckerParts }> throws CompileError {
+  const checkWorkers = resolveCheckWorkers(compilation.session.checkWorkers);
+  const useParallelCheck = checkWorkers > 1 && !macros;
+  let snapshotComp: Compilation | undefined = useParallelCheck
+    ? workerCompilation(compilation)
+    : undefined;
+  let snapshotWritten: Stmt[] | undefined = useParallelCheck
+    ? cloneStmts(written)
+    : undefined;
+  const snapshotExports: Set<string> | false = useParallelCheck
+    ? copyExportsToC(exportsToC)
+    : false;
   let tables = newTables(compilation);
   tables.checkFloor = defaultCheckFloor();
   let decls = newDeclarations();
@@ -3189,7 +3303,62 @@ async function checkAllAsync(
     { instances: InstanceId[]; warnings: CompileError[]; effects: EffectTable } | undefined;
   try {
     checker.prepare();
-    outcome = await checker.runAsync();
+    const toCheck = checker.setupDeclarations();
+    const totalWork = toCheck.length + checker.declaredClasses.size;
+    if (
+      useParallelCheck &&
+      snapshotComp !== undefined &&
+      snapshotWritten !== undefined &&
+      checker.errors.length === 0 &&
+      totalWork >= DEFAULT_PARALLEL_CHECK_THRESHOLD
+    ) {
+      const actualWorkers: usize =
+        checkWorkers < totalWork ? checkWorkers : totalWork;
+      let partitions = partitionCheckWork(
+        toCheck.length,
+        checker.declaredClasses.size,
+        actualWorkers,
+      );
+      let handles: JoinHandle<CheckWorkerOutcome>[] = [];
+      for (let i: usize = 0; i < partitions.length; i++) {
+        const wComp = workerCompilation(snapshotComp!);
+        const wWritten = cloneStmts(snapshotWritten!);
+        const wExports = copyExportsToC(snapshotExports);
+        const part: CheckPartition = {
+          workerIndex: partitions[i]!.workerIndex,
+          bodyIndices: [...partitions[i]!.bodyIndices],
+          classIndices: [...partitions[i]!.classIndices],
+        };
+        handles.push(
+          spawnBlocking((): CheckWorkerOutcome =>
+            runCheckWorker(wComp, wWritten, wExports, module, part),
+          ),
+        );
+      }
+      snapshotComp = undefined;
+      snapshotWritten = undefined;
+      let outcomes: CheckWorkerOutcome[] = [];
+      while (true) {
+        const h = handles.pop();
+        if (h === null) break;
+        outcomes.push(await h);
+      }
+      const merged = mergeWorkerOutcomes(outcomes, checker.tables.files);
+      if (merged.errors.length > 0) {
+        if (merged.unending) checker.unending = true;
+        for (const pair of merged.bodyCauses)
+          checker.bodyCauses.push([pair[0].clone(), pair[1].clone()]);
+        for (const pair of merged.tryCallees)
+          checker.tryCallees.push([pair[0].clone(), [...pair[1]]]);
+        for (const pair of merged.failed) {
+          if (!checker.failed.has(pair[0]))
+            checker.failed.set(pair[0], pair[1].clone());
+        }
+        for (const err of merged.errors) checker.recover(err.clone());
+        checker.stopOnErrors();
+      }
+    }
+    outcome = await checker.runAfterSetupAsync(toCheck);
     writtenLogs(checker.tables);
   } catch (e) {
     if (!(e instanceof CompileError)) throw e;
@@ -3468,6 +3637,8 @@ class Checker
   lentMoveDependents = new Map<InstanceId, InstanceId[]>();
   checkingPending: boolean = false;
   checkingTopFunc: boolean = false;
+  workerMode: boolean = false;
+  workerPendingErrors: CompileError[] = [];
   // The C names a library's exports can't take.
   takenInC: Set<string>;
   macros: boolean;
@@ -4633,6 +4804,15 @@ class Checker
     // One mistake in a quote is made wherever its macro is applied, and reported once.
     const files: Ref<SourceFile[]> = this.tables.files;
     const at = writtenSpan(files, { start: e.start, end: e.end });
+    if (this.workerMode && this.checkingPending) {
+      for (const x of this.workerPendingErrors) {
+        if (x.message !== e.message) continue;
+        const was = writtenSpan(files, { start: x.start, end: x.end });
+        if (was.start === at.start && was.end === at.end) return;
+      }
+      this.workerPendingErrors.push(e);
+      return;
+    }
     for (const x of this.errors) {
       if (x.message !== e.message) continue;
       const was = writtenSpan(files, { start: x.start, end: x.end });
@@ -5665,7 +5845,20 @@ class Checker
     warnings: CompileError[];
     effects: EffectTable;
   }> throws CompileError {
-    this.runBodies();
+    const toCheck = this.setupDeclarations();
+    return await this.runAfterSetupAsync(toCheck);
+  }
+
+  @allow("blocking")
+  async runAfterSetupAsync(
+    this: Mut<this>,
+    toCheck: Ref<BodyId[]>,
+  ): Promise<{
+    instances: InstanceId[];
+    warnings: CompileError[];
+    effects: EffectTable;
+  }> throws CompileError {
+    this.runBodiesSequential(toCheck);
     await this.drainDeferredMoves();
     stopAfter(this.tables.session, "moves");
     // What follows reads every body's results.
@@ -5674,6 +5867,14 @@ class Checker
 
   /** @throws {CompileError} */
   private runBodies(this: Mut<this>): void {
+    const toCheck = this.setupDeclarations();
+    this.runBodiesSequential(toCheck);
+  }
+
+  // Single-threaded declaration registration: class linking, layout, generic definitions,
+  // aliases, enums, claims, borrow inference, and versioned types. Returns root bodies to check.
+  /** @throws {CompileError} */
+  setupDeclarations(this: Mut<this>): BodyId[] {
     for (const c of [...this.classes.values()])
       this.registry().link(c, new TypeSet<ClassType>());
     this.tables.typing.setJsError(
@@ -5734,52 +5935,92 @@ class Checker
     if (this.tables.session.plain === true) this.dropWritten();
     const reachableOnly = this.isReachableOnly();
     if (reachableOnly) this.registryState.unsettled = [];
-    const toCheck = reachableOnly ? this.reachableRoots() : [...this.funcs];
-    for (const id of toCheck) {
-      const reported = this.errors.length;
+    return reachableOnly ? this.reachableRoots() : [...this.funcs];
+  }
+
+  // Checks a single top-level root body with the same generic/error recovery as `runBodiesSequential`.
+  /** @throws {CompileError} */
+  private checkRootBody(this: Mut<this>, id: BodyId): void {
+    const reported = this.errors.length;
+    try {
+      this.definingGeneric = this.instancing().generic(id);
+      this.tables.typing.openWithin = this.definingGeneric;
+      this.perInstanceSeen = false;
+      const definition = this.definition(id);
+      this.checkingTopFunc = true;
       try {
-        this.definingGeneric = this.instancing().generic(id);
-        this.tables.typing.openWithin = this.definingGeneric;
-        this.perInstanceSeen = false;
-        const definition = this.definition(id);
-        this.checkingTopFunc = true;
-        try {
-          this.checkBody(definition);
-        } finally {
-          this.checkingTopFunc = false;
-        }
-        this.definingGeneric = false;
-        this.tables.typing.openWithin = this.definingGeneric;
-        if (this.perInstanceSeen) this.perInstanceOnly(id, reported);
-      } catch (e) {
-        this.definingGeneric = false;
-        this.tables.typing.openWithin = this.definingGeneric;
-        // `keyof T` and `T[K]` over the function's own type parameters are computed per instance,
-        // so a generic function using them is checked as each call instantiates it.
-        if (
-          e instanceof CompileError &&
-          perInstance(e) &&
-          this.instancing().generic(id)
-        ) {
-          this.perInstanceOnly(id, reported);
-          continue;
-        }
-        // A package's function Fish can't type is refused where a program calls it.
-        if (
-          this.tables.arenas.bodyOf(id).js === undefined ||
-          !(e instanceof CompileError)
-        ) {
-          // A bad signature fails before the body's check does, and fails each call of it as well.
-          if (!(e instanceof CompileError)) throw e;
-          if (!this.failed.has(id)) this.failed.set(id, e.clone());
-          this.recover(e);
-          continue;
-        }
-        this.tables.typing.jsUncalled.set(
-          cloneSignature(this.tables.arenas.bodyOf(id)),
-          e,
-        );
+        this.checkBody(definition);
+      } finally {
+        this.checkingTopFunc = false;
       }
+      this.definingGeneric = false;
+      this.tables.typing.openWithin = this.definingGeneric;
+      if (this.perInstanceSeen) this.perInstanceOnly(id, reported);
+    } catch (e) {
+      this.definingGeneric = false;
+      this.tables.typing.openWithin = this.definingGeneric;
+      // `keyof T` and `T[K]` over the function's own type parameters are computed per instance,
+      // so a generic function using them is checked as each call instantiates it.
+      if (
+        e instanceof CompileError &&
+        perInstance(e) &&
+        this.instancing().generic(id)
+      ) {
+        this.perInstanceOnly(id, reported);
+        return;
+      }
+      // A package's function Fish can't type is refused where a program calls it.
+      if (
+        this.tables.arenas.bodyOf(id).js === undefined ||
+        !(e instanceof CompileError)
+      ) {
+        // A bad signature fails before the body's check does, and fails each call of it as well.
+        if (!(e instanceof CompileError)) throw e;
+        if (!this.failed.has(id)) this.failed.set(id, e.clone());
+        this.recover(e);
+        return;
+      }
+      this.tables.typing.jsUncalled.set(
+        cloneSignature(this.tables.arenas.bodyOf(id)),
+        e,
+      );
+    }
+  }
+
+  // Checks one worker's deterministic slice of root bodies and declared classes, then drains
+  // any instances demanded by that slice.
+  /** @throws {CompileError} */
+  checkBodyPartition(
+    this: Mut<this>,
+    toCheck: Ref<BodyId[]>,
+    bodyIndices: Ref<usize[]>,
+    classIndices: Ref<usize[]>,
+  ): void {
+    const reachableOnly = this.isReachableOnly();
+    for (const idx of bodyIndices) {
+      if (idx < toCheck.length) this.checkRootBody(toCheck[idx]!);
+    }
+    if (!reachableOnly) {
+      const declaredList = [...this.declaredClasses];
+      let ownedClasses = new Set<ClassId>();
+      for (const cIdx of classIndices) {
+        if (cIdx < declaredList.length) ownedClasses.add(declaredList[cIdx]!);
+      }
+      let filtered: ClassId[] = [];
+      for (const c of this.registryState.unsettled) {
+        if (!this.declaredClasses.has(c) || ownedClasses.has(c))
+          filtered.push(c);
+      }
+      this.registryState.unsettled = filtered;
+    }
+    this.drain();
+  }
+
+  /** @throws {CompileError} */
+  private runBodiesSequential(this: Mut<this>, toCheck: Ref<BodyId[]>): void {
+    const reachableOnly = this.isReachableOnly();
+    for (const id of toCheck) {
+      this.checkRootBody(id);
     }
     if (!reachableOnly) this.checkTypedArrows(false);
     if (this.errors.length === 0) this.moduleValues();
