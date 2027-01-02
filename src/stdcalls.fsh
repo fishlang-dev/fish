@@ -1725,10 +1725,7 @@ export class StdCalls<H extends CodegenHost> {
       ) {
         const { v, key: held } = this.read(e.args[0]!);
         const union = held as UnionType;
-        const tag = this.host.temp();
-        this.host.emit(
-          `${tag} = extractvalue ${this.host.llvm(union)} ${v}, 0`,
-        );
+        const tag = new Conversions(this.host).unionTag(v, union);
         const members = this.host.tables.typing.rec(union).members.slice();
         let found = "false";
         for (let i: usize = 0; i < members.length; i++) {

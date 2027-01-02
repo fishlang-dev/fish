@@ -3727,8 +3727,7 @@ class Codegen implements PrintHost, CodegenHost {
   // its members that aren't numbers.
   numberOf(this: Mut<this>, v: string, union: UnionType, to: Numeric): string {
     const members = this.tables.typing.rec(union).members.slice();
-    const tag = this.temp();
-    this.emit(`${tag} = extractvalue ${this.llvm(union)} ${v}, 0`);
+    const tag = this.conversions().unionTag(v, union);
     const done = this.label();
     let arms: string[] = [];
     for (let i: usize = 0; i < members.length; i++) {
@@ -4274,8 +4273,7 @@ class Codegen implements PrintHost, CodegenHost {
         }
       }
       if (ioIdx >= 0) {
-        const tag = this.temp();
-        this.emit(`${tag} = extractvalue ${this.llvm(t)} ${error}, 0`);
+        const tag = this.conversions().unionTag(error, t as UnionType);
         const isIo = this.temp();
         this.emit(`${isIo} = icmp eq i32 ${tag}, ${ioIdx}`);
         const [yes, no, done] = [this.label(), this.label(), this.label()];
