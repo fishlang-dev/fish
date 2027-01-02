@@ -1533,6 +1533,8 @@ function apart(session: BuildSession): { core: Session; caches: Caches } {
       verifyContracts: session.verifyContracts,
       runtimeUnits: session.runtimeUnits,
       buildScripts: session.buildScripts,
+      npmNativeProbe: session.npmNativeProbe,
+      nativeNpmRoots: session.nativeNpmRoots,
       sandbox: session.sandbox,
     },
     caches: {
@@ -1567,6 +1569,8 @@ function together(core: Session, caches: Caches): BuildSession {
     verifyContracts: core.verifyContracts,
     runtimeUnits: core.runtimeUnits,
     buildScripts: core.buildScripts,
+    npmNativeProbe: core.npmNativeProbe,
+    nativeNpmRoots: core.nativeNpmRoots,
     sandbox: core.sandbox,
     clang: caches.clang,
     clangCc: caches.clangCc,
