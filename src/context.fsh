@@ -616,6 +616,8 @@ export class ContextState {
   unsafe: boolean = false;
   // The `cString(...)` calls written straight as a C function's arguments.
   cArgs: NodeSet<Expr> = new NodeSet<Expr>();
+  // Whether the checker is currently inside an `@ensures(...)` contract expression.
+  inEnsures: boolean = false;
 }
 
 // How deep a body's check stands where a statement of it starts, for one that fails part way.

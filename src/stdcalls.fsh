@@ -615,6 +615,19 @@ export class StdCalls<H extends CodegenHost> {
       return this.numbers().bitCall(e, this.host.tables.bitCalls.get(e)!);
     if (this.host.tables.hintCalls.has(e))
       return this.numbers().hintCall(e, this.host.tables.hintCalls.get(e)!);
+    if (this.host.tables.loopInvariants.has(e))
+      return this.numbers().invariantCall(e);
+    if (this.host.tables.contractOlds.has(e)) {
+      const saved = this.host.contractOldSlots.get(e.id);
+      if (saved !== undefined) {
+        const out = this.host.temp();
+        this.host.emit(
+          `${out} = load ${this.host.llvm(saved[1])}, ptr ${saved[0]}`,
+        );
+        return out;
+      }
+      return this.host.value(e.args[0]!, false);
+    }
     const dynamicRegex = this.host.tables.dynamicRegexCalls.get(e);
     if (dynamicRegex !== undefined)
       return this.constants().dynamicRegexNew(e, dynamicRegex);

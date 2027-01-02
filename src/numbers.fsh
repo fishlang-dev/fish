@@ -1036,6 +1036,29 @@ export class Numbers<H extends CodegenHost> {
     return result;
   }
 
+  // Loop `invariant(cond)` runtime check (elided in release builds when statically proved).
+  invariantCall(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+  ): undefined {
+    if (
+      this.host.release &&
+      this.host.tables.verifiedContracts.has(this.host.current)
+    )
+      return undefined;
+    const text = this.host.tables.loopInvariants.get(e)!;
+    const holds = this.host.value(e.args[0]!, false);
+    const [fail, ok] = [this.host.label(), this.host.label()];
+    this.host.emit(`br i1 ${holds}, label %${ok}, label %${fail}`);
+    this.host.startBlock(fail);
+    const place = this.host.where({ start: e.start, end: e.end });
+    const line = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${place}:\ncontract failed (invariant): ${text}\n`)})`;
+    this.transfers().unwinding(line);
+    this.host.emit("unreachable");
+    this.host.startBlock(ok);
+    return undefined;
+  }
+
   // Hardware crypto intrinsics (AES, carry-less multiply, SHA-256) and constant-time primitives
   // from std:crypto_intrinsics. Returns undefined when the current target has no hardware lowering
   // (or for non-scalar generic types), letting codegen fall back to the portable Fish body.

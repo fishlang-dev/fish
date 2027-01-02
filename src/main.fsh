@@ -1499,6 +1499,7 @@ function apart(session: BuildSession): { core: Session; caches: Caches } {
       comptimeDepth: session.comptimeDepth,
       layoutSeed: session.layoutSeed,
       moveWorkers: session.moveWorkers,
+      verifyContracts: session.verifyContracts,
       runtimeUnits: session.runtimeUnits,
       buildScripts: session.buildScripts,
       sandbox: session.sandbox,
@@ -1532,6 +1533,7 @@ function together(core: Session, caches: Caches): BuildSession {
     comptimeDepth: core.comptimeDepth,
     layoutSeed: core.layoutSeed,
     moveWorkers: core.moveWorkers,
+    verifyContracts: core.verifyContracts,
     runtimeUnits: core.runtimeUnits,
     buildScripts: core.buildScripts,
     sandbox: core.sandbox,
@@ -3071,6 +3073,7 @@ function readied(
       ));
   const key =
     prepared.key === "" ||
+    prepared.compilation.session.verifyContracts === true ||
     sandboxed ||
     hotPatch ||
     fnReach ||
@@ -13831,6 +13834,7 @@ async function main(): Promise<void> {
           "target-cpu": { type: "string" },
           opt: { type: "string" },
           "overflow-checks": { type: "boolean" },
+          "verify-contracts": { type: "boolean" },
           panic: { type: "string", default: "unwind" },
           link: { type: "string", multiple: true },
           lib: { type: "string" },
@@ -14167,6 +14171,7 @@ async function main(): Promise<void> {
       : undefined;
   const overflowChecks =
     values["overflow-checks"] === true ? true : profiled?.overflowChecks;
+  const verifyContractsFlag = values["verify-contracts"] === true;
   const tracing = values["trace-comptime"] === true;
   const traceFormat = values["trace-format"] ?? "tree";
   const sandboxEnabled = values.sandbox === true;
@@ -14201,6 +14206,10 @@ async function main(): Promise<void> {
     made.comptimeDepth = comptimeDepth;
     made.layoutSeed = layoutSeed;
     made.moveWorkers = moveWorkers;
+    if (verifyContractsFlag) {
+      made.verifyContracts = true;
+      made.checkCache = false;
+    }
     if (runtimeUnitOverrides.length > 0)
       made.runtimeUnits = copyRuntimeUnitOverrides(runtimeUnitOverrides);
     if (sandboxEnabled) {
@@ -18184,6 +18193,7 @@ async function main(): Promise<void> {
       "move-workers",
       "runtime-unit",
       "overflow-checks",
+      "verify-contracts",
       "trace-comptime",
       "trace-format",
       "trace-filter",
@@ -18305,6 +18315,7 @@ async function main(): Promise<void> {
     flags.every((k) => plainFlags.includes(k)) &&
     opt === undefined &&
     overflowChecks === undefined &&
+    !verifyContractsFlag &&
     process.env.FISH_BACKEND === undefined;
   if (delegable) {
     const request: DaemonRequest = {
@@ -18352,6 +18363,7 @@ async function main(): Promise<void> {
       "move-workers",
       "runtime-unit",
       "overflow-checks",
+      "verify-contracts",
       "trace-comptime",
       "trace-format",
       "trace-filter",
@@ -18426,6 +18438,7 @@ async function main(): Promise<void> {
       "move-workers",
       "runtime-unit",
       "overflow-checks",
+      "verify-contracts",
       "trace-comptime",
       "trace-format",
       "trace-filter",
@@ -18604,6 +18617,7 @@ async function main(): Promise<void> {
       "move-workers",
       "runtime-unit",
       "overflow-checks",
+      "verify-contracts",
       "error-format",
       "all-errors",
       "explain-errors",
@@ -18644,6 +18658,7 @@ async function main(): Promise<void> {
       "move-workers",
       "runtime-unit",
       "overflow-checks",
+      "verify-contracts",
       "clear",
       "debounce",
       "watch-path",

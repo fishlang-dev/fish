@@ -1618,7 +1618,8 @@ export function isMark(d: Ref<Expr>, name: string): boolean {
 }
 
 // The decorators the checker reads: `@mustUse`, or `@mustUse("note")`, `@allow("name", ...)`,
-// `@warn("name", ...)`, `@budget({ bytes: N })`, `@align(N)`, `@constantTime` and `@signalSafe`.
+// `@warn("name", ...)`, `@budget({ bytes: N })`, `@align(N)`, `@constantTime`, `@signalSafe`,
+// `@requires(cond)`, `@ensures(cond)` and `@invariant(cond)`.
 const MARKS = new Set([
   "mustUse",
   "allow",
@@ -1627,6 +1628,9 @@ const MARKS = new Set([
   "align",
   "constantTime",
   "signalSafe",
+  "requires",
+  "ensures",
+  "invariant",
 ]);
 
 function markName(d: Ref<Expr>): string | undefined {
@@ -1752,6 +1756,38 @@ export function signalSafeExpr(
   return undefined;
 }
 
+// The first `@requires` or `@ensures` mark in `marks`, for error spans.
+export function contractExpr(
+  marks: Ref<Expr[] | undefined>,
+): Ref<Expr> | undefined {
+  if (marks === undefined) return undefined;
+  for (const d of marks) {
+    const n = markName(d);
+    if (n === "requires" || n === "ensures") return d;
+  }
+  return undefined;
+}
+
+// The first `@invariant` mark in `marks`, for error spans.
+export function invariantExpr(
+  marks: Ref<Expr[] | undefined>,
+): Ref<Expr> | undefined {
+  if (marks === undefined) return undefined;
+  for (const d of marks) if (markName(d) === "invariant") return d;
+  return undefined;
+}
+
+// The mark name ("requires", "ensures", or "invariant") of a contract decorator, if any.
+export function contractMarkKind(
+  d: Ref<Expr>,
+): "requires" | "ensures" | "invariant" | undefined {
+  const n = markName(d);
+  if (n === "requires") return "requires";
+  if (n === "ensures") return "ensures";
+  if (n === "invariant") return "invariant";
+  return undefined;
+}
+
 // `decorators` split into the macros to run and the marks the checker reads, which are kept as
 // decorators when not compiling, so formatting prints them as written.
 /** @throws {CompileError} */
@@ -1799,6 +1835,12 @@ export function splitMarks(
     if (name === "signalSafe") {
       if (d.kind === "call")
         throw catalogued("E1104", "parser.signalSafeArg", [], d.start, d.end);
+      marks.push(d);
+      continue;
+    }
+    if (name === "requires" || name === "ensures" || name === "invariant") {
+      if (d.kind !== "call" || d.args.length !== 1 || d.args[0]!.kind === "spread")
+        throw catalogued("E1104", "parser.contractArg", [name], d.start, d.end);
       marks.push(d);
       continue;
     }
@@ -2119,6 +2161,24 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
         badCt.start,
         badCt.end,
       );
+    const badContract = contractExpr(marks);
+    if (badContract !== undefined)
+      throw catalogued(
+        "E1104",
+        "parser.contractTarget",
+        [markName(badContract)!],
+        badContract.start,
+        badContract.end,
+      );
+    const badInv = invariantExpr(marks);
+    if (badInv !== undefined)
+      throw catalogued(
+        "E1104",
+        "parser.invariantTarget",
+        [],
+        badInv.start,
+        badInv.end,
+      );
     s.start = start;
     if (marks !== undefined) s.body.marks = marks;
     if (blocking) s.body.blocking = true;
@@ -2176,6 +2236,35 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
       [],
       badSs.start,
       badSs.end,
+    );
+  const badContract2 = contractExpr(marks);
+  if (
+    badContract2 !== undefined &&
+    (s.kind !== "function" || s.body === undefined || s.generator || s.macro)
+  )
+    throw catalogued(
+      "E1104",
+      "parser.contractTarget",
+      [markName(badContract2)!],
+      badContract2.start,
+      badContract2.end,
+    );
+  if (badContract2 !== undefined && s.kind === "function" && s.async)
+    throw catalogued(
+      "E1104",
+      "parser.contractAsync",
+      [markName(badContract2)!],
+      badContract2.start,
+      badContract2.end,
+    );
+  const badInv2 = invariantExpr(marks);
+  if (badInv2 !== undefined)
+    throw catalogued(
+      "E1104",
+      "parser.invariantTarget",
+      [],
+      badInv2.start,
+      badInv2.end,
     );
   if (marks !== undefined && s.kind !== "function")
     throw catalogued(

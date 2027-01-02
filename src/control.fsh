@@ -17,6 +17,7 @@ import {
   hasSignalSafeMark,
   markNote,
 } from "./parser.fsh";
+import { extractContracts } from "./contracts.fsh";
 import { bindings } from "./match.fsh";
 import { holdsNode, holdsPause, nextId, nodeIdOf } from "./nodes.fsh";
 import {
@@ -1487,6 +1488,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           signalSafe: hasSignalSafeMark(s.marks)
             ? (true as const)
             : undefined,
+          contracts: extractContracts(this.host.cx.tables.ids, s.marks),
           hints: s.hints === undefined ? undefined : s.hints!.slice(),
           mustUse: markNote(s.marks, "mustUse"),
           budget: budgetMark(s.marks),

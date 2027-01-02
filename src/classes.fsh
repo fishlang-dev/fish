@@ -1,5 +1,6 @@
 import assert from "std:assert";
 import type { Tables } from "./compilation.fsh";
+import { extractContractsWithClass } from "./contracts.fsh";
 import { catalogued, CompileError, type Names } from "./diag.fsh";
 import type {
   ClassMember,
@@ -577,6 +578,12 @@ export function declareClass(
     const hints = hintsFromMarks(ctor.marks);
     if (hints !== undefined) ctorBody.hints = hints;
   }
+  const ctorContracts = extractContractsWithClass(
+    tables.ids,
+    ctor !== undefined ? ctor.marks : undefined,
+    node.marks,
+  );
+  if (ctorContracts !== undefined) ctorBody.contracts = ctorContracts;
   for (const m of node.members)
     if (m.kind === "constructor")
       if (m.modifiers.includes("private")) ctorBody.access = "private";
@@ -1731,6 +1738,12 @@ function accessor(
   if (budget !== undefined) added.budget = budget;
   if (hasConstantTimeMark(m.marks)) added.constantTime = true;
   if (hasSignalSafeMark(m.marks)) added.signalSafe = true;
+  const accContracts = extractContractsWithClass(
+    tables.ids,
+    m.marks,
+    !isStatic ? node.marks : undefined,
+  );
+  if (accContracts !== undefined) added.contracts = accContracts;
   const hints = hintsFromMarks(m.marks);
   if (hints !== undefined) added.hints = hints;
   const unstable = unstability(`${node.name ?? d.name}.${name}`, m.doc);
@@ -1891,6 +1904,12 @@ function method(
   if (budget !== undefined) body.budget = budget;
   if (hasConstantTimeMark(m.marks)) body.constantTime = true;
   if (hasSignalSafeMark(m.marks)) body.signalSafe = true;
+  const methodContracts = extractContractsWithClass(
+    tables.ids,
+    m.marks,
+    !isStatic ? node.marks : undefined,
+  );
+  if (methodContracts !== undefined) body.contracts = methodContracts;
   const hints = hintsFromMarks(m.marks);
   if (hints !== undefined) body.hints = hints;
   const unstable = unstability(`${node.name ?? d.name}.${name}`, m.doc);

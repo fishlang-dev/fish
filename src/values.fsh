@@ -2450,6 +2450,24 @@ export class Expressions<C extends Context> implements Union<C> {
         !this.ctx.enums().has(callee.name)
       )
         return this.calls().hintCall(e, callee.name);
+      if (
+        callee.name === "invariant" &&
+        this.ctx.lookup(callee.name, undefined) === undefined &&
+        !this.ctx.classes().has(callee.name) &&
+        !this.ctx.byName().has(callee.name) &&
+        !this.ctx.byName().has(`const ${callee.name}`) &&
+        !this.ctx.enums().has(callee.name)
+      )
+        return this.calls().invariantCall(e);
+      if (
+        callee.name === "old" &&
+        this.ctx.lookup(callee.name, undefined) === undefined &&
+        !this.ctx.classes().has(callee.name) &&
+        !this.ctx.byName().has(callee.name) &&
+        !this.ctx.byName().has(`const ${callee.name}`) &&
+        !this.ctx.enums().has(callee.name)
+      )
+        return this.calls().oldCall(e);
     }
     // `sizeOf<T>()` and `alignOf<T>()`: T's size and alignment in bytes as laid out, which codegen
     // bakes in. The type measured is kept as the callee's, where codegen and comptime read it.

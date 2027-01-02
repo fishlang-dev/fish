@@ -1,4 +1,5 @@
 import { checkStack, type CloneSite, type Tables } from "./compilation.fsh";
+import { cloneExpr } from "./rebuild.fsh";
 import assert from "std:assert";
 import {
   bodyOf,
@@ -3371,6 +3372,19 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         this.givenPastDrops(cx, s.value, 0);
       }
     }
+    const contractCount =
+      bodyOf(cx.tables.arenas, cx.instance).contracts === undefined
+        ? (0 as usize)
+        : bodyOf(cx.tables.arenas, cx.instance).contracts!.length;
+    for (let ci: usize = 0; ci < contractCount; ci++) {
+      const cKind = bodyOf(cx.tables.arenas, cx.instance).contracts![ci]!.kind;
+      if (cKind === "ensures" || cKind === "invariant") {
+        const cExpr = cloneExpr(
+          bodyOf(cx.tables.arenas, cx.instance).contracts![ci]!.expr,
+        );
+        this.expr(cx, cExpr);
+      }
+    }
     this.recordExitDrops(cx, s.end, "return", 0);
     this.returning(cx);
     this.state = null;
@@ -5801,6 +5815,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       cx.tables.formatCalls.has(e) ||
       cx.tables.floatBits.has(e) ||
       cx.tables.hintCalls.has(e) ||
+      cx.tables.loopInvariants.has(e) ||
+      cx.tables.contractOlds.has(e) ||
       cx.tables.jsonCalls.get(e) === "stringify" ||
       cx.tables.kindTests.has(e) ||
       cx.tables.fixedArrays.has(e) ||

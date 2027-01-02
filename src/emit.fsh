@@ -114,6 +114,9 @@ export interface CodegenHost extends PrintHost {
   stackArrays: Set<usize>;
   // Where the Option an optional chain's link reads through lives, and what it is stored as.
   homes: Map<usize, [string, Type]>;
+  // Pre-state `old(...)` slots captured at function entry for `@ensures(...)` runtime checks.
+  contractOldSlots: Map<usize, [string, Type]>;
+  emitContractExit(this: Mut<this>, returnedValue: string | undefined): void;
   // The operand of the `!` or narrowing `as` being evaluated as where its member lives.
   placing: usize | undefined;
   recording: Map<usize, Recording>;
