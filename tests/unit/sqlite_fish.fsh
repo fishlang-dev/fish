@@ -1,5 +1,5 @@
 import { spawnSync } from "std:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "std:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "std:fs";
 import { tmpdir } from "std:os";
 import { join } from "std:path";
 import {
@@ -652,6 +652,194 @@ INSERT INTO books (id, author_id, title, rating) VALUES
     }
   } catch (e) {
     assert(false, `persistence/interop test threw: ${e.message}`);
+  } finally {
+    if (dir.length > 0) {
+      try {
+        rmSync(dir, { recursive: true, force: true });
+      } catch (_e) {}
+    }
+  }
+});
+
+function makeBaseHeader(pageSize: i64, pageCount: i64, reserved: i64): u8[] {
+  let buf: u8[] = new Array((pageSize * pageCount) as usize).fill(0 as u8);
+  const magic = "SQLite format 3\0";
+  for (let i: i64 = 0; i < 16; i++) {
+    buf[i as usize] = magic.charCodeAt(i as usize) as u8;
+  }
+  buf[16] = ((pageSize >> 8) & 0xff) as u8;
+  buf[17] = (pageSize & 0xff) as u8;
+  buf[18] = 1 as u8;
+  buf[19] = 1 as u8;
+  buf[20] = (reserved & 0xff) as u8;
+  buf[21] = 64 as u8;
+  buf[22] = 32 as u8;
+  buf[23] = 32 as u8;
+  buf[28] = ((pageCount >> 24) & 0xff) as u8;
+  buf[29] = ((pageCount >> 16) & 0xff) as u8;
+  buf[30] = ((pageCount >> 8) & 0xff) as u8;
+  buf[31] = (pageCount & 0xff) as u8;
+  buf[59] = 1 as u8; // UTF-8
+  return buf;
+}
+
+function assertOpenThrows(path: string, label: string): void {
+  let threw = false;
+  try {
+    let db = SqliteFish.open(path);
+    db.close();
+  } catch (_e) {
+    threw = true;
+  }
+  assert(threw, `expected SqliteFish.open to reject ${label}`);
+}
+
+test("hardening: corrupted .db files, parser depth, LIKE DoS, rollback metadata, INT64_MIN, ROUND, TRIM NULL", () => {
+  let dir = "";
+  try {
+    dir = mkdtempSync(join(tmpdir(), "fish-sqlite-fish-hardening-"));
+
+    // 1a. usableSize < 480 (pageSize 512, reserved 100 -> usableSize 412)
+    const pUsable = join(dir, "bad_usable.db");
+    let bUsable = makeBaseHeader(512, 1, 100);
+    bUsable[100] = 0x0d as u8;
+    writeFileSync(pUsable.clone(), bUsable);
+    assertOpenThrows(pUsable, "usableSize < 480");
+
+    // 1b. Huge cellCount on leaf page
+    const pLeafCnt = join(dir, "bad_leaf_count.db");
+    let bLeafCnt = makeBaseHeader(512, 1, 0);
+    bLeafCnt[100] = 0x0d as u8;
+    bLeafCnt[103] = 0xff as u8;
+    bLeafCnt[104] = 0xff as u8;
+    writeFileSync(pLeafCnt.clone(), bLeafCnt);
+    assertOpenThrows(pLeafCnt, "huge leaf cellCount");
+
+    // 1c. Huge cellCount on interior page
+    const pIntCnt = join(dir, "bad_int_count.db");
+    let bIntCnt = makeBaseHeader(512, 1, 0);
+    bIntCnt[100] = 0x05 as u8;
+    bIntCnt[103] = 0xff as u8;
+    bIntCnt[104] = 0xff as u8;
+    writeFileSync(pIntCnt.clone(), bIntCnt);
+    assertOpenThrows(pIntCnt, "huge interior cellCount");
+
+    // 1d. OOB interior cellOff (pointing to offset 510, < 4 bytes left)
+    const pIntOff = join(dir, "bad_int_off.db");
+    let bIntOff = makeBaseHeader(512, 2, 0);
+    bIntOff[100] = 0x05 as u8;
+    bIntOff[104] = 1 as u8; // cellCount = 1
+    bIntOff[111] = 2 as u8; // rightMost = page 2
+    bIntOff[112] = 0x01 as u8; // cellOff = 510 (0x01fe)
+    bIntOff[113] = 0xfe as u8;
+    bIntOff[512] = 0x0d as u8;
+    writeFileSync(pIntOff.clone(), bIntOff);
+    assertOpenThrows(pIntOff, "OOB interior cellOff");
+
+    // 1e. Huge totalLen varint on 1-page DB (OOM DoS guard)
+    const pOom = join(dir, "bad_oom.db");
+    let bOom = makeBaseHeader(512, 1, 0);
+    bOom[100] = 0x0d as u8;
+    bOom[104] = 1 as u8; // cellCount = 1
+    bOom[108] = 0x01 as u8; // cellOff = 256 (0x0100)
+    bOom[109] = 0x00 as u8;
+    const hugeLen = encodeSqliteVarint(500000000);
+    for (let i: usize = 0; i < hugeLen.length; i++) {
+      bOom[256 + i] = hugeLen[i];
+    }
+    bOom[256 + hugeLen.length] = 1 as u8; // rowid = 1
+    writeFileSync(pOom.clone(), bOom);
+    assertOpenThrows(pOom, "huge payload length OOM DoS");
+
+    // 1f. Cyclic overflow pointer with forged huge header pageCount
+    const pCycle = join(dir, "bad_ov_cycle.db");
+    let bCycle = makeBaseHeader(512, 2, 0);
+    // Forge header pageCount = 0x7fffffff
+    bCycle[28] = 0x7f as u8;
+    bCycle[29] = 0xff as u8;
+    bCycle[30] = 0xff as u8;
+    bCycle[31] = 0xff as u8;
+    bCycle[100] = 0x0d as u8;
+    bCycle[104] = 1 as u8; // cellCount = 1
+    bCycle[108] = 0x00 as u8; // cellOff = 120
+    bCycle[109] = 120 as u8;
+    // totalLen = 600 (> 512 - 35 = 477, so triggers overflow; within maxByPages = local + 2*508)
+    const ovLen = encodeSqliteVarint(600);
+    let pos: usize = 120;
+    for (let i: usize = 0; i < ovLen.length; i++) {
+      bCycle[pos] = ovLen[i];
+      pos += 1;
+    }
+    bCycle[pos] = 1 as u8; // rowid = 1
+    pos += 1;
+    // local for u=512, p=600: m = ((512-12)*32)/255 - 23 = 39, k = 39 + ((600-39)%508) = 92 <= 477 -> local = 92
+    const ovPtrOff = pos + 92;
+    bCycle[ovPtrOff + 3] = 2 as u8; // first overflow page = 2
+    // Page 2 points back to itself (page 2 -> page 2 cycle)
+    bCycle[512 + 3] = 2 as u8;
+    writeFileSync(pCycle.clone(), bCycle);
+    assertOpenThrows(pCycle, "cyclic overflow page pointer");
+
+    // 2. Deeply nested SQL expressions cleanly throw SqliteFishError
+    let db = SqliteFish.open(":memory:");
+    const deepSql = `SELECT ${"(".repeat(350)}1${")".repeat(350)}`;
+    let deepThrew = false;
+    try {
+      db.exec(deepSql);
+    } catch (_e) {
+      deepThrew = true;
+    }
+    assert(deepThrew, "deeply nested SQL should throw SqliteFishError");
+
+    // 3. Pathological LIKE finishes immediately and returns 0
+    const likeRes = db.exec(
+      "SELECT 'aaaaaaaaaaaaaaaaaaaaaaaaaac' LIKE '%a%a%a%a%a%a%a%a%a%a%a%a%a%a%a%a%b'",
+    );
+    assertEqI64(likeRes.rows[0]![0]!.intValue, 0, "pathological LIKE mismatch");
+
+    // 4. ROLLBACK restores last_insert_rowid() and changes()
+    db.exec("CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT NOT NULL)");
+    db.exec("INSERT INTO t (id, v) VALUES (10, 'ok')");
+    assertEqI64(db.lastInsertRowid(), 10, "rowid before tx");
+    assertEqI64(db.changes(), 1, "changes before tx");
+    db.exec("BEGIN");
+    db.exec("INSERT INTO t (id, v) VALUES (20, 'a'), (21, 'b')");
+    assertEqI64(db.lastInsertRowid(), 21, "rowid inside tx");
+    assertEqI64(db.changes(), 2, "changes inside tx");
+    db.exec("ROLLBACK");
+    assertEqI64(db.lastInsertRowid(), 10, "rowid restored after ROLLBACK");
+    assertEqI64(db.changes(), 1, "changes restored after ROLLBACK");
+
+    // Failed multi-row INSERT also restores last_insert_rowid() and changes()
+    let insFailed = false;
+    try {
+      db.exec("INSERT INTO t (id, v) VALUES (30, 'good'), (31, NULL)");
+    } catch (_e) {
+      insFailed = true;
+    }
+    assert(insFailed, "NOT NULL violation should throw");
+    assertEqI64(db.lastInsertRowid(), 10, "rowid restored after failed statement");
+    assertEqI64(db.changes(), 1, "changes restored after failed statement");
+
+    // 5. INT64_MIN / -1, INT64_MIN % -1, ROUND(1.5, 1000000000), LTRIM/RTRIM with NULL
+    const divRes = db.exec(
+      "SELECT (-9223372036854775808) / -1, (-9223372036854775808) % -1, ROUND(1.5, 1000000000), LTRIM('abc', NULL), RTRIM('abc', NULL)",
+    );
+    assert(divRes.rows[0]![0]!.kind === "real", "INT64_MIN / -1 promotes to real");
+    assert(
+      divRes.rows[0]![0]!.realValue > 9.22e18,
+      "INT64_MIN / -1 value",
+    );
+    assertEqI64(divRes.rows[0]![1]!.intValue, 0, "INT64_MIN % -1");
+    assert(
+      Math.abs(divRes.rows[0]![2]!.realValue - 1.5) < 1e-9,
+      "ROUND(1.5, 1000000000)",
+    );
+    assert(divRes.rows[0]![3]!.kind === "null", "LTRIM('abc', NULL) is NULL");
+    assert(divRes.rows[0]![4]!.kind === "null", "RTRIM('abc', NULL) is NULL");
+    db.close();
+  } catch (e) {
+    assert(false, `hardening test threw: ${e.message}`);
   } finally {
     if (dir.length > 0) {
       try {

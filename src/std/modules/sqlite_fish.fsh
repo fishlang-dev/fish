@@ -119,6 +119,10 @@ const WAL_HEADER_SIZE: i64 = 32;
 const WAL_FRAME_HEADER_SIZE: i64 = 24;
 
 const MAX_BTREE_DEPTH: i64 = 64;
+const MAX_PARSER_DEPTH: i64 = 256;
+const MAX_PAYLOAD_BYTES: i64 = 64 * 1024 * 1024;
+const I64_MIN: i64 = -9223372036854775807 - 1;
+const ATOMIC_TMP_SEQ = new Atomic<i64>(0);
 
 // ============================================================================
 // Binary, Varint, and Record Helpers
@@ -558,6 +562,9 @@ class RawSqliteFile {
     }
     const reserved = dbBytes[20] as i64;
     const usableSize = pageSize - reserved;
+    if (usableSize < 480) {
+      throw new SqliteFishError(`invalid SQLite usable page size: ${usableSize}`);
+    }
     let pageCount = readU32BE(dbBytes, 28) as i64;
     if (pageCount <= 0) pageCount = (dbBytes.length as i64) / pageSize;
     let fileChangeCounter = readU32BE(dbBytes, 24);
@@ -663,13 +670,17 @@ class RawSqliteFile {
     totalLen: i64,
     isIndex: boolean,
   ): u8[] throws SqliteFishError {
+    if (totalLen < 0) {
+      throw new SqliteFishError("SQLite payload length negative");
+    }
     const pageLen = page.length as i64;
     const u = this.usableSize;
+    const ovChunk = u - 4;
     const x = isIndex ? ((u - 12) * 64) / 255 - 23 : u - 35;
     const m = ((u - 12) * 32) / 255 - 23;
     let local = totalLen;
     if (totalLen > x) {
-      const k = m + ((totalLen - m) % (u - 4));
+      const k = m + ((totalLen - m) % ovChunk);
       local = k <= x ? k : m;
     }
     if (payloadOff < 0 || local < 0 || local > pageLen - payloadOff) {
@@ -681,17 +692,28 @@ class RawSqliteFile {
     if (payloadOff + local + 4 > pageLen) {
       throw new SqliteFishError("SQLite overflow pointer out of bounds");
     }
+    const actualPages =
+      (this.dbBytes.length as i64) / this.pageSize + (this.walPages.size as i64);
+    const maxByPages = local + actualPages * ovChunk;
+    const maxPayload =
+      maxByPages < MAX_PAYLOAD_BYTES ? maxByPages : MAX_PAYLOAD_BYTES;
+    if (totalLen > maxPayload) {
+      throw new SqliteFishError(
+        `SQLite payload length ${totalLen} exceeds maximum ${maxPayload}`,
+      );
+    }
     let out: u8[] = new Array(totalLen as usize).fill(0 as u8);
     copySlice(out, 0, page, payloadOff, local);
     let copied = local;
     let nextOv = readU32BE(page, payloadOff + local) as i64;
-    const ovChunk = u - 4;
+    let visitedOv: Set<i64> = new Set();
     let hops: i64 = 0;
     while (copied < totalLen && nextOv !== 0) {
       hops += 1;
-      if (hops > this.pageCount + 4) {
+      if (hops > actualPages || visitedOv.has(nextOv)) {
         throw new SqliteFishError("SQLite overflow chain cycle detected");
       }
+      visitedOv.add(nextOv);
       const ovPage = this.getPage(nextOv);
       const next = readU32BE(ovPage, 0) as i64;
       const rem = totalLen - copied;
@@ -727,13 +749,27 @@ class RawSqliteFile {
     const page = this.getPage(pageNo);
     const pageLen = page.length as i64;
     const hdrOff: i64 = pageNo === 1 ? 100 : 0;
+    if (hdrOff + 8 > pageLen) {
+      throw new SqliteFishError(`SQLite page ${pageNo} header truncated`);
+    }
     const pageType = page[hdrOff as usize];
     const cellCount = readU16BE(page, hdrOff + 3);
     if (pageType === PAGE_TABLE_INTERIOR) {
       const ptrStart = hdrOff + 12;
+      const ptrEnd = ptrStart + cellCount * 2;
+      if (ptrStart > pageLen || ptrEnd > pageLen) {
+        throw new SqliteFishError(
+          `SQLite interior table page ${pageNo} cell pointer array out of bounds`,
+        );
+      }
       const rightMost = readU32BE(page, hdrOff + 8) as i64;
       for (let i: i64 = 0; i < cellCount; i++) {
         const cellOff = readU16BE(page, ptrStart + i * 2);
+        if (cellOff < ptrEnd || cellOff + 4 > pageLen) {
+          throw new SqliteFishError(
+            `SQLite interior table page ${pageNo} cell offset ${cellOff} out of bounds`,
+          );
+        }
         const leftChild = readU32BE(page, cellOff) as i64;
         this.walkTablePage(leftChild, depth + 1, visited, out);
       }
@@ -742,12 +778,21 @@ class RawSqliteFile {
     }
     if (pageType === PAGE_TABLE_LEAF) {
       const ptrStart = hdrOff + 8;
+      const ptrEnd = ptrStart + cellCount * 2;
+      if (ptrEnd > pageLen) {
+        throw new SqliteFishError(
+          `SQLite leaf table page ${pageNo} cell pointer array out of bounds`,
+        );
+      }
       for (let i: i64 = 0; i < cellCount; i++) {
         const cellOff = readU16BE(page, ptrStart + i * 2);
-        if (cellOff < ptrStart || cellOff >= pageLen) {
+        if (cellOff < ptrEnd || cellOff >= pageLen) {
           throw new SqliteFishError("SQLite leaf cell offset out of bounds");
         }
         const lenRes = decodeSqliteVarint(page, cellOff);
+        if (lenRes.nextOffset >= pageLen) {
+          throw new SqliteFishError("SQLite leaf cell header truncated");
+        }
         const rowidRes = decodeSqliteVarint(page, lenRes.nextOffset);
         const payload = this.assemblePayload(
           page,
@@ -1240,7 +1285,8 @@ class SqliteFileBuilder {
 }
 
 function writeFileAtomic(path: string, data: Ref<u8[]>): void throws SqliteFishError | IoError {
-  const tmpPath = `${path}.fish-tmp`;
+  const seq = ATOMIC_TMP_SEQ.add(1);
+  const tmpPath = `${path}.fish-tmp.${Date.now()}.${seq}`;
   const fd = openSync(
     tmpPath,
     constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC,
@@ -1267,7 +1313,14 @@ function writeFileAtomic(path: string, data: Ref<u8[]>): void throws SqliteFishE
     throw e;
   }
   closeSync(fd);
-  renameSync(tmpPath, path);
+  try {
+    renameSync(tmpPath, path);
+  } catch (e) {
+    try {
+      unlinkSync(tmpPath);
+    } catch (_u) {}
+    throw e;
+  }
 }
 
 // ============================================================================
@@ -1950,12 +2003,21 @@ class SqlParser {
   tokens: Token[];
   pos: i64;
   nextParamIdx: i64;
+  depth: i64;
 
   constructor(src: string, tokens: Token[]) {
     this.src = src;
     this.tokens = tokens;
     this.pos = 0;
     this.nextParamIdx = 1;
+    this.depth = 0;
+  }
+
+  enterDepth(this: Mut<this>): void throws SqliteFishError {
+    this.depth += 1;
+    if (this.depth > MAX_PARSER_DEPTH) {
+      throw new SqliteFishError("SQL expression/query nesting depth limit exceeded");
+    }
   }
 
   peek(this: Ref<this>): Ref<Token> {
@@ -2472,6 +2534,15 @@ class SqlParser {
   }
 
   parseSelect(this: Mut<this>): SelectStmt throws SqliteFishError {
+    this.enterDepth();
+    try {
+      return this.parseSelectInner();
+    } finally {
+      this.depth -= 1;
+    }
+  }
+
+  parseSelectInner(this: Mut<this>): SelectStmt throws SqliteFishError {
     const core = this.parseSelectCore();
     let compounds: CompoundOp[] = [];
     while (
@@ -2651,7 +2722,12 @@ class SqlParser {
   // ---- Expression Parsing (precedence climbing) ----
 
   parseExpr(this: Mut<this>): SqlExpr throws SqliteFishError {
-    return this.parseOr();
+    this.enterDepth();
+    try {
+      return this.parseOr();
+    } finally {
+      this.depth -= 1;
+    }
   }
 
   parseOr(this: Mut<this>): SqlExpr throws SqliteFishError {
@@ -2674,7 +2750,12 @@ class SqlParser {
 
   parseNot(this: Mut<this>): SqlExpr throws SqliteFishError {
     if (this.matchKeyword("NOT")) {
-      return SqlExpr.unary("NOT", this.parseNot());
+      this.enterDepth();
+      try {
+        return SqlExpr.unary("NOT", this.parseNot());
+      } finally {
+        this.depth -= 1;
+      }
     }
     return this.parseComparison();
   }
@@ -2836,18 +2917,46 @@ class SqlParser {
 
   parseUnary(this: Mut<this>): SqlExpr throws SqliteFishError {
     if (this.matchSymbol("-")) {
-      return SqlExpr.unary("-", this.parseUnary());
+      if (this.peek().kind === "int" && this.peek().text === "9223372036854775808") {
+        this.advance();
+        return SqlExpr.literal(SqlValue.integer(I64_MIN));
+      }
+      this.enterDepth();
+      try {
+        return SqlExpr.unary("-", this.parseUnary());
+      } finally {
+        this.depth -= 1;
+      }
     }
     if (this.matchSymbol("+")) {
-      return SqlExpr.unary("+", this.parseUnary());
+      this.enterDepth();
+      try {
+        return SqlExpr.unary("+", this.parseUnary());
+      } finally {
+        this.depth -= 1;
+      }
     }
     if (this.matchSymbol("~")) {
-      return SqlExpr.unary("~", this.parseUnary());
+      this.enterDepth();
+      try {
+        return SqlExpr.unary("~", this.parseUnary());
+      } finally {
+        this.depth -= 1;
+      }
     }
     return this.parsePrimary();
   }
 
   parsePrimary(this: Mut<this>): SqlExpr throws SqliteFishError {
+    this.enterDepth();
+    try {
+      return this.parsePrimaryInner();
+    } finally {
+      this.depth -= 1;
+    }
+  }
+
+  parsePrimaryInner(this: Mut<this>): SqlExpr throws SqliteFishError {
     const kind = this.peek().kind;
 
     if (kind === "int") {
@@ -2994,18 +3103,18 @@ class SqlParser {
 
 function parseIntToken(s: string): i64 {
   if (s.startsWith("0x") || s.startsWith("0X")) {
-    let v: i64 = 0;
+    let v: u64 = 0;
     for (let i: i64 = 2; i < (s.length as i64); i++) {
-      v = v * 16 + hexDigit(s.charCodeAt(i as usize) as i64);
+      v = (v << 4) | (hexDigit(s.charCodeAt(i as usize) as i64) as u64);
     }
-    return v;
+    return v as i64;
   }
-  let v: i64 = 0;
+  let v: u64 = 0;
   for (let i: i64 = 0; i < (s.length as i64); i++) {
-    const d = (s.charCodeAt(i as usize) as i64) - 48;
+    const d = ((s.charCodeAt(i as usize) as i64) - 48) as u64;
     v = v * 10 + d;
   }
-  return v;
+  return v as i64;
 }
 
 // ============================================================================
@@ -3211,59 +3320,48 @@ function rowKey(vals: Ref<SqlValue[]>): string {
 }
 
 // SQLite LIKE matcher (ASCII case-insensitive, % = 0+, _ = 1 char).
+// Iterative O(N*M) two-pointer algorithm with O(1) stack space.
 function matchLike(text: string, pattern: string, escapeChar: i64): boolean {
   const tl = text.toLowerCase();
   const pl = pattern.toLowerCase();
   const tn = tl.length as i64;
   const pn = pl.length as i64;
-  return matchLikeAt(tl, 0, tn, pl, 0, pn, escapeChar);
-}
-
-function matchLikeAt(
-  text: string,
-  ti: i64,
-  tn: i64,
-  pat: string,
-  pi: i64,
-  pn: i64,
-  esc: i64,
-): boolean {
-  let t = ti;
-  let p = pi;
-  while (p < pn) {
-    const pc = pat.charCodeAt(p as usize) as i64;
-    if (esc >= 0 && pc === esc && p + 1 < pn) {
-      p += 1;
-      if (t >= tn || (text.charCodeAt(t as usize) as i64) !== (pat.charCodeAt(p as usize) as i64)) {
-        return false;
+  let ti: i64 = 0;
+  let pi: i64 = 0;
+  let starPi: i64 = -1;
+  let starTi: i64 = 0;
+  while (ti < tn) {
+    if (pi < pn) {
+      const pc = pl.charCodeAt(pi as usize) as i64;
+      if (escapeChar >= 0 && pc === escapeChar && pi + 1 < pn) {
+        const lit = pl.charCodeAt((pi + 1) as usize) as i64;
+        if ((tl.charCodeAt(ti as usize) as i64) === lit) {
+          ti += 1;
+          pi += 2;
+          continue;
+        }
+      } else if (pc === 37) {
+        // '%'
+        while (pi < pn && (pl.charCodeAt(pi as usize) as i64) === 37) pi += 1;
+        starPi = pi;
+        starTi = ti;
+        continue;
+      } else if (pc === 95 || pc === (tl.charCodeAt(ti as usize) as i64)) {
+        ti += 1;
+        pi += 1;
+        continue;
       }
-      t += 1;
-      p += 1;
+    }
+    if (starPi >= 0) {
+      starTi += 1;
+      ti = starTi;
+      pi = starPi;
       continue;
     }
-    if (pc === 37) {
-      // '%'
-      while (p < pn && (pat.charCodeAt(p as usize) as i64) === 37) p += 1;
-      if (p === pn) return true;
-      for (let k = t; k <= tn; k++) {
-        if (matchLikeAt(text, k, tn, pat, p, pn, esc)) return true;
-      }
-      return false;
-    }
-    if (pc === 95) {
-      // '_'
-      if (t >= tn) return false;
-      t += 1;
-      p += 1;
-      continue;
-    }
-    if (t >= tn || (text.charCodeAt(t as usize) as i64) !== pc) {
-      return false;
-    }
-    t += 1;
-    p += 1;
+    return false;
   }
-  return t === tn;
+  while (pi < pn && (pl.charCodeAt(pi as usize) as i64) === 37) pi += 1;
+  return pi === pn;
 }
 
 const AGGREGATE_FUNCS = new Set<string>([
@@ -3430,17 +3528,23 @@ class DbSnapshot {
   indexes: IndexDef[];
   userVersion: u64;
   schemaCookie: u64;
+  lastChanges: i64;
+  lastInsertRowid: i64;
 
   constructor(
     tables: TableData[],
     indexes: IndexDef[],
     userVersion: u64,
     schemaCookie: u64,
+    lastChanges: i64,
+    lastInsertRowid: i64,
   ) {
     this.tables = tables;
     this.indexes = indexes;
     this.userVersion = userVersion;
     this.schemaCookie = schemaCookie;
+    this.lastChanges = lastChanges;
+    this.lastInsertRowid = lastInsertRowid;
   }
 }
 
@@ -3864,7 +3968,14 @@ export class SqliteFish {
     for (let i: usize = 0; i < this.#indexes.length; i++) {
       indexes.push(this.#indexes[i]!.clone());
     }
-    return new DbSnapshot(tables, indexes, this.#userVersion, this.#schemaCookie);
+    return new DbSnapshot(
+      tables,
+      indexes,
+      this.#userVersion,
+      this.#schemaCookie,
+      this.#lastChanges,
+      this.#lastInsertRowid,
+    );
   }
 
   #restoreSnapshot(this: Mut<this>, snap: Ref<DbSnapshot>): void {
@@ -3878,6 +3989,8 @@ export class SqliteFish {
     }
     this.#userVersion = snap.userVersion;
     this.#schemaCookie = snap.schemaCookie;
+    this.#lastChanges = snap.lastChanges;
+    this.#lastInsertRowid = snap.lastInsertRowid;
   }
 
   #findTableIndex(this: Ref<this>, name: string): i64 {
@@ -5176,9 +5289,11 @@ export class SqliteFish {
       if (expr.op === "+") return v;
       if (expr.op === "-") {
         const num = toNumeric(v);
-        return num.isInt
-          ? SqlValue.integer(-num.iVal)
-          : SqlValue.real(-num.fVal);
+        if (num.isInt) {
+          if (num.iVal === I64_MIN) return SqlValue.real(9223372036854775808.0);
+          return SqlValue.integer(-num.iVal);
+        }
+        return SqlValue.real(-num.fVal);
       }
       if (expr.op === "~") {
         const num = toNumeric(v);
@@ -5269,6 +5384,9 @@ export class SqliteFish {
       if (op === "/") {
         if (ln.isInt && rn.isInt) {
           if (rn.iVal === 0) return SqlValue.nullValue();
+          if (ln.iVal === I64_MIN && rn.iVal === -1) {
+            return SqlValue.real(9223372036854775808.0);
+          }
           return SqlValue.integer(ln.iVal / rn.iVal);
         }
         if (rn.fVal === 0.0) return SqlValue.nullValue();
@@ -5276,6 +5394,7 @@ export class SqliteFish {
       }
       if (op === "%") {
         if (rn.iVal === 0) return SqlValue.nullValue();
+        if (ln.iVal === I64_MIN && rn.iVal === -1) return SqlValue.integer(0);
         return SqlValue.integer(ln.iVal % rn.iVal);
       }
       if (op === "&") return SqlValue.integer(ln.iVal & rn.iVal);
@@ -5591,6 +5710,7 @@ export class SqliteFish {
         throw new SqliteFishError("LTRIM takes 1 or 2 arguments");
       }
       if (args[0]!.kind === "null") return SqlValue.nullValue();
+      if (args.length === 2 && args[1]!.kind === "null") return SqlValue.nullValue();
       const chars = args.length === 2 ? args[1]!.toDisplayString() : " ";
       return SqlValue.text(trimChars(args[0]!.toDisplayString(), chars, true, false));
     }
@@ -5599,6 +5719,7 @@ export class SqliteFish {
         throw new SqliteFishError("RTRIM takes 1 or 2 arguments");
       }
       if (args[0]!.kind === "null") return SqlValue.nullValue();
+      if (args.length === 2 && args[1]!.kind === "null") return SqlValue.nullValue();
       const chars = args.length === 2 ? args[1]!.toDisplayString() : " ";
       return SqlValue.text(trimChars(args[0]!.toDisplayString(), chars, false, true));
     }
@@ -5651,6 +5772,7 @@ export class SqliteFish {
       if (v.kind === "null") return SqlValue.nullValue();
       const num = toNumeric(v);
       if (num.isInt) {
+        if (num.iVal === I64_MIN) return SqlValue.real(9223372036854775808.0);
         return SqlValue.integer(num.iVal < 0 ? -num.iVal : num.iVal);
       }
       return SqlValue.real(num.fVal < 0.0 ? -num.fVal : num.fVal);
@@ -5666,6 +5788,8 @@ export class SqliteFish {
         if (args[1]!.kind === "null") return SqlValue.nullValue();
         digits = toNumeric(args[1]!).iVal;
       }
+      if (digits < 0) digits = 0;
+      if (digits > 30) digits = 30;
       let scale: f64 = 1.0;
       for (let i: i64 = 0; i < digits; i++) scale *= 10.0;
       const rounded = Math.round(x * scale) / scale;
