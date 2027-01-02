@@ -7,6 +7,7 @@ import {
   byteSize,
   computeClassSlots,
   llvmAlignOf,
+  nullPointerMember,
   placedParts,
   pointsAt,
   sizeOf,
@@ -604,7 +605,7 @@ function nameable(typing: Ref<Typing>, t: Type): boolean {
       rustClassOf(typing, t) === undefined) ||
     (r.kind === "object" && r.fields.length > 0) ||
     ((r.kind === "generator" || r.kind === "future") && r.frame.length > 0) ||
-    r.kind === "union"
+    (r.kind === "union" && nullPointerMember(typing, t) === undefined)
   );
 }
 
@@ -957,8 +958,10 @@ export function layoutOf(typing: Ref<Typing>, t: Type): string {
   if (r.kind === "array") return ARRAY;
   if (r.kind === "fixed") return `[${r.size} x ${llvmOf(typing, r.element)}]`;
   if (r.kind === "dyn") return DYN;
-  if (r.kind === "union")
+  if (r.kind === "union") {
+    if (nullPointerMember(typing, t) !== undefined) return "ptr";
     return `{ i32, [${words(typing, t as UnionType)} x i64] }`;
+  }
   // Atomic instructions need whole bytes, so an atomic boolean is a byte.
   if (r.kind === "interior")
     return isLock(r)
@@ -1547,6 +1550,17 @@ export class Conversions<H extends Slots> {
         : this.tagsEqual(aType as UnionType, bType);
       if (byTag !== undefined) {
         if (byTag.length === 0) return "false";
+        if (nullPointerMember(this.host.tables.typing, aType) !== undefined) {
+          const nullIdx = this.membersOf(aType).indexOf("null");
+          const hasNull = byTag.includes(nullIdx as usize);
+          const hasOther = byTag.includes((1 - nullIdx) as usize);
+          if (hasNull && hasOther) return "true";
+          const cmp = this.host.temp();
+          this.host.emit(
+            `${cmp} = icmp ${hasNull ? "eq" : "ne"} ptr ${a}, null`,
+          );
+          return cmp;
+        }
         const tag = this.host.temp();
         this.host.emit(`${tag} = extractvalue ${this.ll(aType)} ${a}, 0`);
         let result = "";
@@ -1777,17 +1791,40 @@ export class Conversions<H extends Slots> {
     return true;
   }
 
+  // Extracts the member index tag of `v` (of union type `union`): for a null-pointer union,
+  // compares `v` against `null` and selects the null or non-null member index.
+  unionTag(this: Mut<this>, v: string, union: UnionType): string {
+    if (nullPointerMember(this.host.tables.typing, union) !== undefined) {
+      const nullIdx = this.membersOf(union).indexOf("null");
+      const otherIdx = 1 - nullIdx;
+      const isNull = this.host.temp();
+      const tag = this.host.temp();
+      this.host.emit(`${isNull} = icmp eq ptr ${v}, null`);
+      this.host.emit(
+        `${tag} = select i1 ${isNull}, i32 ${nullIdx}, i32 ${otherIdx}`,
+      );
+      return tag;
+    }
+    const tag = this.host.temp();
+    this.host.emit(`${tag} = extractvalue ${this.ll(union)} ${v}, 0`);
+    return tag;
+  }
+
   // Whether two values of `union` hold the same member and are equal as it. The payloads are read
   // only once the tags agree, as a member's payload words mean nothing as another member's.
   sameMember(this: Mut<this>, a: string, b: string, union: UnionType): string {
-    const [ta, tb, same] = [
-      this.host.temp(),
-      this.host.temp(),
-      this.host.temp(),
-    ];
-    this.host.emit(`${ta} = extractvalue ${this.ll(union)} ${a}, 0`);
-    this.host.emit(`${tb} = extractvalue ${this.ll(union)} ${b}, 0`);
-    this.host.emit(`${same} = icmp eq i32 ${ta}, ${tb}`);
+    const same = this.host.temp();
+    if (nullPointerMember(this.host.tables.typing, union) !== undefined) {
+      const [aNull, bNull] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${aNull} = icmp eq ptr ${a}, null`);
+      this.host.emit(`${bNull} = icmp eq ptr ${b}, null`);
+      this.host.emit(`${same} = icmp eq i1 ${aNull}, ${bNull}`);
+    } else {
+      const [ta, tb] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${ta} = extractvalue ${this.ll(union)} ${a}, 0`);
+      this.host.emit(`${tb} = extractvalue ${this.ll(union)} ${b}, 0`);
+      this.host.emit(`${same} = icmp eq i32 ${ta}, ${tb}`);
+    }
     const [parts, differ, end] = [
       this.host.label(),
       this.host.label(),
@@ -2081,13 +2118,28 @@ export class Conversions<H extends Slots> {
   // The caller makes each member's value between `arm` and `armDone`, then reads it with
   // `joined`. This also reads an enum, a union of integer literals, as an i64.
   branch(this: Mut<this>, v: string, union: UnionType, _to: Type): Branch {
-    const tag = this.host.temp();
-    this.host.emit(`${tag} = extractvalue ${this.ll(union)} ${v}, 0`);
     const members = this.membersOf(union);
     let cases: string[] = [];
     for (let i: usize = 0; i < members.length; i++)
       cases.push(this.host.label());
     const end = this.host.label();
+    if (nullPointerMember(this.host.tables.typing, union) !== undefined) {
+      const nullIdx = members.indexOf("null") as usize;
+      const otherIdx: usize = 1 - nullIdx;
+      const isNull = this.host.temp();
+      this.host.emit(`${isNull} = icmp eq ptr ${v}, null`);
+      this.host.emit(
+        `br i1 ${isNull}, label %${cases[nullIdx]!}, label %${cases[otherIdx]!}`,
+      );
+      return {
+        incoming: [],
+        cases,
+        end,
+        members,
+      };
+    }
+    const tag = this.host.temp();
+    this.host.emit(`${tag} = extractvalue ${this.ll(union)} ${v}, 0`);
     this.host.emit(
       `switch i32 ${tag}, label %${end} [ ${cases.map((c, i) => `i32 ${i}, label %${c}`).join(" ")} ]`,
     );
@@ -2138,6 +2190,8 @@ export class Conversions<H extends Slots> {
   // The tag each of a branch's values has, as a phi takes them, when every one is a constant with
   // an empty payload.
   bareTags(b: Ref<Branch>, to: UnionType): string[] | undefined {
+    if (nullPointerMember(this.host.tables.typing, to) !== undefined)
+      return undefined;
     const payload = `, [${words(this.host.tables.typing, to)} x i64] zeroinitializer }, `;
     let tags: string[] = [];
     for (const value of b.incoming) {
@@ -2497,8 +2551,7 @@ export class Conversions<H extends Slots> {
     if (nested.length === 0) return direct;
     const result = this.host.alloca("i1");
     this.host.emit(`store i1 ${direct}, ptr ${result}`);
-    const tag = this.host.temp();
-    this.host.emit(`${tag} = extractvalue ${this.ll(type)} ${v}, 0`);
+    const tag = this.unionTag(v, type as UnionType);
     const done = this.host.label();
     for (const m of nested) {
       const is = this.host.temp();
@@ -2578,6 +2631,22 @@ export class Conversions<H extends Slots> {
     union: UnionType,
     members: Ref<Type[]>,
   ): string {
+    const other = nullPointerMember(this.host.tables.typing, union);
+    if (other !== undefined) {
+      const otherUnboxed = this.host.tables.typing.unboxed(other);
+      let wantNull = false;
+      let wantOther = false;
+      for (const m of members) {
+        const u = this.host.tables.typing.unboxed(m);
+        if (u === "null") wantNull = true;
+        else if (u === otherUnboxed) wantOther = true;
+      }
+      if (!wantNull && !wantOther) return "false";
+      if (wantNull && wantOther) return "true";
+      const is = this.host.temp();
+      this.host.emit(`${is} = icmp ${wantNull ? "eq" : "ne"} ptr ${v}, null`);
+      return is;
+    }
     const tag = this.host.temp();
     this.host.emit(`${tag} = extractvalue ${this.ll(union)} ${v}, 0`);
     let result = "false";
@@ -3117,10 +3186,13 @@ export class Conversions<H extends Slots> {
       this.refTo(to) === undefined &&
       !this.isUnion(to)
     ) {
-      const at = this.host.temp();
-      this.host.emit(
-        `${at} = getelementptr ${this.ll(from)}, ptr ${v}, i32 0, i32 1`,
-      );
+      let at = v;
+      if (nullPointerMember(this.host.tables.typing, from) === undefined) {
+        at = this.host.temp();
+        this.host.emit(
+          `${at} = getelementptr ${this.ll(from)}, ptr ${v}, i32 0, i32 1`,
+        );
+      }
       const place = this.host.temp();
       this.host.emit(`${place} = load ptr, ptr ${at}`);
       return this.lend(place, held, to);
@@ -3133,10 +3205,13 @@ export class Conversions<H extends Slots> {
     )
       return this.lendNumber(v, from as UnionType, to as Numeric);
     if (this.isUnion(from) && this.lendsPayload(from as UnionType, to)) {
-      const at = this.host.temp();
-      this.host.emit(
-        `${at} = getelementptr ${this.ll(from)}, ptr ${v}, i32 0, i32 1`,
-      );
+      let at = v;
+      if (nullPointerMember(this.host.tables.typing, from) === undefined) {
+        at = this.host.temp();
+        this.host.emit(
+          `${at} = getelementptr ${this.ll(from)}, ptr ${v}, i32 0, i32 1`,
+        );
+      }
       if (this.boxHolding(from as UnionType, to) === undefined) return at;
       const block = this.host.temp();
       this.host.emit(`${block} = load ptr, ptr ${at}`);
@@ -3148,10 +3223,13 @@ export class Conversions<H extends Slots> {
         const within = this.blockOf(m);
         if (within === undefined || !this.isUnion(within)) continue;
         if (!this.lendsPayload(within as UnionType, to)) continue;
-        const at = this.host.temp();
-        this.host.emit(
-          `${at} = getelementptr ${this.ll(from)}, ptr ${v}, i32 0, i32 1`,
-        );
+        let at = v;
+        if (nullPointerMember(this.host.tables.typing, from) === undefined) {
+          at = this.host.temp();
+          this.host.emit(
+            `${at} = getelementptr ${this.ll(from)}, ptr ${v}, i32 0, i32 1`,
+          );
+        }
         const block = this.host.temp();
         this.host.emit(`${block} = load ptr, ptr ${at}`);
         return this.lend(block, within, to);
@@ -3428,8 +3506,10 @@ export class Conversions<H extends Slots> {
       `internal error: '${this.host.tables.typing.show(from)}' has no member in '${this.host.tables.typing.show(to)}' to go into`,
     );
     const member = found[0]!;
-    const tag = this.membersOf(to).indexOf(member);
     const value = this.convert(v, from, member);
+    if (nullPointerMember(this.host.tables.typing, to) !== undefined)
+      return member === "null" ? "null" : value;
+    const tag = this.membersOf(to).indexOf(member);
     // A member with no payload is a constant: its tag, then zero words.
     let result = `{ i32 ${tag}, [${words(this.host.tables.typing, to)} x i64] zeroinitializer }`;
     if (this.kindOf(member) === "literal" || this.ll(member) === "{}")
@@ -3490,6 +3570,8 @@ export class Conversions<H extends Slots> {
   payload(this: Mut<this>, v: string, from: UnionType, to: Type): string {
     if (this.kindOf(to) === "literal" || this.ll(to) === "{}")
       return "zeroinitializer";
+    if (nullPointerMember(this.host.tables.typing, from) !== undefined)
+      return v;
     const leaves = this.leaves(to);
     if (this.split(leaves)) return this.readWords(v, from, to, leaves, 0);
     const slot = this.host.alloca(this.ll(from));
@@ -3629,8 +3711,10 @@ export class Conversions<H extends Slots> {
   // member for it, which may sit at another index. Narrowing to fewer members leaves some
   // that can't be held here, and those get no case.
   retag(this: Mut<this>, v: string, from: UnionType, to: UnionType): string {
-    const tag = this.host.temp();
-    this.host.emit(`${tag} = extractvalue ${this.ll(from)} ${v}, 0`);
+    const fromNiche =
+      nullPointerMember(this.host.tables.typing, from) !== undefined;
+    const toNiche =
+      nullPointerMember(this.host.tables.typing, to) !== undefined;
     const members = this.membersOf(from);
     const targets = this.membersOf(to);
     let held: Type[] = [];
@@ -3662,7 +3746,9 @@ export class Conversions<H extends Slots> {
       held.length > 0,
       "internal error: a union is read as one that holds none of its members",
     );
-    if (held.length > 0 && same.every((x) => x)) {
+    if (fromNiche && toNiche && same.every((x) => x)) return v;
+    const tag = this.unionTag(v, from);
+    if (!fromNiche && !toNiche && held.length > 0 && same.every((x) => x)) {
       let memberIndex = new TypeMap<Type, i64>();
       for (let i: usize = 0; i < members.length; i++)
         memberIndex.set(members[i]!, i as i64);
@@ -3725,7 +3811,7 @@ export class Conversions<H extends Slots> {
       const member = held[i]!;
       this.host.startBlock(cases[i]!);
       let made: string;
-      if (same[i]!)
+      if (same[i]! && !fromNiche && !toNiche)
         made = this.reworded(v, from, to, `${targets.indexOf(member)}`);
       else {
         const part = this.payload(v, from, member);
