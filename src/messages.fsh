@@ -5238,6 +5238,10 @@ export const ENGLISH: Record<string, string> = {
     "'@kernel' function '{0}' cannot call host function '{1}'",
   "gpu.recursion":
     "'@kernel' function '{0}' cannot use recursion (cycle through '{1}')",
+  "gpu.global":
+    "'@kernel' function '{0}' cannot access module-level or global variable '{1}'",
+  "gpu.kernelCall":
+    "'@kernel' function '{0}' cannot call another '@kernel' function '{1}'",
   "gpu.unsupported":
     "'@kernel' function '{0}' uses '{1}', which is not supported in GPU kernels",
   "check.contractBoolean":

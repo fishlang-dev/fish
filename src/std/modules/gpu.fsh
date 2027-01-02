@@ -14,66 +14,78 @@ export function dim3(x: u32, y: u32 = 1, z: u32 = 1): Dim3 {
   return { x, y, z };
 }
 
-// Active dispatch coordinates for deterministic CPU fallback kernel execution.
-const _gpuTidX = new Atomic<i64>(0);
-const _gpuTidY = new Atomic<i64>(0);
-const _gpuTidZ = new Atomic<i64>(0);
-const _gpuBidX = new Atomic<i64>(0);
-const _gpuBidY = new Atomic<i64>(0);
-const _gpuBidZ = new Atomic<i64>(0);
-const _gpuBdimX = new Atomic<i64>(1);
-const _gpuBdimY = new Atomic<i64>(1);
-const _gpuBdimZ = new Atomic<i64>(1);
-const _gpuGdimX = new Atomic<i64>(1);
-const _gpuGdimY = new Atomic<i64>(1);
-const _gpuGdimZ = new Atomic<i64>(1);
+// Per-thread dispatch coordinates for deterministic CPU fallback kernel execution.
+@threadLocal
+let _gpuTidX: u32 = 0;
+@threadLocal
+let _gpuTidY: u32 = 0;
+@threadLocal
+let _gpuTidZ: u32 = 0;
+@threadLocal
+let _gpuBidX: u32 = 0;
+@threadLocal
+let _gpuBidY: u32 = 0;
+@threadLocal
+let _gpuBidZ: u32 = 0;
+@threadLocal
+let _gpuBdimX: u32 = 1;
+@threadLocal
+let _gpuBdimY: u32 = 1;
+@threadLocal
+let _gpuBdimZ: u32 = 1;
+@threadLocal
+let _gpuGdimX: u32 = 1;
+@threadLocal
+let _gpuGdimY: u32 = 1;
+@threadLocal
+let _gpuGdimZ: u32 = 1;
 
 export function threadIdxX(): u32 {
-  return _gpuTidX.load() as u32;
+  return unsafe { _gpuTidX };
 }
 
 export function threadIdxY(): u32 {
-  return _gpuTidY.load() as u32;
+  return unsafe { _gpuTidY };
 }
 
 export function threadIdxZ(): u32 {
-  return _gpuTidZ.load() as u32;
+  return unsafe { _gpuTidZ };
 }
 
 export function blockIdxX(): u32 {
-  return _gpuBidX.load() as u32;
+  return unsafe { _gpuBidX };
 }
 
 export function blockIdxY(): u32 {
-  return _gpuBidY.load() as u32;
+  return unsafe { _gpuBidY };
 }
 
 export function blockIdxZ(): u32 {
-  return _gpuBidZ.load() as u32;
+  return unsafe { _gpuBidZ };
 }
 
 export function blockDimX(): u32 {
-  return _gpuBdimX.load() as u32;
+  return unsafe { _gpuBdimX };
 }
 
 export function blockDimY(): u32 {
-  return _gpuBdimY.load() as u32;
+  return unsafe { _gpuBdimY };
 }
 
 export function blockDimZ(): u32 {
-  return _gpuBdimZ.load() as u32;
+  return unsafe { _gpuBdimZ };
 }
 
 export function gridDimX(): u32 {
-  return _gpuGdimX.load() as u32;
+  return unsafe { _gpuGdimX };
 }
 
 export function gridDimY(): u32 {
-  return _gpuGdimY.load() as u32;
+  return unsafe { _gpuGdimY };
 }
 
 export function gridDimZ(): u32 {
-  return _gpuGdimZ.load() as u32;
+  return unsafe { _gpuGdimZ };
 }
 
 export function globalIdX(): u32 {
@@ -174,10 +186,12 @@ export class GpuBuffer<T> {
   }
 
   get(index: usize): T {
+    assert(index < this.data.length, "GpuBuffer.get index out of bounds");
     return this.data[index]!.clone();
   }
 
   set(this: Mut<this>, index: usize, value: T): void {
+    assert(index < this.data.length, "GpuBuffer.set index out of bounds");
     this.data[index] = value;
   }
 
@@ -186,53 +200,68 @@ export class GpuBuffer<T> {
   }
 }
 
-function resetGpuState(): void {
-  _gpuTidX.store(0);
-  _gpuTidY.store(0);
-  _gpuTidZ.store(0);
-  _gpuBidX.store(0);
-  _gpuBidY.store(0);
-  _gpuBidZ.store(0);
-  _gpuBdimX.store(1);
-  _gpuBdimY.store(1);
-  _gpuBdimZ.store(1);
-  _gpuGdimX.store(1);
-  _gpuGdimY.store(1);
-  _gpuGdimZ.store(1);
-}
-
-// Deterministically executes `body` across a 1D grid of `gridDimX * blockDimX` threads
-// on the host CPU, setting `blockIdxX()`, `threadIdxX()`, `blockDimX()`, `gridDimX()`, and
-// `globalIdX()` for each invocation.
+// Deterministically executes `body` across a 1D grid of `gridX * blockX` threads
+// on the host CPU, preserving any enclosing thread-local dispatch coordinates.
 export function launchKernel1D(
   gridX: u32,
   blockX: u32,
   body: () => void,
 ): void {
-  _gpuGdimX.store(gridX as i64);
-  _gpuGdimY.store(1);
-  _gpuGdimZ.store(1);
-  _gpuBdimX.store(blockX as i64);
-  _gpuBdimY.store(1);
-  _gpuBdimZ.store(1);
-  _gpuBidY.store(0);
-  _gpuBidZ.store(0);
-  _gpuTidY.store(0);
-  _gpuTidZ.store(0);
+  const prevTidX = unsafe { _gpuTidX };
+  const prevTidY = unsafe { _gpuTidY };
+  const prevTidZ = unsafe { _gpuTidZ };
+  const prevBidX = unsafe { _gpuBidX };
+  const prevBidY = unsafe { _gpuBidY };
+  const prevBidZ = unsafe { _gpuBidZ };
+  const prevBdimX = unsafe { _gpuBdimX };
+  const prevBdimY = unsafe { _gpuBdimY };
+  const prevBdimZ = unsafe { _gpuBdimZ };
+  const prevGdimX = unsafe { _gpuGdimX };
+  const prevGdimY = unsafe { _gpuGdimY };
+  const prevGdimZ = unsafe { _gpuGdimZ };
+  unsafe {
+    _gpuGdimX = gridX;
+    _gpuGdimY = 1;
+    _gpuGdimZ = 1;
+    _gpuBdimX = blockX;
+    _gpuBdimY = 1;
+    _gpuBdimZ = 1;
+    _gpuBidY = 0;
+    _gpuBidZ = 0;
+    _gpuTidY = 0;
+    _gpuTidZ = 0;
+  }
   try {
     let bx: u32 = 0;
     while (bx < gridX) {
-      _gpuBidX.store(bx as i64);
+      unsafe {
+        _gpuBidX = bx;
+      }
       let tx: u32 = 0;
       while (tx < blockX) {
-        _gpuTidX.store(tx as i64);
+        unsafe {
+          _gpuTidX = tx;
+        }
         body();
         tx += 1;
       }
       bx += 1;
     }
   } finally {
-    resetGpuState();
+    unsafe {
+      _gpuTidX = prevTidX;
+      _gpuTidY = prevTidY;
+      _gpuTidZ = prevTidZ;
+      _gpuBidX = prevBidX;
+      _gpuBidY = prevBidY;
+      _gpuBidZ = prevBidZ;
+      _gpuBdimX = prevBdimX;
+      _gpuBdimY = prevBdimY;
+      _gpuBdimZ = prevBdimZ;
+      _gpuGdimX = prevGdimX;
+      _gpuGdimY = prevGdimY;
+      _gpuGdimZ = prevGdimZ;
+    }
   }
 }
 
@@ -243,41 +272,68 @@ export function launchGrid1D(
   body: () => void,
 ): void {
   if (totalThreads === 0 || blockSize === 0) return;
-  const gridX: u32 = (totalThreads + blockSize - 1) / blockSize;
+  const gridX: u32 = (totalThreads - 1) / blockSize + 1;
   launchKernel1D(gridX, blockSize, body);
 }
 
-// Deterministically executes `body` across a 3D grid of blocks and threads on the host CPU.
+// Deterministically executes `body` across a 3D grid of blocks and threads on the host CPU,
+// preserving any enclosing thread-local dispatch coordinates.
 export function launchKernel3D(
   grid: Ref<Dim3>,
   block: Ref<Dim3>,
   body: () => void,
 ): void {
-  _gpuGdimX.store(grid.x as i64);
-  _gpuGdimY.store(grid.y as i64);
-  _gpuGdimZ.store(grid.z as i64);
-  _gpuBdimX.store(block.x as i64);
-  _gpuBdimY.store(block.y as i64);
-  _gpuBdimZ.store(block.z as i64);
+  const prevTidX = unsafe { _gpuTidX };
+  const prevTidY = unsafe { _gpuTidY };
+  const prevTidZ = unsafe { _gpuTidZ };
+  const prevBidX = unsafe { _gpuBidX };
+  const prevBidY = unsafe { _gpuBidY };
+  const prevBidZ = unsafe { _gpuBidZ };
+  const prevBdimX = unsafe { _gpuBdimX };
+  const prevBdimY = unsafe { _gpuBdimY };
+  const prevBdimZ = unsafe { _gpuBdimZ };
+  const prevGdimX = unsafe { _gpuGdimX };
+  const prevGdimY = unsafe { _gpuGdimY };
+  const prevGdimZ = unsafe { _gpuGdimZ };
+  unsafe {
+    _gpuGdimX = grid.x;
+    _gpuGdimY = grid.y;
+    _gpuGdimZ = grid.z;
+    _gpuBdimX = block.x;
+    _gpuBdimY = block.y;
+    _gpuBdimZ = block.z;
+  }
   try {
     let bz: u32 = 0;
     while (bz < grid.z) {
-      _gpuBidZ.store(bz as i64);
+      unsafe {
+        _gpuBidZ = bz;
+      }
       let by: u32 = 0;
       while (by < grid.y) {
-        _gpuBidY.store(by as i64);
+        unsafe {
+          _gpuBidY = by;
+        }
         let bx: u32 = 0;
         while (bx < grid.x) {
-          _gpuBidX.store(bx as i64);
+          unsafe {
+            _gpuBidX = bx;
+          }
           let tz: u32 = 0;
           while (tz < block.z) {
-            _gpuTidZ.store(tz as i64);
+            unsafe {
+              _gpuTidZ = tz;
+            }
             let ty: u32 = 0;
             while (ty < block.y) {
-              _gpuTidY.store(ty as i64);
+              unsafe {
+                _gpuTidY = ty;
+              }
               let tx: u32 = 0;
               while (tx < block.x) {
-                _gpuTidX.store(tx as i64);
+                unsafe {
+                  _gpuTidX = tx;
+                }
                 body();
                 tx += 1;
               }
@@ -292,6 +348,19 @@ export function launchKernel3D(
       bz += 1;
     }
   } finally {
-    resetGpuState();
+    unsafe {
+      _gpuTidX = prevTidX;
+      _gpuTidY = prevTidY;
+      _gpuTidZ = prevTidZ;
+      _gpuBidX = prevBidX;
+      _gpuBidY = prevBidY;
+      _gpuBidZ = prevBidZ;
+      _gpuBdimX = prevBdimX;
+      _gpuBdimY = prevBdimY;
+      _gpuBdimZ = prevBdimZ;
+      _gpuGdimX = prevGdimX;
+      _gpuGdimY = prevGdimY;
+      _gpuGdimZ = prevGdimZ;
+    }
   }
 }

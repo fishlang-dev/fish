@@ -14,7 +14,6 @@ import {
   bodyOf,
   statementsOf,
   type Body,
-  type Instance,
   type InstanceId,
   type LocalId,
 } from "./arenas.fsh";
@@ -22,7 +21,8 @@ import type { Checked } from "./check.fsh";
 import type { Tables } from "./compilation.fsh";
 import { bodyWritten } from "./context.fsh";
 import { catalogued, type CompileError } from "./diag.fsh";
-import type { Expr, Pattern, Span, Stmt } from "./parser.fsh";
+import type { Expr, Span, Stmt } from "./parser.fsh";
+import { stdModuleAt } from "./program.fsh";
 import { STD_BASE } from "./std.fsh";
 import { isFloat, isInteger, type Type } from "./typing.fsh";
 
@@ -68,28 +68,68 @@ const GPU_INTRINSICS = new Set<string>([
 
 const GPU_BUFFER_METHODS = new Set<string>(["get", "set", "len"]);
 
-const GPU_MATH_FUNCS = new Set<string>([
+const GPU_MATH_UNARY_FLOAT = new Set<string>([
   "sqrt",
-  "abs",
   "floor",
   "ceil",
-  "min",
-  "max",
   "sin",
   "cos",
   "exp",
   "log",
-  "pow",
-  "fma",
 ]);
+
+const GPU_BINARY_OPS = new Set<string>([
+  "+",
+  "-",
+  "*",
+  "/",
+  "%",
+  "&",
+  "|",
+  "^",
+  "<<",
+  ">>",
+  ">>>",
+  "&&",
+  "||",
+  "===",
+  "!==",
+  "==",
+  "!=",
+  "<",
+  "<=",
+  ">",
+  ">=",
+]);
+
+const GPU_ASSIGN_OPS = new Set<string>([
+  "=",
+  "+=",
+  "-=",
+  "*=",
+  "/=",
+  "%=",
+  "&=",
+  "|=",
+  "^=",
+  "<<=",
+  ">>=",
+  ">>>=",
+]);
+
+const GPU_UNARY_OPS = new Set<string>(["+", "-", "!", "~"]);
 
 function bareName(name: string): string {
   const dash = name.indexOf("-fsh");
   return dash >= 0 ? name.slice(0, dash as i64) : name;
 }
 
-function gpuIntrinsicName(body: Ref<Body>): string | undefined {
+function gpuIntrinsicName(
+  tables: Ref<Tables>,
+  body: Ref<Body>,
+): string | undefined {
   if (body.owner !== undefined || body.closure !== undefined) return undefined;
+  if (stdModuleAt(tables.files, body.start) !== "std:gpu") return undefined;
   const bare = bareName(body.name);
   return GPU_INTRINSICS.has(bare) ? bare : undefined;
 }
@@ -115,6 +155,11 @@ function isGpuScalar(tables: Ref<Tables>, t: Type): boolean {
   return false;
 }
 
+function isGpuFloat(tables: Ref<Tables>, t: Type): boolean {
+  const b = bareType(tables, t);
+  return b === "f32" || b === "f64";
+}
+
 function gpuBufferElement(tables: Ref<Tables>, t: Type): Type | undefined {
   const b = bareType(tables, t);
   if (typeof b === "string") return undefined;
@@ -132,13 +177,11 @@ function isGpuParamType(tables: Ref<Tables>, t: Type): boolean {
   return false;
 }
 
+// Local variables inside `@kernel` functions must be GPU-safe scalars (no local buffer aliases).
 function isGpuLocalType(tables: Ref<Tables>, t: Type): boolean {
   if (isGpuScalar(tables, t)) return true;
   const b = bareType(tables, t);
-  if (b === "void") return true;
-  const elem = gpuBufferElement(tables, t);
-  if (elem !== undefined && isGpuScalar(tables, elem!)) return true;
-  return false;
+  return b === "void";
 }
 
 function isSignedScalar(t: Type): boolean {
@@ -174,6 +217,25 @@ function scalarBitWidth(t: Type): i64 {
     default:
       return 64;
   }
+}
+
+function commonCompareType(tables: Ref<Tables>, aRaw: Type, bRaw: Type): Type {
+  const a = bareType(tables, aRaw);
+  const b = bareType(tables, bRaw);
+  if (a === "f64" || b === "f64") return "f64";
+  if (a === "f32" || b === "f32") return "f32";
+  if (a === "boolean" && b === "boolean") return "boolean";
+  const aw = scalarBitWidth(a);
+  const bw = scalarBitWidth(b);
+  const aSigned = isSignedScalar(a);
+  const bSigned = isSignedScalar(b);
+  if (aSigned === bSigned) {
+    return aw >= bw ? a : b;
+  }
+  const w = aw >= bw ? aw : bw;
+  if (w >= 64) return "i64";
+  if (w >= 32) return "i64";
+  return "i32";
 }
 
 function llvmScalarType(tables: Ref<Tables>, t: Type): string {
@@ -238,7 +300,7 @@ function refuseGpu(
 ): void {
   if (st.refusal !== undefined && st.refusal!.start <= at.start) return;
   st.refusal = catalogued(
-    "E1127",
+    "E1128",
     key,
     [st.kernelName, ...extra],
     at.start,
@@ -246,7 +308,7 @@ function refuseGpu(
   );
 }
 
-// Validates every compiled `@kernel` instance, throwing `E1127` at the first violation.
+// Validates every compiled `@kernel` instance, throwing `E1128` at the first violation.
 /** @throws {CompileError} */
 export function checkGpuKernels(
   tables: Ref<Tables>,
@@ -331,6 +393,10 @@ function checkGpuHelper(
   if (st.verifiedHelpers.has(helperId)) return;
   const hInst = tables.arenas.instanceOf(helperId);
   const hBody = bodyOf(tables.arenas, hInst);
+  if (hBody.kernel === true) {
+    refuseGpu(st, callAt, "gpu.kernelCall", [bodyWritten(hBody)]);
+    return;
+  }
   if (hBody.foreign === true) {
     refuseGpu(st, callAt, "gpu.syscall", [bodyWritten(hBody)]);
     return;
@@ -345,7 +411,10 @@ function checkGpuHelper(
     refuseGpu(st, callAt, "gpu.exception", ["throws"]);
     return;
   }
-  if (hBody.start >= STD_BASE) {
+  if (
+    hBody.start >= STD_BASE ||
+    stdModuleAt(tables.files, hBody.start) !== undefined
+  ) {
     refuseGpu(st, callAt, "gpu.hostCall", [bodyWritten(hBody)]);
     return;
   }
@@ -410,7 +479,9 @@ function checkGpuStmt(
       for (const d of s.declarations) {
         if (d.target.kind === "ident") {
           const local =
-            inst.locals.getById(d.target.id) ?? inst.locals.getById(d.id);
+            inst.locals.getById(d.target.id) ??
+            inst.locals.getById(d.id) ??
+            (s.declarations.length === 1 ? inst.locals.getById(s.id) : undefined);
           if (local !== undefined) {
             const info = tables.arenas.localOf(local!);
             if (!isGpuLocalType(tables, info.type)) {
@@ -489,8 +560,13 @@ function checkGpuExpr(
     case "int":
     case "float":
     case "bool":
-    case "ident":
       return;
+    case "ident": {
+      if (inst.locals.getById(e.id) === undefined) {
+        refuseGpu(st, at, "gpu.global", [e.name]);
+      }
+      return;
+    }
     case "string":
     case "template":
     case "tagged":
@@ -533,12 +609,28 @@ function checkGpuExpr(
         refuseGpu(st, at, "gpu.async", ["await"]);
         return;
       }
+      if (!GPU_UNARY_OPS.has(e.op)) {
+        refuseGpu(st, at, "gpu.unsupported", [`unary '${e.op}'`]);
+        return;
+      }
       checkGpuExpr(tables, instId, st, e.operand);
       return;
-    case "update":
-      checkGpuExpr(tables, instId, st, e.operand);
+    case "update": {
+      if (e.operand.kind !== "ident") {
+        refuseGpu(st, at, "gpu.unsupported", [`update on ${e.operand.kind}`]);
+        return;
+      }
+      if (inst.locals.getById(e.operand.id) === undefined) {
+        refuseGpu(st, at, "gpu.global", [e.operand.name]);
+        return;
+      }
       return;
+    }
     case "binary":
+      if (!GPU_BINARY_OPS.has(e.op)) {
+        refuseGpu(st, at, "gpu.unsupported", [`operator '${e.op}'`]);
+        return;
+      }
       checkGpuExpr(tables, instId, st, e.left);
       checkGpuExpr(tables, instId, st, e.right);
       return;
@@ -547,31 +639,47 @@ function checkGpuExpr(
       checkGpuExpr(tables, instId, st, e.then);
       checkGpuExpr(tables, instId, st, e.else);
       return;
-    case "assign":
-      checkGpuExpr(tables, instId, st, e.target);
+    case "assign": {
+      if (!GPU_ASSIGN_OPS.has(e.op)) {
+        refuseGpu(st, at, "gpu.unsupported", [`operator '${e.op}'`]);
+        return;
+      }
+      if (e.target.kind !== "ident") {
+        refuseGpu(st, at, "gpu.unsupported", [`assignment to ${e.target.kind}`]);
+        return;
+      }
+      const targetLocal = inst.locals.getById(e.target.id);
+      if (targetLocal === undefined) {
+        refuseGpu(st, at, "gpu.global", [e.target.name]);
+        return;
+      }
+      const targetInfo = tables.arenas.localOf(targetLocal!);
+      if (!isGpuLocalType(tables, targetInfo.type)) {
+        refuseGpu(st, at, "gpu.heapType", [
+          targetInfo.name,
+          tables.typing.show(targetInfo.type),
+        ]);
+        return;
+      }
       checkGpuExpr(tables, instId, st, e.value);
       return;
+    }
     case "member": {
-      checkGpuExpr(tables, instId, st, e.object);
-      const objType = inst.types.get(e.object);
+      let objType = inst.types.get(e.object);
+      if (objType === undefined && e.object.kind === "ident") {
+        const loc = inst.locals.getById(e.object.id);
+        if (loc !== undefined) objType = tables.arenas.localOf(loc!).type;
+      }
       if (
+        e.object.kind === "ident" &&
         objType !== undefined &&
         gpuBufferElement(tables, objType!) !== undefined &&
         e.name === "length"
-      )
+      ) {
+        checkGpuExpr(tables, instId, st, e.object);
         return;
-      if (e.object.kind === "ident" && e.object.name === "Math") return;
-      const getter = inst.calls.get(e);
-      if (getter !== undefined) {
-        const gb = bodyOf(tables.arenas, tables.arenas.instanceOf(getter));
-        if (
-          gb.owner !== undefined &&
-          gpuBufferElement(tables, gb.owner!) !== undefined &&
-          e.name === "length"
-        )
-          return;
-        refuseGpu(st, at, "gpu.hostCall", [bodyWritten(gb)]);
       }
+      refuseGpu(st, at, "gpu.unsupported", [`member '.${e.name}'`]);
       return;
     }
     case "call": {
@@ -593,15 +701,49 @@ function checkGpuExpr(
           return;
         }
       }
-      // `Math.*` pure scalar math intrinsics.
+      // `Math.*` pure scalar math intrinsics with strict arity and type checks.
       if (
         e.callee.kind === "member" &&
         e.callee.object.kind === "ident" &&
         e.callee.object.name === "Math"
       ) {
-        if (!GPU_MATH_FUNCS.has(e.callee.name)) {
-          refuseGpu(st, at, "gpu.hostCall", [`Math.${e.callee.name}`]);
+        const m = e.callee.name;
+        const resT = inst.types.get(e) ?? "f64";
+        if (GPU_MATH_UNARY_FLOAT.has(m)) {
+          if (e.args.length !== 1 || !isGpuFloat(tables, resT)) {
+            refuseGpu(st, at, "gpu.unsupported", [`Math.${m}`]);
+          }
+          return;
         }
+        if (m === "abs") {
+          const bRes = bareType(tables, resT);
+          if (
+            e.args.length !== 1 ||
+            (!isGpuFloat(tables, resT) && !isSignedScalar(bRes))
+          ) {
+            refuseGpu(st, at, "gpu.unsupported", ["Math.abs"]);
+          }
+          return;
+        }
+        if (m === "min" || m === "max") {
+          if (e.args.length !== 2 || !isGpuScalar(tables, resT)) {
+            refuseGpu(st, at, "gpu.unsupported", [`Math.${m}`]);
+          }
+          return;
+        }
+        if (m === "pow") {
+          if (e.args.length !== 2 || !isGpuFloat(tables, resT)) {
+            refuseGpu(st, at, "gpu.unsupported", ["Math.pow"]);
+          }
+          return;
+        }
+        if (m === "fma") {
+          if (e.args.length !== 3 || !isGpuFloat(tables, resT)) {
+            refuseGpu(st, at, "gpu.unsupported", ["Math.fma"]);
+          }
+          return;
+        }
+        refuseGpu(st, at, "gpu.hostCall", [`Math.${m}`]);
         return;
       }
       // `GpuBuffer<T>` methods (`get`, `set`, `len`) by receiver type.
@@ -615,9 +757,20 @@ function checkGpuExpr(
           recType !== undefined &&
           gpuBufferElement(tables, recType!) !== undefined
         ) {
+          if (e.callee.object.kind !== "ident") {
+            refuseGpu(st, at, "gpu.unsupported", ["non-parameter GpuBuffer receiver"]);
+            return;
+          }
           checkGpuExpr(tables, instId, st, e.callee.object);
-          if (GPU_BUFFER_METHODS.has(e.callee.name)) return;
-          refuseGpu(st, at, "gpu.hostCall", [`GpuBuffer.${e.callee.name}`]);
+          const m = e.callee.name;
+          if (
+            (m === "len" && e.args.length === 0) ||
+            (m === "get" && e.args.length === 1) ||
+            (m === "set" && e.args.length === 2)
+          ) {
+            return;
+          }
+          refuseGpu(st, at, "gpu.hostCall", [`GpuBuffer.${m}`]);
           return;
         }
       }
@@ -626,7 +779,7 @@ function checkGpuExpr(
         const calleeInst = tables.arenas.instanceOf(calledId);
         const calleeBody = bodyOf(tables.arenas, calleeInst);
         // `std:gpu` intrinsics (`threadIdxX`, `globalIdX`, `barrier`, etc.)
-        if (gpuIntrinsicName(calleeBody) !== undefined) return;
+        if (gpuIntrinsicName(tables, calleeBody) !== undefined) return;
         // `GpuBuffer<T>` methods (`get`, `set`, `len`).
         if (
           calleeBody.owner !== undefined &&
@@ -650,13 +803,6 @@ function checkGpuExpr(
         }
         // User-defined device helper function (checked non-recursively).
         checkGpuHelper(tables, calledId, st, at);
-        return;
-      }
-      // `std:gpu` intrinsics by identifier name when resolved directly.
-      if (
-        e.callee.kind === "ident" &&
-        GPU_INTRINSICS.has(bareName(e.callee.name))
-      ) {
         return;
       }
       // Indirect/dynamic call (closure or function value).
@@ -687,6 +833,7 @@ type GpuLocalSlot = {
 type GpuFnCtx = {
   target: GpuTarget;
   instId: InstanceId;
+  kernelName: string;
   nextReg: i64;
   nextLabel: i64;
   entryLines: string[];
@@ -758,13 +905,18 @@ function collectHelpers(
     for (const calleeId of inst.calls.values()) {
       const cb = bodyOf(tables.arenas, tables.arenas.instanceOf(calleeId));
       if (cb.kernel === true) continue;
-      if (gpuIntrinsicName(cb) !== undefined) continue;
+      if (gpuIntrinsicName(tables, cb) !== undefined) continue;
       if (
         cb.owner !== undefined &&
         gpuBufferElement(tables, cb.owner!) !== undefined
       )
         continue;
-      if (cb.foreign === true || cb.start >= STD_BASE) continue;
+      if (
+        cb.foreign === true ||
+        cb.start >= STD_BASE ||
+        stdModuleAt(tables.files, cb.start) !== undefined
+      )
+        continue;
       if (!seen.has(calleeId)) {
         seen.add(calleeId);
         order.push(calleeId);
@@ -790,7 +942,7 @@ export function emitGpuModule(
     if (body.kernel === true) kernelIds.push(id);
   }
   if (kernelIds.length === 0) {
-    throw catalogued("E1127", "gpu.noKernels", [], 0, 0);
+    throw catalogued("E1128", "gpu.noKernels", [], 0, 0);
   }
   const helperIds = collectHelpers(tables, kernelIds);
   let helperSymbols = new Map<InstanceId, string>();
@@ -926,6 +1078,7 @@ function intrinsicDeclarations(
   return decls;
 }
 
+/** @throws {CompileError} */
 function emitGpuFunction(
   tables: Ref<Tables>,
   instId: InstanceId,
@@ -941,6 +1094,7 @@ function emitGpuFunction(
   let ctx: GpuFnCtx = {
     target,
     instId,
+    kernelName: bodyWritten(body),
     nextReg: 0,
     nextLabel: 0,
     entryLines: [],
@@ -955,7 +1109,10 @@ function emitGpuFunction(
   };
 
   let paramSig: string[] = [];
+  let paramIndex: usize = 0;
   for (const param of body.params) {
+    const idx = paramIndex;
+    paramIndex += 1;
     const local =
       inst.locals.getById(param.id) ?? inst.locals.getById(param.pattern.id);
     if (local === undefined) continue;
@@ -963,8 +1120,8 @@ function emitGpuFunction(
     const pname = sanitizeSymbol(info.name);
     const bufElem = gpuBufferElement(tables, info.type);
     if (bufElem !== undefined) {
-      const ptrReg = `%${pname}.ptr`;
-      const lenReg = `%${pname}.len`;
+      const ptrReg = `%p${idx}_${pname}.ptr`;
+      const lenReg = `%p${idx}_${pname}.len`;
       paramSig.push(`ptr addrspace(1) ${ptrReg}`);
       paramSig.push(`i64 ${lenReg}`);
       ctx.buffers.set(local!, {
@@ -975,8 +1132,8 @@ function emitGpuFunction(
       });
     } else {
       const llvmTy = llvmScalarType(tables, info.type);
-      const argReg = `%${pname}.arg`;
-      const slotReg = `%${pname}.slot`;
+      const argReg = `%p${idx}_${pname}.arg`;
+      const slotReg = `%p${idx}_${pname}.slot`;
       paramSig.push(`${llvmTy} ${argReg}`);
       ctx.entryLines.push(`  ${slotReg} = alloca ${llvmTy}`);
       ctx.bodyLines.push(`  store ${llvmTy} ${argReg}, ptr ${slotReg}`);
@@ -1014,6 +1171,7 @@ function emitGpuFunction(
   return out.join("\n");
 }
 
+/** @throws {CompileError} */
 function emitGpuStmts(
   tables: Ref<Tables>,
   helperSymbols: Ref<Map<InstanceId, string>>,
@@ -1026,6 +1184,7 @@ function emitGpuStmts(
   }
 }
 
+/** @throws {CompileError} */
 function emitGpuStmt(
   tables: Ref<Tables>,
   helperSymbols: Ref<Map<InstanceId, string>>,
@@ -1056,9 +1215,19 @@ function emitGpuStmt(
     }
     case "let": {
       for (const d of s.declarations) {
-        if (d.target.kind !== "ident") continue;
+        if (d.target.kind !== "ident") {
+          throw catalogued(
+            "E1128",
+            "gpu.unsupported",
+            [ctx.kernelName, "destructuring declaration"],
+            d.start,
+            d.end,
+          );
+        }
         const local =
-          inst.locals.getById(d.target.id) ?? inst.locals.getById(d.id);
+          inst.locals.getById(d.target.id) ??
+          inst.locals.getById(d.id) ??
+          (s.declarations.length === 1 ? inst.locals.getById(s.id) : undefined);
         if (local === undefined) {
           if (d.init !== undefined)
             emitGpuExpr(tables, helperSymbols, ctx, d.init);
@@ -1187,7 +1356,13 @@ function emitGpuStmt(
       return;
     }
     default:
-      return;
+      throw catalogued(
+        "E1128",
+        "gpu.unsupported",
+        [ctx.kernelName, s.kind],
+        s.start,
+        s.end,
+      );
   }
 }
 
@@ -1212,6 +1387,14 @@ function convertValue(
   const out = freshReg(ctx, "cvt");
   const fromFloat = fromTy === "float" || fromTy === "double";
   const toFloat = toTy === "float" || toTy === "double";
+  if (toTy === "i1") {
+    if (fromFloat) {
+      emitLine(ctx, `${out} = fcmp one ${fromTy} ${reg}, 0.0`);
+    } else {
+      emitLine(ctx, `${out} = icmp ne ${fromTy} ${reg}, 0`);
+    }
+    return out;
+  }
   if (fromFloat && toFloat) {
     const op = fromTy === "float" ? "fpext" : "fptrunc";
     emitLine(ctx, `${out} = ${op} ${fromTy} ${reg} to ${toTy}`);
@@ -1238,6 +1421,7 @@ function convertValue(
   return out;
 }
 
+/** @throws {CompileError} */
 function emitGpuExpr(
   tables: Ref<Tables>,
   helperSymbols: Ref<Map<InstanceId, string>>,
@@ -1253,8 +1437,17 @@ function emitGpuExpr(
     case "nonNull":
     case "satisfies":
       return emitGpuExpr(tables, helperSymbols, ctx, e.expr);
-    case "int":
+    case "int": {
+      if (llvmTy === "double") {
+        return { reg: `${e.value}.0`, fishType, llvmType: "double" };
+      }
+      if (llvmTy === "float") {
+        const r = freshReg(ctx, "f32");
+        emitLine(ctx, `${r} = fptrunc double ${e.value}.0 to float`);
+        return { reg: r, fishType, llvmType: "float" };
+      }
       return { reg: `${e.value}`, fishType, llvmType: llvmTy };
+    }
     case "float": {
       const lit = formatFloatConst(e.value);
       if (llvmTy === "float") {
@@ -1285,7 +1478,13 @@ function emitGpuExpr(
           };
         }
       }
-      return { reg: llvmZero(llvmTy), fishType, llvmType: llvmTy };
+      throw catalogued(
+        "E1128",
+        "gpu.global",
+        [ctx.kernelName, e.name],
+        e.start,
+        e.end,
+      );
     }
     case "as": {
       const inner = emitGpuExpr(tables, helperSymbols, ctx, e.expr);
@@ -1315,7 +1514,13 @@ function emitGpuExpr(
         emitLine(ctx, `${r} = xor ${v.llvmType} ${v.reg}, -1`);
         return { reg: r, fishType: v.fishType, llvmType: v.llvmType };
       }
-      return v;
+      throw catalogued(
+        "E1128",
+        "gpu.unsupported",
+        [ctx.kernelName, `unary '${e.op}'`],
+        e.start,
+        e.end,
+      );
     }
     case "update": {
       if (e.operand.kind === "ident") {
@@ -1346,7 +1551,13 @@ function emitGpuExpr(
           }
         }
       }
-      return { reg: llvmZero(llvmTy), fishType, llvmType: llvmTy };
+      throw catalogued(
+        "E1128",
+        "gpu.unsupported",
+        [ctx.kernelName, `update '${e.op}'`],
+        e.start,
+        e.end,
+      );
     }
     case "assign": {
       const rhs = emitGpuExpr(tables, helperSymbols, ctx, e.value);
@@ -1374,6 +1585,7 @@ function emitGpuExpr(
               rhsConv,
               slot!.fishType,
               slot!.llvmType,
+              { start: e.start, end: e.end },
             );
             emitLine(ctx, `store ${slot!.llvmType} ${res}, ptr ${slot!.ptrReg}`);
             return {
@@ -1384,7 +1596,13 @@ function emitGpuExpr(
           }
         }
       }
-      return rhs;
+      throw catalogued(
+        "E1128",
+        "gpu.unsupported",
+        [ctx.kernelName, `assignment '${e.op}'`],
+        e.start,
+        e.end,
+      );
     }
     case "binary": {
       if (e.op === "&&" || e.op === "||") {
@@ -1402,15 +1620,24 @@ function emitGpuExpr(
         e.op === ">" ||
         e.op === ">=";
       if (isCmp) {
-        const opType = lhs.fishType;
-        const opLlvm = lhs.llvmType;
-        const rConv = convertValue(tables, ctx, rhs.reg, rhs.fishType, opType);
-        const r = emitCompareOp(ctx, e.op, lhs.reg, rConv, opType, opLlvm);
+        const cmpType = commonCompareType(tables, lhs.fishType, rhs.fishType);
+        const cmpLlvm = llvmScalarType(tables, cmpType);
+        const lConv = convertValue(tables, ctx, lhs.reg, lhs.fishType, cmpType);
+        const rConv = convertValue(tables, ctx, rhs.reg, rhs.fishType, cmpType);
+        const r = emitCompareOp(ctx, e.op, lConv, rConv, cmpType, cmpLlvm);
         return { reg: r, fishType: "boolean", llvmType: "i1" };
       }
       const lConv = convertValue(tables, ctx, lhs.reg, lhs.fishType, fishType);
       const rConv = convertValue(tables, ctx, rhs.reg, rhs.fishType, fishType);
-      const r = emitBinaryOp(ctx, e.op, lConv, rConv, fishType, llvmTy);
+      const r = emitBinaryOp(
+        ctx,
+        e.op,
+        lConv,
+        rConv,
+        fishType,
+        llvmTy,
+        { start: e.start, end: e.end },
+      );
       return { reg: r, fishType, llvmType: llvmTy };
     }
     case "conditional": {
@@ -1452,15 +1679,28 @@ function emitGpuExpr(
           }
         }
       }
-      return { reg: llvmZero(llvmTy), fishType, llvmType: llvmTy };
+      throw catalogued(
+        "E1128",
+        "gpu.unsupported",
+        [ctx.kernelName, `member '.${e.name}'`],
+        e.start,
+        e.end,
+      );
     }
     case "call":
       return emitGpuCall(tables, helperSymbols, ctx, e, fishType, llvmTy);
     default:
-      return { reg: llvmZero(llvmTy), fishType, llvmType: llvmTy };
+      throw catalogued(
+        "E1128",
+        "gpu.unsupported",
+        [ctx.kernelName, e.kind],
+        e.start,
+        e.end,
+      );
   }
 }
 
+/** @throws {CompileError} */
 function emitShortCircuit(
   tables: Ref<Tables>,
   helperSymbols: Ref<Map<InstanceId, string>>,
@@ -1492,6 +1732,7 @@ function emitShortCircuit(
   return { reg: out, fishType: "boolean", llvmType: "i1" };
 }
 
+/** @throws {CompileError} */
 function emitBinaryOp(
   ctx: Mut<GpuFnCtx>,
   op: string,
@@ -1499,6 +1740,7 @@ function emitBinaryOp(
   rhs: string,
   fishType: Type,
   llvmTy: string,
+  at: Ref<Span>,
 ): string {
   const r = freshReg(ctx, "op");
   const isF = llvmTy === "float" || llvmTy === "double";
@@ -1522,8 +1764,13 @@ function emitBinaryOp(
         instName = "frem";
         break;
       default:
-        instName = "fadd";
-        break;
+        throw catalogued(
+          "E1128",
+          "gpu.unsupported",
+          [ctx.kernelName, `operator '${op}'`],
+          at.start,
+          at.end,
+        );
     }
   } else {
     switch (op) {
@@ -1561,8 +1808,13 @@ function emitBinaryOp(
         instName = "lshr";
         break;
       default:
-        instName = "add";
-        break;
+        throw catalogued(
+          "E1128",
+          "gpu.unsupported",
+          [ctx.kernelName, `operator '${op}'`],
+          at.start,
+          at.end,
+        );
     }
   }
   emitLine(ctx, `${r} = ${instName} ${llvmTy} ${lhs}, ${rhs}`);
@@ -1589,7 +1841,7 @@ function emitCompareOp(
         break;
       case "!==":
       case "!=":
-        pred = "one";
+        pred = "une";
         break;
       case "<":
         pred = "olt";
@@ -1746,6 +1998,7 @@ function emitGpuIntrinsicCall(ctx: Mut<GpuFnCtx>, name: string): GpuVal {
   return { reg: tr, fishType: "u32", llvmType: "i32" };
 }
 
+/** @throws {CompileError} */
 function emitGpuCall(
   tables: Ref<Tables>,
   helperSymbols: Ref<Map<InstanceId, string>>,
@@ -1755,7 +2008,13 @@ function emitGpuCall(
   llvmTy: string,
 ): GpuVal {
   if (e.kind !== "call") {
-    return { reg: llvmZero(llvmTy), fishType, llvmType: llvmTy };
+    throw catalogued(
+      "E1128",
+      "gpu.unsupported",
+      [ctx.kernelName, e.kind],
+      e.start,
+      e.end,
+    );
   }
   const inst = tables.arenas.instanceOf(ctx.instId);
   // `Math.*` pure scalar math intrinsics.
@@ -1765,55 +2024,54 @@ function emitGpuCall(
     e.callee.object.name === "Math"
   ) {
     const m = e.callee.name;
+    const isF = llvmTy === "float" || llvmTy === "double";
     const fSuffix = llvmTy === "float" ? "f32" : "f64";
-    if (
-      (m === "sqrt" ||
-        m === "abs" ||
-        m === "floor" ||
-        m === "ceil" ||
-        m === "sin" ||
-        m === "cos" ||
-        m === "exp" ||
-        m === "log") &&
-      e.args.length === 1
-    ) {
+    if (GPU_MATH_UNARY_FLOAT.has(m) && e.args.length === 1 && isF) {
       const a0 = emitGpuExpr(tables, helperSymbols, ctx, e.args[0]!);
       const a0c = convertValue(tables, ctx, a0.reg, a0.fishType, fishType);
-      const irName = m === "abs" ? "fabs" : m;
-      const decl = `declare ${llvmTy} @llvm.${irName}.${fSuffix}(${llvmTy}) nounwind readnone`;
+      const decl = `declare ${llvmTy} @llvm.${m}.${fSuffix}(${llvmTy}) nounwind readnone`;
       ctx.usedMath.add(decl);
       const r = freshReg(ctx, m);
-      emitLine(ctx, `${r} = call ${llvmTy} @llvm.${irName}.${fSuffix}(${llvmTy} ${a0c})`);
+      emitLine(ctx, `${r} = call ${llvmTy} @llvm.${m}.${fSuffix}(${llvmTy} ${a0c})`);
       return { reg: r, fishType, llvmType: llvmTy };
     }
-    if ((m === "min" || m === "max" || m === "pow") && e.args.length === 2) {
+    if (m === "abs" && e.args.length === 1) {
+      const a0 = emitGpuExpr(tables, helperSymbols, ctx, e.args[0]!);
+      const a0c = convertValue(tables, ctx, a0.reg, a0.fishType, fishType);
+      if (isF) {
+        const decl = `declare ${llvmTy} @llvm.fabs.${fSuffix}(${llvmTy}) nounwind readnone`;
+        ctx.usedMath.add(decl);
+        const r = freshReg(ctx, "abs");
+        emitLine(ctx, `${r} = call ${llvmTy} @llvm.fabs.${fSuffix}(${llvmTy} ${a0c})`);
+        return { reg: r, fishType, llvmType: llvmTy };
+      }
+      if (isSignedScalar(fishType)) {
+        const neg = freshReg(ctx, "neg");
+        const isNeg = freshReg(ctx, "isneg");
+        const r = freshReg(ctx, "iabs");
+        emitLine(ctx, `${neg} = sub ${llvmTy} 0, ${a0c}`);
+        emitLine(ctx, `${isNeg} = icmp slt ${llvmTy} ${a0c}, 0`);
+        emitLine(ctx, `${r} = select i1 ${isNeg}, ${llvmTy} ${neg}, ${llvmTy} ${a0c}`);
+        return { reg: r, fishType, llvmType: llvmTy };
+      }
+    }
+    if ((m === "min" || m === "max") && e.args.length === 2) {
       const a0 = emitGpuExpr(tables, helperSymbols, ctx, e.args[0]!);
       const a1 = emitGpuExpr(tables, helperSymbols, ctx, e.args[1]!);
       const a0c = convertValue(tables, ctx, a0.reg, a0.fishType, fishType);
       const a1c = convertValue(tables, ctx, a1.reg, a1.fishType, fishType);
-      if (m === "pow") {
-        const decl = `declare ${llvmTy} @llvm.pow.${fSuffix}(${llvmTy}, ${llvmTy}) nounwind readnone`;
-        ctx.usedMath.add(decl);
-        const r = freshReg(ctx, "pow");
-        emitLine(
-          ctx,
-          `${r} = call ${llvmTy} @llvm.pow.${fSuffix}(${llvmTy} ${a0c}, ${llvmTy} ${a1c})`,
-        );
-        return { reg: r, fishType, llvmType: llvmTy };
-      }
-      const pred =
-        llvmTy === "float" || llvmTy === "double"
+      const pred = isF
+        ? m === "min"
+          ? "olt"
+          : "ogt"
+        : isSignedScalar(fishType)
           ? m === "min"
-            ? "olt"
-            : "ogt"
-          : isSignedScalar(fishType)
-            ? m === "min"
-              ? "slt"
-              : "sgt"
-            : m === "min"
-              ? "ult"
-              : "ugt";
-      const cmpOp = llvmTy === "float" || llvmTy === "double" ? "fcmp" : "icmp";
+            ? "slt"
+            : "sgt"
+          : m === "min"
+            ? "ult"
+            : "ugt";
+      const cmpOp = isF ? "fcmp" : "icmp";
       const cmp = freshReg(ctx, "mm.cmp");
       const sel = freshReg(ctx, m);
       emitLine(ctx, `${cmp} = ${cmpOp} ${pred} ${llvmTy} ${a0c}, ${a1c}`);
@@ -1823,7 +2081,21 @@ function emitGpuCall(
       );
       return { reg: sel, fishType, llvmType: llvmTy };
     }
-    if (m === "fma" && e.args.length === 3) {
+    if (m === "pow" && e.args.length === 2 && isF) {
+      const a0 = emitGpuExpr(tables, helperSymbols, ctx, e.args[0]!);
+      const a1 = emitGpuExpr(tables, helperSymbols, ctx, e.args[1]!);
+      const a0c = convertValue(tables, ctx, a0.reg, a0.fishType, fishType);
+      const a1c = convertValue(tables, ctx, a1.reg, a1.fishType, fishType);
+      const decl = `declare ${llvmTy} @llvm.pow.${fSuffix}(${llvmTy}, ${llvmTy}) nounwind readnone`;
+      ctx.usedMath.add(decl);
+      const r = freshReg(ctx, "pow");
+      emitLine(
+        ctx,
+        `${r} = call ${llvmTy} @llvm.pow.${fSuffix}(${llvmTy} ${a0c}, ${llvmTy} ${a1c})`,
+      );
+      return { reg: r, fishType, llvmType: llvmTy };
+    }
+    if (m === "fma" && e.args.length === 3 && isF) {
       const a0 = emitGpuExpr(tables, helperSymbols, ctx, e.args[0]!);
       const a1 = emitGpuExpr(tables, helperSymbols, ctx, e.args[1]!);
       const a2 = emitGpuExpr(tables, helperSymbols, ctx, e.args[2]!);
@@ -1839,6 +2111,13 @@ function emitGpuCall(
       );
       return { reg: r, fishType, llvmType: llvmTy };
     }
+    throw catalogued(
+      "E1128",
+      "gpu.unsupported",
+      [ctx.kernelName, `Math.${m}`],
+      e.start,
+      e.end,
+    );
   }
 
   // `GpuBuffer<T>` methods (`get`, `set`, `len`) by receiver local.
@@ -1848,7 +2127,7 @@ function emitGpuCall(
       const buf = ctx.buffers.get(bufLocal!);
       if (buf !== undefined) {
         const method = e.callee.name;
-        if (method === "len") {
+        if (method === "len" && e.args.length === 0) {
           return { reg: buf!.lenReg, fishType: "usize", llvmType: "i64" };
         }
         if (method === "get" && e.args.length === 1) {
@@ -1892,79 +2171,15 @@ function emitGpuCall(
 
   const calledId = inst.calls.get(e);
   if (calledId === undefined) {
-    if (
-      e.callee.kind === "ident" &&
-      GPU_INTRINSICS.has(bareName(e.callee.name))
-    ) {
-      return emitGpuIntrinsicCall(ctx, bareName(e.callee.name));
-    }
-    return { reg: llvmZero(llvmTy), fishType, llvmType: llvmTy };
+    throw catalogued("E1128", "gpu.closure", [ctx.kernelName], e.start, e.end);
   }
   const calleeInst = tables.arenas.instanceOf(calledId);
   const calleeBody = bodyOf(tables.arenas, calleeInst);
 
   // `std:gpu` intrinsics.
-  const intrinsic = gpuIntrinsicName(calleeBody);
+  const intrinsic = gpuIntrinsicName(tables, calleeBody);
   if (intrinsic !== undefined) {
     return emitGpuIntrinsicCall(ctx, intrinsic!);
-  }
-
-  // `GpuBuffer<T>` methods (`get`, `set`, `len`).
-  if (
-    calleeBody.owner !== undefined &&
-    gpuBufferElement(tables, calleeBody.owner!) !== undefined &&
-    e.callee.kind === "member" &&
-    e.callee.object.kind === "ident"
-  ) {
-    const bufLocal = inst.locals.getById(e.callee.object.id);
-    if (bufLocal !== undefined) {
-      const buf = ctx.buffers.get(bufLocal!);
-      if (buf !== undefined) {
-        const dot = calleeBody.name.lastIndexOf(".");
-        const method =
-          dot >= 0
-            ? calleeBody.name.slice((dot + 1) as i64)
-            : calleeBody.name;
-        if (method === "len") {
-          return { reg: buf!.lenReg, fishType: "usize", llvmType: "i64" };
-        }
-        if (method === "get" && e.args.length === 1) {
-          const idx = emitGpuExpr(tables, helperSymbols, ctx, e.args[0]!);
-          const idx64 = convertValue(tables, ctx, idx.reg, idx.fishType, "usize");
-          const gep = freshReg(ctx, "gep");
-          const val = freshReg(ctx, "buf.ld");
-          emitLine(
-            ctx,
-            `${gep} = getelementptr inbounds ${buf!.llvmElemType}, ptr addrspace(1) ${buf!.ptrReg}, i64 ${idx64}`,
-          );
-          emitLine(
-            ctx,
-            `${val} = load ${buf!.llvmElemType}, ptr addrspace(1) ${gep}`,
-          );
-          return {
-            reg: val,
-            fishType: buf!.elemType,
-            llvmType: buf!.llvmElemType,
-          };
-        }
-        if (method === "set" && e.args.length === 2) {
-          const idx = emitGpuExpr(tables, helperSymbols, ctx, e.args[0]!);
-          const val = emitGpuExpr(tables, helperSymbols, ctx, e.args[1]!);
-          const idx64 = convertValue(tables, ctx, idx.reg, idx.fishType, "usize");
-          const valConv = convertValue(tables, ctx, val.reg, val.fishType, buf!.elemType);
-          const gep = freshReg(ctx, "gep");
-          emitLine(
-            ctx,
-            `${gep} = getelementptr inbounds ${buf!.llvmElemType}, ptr addrspace(1) ${buf!.ptrReg}, i64 ${idx64}`,
-          );
-          emitLine(
-            ctx,
-            `store ${buf!.llvmElemType} ${valConv}, ptr addrspace(1) ${gep}`,
-          );
-          return { reg: "", fishType: "void", llvmType: "void" };
-        }
-      }
-    }
   }
 
   // User-defined device helper call.
@@ -1973,7 +2188,9 @@ function emitGpuCall(
     let callArgs: string[] = [];
     for (let i: usize = 0; i < e.args.length && i < calleeBody.params.length; i++) {
       const argExpr: Ref<Expr> = e.args[i]!;
-      const pLocal = calleeInst.locals.getById(calleeBody.params[i]!.id);
+      const pLocal =
+        calleeInst.locals.getById(calleeBody.params[i]!.id) ??
+        calleeInst.locals.getById(calleeBody.params[i]!.pattern.id);
       if (pLocal !== undefined) {
         const pInfo = tables.arenas.localOf(pLocal!);
         if (
@@ -2005,7 +2222,13 @@ function emitGpuCall(
     return { reg: res, fishType: calleeInst.returns, llvmType: retTy };
   }
 
-  return { reg: llvmZero(llvmTy), fishType, llvmType: llvmTy };
+  throw catalogued(
+    "E1128",
+    "gpu.hostCall",
+    [ctx.kernelName, bodyWritten(calleeBody)],
+    e.start,
+    e.end,
+  );
 }
 
 // --- Optional Backend Compilation via `llc` ---

@@ -4333,6 +4333,12 @@ function emitGpuFile(
         writeFileSync(written, compiled.output);
         return 0;
       }
+      if (compiled.tool !== "") {
+        console.error(
+          `fishc build: '--emit-ptx' could not compile PTX: ${compiled.error}`,
+        );
+        return 1;
+      }
       writeFileSync(written, mod.ir);
       return 0;
     }

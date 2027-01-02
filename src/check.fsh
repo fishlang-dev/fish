@@ -6883,14 +6883,14 @@ class Checker
       if (b.kernel !== true) continue;
       const f = cloneSignature(b);
       if (id === mainId || f.name === "main")
-        throw catalogued("E1127", "gpu.main", [], f.start, f.end);
+        throw catalogued("E1128", "gpu.main", [], f.start, f.end);
       if (f.typeParams !== undefined && f.typeParams!.length > 0)
-        throw catalogued("E1127", "gpu.generic", [f.name], f.start, f.end);
+        throw catalogued("E1128", "gpu.generic", [f.name], f.start, f.end);
       if (f.async === true)
-        throw catalogued("E1127", "gpu.async", [f.name, "async"], f.start, f.end);
+        throw catalogued("E1128", "gpu.async", [f.name, "async"], f.start, f.end);
       if (f.generator === true)
         throw catalogued(
-          "E1127",
+          "E1128",
           "gpu.async",
           [f.name, "generator"],
           f.start,
@@ -6898,7 +6898,7 @@ class Checker
         );
       if (f.throws !== undefined)
         throw catalogued(
-          "E1127",
+          "E1128",
           "gpu.exception",
           [f.name, "throws"],
           f.start,

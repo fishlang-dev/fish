@@ -1,4 +1,4 @@
-// Unit tests for `@kernel` GPU functions, static validation (`E1127`), NVPTX and SPIR-V
+// Unit tests for `@kernel` GPU functions, static validation (`E1128`), NVPTX and SPIR-V
 // LLVM IR codegen, real `llc` PTX/SPIR-V lowering, and `std:gpu` typed `GpuBuffer<T>`
 // deterministic CPU fallback execution.
 import { spawnSync } from "std:child_process";
@@ -49,7 +49,9 @@ function emitGpuIr(src: string, target: GpuTarget): string {
   return ir;
 }
 
-function compileAndRunHost(src: string): string {
+function compileAndRunHostStatus(
+  src: string,
+): { status: i64; stdout: string; stderr: string } {
   let ir = "";
   try {
     let compilation = newCompilation(cachedSession());
@@ -67,7 +69,9 @@ function compileAndRunHost(src: string): string {
   } catch (e) {
     assert(false, `host compile failed: ${e.message}`);
   }
-  let out = "";
+  let status: i64 = -1;
+  let stdout = "";
+  let stderr = "";
   try {
     const dir = mkdtempSync(join(tmpdir(), "fish-gpu-host-"));
     try {
@@ -92,19 +96,25 @@ function compileAndRunHost(src: string): string {
         `clang failed:\n${new TextDecoder().decode(cc.stderr)}`,
       );
       const run = spawnSync(binPath, []);
-      const errOut = new TextDecoder().decode(run.stderr);
-      assert(
-        run.status === 0,
-        `program exited with ${run.status ?? -1}:\n${errOut}`,
-      );
-      out = new TextDecoder().decode(run.stdout);
+      status = run.status ?? -1;
+      stdout = new TextDecoder().decode(run.stdout);
+      stderr = new TextDecoder().decode(run.stderr);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   } catch (e) {
     assert(false, `host run io error: ${e.message}`);
   }
-  return out;
+  return { status, stdout, stderr };
+}
+
+function compileAndRunHost(src: string): string {
+  const res = compileAndRunHostStatus(src);
+  assert(
+    res.status === 0,
+    `program exited with ${res.status}:\n${res.stderr}`,
+  );
+  return res.stdout;
 }
 
 const VALID_KERNELS_SRC = `
@@ -157,11 +167,11 @@ test("valid @kernel functions pass validation", () => {
   const err = checkError(VALID_KERNELS_SRC);
   assert(
     err === undefined,
-    `expected no error, got: ${err?.message ?? ""} [${err?.start ?? 0}..${err?.end ?? 0}] -> '${err !== undefined ? VALID_KERNELS_SRC.slice(err!.start as i64, err!.end as i64) : ""}'`,
+    `expected no error, got: ${err?.message ?? ""} [${err?.start ?? 0}..${err?.end ?? 0}]`,
   );
 });
 
-test("@kernel rejects heap allocation, strings, closures, syscalls, throws, recursion, and bad signatures", () => {
+test("@kernel rejects heap allocation, strings, closures, syscalls, throws, recursion, globals, kernel calls, aliases, and bad ops", () => {
   // Heap array literal
   const errArray = checkError(`
 import { GpuBuffer, globalIdX } from "std:gpu";
@@ -174,7 +184,7 @@ function badArray(out: Mut<GpuBuffer<i32>>): void {
 function main(): void {}
 `);
   assert(errArray !== undefined, "expected array literal to be rejected");
-  same(errArray!.code, "E1127", "array literal error code");
+  same(errArray!.code, "E1128", "array literal error code");
 
   // String literal
   const errStr = checkError(`
@@ -187,7 +197,7 @@ function badStr(_out: Mut<GpuBuffer<i32>>): void {
 function main(): void {}
 `);
   assert(errStr !== undefined, "expected string to be rejected");
-  same(errStr!.code, "E1127", "string error code");
+  same(errStr!.code, "E1128", "string error code");
 
   // Closure
   const errClosure = checkError(`
@@ -200,7 +210,7 @@ function badClosure(_out: Mut<GpuBuffer<i32>>): void {
 function main(): void {}
 `);
   assert(errClosure !== undefined, "expected closure to be rejected");
-  same(errClosure!.code, "E1127", "closure error code");
+  same(errClosure!.code, "E1128", "closure error code");
 
   // Syscall / console.log
   const errSyscall = checkError(`
@@ -212,7 +222,7 @@ function badLog(_out: Mut<GpuBuffer<i32>>): void {
 function main(): void {}
 `);
   assert(errSyscall !== undefined, "expected console.log to be rejected");
-  same(errSyscall!.code, "E1127", "syscall error code");
+  same(errSyscall!.code, "E1128", "syscall error code");
 
   // Throw / throws
   const errThrow = checkError(`
@@ -224,7 +234,7 @@ function badThrow(_out: Mut<GpuBuffer<i32>>): void throws Error {
 function main(): void {}
 `);
   assert(errThrow !== undefined, "expected throw/throws to be rejected");
-  same(errThrow!.code, "E1127", "throws error code");
+  same(errThrow!.code, "E1128", "throws error code");
 
   // Direct recursion via helper
   const errRec = checkError(`
@@ -241,7 +251,86 @@ function badRec(out: Mut<GpuBuffer<i32>>): void {
 function main(): void {}
 `);
   assert(errRec !== undefined, "expected recursion to be rejected");
-  same(errRec!.code, "E1127", "recursion error code");
+  same(errRec!.code, "E1128", "recursion error code");
+
+  // Mutual recursion via helpers
+  const errMutRec = checkError(`
+import { GpuBuffer, globalIdX } from "std:gpu";
+function isEven(n: i32): i32 {
+  if (n <= 0) return 1;
+  return isOdd(n - 1);
+}
+function isOdd(n: i32): i32 {
+  if (n <= 0) return 0;
+  return isEven(n - 1);
+}
+@kernel
+function badMutRec(out: Mut<GpuBuffer<i32>>): void {
+  const i = globalIdX() as usize;
+  out.set(i, isEven(4));
+}
+function main(): void {}
+`);
+  assert(errMutRec !== undefined, "expected mutual recursion to be rejected");
+  same(errMutRec!.code, "E1128", "mutual recursion error code");
+
+  // Global variable read inside kernel
+  const errGlobal = checkError(`
+import { GpuBuffer, globalIdX } from "std:gpu";
+const GLOBAL_BIAS: i32 = 7;
+@kernel
+function badGlobal(out: Mut<GpuBuffer<i32>>): void {
+  const i = globalIdX() as usize;
+  out.set(i, GLOBAL_BIAS);
+}
+function main(): void {}
+`);
+  assert(errGlobal !== undefined, "expected global read to be rejected");
+  same(errGlobal!.code, "E1128", "global read error code");
+
+  // Kernel-to-kernel call
+  const errKernelCall = checkError(`
+import { GpuBuffer, globalIdX } from "std:gpu";
+@kernel
+function innerKernel(out: Mut<GpuBuffer<i32>>): void {
+  const i = globalIdX() as usize;
+  out.set(i, 1);
+}
+@kernel
+function outerKernel(out: Mut<GpuBuffer<i32>>): void {
+  innerKernel(out);
+}
+function main(): void {}
+`);
+  assert(errKernelCall !== undefined, "expected kernel-to-kernel call to be rejected");
+  same(errKernelCall!.code, "E1128", "kernel-to-kernel error code");
+
+  // Local GpuBuffer alias
+  const errAlias = checkError(`
+import { GpuBuffer, globalIdX } from "std:gpu";
+@kernel
+function badAlias(a: Ref<GpuBuffer<f32>>, out: Mut<GpuBuffer<f32>>): void {
+  const localBuf: Ref<GpuBuffer<f32>> = a;
+  const i = globalIdX() as usize;
+  out.set(i, localBuf.get(i));
+}
+function main(): void {}
+`);
+  assert(errAlias !== undefined, "expected local GpuBuffer alias to be rejected");
+  same(errAlias!.code, "E1128", "local GpuBuffer alias error code");
+
+  // Unsupported binary operator `**`
+  const errPowOp = checkError(`
+import { GpuBuffer, globalIdX } from "std:gpu";
+@kernel
+function badPowOp(out: Mut<GpuBuffer<i64>>): void {
+  const i = globalIdX() as usize;
+  out.set(i, 2 ** 3);
+}
+function main(): void {}
+`);
+  assert(errPowOp !== undefined, "expected ** operator to be rejected");
+  same(errPowOp!.code, "E1128", "** operator error code");
 
   // Non-void return type
   const errRet = checkError(`
@@ -252,7 +341,7 @@ function badRet(x: i32): i32 {
 function main(): void {}
 `);
   assert(errRet !== undefined, "expected non-void kernel return to be rejected");
-  same(errRet!.code, "E1127", "non-void return error code");
+  same(errRet!.code, "E1128", "non-void return error code");
 
   // Unsupported parameter type (string)
   const errParam = checkError(`
@@ -261,7 +350,7 @@ function badParam(_s: string): void {}
 function main(): void {}
 `);
   assert(errParam !== undefined, "expected string parameter to be rejected");
-  same(errParam!.code, "E1127", "string param error code");
+  same(errParam!.code, "E1128", "string param error code");
 });
 
 test("emits valid NVPTX LLVM IR with ptx_kernel, addrspace(1), nvvm intrinsics, and !nvvm.annotations", () => {
@@ -349,7 +438,72 @@ test("emits valid SPIR-V LLVM IR with spir_kernel, addrspace(1), and SPIR-V buil
   }
 });
 
-test("typed GpuBuffer<T> CPU fallback executes vector add, saxpy, dot product, and 3D grid", () => {
+test("control flow, Math.sqrt, Math.fma, fcmp une (NaN !== NaN), and indexed params compile cleanly via llc", () => {
+  const src = `
+import { GpuBuffer, globalIdX } from "std:gpu";
+
+@kernel
+function mathAndLoops(
+  x: Ref<GpuBuffer<f64>>,
+  out: Mut<GpuBuffer<f64>>,
+  n: u32,
+  _a: i32,
+  _b: i32,
+): void {
+  const i = globalIdX();
+  if (i >= n) return;
+  const idx = i as usize;
+  let acc: f64 = 0;
+  let k: u32 = 0;
+  while (k < 4) {
+    acc += x.get(idx);
+    k += 1;
+  }
+  for (let j: u32 = 0; j < 2; j += 1) {
+    acc = Math.sqrt(acc + 1.0);
+  }
+  // NaN !== NaN must lower to fcmp une
+  if (acc !== acc) {
+    acc = 0.0;
+  }
+  out.set(idx, acc);
+}
+
+function main(): void {}
+`;
+  const ptxIr = emitGpuIr(src, "ptx");
+  assert(ptxIr.includes("fcmp une double"), "expected fcmp une for float !==");
+  assert(ptxIr.includes("@llvm.sqrt.f64"), "expected @llvm.sqrt.f64 intrinsic");
+  assert(ptxIr.includes("%p3__a.arg"), "expected indexed SSA name for _a param");
+  assert(ptxIr.includes("%p4__b.arg"), "expected indexed SSA name for _b param");
+
+  const spirvIr = emitGpuIr(src, "spirv");
+  assert(spirvIr.includes("fcmp une double"), "expected fcmp une in SPIR-V IR");
+  assert(spirvIr.includes("@llvm.sqrt.f64"), "expected @llvm.sqrt.f64 in SPIR-V IR");
+
+  if (findLlvmLlc() !== undefined) {
+    const ptxRes = compileGpuIrToPtx(ptxIr, "sm_80");
+    assert(ptxRes.ok, `llc NVPTX failed on mathAndLoops: ${ptxRes.error}`);
+    assert(
+      ptxRes.output.includes(".visible .entry mathAndLoops"),
+      "PTX missing mathAndLoops entry",
+    );
+    try {
+      const dir = mkdtempSync(join(tmpdir(), "fish-gpu-spv-loops-"));
+      try {
+        const spvPath = join(dir, "loops.spv");
+        const spvRes = compileGpuIrToSpirvObj(spirvIr, spvPath);
+        assert(spvRes.ok, `llc SPIR-V failed on mathAndLoops: ${spvRes.error}`);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    } catch (e) {
+      assert(false, `SPIR-V loops test IO error: ${e.message}`);
+    }
+  }
+});
+
+test("typed GpuBuffer<T> CPU fallback executes vector add, saxpy, dot product, 3D grid, nested launches, and bounds checks", () => {
   const out = compileAndRunHost(`
 import {
   GpuBuffer,
@@ -455,11 +609,38 @@ function main(): void {
     fill2D(gridOut, 3);
   });
   console.log("grid", gridOut.get(0), gridOut.get(2), gridOut.get(3), gridOut.get(5));
+
+  // 5. Nested launch preserves outer thread-local coordinates
+  let nestedSum: u32 = 0;
+  launchKernel1D(1, 3, () => {
+    const outerBefore = globalIdX();
+    launchKernel1D(1, 2, () => {
+      const _inner = globalIdX();
+    });
+    const outerAfter = globalIdX();
+    assert(outerBefore === outerAfter, "nested launch clobbered outer globalIdX");
+    nestedSum += outerAfter;
+  });
+  console.log("nested", nestedSum);
 }
 `);
   same(
     out.trim(),
-    "add 11 33 55\nsaxpy 2.5 5.5 11.5\ndot 70\ngrid 0 2 10 12",
+    "add 11 33 55\nsaxpy 2.5 5.5 11.5\ndot 70\ngrid 0 2 10 12\nnested 3",
     "CPU fallback kernel results",
+  );
+
+  // 6. Out-of-bounds GpuBuffer.get panics cleanly
+  const oobGet = compileAndRunHostStatus(`
+import { GpuBuffer } from "std:gpu";
+function main(): void {
+  const b = GpuBuffer.zerosI32(2);
+  console.log(b.get(5));
+}
+`);
+  assert(oobGet.status !== 0, "expected out-of-bounds GpuBuffer.get to fail");
+  assert(
+    oobGet.stderr.includes("GpuBuffer.get index out of bounds"),
+    `expected bounds panic message, got: ${oobGet.stderr}`,
   );
 });

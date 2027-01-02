@@ -1109,7 +1109,7 @@ To fix it, pass any needed authority explicitly as typed capability parameters (
     title:
       "an invalid @states union: one that isn't a type alias of a union of classes its file declares",
   },
-  E1127: {
+  E1128: {
     title:
       "an invalid @kernel function: one with unsupported GPU parameter or return types, heap allocation, strings, closures, exceptions, syscalls, or recursion",
   },
