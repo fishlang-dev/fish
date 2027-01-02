@@ -69,6 +69,9 @@ export class CheckedBodyTransfer {
   bodyId: BodyId;
   instance: Instance;
   locals: LocalTransfer[];
+  changedLocals: LocalId[];
+  constableLocals: LocalId[];
+  declarations: usize[];
   callTargets: CallTargetDesc[];
   tree: Stmt[];
   params: Param[];
@@ -79,6 +82,9 @@ export class CheckedBodyTransfer {
     bodyId: BodyId,
     instance: Instance,
     locals: LocalTransfer[],
+    changedLocals: LocalId[],
+    constableLocals: LocalId[],
+    declarations: usize[],
     callTargets: CallTargetDesc[],
     tree: Stmt[],
     params: Param[],
@@ -88,6 +94,9 @@ export class CheckedBodyTransfer {
     this.bodyId = bodyId;
     this.instance = instance;
     this.locals = locals;
+    this.changedLocals = changedLocals;
+    this.constableLocals = constableLocals;
+    this.declarations = declarations;
     this.callTargets = callTargets;
     this.tree = tree;
     this.params = params;
@@ -352,7 +361,7 @@ export function reinternWorkerType(
     );
     if (of === undefined) return undefined;
     made = mainTyping.interiorType(rec.which, of);
-  } else if (rec.kind === "handle") {
+  } else if (rec.kind === "handle" && rec.joined === undefined) {
     const gives = reinternWorkerType(
       rec.gives,
       baseTypeCount,
@@ -373,7 +382,14 @@ export function reinternWorkerType(
       if (throws === undefined) return undefined;
     }
     made = mainTyping.handleType(gives, throws);
-  } else if (rec.kind === "object" && rec.rest === undefined) {
+  } else if (
+    rec.kind === "object" &&
+    rec.rest === undefined &&
+    rec.tuple !== true &&
+    rec.match !== true &&
+    rec.required === undefined &&
+    rec.shape === undefined
+  ) {
     let fields: Field[] = [];
     for (const f of rec.fields) {
       const ft = reinternWorkerType(
@@ -393,7 +409,7 @@ export function reinternWorkerType(
       rec.version,
       rec.strict === true,
     );
-  } else if (rec.kind === "union") {
+  } else if (rec.kind === "union" && rec.unknown !== true) {
     let members: Type[] = [];
     for (const m of rec.members) {
       const mt = reinternWorkerType(
@@ -447,12 +463,19 @@ export function canReinternWorkerType(
     ok = canReinternWorkerType(rec.to, baseTypeCount, extraTypes, seen);
   } else if (rec.kind === "shared" || rec.kind === "interior") {
     ok = canReinternWorkerType(rec.of, baseTypeCount, extraTypes, seen);
-  } else if (rec.kind === "handle") {
+  } else if (rec.kind === "handle" && rec.joined === undefined) {
     ok =
       canReinternWorkerType(rec.gives, baseTypeCount, extraTypes, seen) &&
       (rec.throws === undefined ||
         canReinternWorkerType(rec.throws, baseTypeCount, extraTypes, seen));
-  } else if (rec.kind === "object" && rec.rest === undefined) {
+  } else if (
+    rec.kind === "object" &&
+    rec.rest === undefined &&
+    rec.tuple !== true &&
+    rec.match !== true &&
+    rec.required === undefined &&
+    rec.shape === undefined
+  ) {
     ok = true;
     for (const f of rec.fields) {
       if (!canReinternWorkerType(f.type, baseTypeCount, extraTypes, seen)) {
@@ -460,7 +483,7 @@ export function canReinternWorkerType(
         break;
       }
     }
-  } else if (rec.kind === "union") {
+  } else if (rec.kind === "union" && rec.unknown !== true) {
     ok = true;
     for (const m of rec.members) {
       if (!canReinternWorkerType(m, baseTypeCount, extraTypes, seen)) {

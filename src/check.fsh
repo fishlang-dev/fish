@@ -6174,7 +6174,73 @@ class Checker
       t.fileCalls.ids().length +
       t.syncFileCalls.ids().length +
       t.jsEvaluations.ids().length +
-      t.exitHooks.ids().length
+      t.exitHooks.ids().length +
+      t.cGlobalUses.ids().length +
+      t.threadLocalUses.ids().length +
+      t.cCallbacks.ids().length +
+      t.cssUsed.size +
+      t.numericAs.ids().length +
+      t.selfCalls.ids().length +
+      t.heldUntil.ids().length +
+      t.destructuredParts.ids().length +
+      t.earlyReads.size +
+      t.liftedFunctions.ids().length +
+      t.nestedFunctions.ids().length +
+      t.nestedMarks.size +
+      t.nestedBindings.size +
+      t.nestedUsed.size +
+      t.dictCalls.ids().length +
+      t.dictAs.ids().length +
+      t.forInKeys.ids().length +
+      t.objectReads.ids().length +
+      t.ofElements.ids().length +
+      t.substituted.ids().length +
+      t.filling.ids().length +
+      t.jsThrowing.ids().length +
+      t.jsAccessors.ids().length +
+      t.jsOptionalOf.ids().length +
+      t.keyed.size +
+      t.numberKeys.size +
+      t.symbolKeys.size +
+      t.loopParts.ids().length +
+      t.insertedAfter.ids().length +
+      t.wrappedIn.ids().length +
+      t.unusedDefaults.ids().length +
+      t.unwrapped.size +
+      t.placesActedOn.size +
+      t.droppedDefaults.size +
+      t.timerMains.ids().length +
+      t.dynCalls.ids().length +
+      t.optionalCalls.ids().length +
+      t.presenceTests.ids().length +
+      t.weakTests.size +
+      t.kindTests.ids().length +
+      t.typeofChains.size +
+      t.patternTests.ids().length +
+      t.keyTests.ids().length +
+      t.ownKeyTests.ids().length +
+      t.bigWraps.ids().length +
+      t.symbolCalls.ids().length +
+      t.defaulted.ids().length +
+      t.fallbacks.ids().length +
+      t.declaredTypes.ids().length +
+      t.renamed.ids().length +
+      t.prologues.ids().length +
+      t.arrowValues.ids().length +
+      t.presetTypes.ids().length +
+      t.parsedQuotes.ids().length +
+      t.stringArrays.size +
+      t.constants.size +
+      t.disposers.size +
+      t.jsonDefaults.size +
+      t.toJsons.size +
+      t.disposing.length +
+      t.dynMembers.size +
+      t.comptimeDyns.size +
+      t.unknownJson.length +
+      t.dynSets.length +
+      t.dynNarrower.length +
+      t.dynTests.length
     );
   }
 
@@ -6294,6 +6360,7 @@ class Checker
       instRef.inner !== undefined ||
       instRef.iterators !== undefined ||
       instRef.captures !== undefined ||
+      instRef.dyns !== undefined ||
       instRef.predicates !== undefined ||
       instRef.keptBy !== undefined ||
       instRef.lentFrom !== undefined ||
@@ -6318,8 +6385,12 @@ class Checker
     let localIds = [...neededLocals];
     localIds.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     let locals: LocalTransfer[] = [];
+    let changedLocals: LocalId[] = [];
+    let constableLocals: LocalId[] = [];
     for (const lid of localIds) {
       const l = this.tables.arenas.localOf(lid);
+      if (this.tables.changed.has(lid)) changedLocals.push(lid);
+      if (this.tables.constable.has(lid)) constableLocals.push(lid);
       locals.push({
         workerId: lid,
         local: {
@@ -6335,6 +6406,10 @@ class Checker
           at: l.at,
         },
       });
+    }
+    let declarations: usize[] = [];
+    for (const k of instRef.locals.ids()) {
+      if (this.tables.declarations.has(k)) declarations.push(k);
     }
     let neededTargets = new Set<InstanceId>();
     for (const k of instRef.calls.ids()) {
@@ -6379,6 +6454,9 @@ class Checker
       bodyId,
       ownedInst,
       locals,
+      changedLocals,
+      constableLocals,
+      declarations,
       callTargets,
       tree,
       params,
@@ -6430,6 +6508,17 @@ class Checker
         at: lt.local.at,
       });
       localMap.set(lt.workerId, added.localId);
+    }
+    for (const lid of transfer.changedLocals) {
+      const mapped = localMap.get(lid);
+      if (mapped !== undefined) this.tables.changed.add(mapped);
+    }
+    for (const lid of transfer.constableLocals) {
+      const mapped = localMap.get(lid);
+      if (mapped !== undefined) this.tables.constable.add(mapped);
+    }
+    for (const declId of transfer.declarations) {
+      this.tables.declarations.add(declId);
     }
     let instMap = new Map<InstanceId, InstanceId>();
     for (const ct of transfer.callTargets) {

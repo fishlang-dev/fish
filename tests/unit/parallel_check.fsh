@@ -356,9 +356,16 @@ function f5(xs: Ref<i64[]>): i64 {
   return prod;
 }
 
+function mutateParam(s: string, extra: string): i64 {
+  s = s + "-" + extra;
+  return s.length as i64;
+}
+
 function main(): void {
   const nums = [1, 2, 3];
-  console.log(f1(4) + f2(5) + f4(6, 7) + f5(nums) + f3(nums));
+  console.log(
+    f1(4) + f2(5) + f4(6, 7) + f5(nums) + f3(nums) + mutateParam("hi", "fish"),
+  );
 }
 `;
   const irSync = emitIrSync(src);
