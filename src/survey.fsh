@@ -250,12 +250,6 @@ const RULES: Rule[] = withLintRules([
       "spread arguments: Fish spreads an array argument only into a rest parameter, push, unshift, Math.max, Math.min and console's prints, or a tuple held in a variable into any parameters",
   },
   {
-    id: "dynamicRegex",
-    action: "reject",
-    title:
-      "regexes built while the program runs: Fish compiles every regex while compiling",
-  },
-  {
     id: "regexStrings",
     action: "guided",
     title:
@@ -1943,12 +1937,6 @@ function exprRules(e: Ref<Expr>, s: Mut<Scan>) {
       for (const a of args)
         if (a.kind === "spread")
           s.spreads.push({ at: a.start, name: identName(a.value) });
-    if (
-      named(e.callee, "RegExp") &&
-      args !== undefined &&
-      !args.every(literalString)
-    )
-      note(s, "dynamicRegex", e.start);
   } else if (e.kind === "member") memberRules(e, s);
   else if (e.kind === "unary") {
     if (e.op === "delete") changed(s, e.operand);

@@ -44,6 +44,7 @@ import {
   copyRuntimeUnitOverrides,
   type RuntimeUnitOverride,
 } from "./runtime_units.fsh";
+import type { IsolationConfig } from "./isolation.fsh";
 import type { RustName, RustTables } from "./rust.fsh";
 import type { Suppression } from "./suppress.fsh";
 import {
@@ -339,6 +340,8 @@ export type Session = {
   // Runs a package's build script for `build:`. The CLI's sessions set it to `runBuildScript`;
   // loading can't import that, since running a script loads and checks a program of its own.
   buildScripts?: BuildScripts;
+  // When set and enabled, enforces strict sandbox isolation across the compiled module graph.
+  sandbox?: IsolationConfig;
 };
 
 // What running a build script gave: the source it returned, or the error saying why it gave none,
@@ -1048,6 +1051,8 @@ export type Tables = {
   regexCalls: NodeMap<Expr, "test" | "exec" | "testAt" | "execAt">;
   // The `new RegExp(...)` expressions, which are regexes known while compiling.
   regexNews: NodeSet<Expr>;
+  // Calls rewritten from dynamic `new RegExp(pattern, flags?)`, mapped to the helper's compiled record type.
+  dynamicRegexCalls: NodeMap<Expr, ObjectType>;
   // The `toFixed` calls.
   fixedPrints: NodeSet<Expr>;
   // The `toPrecision` and `toExponential` calls, by which each is.
@@ -1490,6 +1495,7 @@ export function newTables({
     regexStringCalls: new NodeMap<Expr, string>(),
     regexCalls: new NodeMap<Expr, "test" | "exec" | "testAt" | "execAt">(),
     regexNews: new NodeSet<Expr>(),
+    dynamicRegexCalls: new NodeMap<Expr, ObjectType>(),
     fixedPrints: new NodeSet<Expr>(),
     precisionPrints: new NodeMap<Expr, "toPrecision" | "toExponential">(),
     maths: new NodeSet<Expr>(),

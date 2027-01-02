@@ -351,6 +351,23 @@ export class Rendering<H extends CodegenHost> {
       return;
     }
     if (r.kind === "regex") {
+      if (r.any === true) {
+        const [srcPtr, src, flgPtr, flg] = [
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+          this.host.temp(),
+        ];
+        this.host.emit(`${srcPtr} = getelementptr i8, ptr ${v}, i64 8`);
+        this.host.emit(`${src} = load ptr, ptr ${srcPtr}`);
+        this.host.emit(`${flgPtr} = getelementptr i8, ptr ${v}, i64 16`);
+        this.host.emit(`${flg} = load ptr, ptr ${flgPtr}`);
+        raw(this.host, "/");
+        this.host.emit(`call void @fsh_rt_text_add(ptr ${b}, ptr ${src})`);
+        raw(this.host, "/");
+        this.host.emit(`call void @fsh_rt_text_add(ptr ${b}, ptr ${flg})`);
+        return;
+      }
       raw(this.host, `/${r.source}/${r.flags}`);
       return;
     }

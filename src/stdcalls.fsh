@@ -628,6 +628,9 @@ export class StdCalls<H extends CodegenHost> {
       }
       return this.host.value(e.args[0]!, false);
     }
+    const dynamicRegex = this.host.tables.dynamicRegexCalls.get(e);
+    if (dynamicRegex !== undefined)
+      return this.constants().dynamicRegexNew(e, dynamicRegex);
     if (
       e.callee.kind === "ident" &&
       e.callee.name === "__openapiText" &&
@@ -1475,12 +1478,13 @@ export class StdCalls<H extends CodegenHost> {
           (e.callee as Extract<Expr, { kind: "member" }>).object,
           false,
         );
+        const code = this.constants().regexCode(re);
         const [found, yes] = [this.host.temp(), this.host.temp()];
         const text = this.host.value(e.args[0]!, false);
         const line7 =
           e.args.length > 1
-            ? `${found} = call i32 @fsh_rt_regex_test_at(ptr ${re}, ptr ${text}, i64 ${this.host.value(e.args[1]!, false)})`
-            : `${found} = call i32 @fsh_rt_regex_test(ptr ${re}, ptr ${text})`;
+            ? `${found} = call i32 @fsh_rt_regex_test_at(ptr ${code}, ptr ${text}, i64 ${this.host.value(e.args[1]!, false)})`
+            : `${found} = call i32 @fsh_rt_regex_test(ptr ${code}, ptr ${text})`;
         this.host.emit(line7);
         this.host.emit(`${yes} = icmp ne i32 ${found}, 0`);
         return this.transfers().chained(e, yes, "boolean");

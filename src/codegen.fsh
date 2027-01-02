@@ -298,6 +298,7 @@ class Codegen implements PrintHost, CodegenHost {
   overflowWraps: boolean;
   panic: "unwind" | "abort";
   library: boolean;
+  exportPanicHook: string | undefined;
   sources: Source[];
   // Where each line of each file starts, by the file, so a place is found without rescanning it.
   newlines: Map<string, usize[]>;
@@ -561,6 +562,7 @@ class Codegen implements PrintHost, CodegenHost {
     this.release = options.release;
     this.panic = options.panic;
     this.library = options.library ?? false;
+    this.exportPanicHook = options.exportPanicHook;
     this.hotPatch = options.hotPatch === true && !(options.library ?? false);
     this.hotPatchSlots = new Map<string, string>();
     this.fnReach = options.fnReach === true && !(options.library ?? false);
@@ -1673,12 +1675,18 @@ class Codegen implements PrintHost, CodegenHost {
       this.release && !this.leaks && !this.heapProfile && !this.ownership
         ? withAllocatorAttrs(baseRuntimeDecls)
         : baseRuntimeDecls;
+    const panicHookDecl: string[] =
+      this.exportPanicHook !== undefined &&
+      !definedByStart.has(this.exportPanicHook!)
+        ? [`declare void @"${this.exportPanicHook!}"() noreturn`]
+        : [];
     const module = [
       ...this.globals.toSorted(),
       ...abort,
       ...cShimText(this.cLines, this.cShims),
       "",
       ...runtimeDecls,
+      ...panicHookDecl,
       ...[...this.intrinsics]
         .filter((line) => !this.foreign.has(/@([\w.]+)\(/.exec(line)![1]!))
         .toSorted(),
