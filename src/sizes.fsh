@@ -201,6 +201,7 @@ export function boxMembers(typing: Mut<Typing>): void {
     seen = all.length;
   }
   typing.boxing = true;
+  typing.cacheFieldOrders();
   // Populate padded LLVM slot indices for every class once all class fields are laid out.
   for (const t of typing.typeIds()) {
     if (typing.kindOf(t) !== "class") continue;
@@ -216,6 +217,7 @@ export function boxMembers(typing: Mut<Typing>): void {
 
 export function unboxMembers(typing: Mut<Typing>): void {
   typing.boxing = false;
+  typing.layoutOrders.clear();
   for (const t of typing.unionTypes()) typing.unboxIn(t);
 }
 
@@ -405,6 +407,8 @@ export function computeClassSlots(
     slot = 1;
   }
   const fields = typing.storedFields(t);
+  const order = typing.fieldOrder(t);
+  for (let i: usize = 0; i < fields.length; i++) slots.push(0);
   for (let i: usize = 0; i < fields.length; i++) {
     const f: Ref<Field> = fields[i]!;
     const [fSize, fAlign] = size(typing, f.type, sizeMemo);
@@ -424,7 +428,7 @@ export function computeClassSlots(
       slot++;
       needsPad = true;
     }
-    slots.push(slot);
+    slots[order[i]!] = slot;
     slot++;
     at = desiredOffset + fSize;
   }
