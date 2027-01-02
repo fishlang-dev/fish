@@ -262,12 +262,15 @@ const hexValue = (c: u32 | undefined): i32 =>
         ? (((c | 0x20) - 0x61 + 10) as i32)
         : -1;
 
+export const MAX_REGEX_DEPTH: usize = 256;
+
 class Parser {
   sets: boolean;
   unicode: boolean;
   top: u32;
   text: u32[];
   pos: usize = 0;
+  depth: usize = 0;
   repeats: u32 = 0;
   captures: Capture[] = [];
   names: Map<string, u32[]> = new Map<string, u32[]>();
@@ -491,28 +494,35 @@ class Parser {
 
   /** @throws {RegexSyntaxError} */
   group(this: Mut<this>, tables: Mut<RegexTables>): [RegexNode, boolean] {
-    this.pos++;
-    if (this.eat("?")) {
-      const behind = this.eat("<");
-      if (this.peek() === at("=") || this.peek() === at("!")) {
-        const negated = this.text[this.pos++] === at("!");
-        this.backtracks = true;
-        const body = this.disjunction(tables);
-        if (!this.eat(")")) fail("missing )");
-        // Without `u`, a lookahead may be quantified, as Annex B allows.
-        return [
-          { kind: "look", behind, negated, body },
-          !behind && !this.unicode,
-        ];
+    this.depth++;
+    if (this.depth > MAX_REGEX_DEPTH)
+      fail("regular expression nested too deeply");
+    try {
+      this.pos++;
+      if (this.eat("?")) {
+        const behind = this.eat("<");
+        if (this.peek() === at("=") || this.peek() === at("!")) {
+          const negated = this.text[this.pos++] === at("!");
+          this.backtracks = true;
+          const body = this.disjunction(tables);
+          if (!this.eat(")")) fail("missing )");
+          // Without `u`, a lookahead may be quantified, as Annex B allows.
+          return [
+            { kind: "look", behind, negated, body },
+            !behind && !this.unicode,
+          ];
+        }
+        if (behind) {
+          const name = this.groupName();
+          return this.capture(name, tables);
+        }
+        if (this.eat(":")) return this.scoped(undefined, tables);
+        return this.modifiers(tables);
       }
-      if (behind) {
-        const name = this.groupName();
-        return this.capture(name, tables);
-      }
-      if (this.eat(":")) return this.scoped(undefined, tables);
-      return this.modifiers(tables);
+      return this.capture(undefined, tables);
+    } finally {
+      this.depth--;
     }
-    return this.capture(undefined, tables);
   }
 
   /** @throws {RegexSyntaxError} */
@@ -1072,6 +1082,21 @@ class Parser {
     this: Mut<this>,
     tables: Mut<RegexTables>,
   ): Extract<RegexNode, { kind: "set" }> {
+    this.depth++;
+    if (this.depth > MAX_REGEX_DEPTH)
+      fail("regular expression nested too deeply");
+    try {
+      return this.classSetBody(tables);
+    } finally {
+      this.depth--;
+    }
+  }
+
+  /** @throws {RegexSyntaxError} */
+  private classSetBody(
+    this: Mut<this>,
+    tables: Mut<RegexTables>,
+  ): Extract<RegexNode, { kind: "set" }> {
     this.pos++;
     const negated = this.eat("^");
     let result: { ranges: Ranges; strings: string[]; may: boolean } = {
@@ -1299,8 +1324,9 @@ class Compiler {
 
   /** @throws {RegexSyntaxError} */
   emit(this: Mut<this>, words: u32[]): usize {
+    if (this.code.length + words.length > PROGRAM_LIMIT)
+      fail("regular expression too large");
     for (const w of words) this.code.push(w);
-    if (this.code.length > PROGRAM_LIMIT) fail("regular expression too large");
     return this.code.length - words.length;
   }
 
@@ -1417,6 +1443,11 @@ class Compiler {
         return;
       }
       case "repeat": {
+        if (
+          n.min > PROGRAM_LIMIT ||
+          (n.max !== undefined && n.max > PROGRAM_LIMIT)
+        )
+          fail("regular expression too large");
         const [from, to] = n.captures;
         if (n.min > 0 && n.max === 1 && n.min === 1) {
           if (to > from)

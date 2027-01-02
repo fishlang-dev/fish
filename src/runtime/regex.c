@@ -748,12 +748,13 @@ typedef struct {
 
 // Allocates a runtime regex object taking ownership of the caller-retained source and flags.
 fsh_regex *fsh_rt_regex_new(fsh_str *source, fsh_str *flags, const int32_t *code, int64_t length) {
-  int64_t words = length > 0 ? length : 0;
-  fsh_regex *rx = fsh_rt_alloc((int64_t)sizeof(fsh_regex) + words * (int64_t)sizeof(int32_t));
+  if (length < 4 || length > (INT64_MAX - (int64_t)sizeof(fsh_regex)) / (int64_t)sizeof(int32_t))
+    fsh_rt_panic("invalid regex program length");
+  fsh_regex *rx = fsh_rt_alloc((int64_t)sizeof(fsh_regex) + length * (int64_t)sizeof(int32_t));
   rx->count = 1;
   rx->source = source;
   rx->flags = flags;
-  if (words > 0) memcpy(rx->code, code, (size_t)words * sizeof(int32_t));
+  memcpy(rx->code, code, (size_t)length * sizeof(int32_t));
   return rx;
 }
 

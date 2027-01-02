@@ -694,52 +694,69 @@ export class Evaluation<H extends CodegenHost> {
         const pattern = this.host.recOf(held);
         if (pattern?.kind === "regex") {
           const t = pattern;
-          if (t.any === true) {
-            const re = this.host.value(e.object, false);
-            if (e.name === "source" || e.name === "flags") {
-              const [fieldPtr, strVal] = [this.host.temp(), this.host.temp()];
-              this.host.emit(
-                `${fieldPtr} = getelementptr i8, ptr ${re}, i64 ${e.name === "source" ? 8 : 16}`,
+          const emitRegexMember = (cg: Mut<H>): string => {
+            let raw: string;
+            let rawType: Type;
+            if (t.any === true) {
+              const re = cg.value(e.object, false);
+              if (e.name === "source" || e.name === "flags") {
+                const [fieldPtr, strVal] = [cg.temp(), cg.temp()];
+                cg.emit(
+                  `${fieldPtr} = getelementptr i8, ptr ${re}, i64 ${e.name === "source" ? 8 : 16}`,
+                );
+                cg.emit(`${strVal} = load ptr, ptr ${fieldPtr}`);
+                raw = strVal;
+                rawType = "string";
+              } else {
+                const bit =
+                  e.name === "hasIndices"
+                    ? 512
+                    : e.name === "global"
+                      ? 32
+                      : e.name === "ignoreCase"
+                        ? 64
+                        : e.name === "multiline"
+                          ? 128
+                          : e.name === "dotAll"
+                            ? 256
+                            : e.name === "unicode"
+                              ? 2048
+                              : e.name === "unicodeSets"
+                                ? 1024
+                                : 2;
+                const [flagsPtr, bits, masked, yes] = [
+                  cg.temp(),
+                  cg.temp(),
+                  cg.temp(),
+                  cg.temp(),
+                ];
+                cg.emit(`${flagsPtr} = getelementptr i8, ptr ${re}, i64 32`);
+                cg.emit(`${bits} = load i32, ptr ${flagsPtr}`);
+                cg.emit(`${masked} = and i32 ${bits}, ${bit}`);
+                cg.emit(`${yes} = icmp ne i32 ${masked}, 0`);
+                raw = yes;
+                rawType = "boolean";
+              }
+            } else if (e.name === "source") {
+              raw = cg.text(t.source);
+              rawType = "string";
+            } else if (e.name === "flags") {
+              raw = cg.text(
+                [..."dgimsuvy"].filter((f) => t.flags.includes(f)).join(""),
               );
-              this.host.emit(`${strVal} = load ptr, ptr ${fieldPtr}`);
-              return strVal;
+              rawType = "string";
+            } else {
+              raw = t.flags.includes(REGEX_FLAGS[e.name]!) ? "1" : "0";
+              rawType = "boolean";
             }
-            const bit =
-              e.name === "hasIndices"
-                ? 512
-                : e.name === "global"
-                  ? 32
-                  : e.name === "ignoreCase"
-                    ? 64
-                    : e.name === "multiline"
-                      ? 128
-                      : e.name === "dotAll"
-                        ? 256
-                        : e.name === "unicode"
-                          ? 2048
-                          : e.name === "unicodeSets"
-                            ? 1024
-                            : 2;
-            const [flagsPtr, bits, masked, yes] = [
-              this.host.temp(),
-              this.host.temp(),
-              this.host.temp(),
-              this.host.temp(),
-            ];
-            this.host.emit(
-              `${flagsPtr} = getelementptr i8, ptr ${re}, i64 32`,
-            );
-            this.host.emit(`${bits} = load i32, ptr ${flagsPtr}`);
-            this.host.emit(`${masked} = and i32 ${bits}, ${bit}`);
-            this.host.emit(`${yes} = icmp ne i32 ${masked}, 0`);
-            return yes;
-          }
-          if (e.name === "source") return this.host.text(t.source);
-          if (e.name === "flags")
-            return this.host.text(
-              [..."dgimsuvy"].filter((f) => t.flags.includes(f)).join(""),
-            );
-          return t.flags.includes(REGEX_FLAGS[e.name]!) ? "1" : "0";
+            const dest = cg.typeAt(e);
+            return dest !== undefined && dest !== rawType
+              ? cg.convert(raw, rawType, dest)
+              : raw;
+          };
+          return this.host.unwraps(e.object)
+            ? this.transfers().link(e, e.object, emitRegexMember)!
+            : emitRegexMember(this.host);
         }
         return this.host.unwraps(e.object)
           ? this.transfers().link(e, e.object, (cg) =>

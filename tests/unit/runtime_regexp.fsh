@@ -6,9 +6,13 @@ import { spawnSync } from "std:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "std:fs";
 import { tmpdir } from "std:os";
 import { join } from "std:path";
+import { check } from "../../src/check.fsh";
+import { newCompilation } from "../../src/compilation.fsh";
 import { CompileError, formatError } from "../../src/diag.fsh";
+import { jsModule } from "../../src/jsgen.fsh";
 import { build } from "../../src/main.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
+import { parse } from "../../src/parser.fsh";
 import { same, text } from "./support.fsh";
 
 function runCompiled(name: string, src: string): string {
@@ -297,4 +301,117 @@ function main(): void throws SyntaxError {
 `,
   );
   same(out, "false true\n50\n", "linear time and repeated allocs output");
+});
+
+test("huge quantifiers and deeply nested groups throw SyntaxError cleanly", () => {
+  const out = runCompiled(
+    "limits",
+    `
+function checkThrows(pat: string, flg: string): string {
+  try {
+    const _r = new RegExp(pat, flg);
+    return "OK";
+  } catch (e) {
+    return e instanceof SyntaxError && e.message.length > 0 ? "SyntaxError" : "Other";
+  }
+}
+function main(): void {
+  let deepGroups = "";
+  for (let i = 0; i < 500; i++) deepGroups += "(";
+  deepGroups += "a";
+  for (let i = 0; i < 500; i++) deepGroups += ")";
+
+  let deepClass = "";
+  for (let i = 0; i < 300; i++) deepClass += "[";
+  deepClass += "a";
+  for (let i = 0; i < 300; i++) deepClass += "]";
+
+  const r1 = checkThrows("a{10000000}", "");
+  const r2 = checkThrows("(?:){10000000}", "");
+  const r3 = checkThrows("(a{100}){100}{100}", "");
+  const r4 = checkThrows(deepGroups, "");
+  const r5 = checkThrows(deepClass, "v");
+  console.log(r1, r2, r3, r4, r5);
+}
+`,
+  );
+  same(
+    out,
+    "SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError\n",
+    "huge quantifiers and deep nesting throw SyntaxError",
+  );
+});
+
+test("optional chaining on RegExp | null", () => {
+  const out = runCompiled(
+    "optional_chain",
+    `
+function maybe(present: boolean): RegExp | null throws SyntaxError {
+  if (!present) return null;
+  const p = "hello" + " world";
+  return new RegExp(p, "gi");
+}
+function main(): void throws SyntaxError {
+  const some = maybe(true);
+  const none = maybe(false);
+  console.log(
+    some?.source ?? "NULL",
+    some?.flags ?? "NULL",
+    some?.global === true,
+    some?.ignoreCase === true,
+    some?.multiline === true,
+  );
+  console.log(
+    none?.source ?? "NULL",
+    none?.flags ?? "NULL",
+    none?.global === null,
+    none?.ignoreCase === null,
+  );
+}
+`,
+  );
+  same(
+    out,
+    "hello world gi true true false\nNULL NULL true true\n",
+    "optional chaining on RegExp | null output",
+  );
+});
+
+test("JS target emits native new RegExp for dynamic patterns", () => {
+  const src = [
+    "function make(pat: string, flg: string): RegExp throws SyntaxError {",
+    "  return new RegExp(pat, flg);",
+    "}",
+    "function makePlain(pat: string): RegExp throws SyntaxError {",
+    "  return new RegExp(pat);",
+    "}",
+    "function main(): void throws SyntaxError {",
+    '  const r1 = make("hello" + " world", "i");',
+    '  const r2 = makePlain("\\\\d+");',
+    '  console.log(r1.test("HELLO WORLD"), r1.source, r1.flags, r2.test("42"));',
+    "}",
+  ].join("\n");
+  let js = "";
+  try {
+    let compilation = newCompilation(cachedSession());
+    const program = parse(src, compilation.ids);
+    const checked = check(compilation, program, false);
+    js = jsModule(checked, {
+      src,
+      file: "runtime_regexp_js.fsh",
+      sources: [],
+      release: false,
+      library: false,
+    }).js;
+  } catch (e) {
+    assert(false, `jsModule failed: ${e.message}`);
+  }
+  assert(
+    js.includes("new RegExp("),
+    `emitted JS missing native new RegExp(...):\n${js}`,
+  );
+  assert(
+    !js.includes("regexp compile"),
+    `emitted JS leaked native helper name:\n${js}`,
+  );
 });

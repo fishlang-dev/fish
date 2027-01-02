@@ -1638,6 +1638,10 @@ const RX_OBJ_COUNT: i64 = 0;
 const RX_OBJ_SOURCE: i64 = 8;
 const RX_OBJ_FLAGS: i64 = 16;
 const RX_OBJ_HEADER_SIZE: i64 = 24;
+const RX_OBJ_MAX_WORDS: i64 = (9223372036854775807 - RX_OBJ_HEADER_SIZE) / 4;
+
+// Synchronizes runtime RegExp reference-count updates across threads.
+const RX_RC_LOCK: Lock<i32> = new Lock<i32>(0);
 
 export function regexNew(
   source: MutPtr<u8>,
@@ -1645,36 +1649,41 @@ export function regexNew(
   code: Ptr<i32>,
   length: i64,
 ): MutPtr<u8> {
-  const words = length > 0 ? length : 0;
-  const rx = unsafe { fsh_rt_alloc(RX_OBJ_HEADER_SIZE + words * 4) };
+  if (length < 4 || length > RX_OBJ_MAX_WORDS) {
+    panic("invalid regex program length");
+  }
+  const rx = unsafe { fsh_rt_alloc(RX_OBJ_HEADER_SIZE + length * 4) };
   rxWriteI64(rx, RX_OBJ_COUNT, 1);
   rxWritePtr(rx, RX_OBJ_SOURCE, source);
   rxWritePtr(rx, RX_OBJ_FLAGS, flags);
-  if (words > 0) {
-    rxSafeMemcpy(
-      unsafe { rx.offset(RX_OBJ_HEADER_SIZE) },
-      unsafe { code as Ptr<u8> },
-      words * 4,
-    );
-  }
+  rxSafeMemcpy(
+    unsafe { rx.offset(RX_OBJ_HEADER_SIZE) },
+    unsafe { code as Ptr<u8> },
+    length * 4,
+  );
   return rx;
 }
 
 export function regexRetain(rx: MutPtr<u8>): void {
   if (unsafe { rx.isNull() }) return;
-  const count = rxReadI64(rx, RX_OBJ_COUNT);
-  if (count >= 0) {
-    rxWriteI64(rx, RX_OBJ_COUNT, count + 1);
-  }
+  RX_RC_LOCK.update((_) => {
+    const count = rxReadI64(rx, RX_OBJ_COUNT);
+    if (count >= 0) {
+      rxWriteI64(rx, RX_OBJ_COUNT, count + 1);
+    }
+  });
 }
 
 export function regexRelease(rx: MutPtr<u8>): void {
   if (unsafe { rx.isNull() }) return;
-  const count = rxReadI64(rx, RX_OBJ_COUNT);
-  if (count < 0) return;
-  const next = count - 1;
-  rxWriteI64(rx, RX_OBJ_COUNT, next);
-  if (next === 0) {
+  const shouldFree = RX_RC_LOCK.update((_) => {
+    const count = rxReadI64(rx, RX_OBJ_COUNT);
+    if (count < 0) return false;
+    const next = count - 1;
+    rxWriteI64(rx, RX_OBJ_COUNT, next);
+    return next === 0;
+  });
+  if (shouldFree) {
     const src = rxReadPtr(rx, RX_OBJ_SOURCE);
     const flg = rxReadPtr(rx, RX_OBJ_FLAGS);
     unsafe {
