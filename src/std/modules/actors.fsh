@@ -6,6 +6,7 @@
 
 export const DEFAULT_MAX_FRAME_BYTES: i64 = 1048576;
 export const DEFAULT_ASK_TIMEOUT_MS: i64 = 5000;
+export const DEFAULT_HANDSHAKE_TIMEOUT_MS: i64 = 5000;
 export const DEFAULT_HEARTBEAT_INTERVAL_MS: i64 = 5000;
 export const DEFAULT_HEARTBEAT_TIMEOUT_MS: i64 = 15000;
 export const DEFAULT_MAILBOX_CAPACITY: i64 = 256;
@@ -66,6 +67,7 @@ export type ActorNodeOptions = {
   port?: i64;
   authToken?: string;
   maxFrameBytes?: i64;
+  handshakeTimeoutMs?: i64;
   heartbeatIntervalMs?: i64;
   heartbeatTimeoutMs?: i64;
   defaultAskTimeoutMs?: i64;
@@ -98,6 +100,7 @@ export type FrameReadBuf = {
 };
 
 type TaskCounter = shared<{ n: Atomic<i64> }>;
+type SharedFlag = shared<{ v: Atomic<boolean> }>;
 type SupervisorShared = shared<{
   stopped: Atomic<boolean>;
   restarts: Atomic<i64>;
@@ -164,6 +167,22 @@ function parseErrorCode(raw: string): ActorErrorCode {
   if (raw === "NODE_CLOSED") return "NODE_CLOSED";
   if (raw === "INVALID_ARGUMENT") return "INVALID_ARGUMENT";
   return "HANDLER_ERROR";
+}
+
+function validateRestartPolicy(
+  maxRestarts: i64,
+  windowMs: i64,
+  backoffMs: i64,
+): void throws ActorError {
+  if (maxRestarts < 0)
+    throw new ActorError(
+      "INVALID_ARGUMENT",
+      "maxRestarts must be 0 or greater",
+    );
+  if (windowMs <= 0)
+    throw new ActorError("INVALID_ARGUMENT", "windowMs must be positive");
+  if (backoffMs < 0)
+    throw new ActorError("INVALID_ARGUMENT", "backoffMs must be 0 or greater");
 }
 
 // Constant-time string comparison over UTF-8 bytes for auth token verification.
@@ -331,6 +350,76 @@ async function recvDown(
   return { event };
 }
 
+async function connectTcpNoThrow(
+  host: string,
+  port: i64,
+): Promise<{ stream: TcpStream | null; error: string }> {
+  try {
+    const stream = await TcpStream.connect(host, port);
+    return { stream, error: "" };
+  } catch (e) {
+    return { stream: null, error: e.message };
+  }
+}
+
+function trySetSocketTimeouts(stream: Ref<TcpStream>, ms: i64): void {
+  try {
+    stream.setReadTimeout(ms);
+    stream.setWriteTimeout(ms);
+  } catch (_e) {}
+}
+
+// Non-panicking bounded enqueue helpers that avoid TOCTOU panics when a channel closes concurrently.
+async function safeSendBytes(
+  ch: Ref<Channel<u8[]>>,
+  closed: Ref<Atomic<boolean>>,
+  bytes: u8[],
+): Promise<boolean> {
+  let pending = bytes;
+  while (true) {
+    if (closed.load() || ch.isClosed) return false;
+    const back = ch.trySend(pending);
+    if (back === null) return true;
+    pending = back;
+    if (closed.load() || ch.isClosed) return false;
+    await sleep(1);
+  }
+}
+
+async function safeSendBytesCh(
+  ch: Ref<Channel<u8[]>>,
+  bytes: u8[],
+): Promise<boolean> {
+  let pending = bytes;
+  while (true) {
+    if (ch.isClosed) return false;
+    const back = ch.trySend(pending);
+    if (back === null) return true;
+    pending = back;
+    if (ch.isClosed) return false;
+    await sleep(1);
+  }
+}
+
+async function safeSendEnvelope(
+  ch: Ref<Channel<MailboxEnvelope>>,
+  stopped: Ref<Atomic<boolean>>,
+  payload: string,
+  reply: Channel<MailboxReply> | null,
+): Promise<boolean> {
+  let curPayload = payload;
+  let curReply = reply;
+  while (true) {
+    if (stopped.load() || ch.isClosed) return false;
+    const back = ch.trySend({ payload: curPayload, reply: curReply });
+    if (back === null) return true;
+    curPayload = back.payload;
+    curReply = back.reply;
+    if (stopped.load() || ch.isClosed) return false;
+    await sleep(1);
+  }
+}
+
 type MailboxReply = {
   ok: boolean;
   payload: string;
@@ -432,6 +521,27 @@ function failInFlight(
       error: message.clone(),
     });
     waiting[i].close();
+  }
+}
+
+function drainInbox(
+  actor: Ref<shared<LocalActorState>>,
+  code: ActorErrorCode,
+  message: string,
+): void {
+  while (true) {
+    const env = actor.inbox.tryReceive();
+    if (env === null) break;
+    if (env!.reply !== null) {
+      const ch = env!.reply!;
+      ch.trySend({
+        ok: false,
+        payload: "",
+        errorCode: code,
+        error: message.clone(),
+      });
+      ch.close();
+    }
   }
 }
 
@@ -570,6 +680,7 @@ async function actorSupervisorLoop(
       }
       if (actor.stopped.load()) {
         failInFlight(actor, "ACTOR_STOPPED", "actor stopped");
+        drainInbox(actor, "ACTOR_STOPPED", "actor stopped");
         notifyLocalMonitors(actor, "stopped", "", true);
         break;
       }
@@ -591,6 +702,7 @@ async function actorSupervisorLoop(
         }
         actor.stopped.store(true);
         actor.inbox.close();
+        drainInbox(actor, "ACTOR_STOPPED", "actor stopped");
         notifyLocalMonitors(actor, "stopped", "", true);
         break;
       }
@@ -617,6 +729,7 @@ async function actorSupervisorLoop(
       actor.stopped.store(true);
       actor.inbox.close();
       failInFlight(actor, "ACTOR_STOPPED", errText.clone());
+      drainInbox(actor, "ACTOR_STOPPED", errText.clone());
       notifyLocalMonitors(actor, "crashed", errText, true);
       break;
     }
@@ -637,6 +750,7 @@ type RemoteMonitorEntry = {
 };
 
 type PeerState = {
+  peerId: i64;
   localNodeId: string;
   remoteNodeId: string;
   host: string;
@@ -654,6 +768,8 @@ type PeerState = {
   monitors: Lock<RemoteMonitorEntry[]>;
   lastPongMs: Atomic<i64>;
 };
+
+type PeerRegistry = shared<{ list: Lock<shared<PeerState>[]> }>;
 
 function failPeerState(
   state: Ref<shared<PeerState>>,
@@ -881,7 +997,8 @@ export class MonitorHandle {
   #ch: Channel<DownEvent>;
   #local: shared<LocalActorState> | null;
   #peer: shared<PeerState> | null;
-  #cancelled: shared<{ v: Atomic<boolean> }>;
+  #extraStops: Lock<Channel<boolean>[]>;
+  #cancelled: SharedFlag;
 
   constructor(
     id: string,
@@ -897,7 +1014,18 @@ export class MonitorHandle {
     this.#ch = ch;
     this.#local = local;
     this.#peer = peer;
+    this.#extraStops = new Lock<Channel<boolean>[]>([]);
     this.#cancelled = shared({ v: new Atomic<boolean>(false) });
+  }
+
+  attachStop(stopCh: Channel<boolean>): void {
+    if (this.#cancelled.v.load()) {
+      stopCh.close();
+      return;
+    }
+    this.#extraStops.update((list) => {
+      list.push(stopCh.clone());
+    });
   }
 
   channel(): Channel<DownEvent> {
@@ -927,8 +1055,19 @@ export class MonitorHandle {
     return r.event!;
   }
 
-  async cancel(): Promise<void> {
+  #teardown(): void {
     if (this.#cancelled.v.exchange(true)) return;
+    const extras = this.#extraStops.update((list) => {
+      let copy: Channel<boolean>[] = [];
+      while (list.length > 0) {
+        const c = list.pop();
+        if (c !== undefined) copy.push(c);
+      }
+      return copy;
+    });
+    for (let i: usize = 0; i < extras.length; i++) {
+      extras[i].close();
+    }
     if (this.#local !== null) {
       const loc = this.#local!.clone();
       removeLocalMonitor(loc, this.id);
@@ -962,24 +1101,12 @@ export class MonitorHandle {
     this.#ch.close();
   }
 
+  async cancel(): Promise<void> {
+    this.#teardown();
+  }
+
   [Symbol.dispose](): void {
-    if (this.#cancelled.v.exchange(true)) return;
-    if (this.#local !== null) {
-      const loc = this.#local!.clone();
-      removeLocalMonitor(loc, this.id);
-    }
-    if (this.#peer !== null) {
-      const p = this.#peer!.clone();
-      p.monitors.update((list) => {
-        for (let i = (list.length as i64) - 1; i >= 0; i--) {
-          if (list[i as usize].id === this.id) {
-            list[i as usize].ch.close();
-            list.splice(i, 1);
-          }
-        }
-      });
-    }
-    this.#ch.close();
+    this.#teardown();
   }
 }
 
@@ -990,7 +1117,7 @@ export class ActorRef<Msg, Reply = string> {
   #local: shared<LocalActorState> | null;
   #peer: shared<PeerState> | null;
   #defaultTimeoutMs: i64;
-  #monitorCounter: shared<{ n: Atomic<i64> }>;
+  #monitorCounter: TaskCounter;
 
   constructor(
     name: string,
@@ -1013,16 +1140,16 @@ export class ActorRef<Msg, Reply = string> {
     const raw = JSON.stringify(msg);
     if (this.isLocal) {
       const local = this.#local!.clone();
-      if (local.stopped.load() || local.inbox.isClosed)
+      const ok = await safeSendEnvelope(local.inbox, local.stopped, raw, null);
+      if (!ok)
         throw new ActorError(
           "ACTOR_STOPPED",
           "actor " + this.name + " is stopped",
         );
-      await local.inbox.send({ payload: raw, reply: null });
       return;
     }
     const peer = this.#peer!.clone();
-    if (peer.closed.load() || peer.outbound.isClosed)
+    if (peer.closed.load())
       throw new ActorError("DISCONNECTED", "peer connection is closed");
     const frame = makeFrame(
       "send",
@@ -1033,7 +1160,9 @@ export class ActorRef<Msg, Reply = string> {
       raw,
     );
     const bytes = encodeFrame(frame, peer.maxFrameBytes);
-    await peer.outbound.send(bytes);
+    const ok = await safeSendBytes(peer.outbound, peer.closed, bytes);
+    if (!ok)
+      throw new ActorError("DISCONNECTED", "peer connection is closed");
   }
 
   async ask(msg: Msg, timeoutMs: i64 = 0): Promise<Reply> throws ActorError {
@@ -1044,16 +1173,18 @@ export class ActorRef<Msg, Reply = string> {
     const raw = JSON.stringify(msg);
     if (this.isLocal) {
       const local = this.#local!.clone();
-      if (local.stopped.load() || local.inbox.isClosed)
+      const replyCh = new Channel<MailboxReply>(1);
+      const ok = await safeSendEnvelope(
+        local.inbox,
+        local.stopped,
+        raw,
+        replyCh.clone(),
+      );
+      if (!ok)
         throw new ActorError(
           "ACTOR_STOPPED",
           "actor " + this.name + " is stopped",
         );
-      const replyCh = new Channel<MailboxReply>(1);
-      await local.inbox.send({
-        payload: raw,
-        reply: replyCh.clone(),
-      });
       const r = await Promise.race([
         recvReply(replyCh),
         actorExpire(effectiveTimeout),
@@ -1085,14 +1216,9 @@ export class ActorRef<Msg, Reply = string> {
       }
     }
     const peer = this.#peer!.clone();
-    if (peer.closed.load() || peer.outbound.isClosed)
+    if (peer.closed.load())
       throw new ActorError("DISCONNECTED", "peer connection is closed");
     const cid = "ask-" + String(peer.nextId.add(1));
-    const replyCh = new Channel<MailboxReply>(1);
-    const keptCh = replyCh.clone();
-    peer.pending.update((list) => {
-      list.push({ id: cid.clone(), ch: keptCh.clone() });
-    });
     const frame = makeFrame(
       "ask",
       peer.localNodeId.clone(),
@@ -1101,18 +1227,22 @@ export class ActorRef<Msg, Reply = string> {
       cid.clone(),
       raw,
     );
-    let bytes: u8[];
-    try {
-      bytes = encodeFrame(frame, peer.maxFrameBytes);
-    } catch (e) {
+    // Encode before registering pending entry so FRAME_TOO_LARGE never leaks pending.
+    const bytes = encodeFrame(frame, peer.maxFrameBytes);
+    const replyCh = new Channel<MailboxReply>(1);
+    const keptCh = replyCh.clone();
+    peer.pending.update((list) => {
+      list.push({ id: cid.clone(), ch: keptCh.clone() });
+    });
+    const sent = await safeSendBytes(peer.outbound, peer.closed, bytes);
+    if (!sent) {
       peer.pending.update((list) => {
         for (let i = (list.length as i64) - 1; i >= 0; i--) {
           if (list[i as usize].id === cid) list.splice(i, 1);
         }
       });
-      throw e;
+      throw new ActorError("DISCONNECTED", "peer connection is closed");
     }
-    await peer.outbound.send(bytes);
     const r = await Promise.race([
       recvReply(replyCh),
       actorExpire(effectiveTimeout),
@@ -1165,18 +1295,10 @@ export class ActorRef<Msg, Reply = string> {
       );
     }
     const peer = this.#peer!.clone();
-    if (peer.closed.load() || peer.outbound.isClosed)
+    if (peer.closed.load())
       throw new ActorError("DISCONNECTED", "peer connection is closed");
     const id = "rmon-" + String(peer.nextId.add(1));
-    const ch = new Channel<DownEvent>(8);
-    const keptCh = ch.clone();
-    peer.monitors.update((list) => {
-      list.push({
-        id: id.clone(),
-        actor: this.name.clone(),
-        ch: keptCh.clone(),
-      });
-    });
+    // Encode before registering monitor entry so FRAME_TOO_LARGE never leaks monitors.
     const bytes = encodeFrame(
       makeFrame(
         "monitor",
@@ -1187,7 +1309,27 @@ export class ActorRef<Msg, Reply = string> {
       ),
       peer.maxFrameBytes,
     );
-    await peer.outbound.send(bytes);
+    const ch = new Channel<DownEvent>(8);
+    const keptCh = ch.clone();
+    peer.monitors.update((list) => {
+      list.push({
+        id: id.clone(),
+        actor: this.name.clone(),
+        ch: keptCh.clone(),
+      });
+    });
+    const sent = await safeSendBytes(peer.outbound, peer.closed, bytes);
+    if (!sent) {
+      peer.monitors.update((list) => {
+        for (let i = (list.length as i64) - 1; i >= 0; i--) {
+          if (list[i as usize].id === id) {
+            list[i as usize].ch.close();
+            list.splice(i, 1);
+          }
+        }
+      });
+      throw new ActorError("DISCONNECTED", "peer connection is closed");
+    }
     return new MonitorHandle(
       id,
       this.name.clone(),
@@ -1204,12 +1346,14 @@ export class PeerConnection {
   readonly host: string;
   readonly port: i64;
   #state: shared<PeerState>;
+  #registry: PeerRegistry;
 
-  constructor(state: shared<PeerState>) {
+  constructor(state: shared<PeerState>, registry: PeerRegistry) {
     this.remoteNodeId = state.remoteNodeId.clone();
     this.host = state.host.clone();
     this.port = state.port;
     this.#state = state;
+    this.#registry = registry;
   }
 
   isConnected(): boolean {
@@ -1231,16 +1375,12 @@ export class PeerConnection {
     actorName: string,
     timeoutMs: i64 = 0,
   ): Promise<ActorRef<Msg, Reply> | null> throws ActorError {
-    if (this.#state.closed.load() || this.#state.outbound.isClosed)
+    if (this.#state.closed.load())
       throw new ActorError("DISCONNECTED", "peer connection is closed");
     const effectiveTimeout =
       timeoutMs > 0 ? timeoutMs : this.#state.defaultAskTimeoutMs;
     const cid = "lookup-" + String(this.#state.nextId.add(1));
-    const replyCh = new Channel<MailboxReply>(1);
-    const keptCh = replyCh.clone();
-    this.#state.pending.update((list) => {
-      list.push({ id: cid.clone(), ch: keptCh.clone() });
-    });
+    // Encode before inserting into pending so FRAME_TOO_LARGE never leaks pending.
     const bytes = encodeFrame(
       makeFrame(
         "lookup",
@@ -1251,7 +1391,24 @@ export class PeerConnection {
       ),
       this.#state.maxFrameBytes,
     );
-    await this.#state.outbound.send(bytes);
+    const replyCh = new Channel<MailboxReply>(1);
+    const keptCh = replyCh.clone();
+    this.#state.pending.update((list) => {
+      list.push({ id: cid.clone(), ch: keptCh.clone() });
+    });
+    const sent = await safeSendBytes(
+      this.#state.outbound,
+      this.#state.closed,
+      bytes,
+    );
+    if (!sent) {
+      this.#state.pending.update((list) => {
+        for (let i = (list.length as i64) - 1; i >= 0; i--) {
+          if (list[i as usize].id === cid) list.splice(i, 1);
+        }
+      });
+      throw new ActorError("DISCONNECTED", "peer connection is closed");
+    }
     const r = await Promise.race([
       recvReply(replyCh),
       actorExpire(effectiveTimeout),
@@ -1270,18 +1427,13 @@ export class PeerConnection {
   }
 
   async ping(timeoutMs: i64 = 0): Promise<boolean> {
-    if (this.#state.closed.load() || this.#state.outbound.isClosed)
-      return false;
+    if (this.#state.closed.load()) return false;
     const effectiveTimeout =
       timeoutMs > 0 ? timeoutMs : this.#state.defaultAskTimeoutMs;
     const cid = "ping-" + String(this.#state.nextId.add(1));
-    const replyCh = new Channel<MailboxReply>(1);
-    const keptCh = replyCh.clone();
-    this.#state.pending.update((list) => {
-      list.push({ id: cid.clone(), ch: keptCh.clone() });
-    });
+    let bytes: u8[];
     try {
-      const bytes = encodeFrame(
+      bytes = encodeFrame(
         makeFrame(
           "ping",
           this.#state.localNodeId.clone(),
@@ -1291,8 +1443,25 @@ export class PeerConnection {
         ),
         this.#state.maxFrameBytes,
       );
-      await this.#state.outbound.send(bytes);
     } catch (_e) {
+      return false;
+    }
+    const replyCh = new Channel<MailboxReply>(1);
+    const keptCh = replyCh.clone();
+    this.#state.pending.update((list) => {
+      list.push({ id: cid.clone(), ch: keptCh.clone() });
+    });
+    const sent = await safeSendBytes(
+      this.#state.outbound,
+      this.#state.closed,
+      bytes,
+    );
+    if (!sent) {
+      this.#state.pending.update((list) => {
+        for (let i = (list.length as i64) - 1; i >= 0; i--) {
+          if (list[i as usize].id === cid) list.splice(i, 1);
+        }
+      });
       return false;
     }
     const r = await Promise.race([
@@ -1315,13 +1484,24 @@ export class PeerConnection {
     return await r.monitor();
   }
 
+  #removeFromRegistry(): void {
+    const targetId = this.#state.peerId;
+    this.#registry.list.update((list) => {
+      for (let i = (list.length as i64) - 1; i >= 0; i--) {
+        if (list[i as usize].peerId === targetId) list.splice(i, 1);
+      }
+    });
+  }
+
   async close(): Promise<void> {
     failPeerState(this.#state, "disconnected", "peer closed");
+    this.#removeFromRegistry();
     while (this.#state.activeTasks.load() > 0) await sleep(5);
   }
 
   [Symbol.dispose](): void {
     failPeerState(this.#state, "disconnected", "peer disposed");
+    this.#removeFromRegistry();
   }
 }
 
@@ -1364,23 +1544,38 @@ type ServerConnEntry = {
   outbound: Channel<u8[]>;
 };
 
+type ConnMonitorEntry = {
+  id: string;
+  correlationId: string;
+  actor: shared<LocalActorState>;
+};
+
+type StopHookEntry = {
+  id: i64;
+  ch: Channel<boolean>;
+};
+
 type NodeState = {
   nodeId: string;
   hostname: string;
   port: i64;
   authToken: string;
   maxFrameBytes: i64;
+  handshakeTimeoutMs: i64;
   heartbeatIntervalMs: i64;
   heartbeatTimeoutMs: i64;
   defaultAskTimeoutMs: i64;
-  closed: Atomic<boolean>;
+  closed: SharedFlag;
   stopper: AbortController;
   tasks: TaskCounter;
   nextConnId: Atomic<i64>;
+  nextPeerId: Atomic<i64>;
   nextMonitorId: Atomic<i64>;
+  nextHookId: Atomic<i64>;
   actors: Lock<Map<string, shared<LocalActorState>>>;
   serverConns: Lock<ServerConnEntry[]>;
-  peers: Lock<shared<PeerState>[]>;
+  peers: PeerRegistry;
+  stopHooks: Lock<StopHookEntry[]>;
 };
 
 async function serverConnWriterLoop(
@@ -1408,8 +1603,10 @@ async function serverMonitorForwardLoop(
   monCh: Channel<DownEvent>,
   outbound: Channel<u8[]>,
   nodeId: string,
+  monId: string,
   correlationId: string,
   maxFrameBytes: i64,
+  connMonitors: shared<{ list: Lock<ConnMonitorEntry[]> }>,
   tasks: TaskCounter,
 ): Promise<void> {
   try {
@@ -1431,12 +1628,18 @@ async function serverMonitorForwardLoop(
           ),
           maxFrameBytes,
         );
-        await outbound.send(bytes);
+        const sent = await safeSendBytesCh(outbound, bytes);
+        if (!sent) break;
       } catch (_e) {
         break;
       }
     }
   } finally {
+    connMonitors.list.update((list) => {
+      for (let i = (list.length as i64) - 1; i >= 0; i--) {
+        if (list[i as usize].id === monId) list.splice(i, 1);
+      }
+    });
     tasks.n.sub(1);
   }
 }
@@ -1452,7 +1655,14 @@ async function serverHandleAsk(
   tasks: TaskCounter,
 ): Promise<void> {
   try {
-    if (actor.stopped.load() || actor.inbox.isClosed) {
+    const replyCh = new Channel<MailboxReply>(1);
+    const enqueued = await safeSendEnvelope(
+      actor.inbox,
+      actor.stopped,
+      payload,
+      replyCh.clone(),
+    );
+    if (!enqueued) {
       try {
         const bytes = encodeFrame(
           makeFrame(
@@ -1471,11 +1681,6 @@ async function serverHandleAsk(
       } catch (_e) {}
       return;
     }
-    const replyCh = new Channel<MailboxReply>(1);
-    await actor.inbox.send({
-      payload,
-      reply: replyCh.clone(),
-    });
     const r = await Promise.race([
       recvReply(replyCh),
       actorExpire(timeoutMs),
@@ -1562,10 +1767,11 @@ async function handleServerConnection(
       outbound: keptOut.clone(),
     });
   });
-  let connMonitors: { id: string; actor: shared<LocalActorState> }[] = [];
+  const connMonitors = shared({ list: new Lock<ConnMonitorEntry[]>([]) });
   let buf: FrameReadBuf = { bytes: [], at: 0 };
   try {
-    // 1. Auth handshake.
+    // 1. Auth handshake bounded by handshakeTimeoutMs to prevent slowloris DoS.
+    trySetSocketTimeouts(stream, state.handshakeTimeoutMs);
     let hello: WireFrame | null = null;
     try {
       hello = await readFrame(stream, buf, state.maxFrameBytes);
@@ -1623,6 +1829,9 @@ async function handleServerConnection(
       return;
     }
 
+    // Reset socket timeouts after authentication succeeds.
+    trySetSocketTimeouts(stream, 0);
+
     // 2. Start writer task and process frames until EOF, framing error, or node close.
     state.tasks.n.add(1);
     spawn(
@@ -1634,7 +1843,7 @@ async function handleServerConnection(
     );
 
     while (true) {
-      if (state.closed.load()) break;
+      if (state.closed.v.load()) break;
       let frame: WireFrame | null = null;
       try {
         frame = await readFrame(stream, buf, state.maxFrameBytes);
@@ -1688,9 +1897,7 @@ async function handleServerConnection(
         );
         if (actor !== null) {
           const a = actor;
-          if (!a.stopped.load() && !a.inbox.isClosed) {
-            await a.inbox.send({ payload: f.payload, reply: null });
-          }
+          await safeSendEnvelope(a.inbox, a.stopped, f.payload, null);
         }
       } else if (f.kind === "ask") {
         const actor = state.actors.update(
@@ -1768,41 +1975,62 @@ async function handleServerConnection(
             outbound.trySend(bytes);
           } catch (_e) {}
         } else {
-          const monId =
-            "smon-" +
-            String(state.nextMonitorId.add(1)) +
-            "-" +
-            f.correlationId;
+          const monId = "smon-" + String(state.nextMonitorId.add(1));
           const a = actor!.clone();
           const monCh = addLocalMonitor(a, monId.clone(), null);
-          connMonitors.push({ id: monId, actor: a.clone() });
+          const cid = f.correlationId.clone();
+          connMonitors.list.update((list) => {
+            list.push({
+              id: monId.clone(),
+              correlationId: cid.clone(),
+              actor: a.clone(),
+            });
+          });
           state.tasks.n.add(1);
           spawn(
             serverMonitorForwardLoop(
               monCh,
               outbound.clone(),
               state.nodeId.clone(),
-              f.correlationId.clone(),
+              monId,
+              cid,
               state.maxFrameBytes,
+              connMonitors.clone(),
               state.tasks.clone(),
             ),
           );
         }
       } else if (f.kind === "unmonitor") {
-        for (let i = (connMonitors.length as i64) - 1; i >= 0; i--) {
-          if (connMonitors[i as usize].id.endsWith("-" + f.correlationId)) {
-            removeLocalMonitor(
-              connMonitors[i as usize].actor,
-              connMonitors[i as usize].id,
-            );
-            connMonitors.splice(i, 1);
+        const removed = connMonitors.list.update((list) => {
+          let out: ConnMonitorEntry[] = [];
+          for (let i = (list.length as i64) - 1; i >= 0; i--) {
+            if (list[i as usize].correlationId === f.correlationId) {
+              out.push({
+                id: list[i as usize].id.clone(),
+                correlationId: list[i as usize].correlationId.clone(),
+                actor: list[i as usize].actor.clone(),
+              });
+              list.splice(i, 1);
+            }
           }
+          return out;
+        });
+        for (let i: usize = 0; i < removed.length; i++) {
+          removeLocalMonitor(removed[i].actor, removed[i].id);
         }
       }
     }
   } finally {
-    for (let i: usize = 0; i < connMonitors.length; i++) {
-      removeLocalMonitor(connMonitors[i].actor, connMonitors[i].id);
+    const leftover = connMonitors.list.update((list) => {
+      let out: ConnMonitorEntry[] = [];
+      while (list.length > 0) {
+        const item = list.pop();
+        if (item !== undefined) out.push(item);
+      }
+      return out;
+    });
+    for (let i: usize = 0; i < leftover.length; i++) {
+      removeLocalMonitor(leftover[i].actor, leftover[i].id);
     }
     outbound.close();
     stream.shutdown("both");
@@ -1822,10 +2050,10 @@ async function nodeAcceptLoop(
   const stop = state.stopper.signal;
   try {
     while (true) {
-      if (state.closed.load()) break;
+      if (state.closed.v.load()) break;
       try {
         const conn = await listener.accept(stop.clone());
-        if (state.closed.load()) {
+        if (state.closed.v.load()) {
           conn.shutdown("both");
           break;
         }
@@ -1833,7 +2061,7 @@ async function nodeAcceptLoop(
         state.tasks.n.add(1);
         spawn(handleServerConnection(state.clone(), conn, id));
       } catch (e) {
-        if (e instanceof AbortError || state.closed.load()) break;
+        if (e instanceof AbortError || state.closed.v.load()) break;
         await sleep(20);
       }
     }
@@ -1842,15 +2070,28 @@ async function nodeAcceptLoop(
   }
 }
 
+async function waitStopSignal(
+  stopCh: Channel<boolean>,
+): Promise<ActorExpired> {
+  await stopCh.receive();
+  return new ActorExpired();
+}
+
 async function linkWatchLoop(
   localActor: shared<LocalActorState>,
   monCh: Channel<DownEvent>,
+  stopCh: Channel<boolean>,
   onTargetDown: ((ev: DownEvent) => void) | null,
   tasks: TaskCounter,
 ): Promise<void> {
   try {
-    const ev = await monCh.receive();
-    if (ev === null) return;
+    const r = await Promise.race([
+      recvDown(monCh),
+      waitStopSignal(stopCh),
+    ]);
+    if (r instanceof ActorExpired) return;
+    if (r.event === null) return;
+    const ev = r.event!;
     if (onTargetDown !== null) {
       onTargetDown({
         actor: ev.actor.clone(),
@@ -1861,11 +2102,10 @@ async function linkWatchLoop(
     }
     if (!localActor.stopped.exchange(true)) {
       localActor.inbox.close();
-      failInFlight(
-        localActor,
-        "ACTOR_STOPPED",
-        "linked actor " + ev.actor + " went down (" + ev.reason + ")",
-      );
+      const msg =
+        "linked actor " + ev.actor + " went down (" + ev.reason + ")";
+      failInFlight(localActor, "ACTOR_STOPPED", msg.clone());
+      drainInbox(localActor, "ACTOR_STOPPED", msg);
       notifyLocalMonitors(
         localActor,
         "stopped",
@@ -1878,16 +2118,10 @@ async function linkWatchLoop(
   }
 }
 
-async function waitSupervisorStop(
-  stopCh: Channel<boolean>,
-): Promise<ActorExpired> {
-  await stopCh.receive();
-  return new ActorExpired();
-}
-
 async function remoteSupervisorLoop(
   mon: MonitorHandle,
   supShared: SupervisorShared,
+  nodeClosed: SharedFlag,
   stopCh: Channel<boolean>,
   done: Channel<boolean>,
   maxRestarts: i64,
@@ -1901,14 +2135,20 @@ async function remoteSupervisorLoop(
   const monCh = mon.channel();
   try {
     while (true) {
-      if (supShared.stopped.load()) break;
+      if (supShared.stopped.load() || nodeClosed.v.load()) break;
       const r = await Promise.race([
         recvDown(monCh.clone()),
-        waitSupervisorStop(stopCh.clone()),
+        waitStopSignal(stopCh.clone()),
       ]);
-      if (r instanceof ActorExpired || supShared.stopped.load()) break;
+      if (
+        r instanceof ActorExpired ||
+        supShared.stopped.load() ||
+        nodeClosed.v.load()
+      )
+        break;
       if (r.event === null) break;
       const ev = r.event!;
+      if (ev.reason === "node_closed") break;
       const shouldRestart =
         restartOn === "always" ||
         (restartOn === "crash" &&
@@ -1926,29 +2166,12 @@ async function remoteSupervisorLoop(
       times.push(now);
       const attempt = supShared.restarts.add(1) + 1;
       if (backoffMs > 0) await sleep(backoffMs);
-      if (supShared.stopped.load()) break;
+      if (supShared.stopped.load() || nodeClosed.v.load()) break;
       await onRestart(ev, attempt);
     }
   } finally {
     await mon.cancel();
     done.close();
-    tasks.n.sub(1);
-  }
-}
-
-async function linkForwardLoop(
-  mon: MonitorHandle,
-  out: Channel<DownEvent>,
-  tasks: TaskCounter,
-): Promise<void> {
-  try {
-    const ev = await mon.next();
-    if (ev !== null) {
-      out.trySend(ev);
-    }
-  } finally {
-    await mon.cancel();
-    out.close();
     tasks.n.sub(1);
   }
 }
@@ -2050,6 +2273,10 @@ export class ActorNode {
       options !== undefined && options!.maxFrameBytes !== undefined
         ? options!.maxFrameBytes!
         : DEFAULT_MAX_FRAME_BYTES;
+    const handshakeTimeoutMs =
+      options !== undefined && options!.handshakeTimeoutMs !== undefined
+        ? options!.handshakeTimeoutMs!
+        : DEFAULT_HANDSHAKE_TIMEOUT_MS;
     const heartbeatIntervalMs =
       options !== undefined && options!.heartbeatIntervalMs !== undefined
         ? options!.heartbeatIntervalMs!
@@ -2069,17 +2296,21 @@ export class ActorNode {
       port: 0,
       authToken,
       maxFrameBytes,
+      handshakeTimeoutMs,
       heartbeatIntervalMs,
       heartbeatTimeoutMs,
       defaultAskTimeoutMs,
-      closed: new Atomic<boolean>(false),
+      closed: shared({ v: new Atomic<boolean>(false) }),
       stopper: new AbortController(),
       tasks: shared({ n: new Atomic<i64>(0) }),
       nextConnId: new Atomic<i64>(0),
+      nextPeerId: new Atomic<i64>(0),
       nextMonitorId: new Atomic<i64>(0),
+      nextHookId: new Atomic<i64>(0),
       actors: new Lock<Map<string, shared<LocalActorState>>>(new Map()),
       serverConns: new Lock<ServerConnEntry[]>([]),
-      peers: new Lock<shared<PeerState>[]>([]),
+      peers: shared({ list: new Lock<shared<PeerState>[]>([]) }),
+      stopHooks: new Lock<StopHookEntry[]>([]),
     });
     return new ActorNode(state);
   }
@@ -2111,6 +2342,15 @@ export class ActorNode {
       throw new ActorError(
         "INVALID_ARGUMENT",
         "maxFrameBytes must be positive",
+      );
+    const handshakeTimeoutMs =
+      options !== undefined && options!.handshakeTimeoutMs !== undefined
+        ? options!.handshakeTimeoutMs!
+        : DEFAULT_HANDSHAKE_TIMEOUT_MS;
+    if (handshakeTimeoutMs <= 0)
+      throw new ActorError(
+        "INVALID_ARGUMENT",
+        "handshakeTimeoutMs must be positive",
       );
     const heartbeatIntervalMs =
       options !== undefined && options!.heartbeatIntervalMs !== undefined
@@ -2146,17 +2386,21 @@ export class ActorNode {
       port: boundPort,
       authToken,
       maxFrameBytes,
+      handshakeTimeoutMs,
       heartbeatIntervalMs,
       heartbeatTimeoutMs,
       defaultAskTimeoutMs,
-      closed: new Atomic<boolean>(false),
+      closed: shared({ v: new Atomic<boolean>(false) }),
       stopper: new AbortController(),
       tasks: shared({ n: new Atomic<i64>(1) }),
       nextConnId: new Atomic<i64>(0),
+      nextPeerId: new Atomic<i64>(0),
       nextMonitorId: new Atomic<i64>(0),
+      nextHookId: new Atomic<i64>(0),
       actors: new Lock<Map<string, shared<LocalActorState>>>(new Map()),
       serverConns: new Lock<ServerConnEntry[]>([]),
-      peers: new Lock<shared<PeerState>[]>([]),
+      peers: shared({ list: new Lock<shared<PeerState>[]>([]) }),
+      stopHooks: new Lock<StopHookEntry[]>([]),
     });
     spawn(nodeAcceptLoop(state.clone(), listener));
     return new ActorNode(state);
@@ -2227,7 +2471,7 @@ export class ActorNode {
     onDown?: (ev: DownEvent) => void,
     mailboxCapacity: i64 = DEFAULT_MAILBOX_CAPACITY,
   ): Promise<ActorRef<Msg, Reply>> throws ActorError {
-    if (this.#state.closed.load())
+    if (this.#state.closed.v.load())
       throw new ActorError("NODE_CLOSED", "actor node is closed");
     if (name.length === 0)
       throw new ActorError("INVALID_ARGUMENT", "actor name must not be empty");
@@ -2253,6 +2497,8 @@ export class ActorNode {
       policy !== undefined && policy!.restartOn !== undefined
         ? policy!.restartOn!
         : "crash";
+
+    validateRestartPolicy(maxRestarts, windowMs, backoffMs);
 
     const actor = shared<LocalActorState>({
       name: name.clone(),
@@ -2373,6 +2619,7 @@ export class ActorNode {
     a.inbox.close();
     if (!wasStopped) {
       failInFlight(a, "ACTOR_STOPPED", "actor stopped");
+      drainInbox(a, "ACTOR_STOPPED", "actor stopped");
       notifyLocalMonitors(a, "stopped", "", true);
     }
     return true;
@@ -2383,7 +2630,7 @@ export class ActorNode {
     port: i64,
     options?: ConnectOptions,
   ): Promise<PeerConnection> throws ActorError {
-    if (this.#state.closed.load())
+    if (this.#state.closed.v.load())
       throw new ActorError("NODE_CLOSED", "actor node is closed");
     const token =
       options !== undefined && options!.authToken !== undefined
@@ -2405,18 +2652,51 @@ export class ActorNode {
       options !== undefined && options!.defaultAskTimeoutMs !== undefined
         ? options!.defaultAskTimeoutMs!
         : this.#state.defaultAskTimeoutMs;
+    const connectTimeoutMs =
+      options !== undefined && options!.connectTimeoutMs !== undefined
+        ? options!.connectTimeoutMs!
+        : this.#state.handshakeTimeoutMs;
+    if (connectTimeoutMs <= 0)
+      throw new ActorError(
+        "INVALID_ARGUMENT",
+        "connectTimeoutMs must be positive",
+      );
 
-    let stream: TcpStream;
-    try {
-      stream = await TcpStream.connect(host, port);
-    } catch (e) {
+    const connRes = await Promise.race([
+      connectTcpNoThrow(host.clone(), port),
+      actorExpire(connectTimeoutMs),
+    ]);
+    if (connRes instanceof ActorExpired)
+      throw new ActorError(
+        "TIMEOUT",
+        "connect to " +
+          host +
+          ":" +
+          String(port) +
+          " timed out after " +
+          String(connectTimeoutMs) +
+          "ms",
+      );
+    if (connRes.stream === null)
       throw new ActorError(
         "DISCONNECTED",
-        "failed to connect to " + host + ":" + String(port) + ": " + e.message,
+        "failed to connect to " +
+          host +
+          ":" +
+          String(port) +
+          ": " +
+          connRes.error,
       );
+    const stream = connRes.stream!;
+
+    if (this.#state.closed.v.load()) {
+      stream.shutdown("both");
+      throw new ActorError("NODE_CLOSED", "actor node closed during connect");
     }
 
-    // Perform auth handshake.
+    // Bound handshake I/O with connectTimeoutMs.
+    trySetSocketTimeouts(stream, connectTimeoutMs);
+
     let buf: FrameReadBuf = { bytes: [], at: 0 };
     try {
       const helloBytes = encodeFrame(
@@ -2463,8 +2743,17 @@ export class ActorNode {
       );
     }
 
+    if (this.#state.closed.v.load()) {
+      stream.shutdown("both");
+      throw new ActorError("NODE_CLOSED", "actor node closed during handshake");
+    }
+
+    trySetSocketTimeouts(stream, 0);
+
+    const peerId = this.#state.nextPeerId.add(1);
     const taskCount: i64 = heartbeatIntervalMs > 0 ? 3 : 2;
     const peerState = shared<PeerState>({
+      peerId,
       localNodeId: this.nodeId.clone(),
       remoteNodeId: reply!.nodeId.clone(),
       host: host.clone(),
@@ -2483,7 +2772,7 @@ export class ActorNode {
       lastPongMs: new Atomic<i64>(Date.now()),
     });
 
-    this.#state.peers.update((list) => {
+    this.#state.peers.list.update((list) => {
       list.push(peerState.clone());
     });
 
@@ -2493,7 +2782,7 @@ export class ActorNode {
       spawn(peerHeartbeatLoop(peerState.clone()));
     }
 
-    return new PeerConnection(peerState);
+    return new PeerConnection(peerState, this.#state.peers.clone());
   }
 
   async monitor<Msg, Reply = string>(
@@ -2507,6 +2796,8 @@ export class ActorNode {
     target: Ref<ActorRef<Msg, Reply>>,
     onTargetDown?: (ev: DownEvent) => void,
   ): Promise<MonitorHandle> throws ActorError {
+    if (this.#state.closed.v.load())
+      throw new ActorError("NODE_CLOSED", "actor node is closed");
     const local = this.#state.actors.update(
       (map): shared<LocalActorState> | null => {
         const found = map.get(localActorName);
@@ -2521,20 +2812,26 @@ export class ActorNode {
         "ACTOR_NOT_FOUND",
         "local actor not found: " + localActorName,
       );
+    // Single monitor subscription; attachStop cancels the link watcher on cancel() or node.close().
     const mon = await target.monitor();
-    const watchCh = new Channel<DownEvent>(4);
-    const targetMon = await target.monitor();
+    const stopCh = new Channel<boolean>(1);
+    const hookId = this.#state.nextHookId.add(1);
+    const keptStop = stopCh.clone();
+    this.#state.stopHooks.update((list) => {
+      list.push({ id: hookId, ch: keptStop.clone() });
+    });
+    mon.attachStop(stopCh.clone());
+    const watchCh = mon.channel();
     this.#state.tasks.n.add(1);
     spawn(
       linkWatchLoop(
         local!,
-        watchCh.clone(),
+        watchCh,
+        stopCh,
         onTargetDown !== undefined ? onTargetDown! : null,
         this.#state.tasks.clone(),
       ),
     );
-    this.#state.tasks.n.add(1);
-    spawn(linkForwardLoop(targetMon, watchCh, this.#state.tasks.clone()));
     return mon;
   }
 
@@ -2544,24 +2841,34 @@ export class ActorNode {
     policy: RestartPolicy,
     onRestart: (ev: DownEvent, attempt: i64) => Promise<void>,
   ): Promise<SupervisorHandle> throws ActorError {
-    const mon = await peer.monitor(actorName);
+    if (this.#state.closed.v.load())
+      throw new ActorError("NODE_CLOSED", "actor node is closed");
     const maxRestarts =
       policy.maxRestarts !== undefined ? policy.maxRestarts! : 3;
     const windowMs = policy.windowMs !== undefined ? policy.windowMs! : 10000;
     const backoffMs = policy.backoffMs !== undefined ? policy.backoffMs! : 50;
     const restartOn: RestartOn =
       policy.restartOn !== undefined ? policy.restartOn! : "crash";
+    validateRestartPolicy(maxRestarts, windowMs, backoffMs);
+
+    const mon = await peer.monitor(actorName);
     const supShared: SupervisorShared = shared({
       stopped: new Atomic<boolean>(false),
       restarts: new Atomic<i64>(0),
     });
     const stopCh = new Channel<boolean>(1);
+    const hookId = this.#state.nextHookId.add(1);
+    const keptStop = stopCh.clone();
+    this.#state.stopHooks.update((list) => {
+      list.push({ id: hookId, ch: keptStop.clone() });
+    });
     const done = new Channel<boolean>(1);
     this.#state.tasks.n.add(1);
     spawn(
       remoteSupervisorLoop(
         mon,
         supShared.clone(),
+        this.#state.closed.clone(),
         stopCh.clone(),
         done.clone(),
         maxRestarts,
@@ -2575,11 +2882,22 @@ export class ActorNode {
     return new SupervisorHandle(supShared, stopCh, done);
   }
 
-  async close(): Promise<void> {
-    if (!this.#state.closed.exchange(true)) {
+  #beginShutdown(): shared<PeerState>[] {
+    if (!this.#state.closed.v.exchange(true)) {
       this.#state.stopper.abort();
     }
-    const peers = this.#state.peers.update((list) => {
+    const hooks = this.#state.stopHooks.update((list) => {
+      let copy: StopHookEntry[] = [];
+      while (list.length > 0) {
+        const h = list.pop();
+        if (h !== undefined) copy.push(h);
+      }
+      return copy;
+    });
+    for (let i: usize = 0; i < hooks.length; i++) {
+      hooks[i].ch.close();
+    }
+    const peers = this.#state.peers.list.update((list) => {
       let copy: shared<PeerState>[] = [];
       while (list.length > 0) {
         const p = list.pop();
@@ -2617,9 +2935,15 @@ export class ActorNode {
       a.inbox.close();
       if (!wasStopped) {
         failInFlight(a, "NODE_CLOSED", "actor node closed");
+        drainInbox(a, "NODE_CLOSED", "actor node closed");
         notifyLocalMonitors(a, "node_closed", "actor node closed", true);
       }
     }
+    return peers;
+  }
+
+  async close(): Promise<void> {
+    const peers = this.#beginShutdown();
     for (let i: usize = 0; i < peers.length; i++) {
       while (peers[i].activeTasks.load() > 0) await sleep(5);
     }
@@ -2627,48 +2951,6 @@ export class ActorNode {
   }
 
   [Symbol.dispose](): void {
-    if (!this.#state.closed.exchange(true)) {
-      this.#state.stopper.abort();
-    }
-    const peers = this.#state.peers.update((list) => {
-      let copy: shared<PeerState>[] = [];
-      while (list.length > 0) {
-        const p = list.pop();
-        if (p !== undefined) copy.push(p);
-      }
-      return copy;
-    });
-    for (let i: usize = 0; i < peers.length; i++) {
-      failPeerState(peers[i], "node_closed", "node disposed");
-    }
-    const conns = this.#state.serverConns.update((list) => {
-      let copy: ServerConnEntry[] = [];
-      for (let i: usize = 0; i < list.length; i++) {
-        copy.push({
-          id: list[i].id,
-          stream: list[i].stream.clone(),
-          outbound: list[i].outbound.clone(),
-        });
-      }
-      return copy;
-    });
-    for (let i: usize = 0; i < conns.length; i++) {
-      conns[i].outbound.close();
-      conns[i].stream.shutdown("both");
-    }
-    const actors = this.#state.actors.update((map) => {
-      let copy: shared<LocalActorState>[] = [];
-      for (const [_k, v] of map.entries()) copy.push(v.clone());
-      map.clear();
-      return copy;
-    });
-    for (let i: usize = 0; i < actors.length; i++) {
-      const a = actors[i].clone();
-      if (!a.stopped.exchange(true)) {
-        a.inbox.close();
-        failInFlight(a, "NODE_CLOSED", "actor node disposed");
-        notifyLocalMonitors(a, "node_closed", "actor node disposed", true);
-      }
-    }
+    this.#beginShutdown();
   }
 }

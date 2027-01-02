@@ -5,6 +5,7 @@
 import {
   ActorError,
   ActorNode,
+  type ActorNodeOptions,
   ActorRef,
   decodeFramePayload,
   type DownEvent,
@@ -22,16 +23,7 @@ type CounterReply = {
   incarnation: i64;
 };
 
-async function listenOrFail(
-  options: {
-    nodeId?: string;
-    hostname?: string;
-    port?: i64;
-    authToken?: string;
-    maxFrameBytes?: i64;
-    heartbeatIntervalMs?: i64;
-  },
-): Promise<ActorNode> {
+async function listenOrFail(options: ActorNodeOptions): Promise<ActorNode> {
   try {
     return await ActorNode.listen(options);
   } catch (e) {
@@ -695,5 +687,168 @@ test("heartbeats keep healthy peers alive and shut down cleanly", async () => {
   } finally {
     await cli.close();
     await srv.close();
+  }
+});
+
+test("stalled unauthenticated TCP client is timed out by server handshake timeout", async () => {
+  const srv = await listenOrFail({
+    nodeId: "handshake-server",
+    hostname: "127.0.0.1",
+    port: 0,
+    handshakeTimeoutMs: 120,
+    heartbeatIntervalMs: 0,
+  });
+  const cli = ActorNode.create({
+    nodeId: "handshake-client",
+    heartbeatIntervalMs: 0,
+  });
+  try {
+    try {
+      await srv.spawn<string, string>(
+        "pinger",
+        async (msg: string): Promise<string> => {
+          return "pong:" + msg;
+        },
+      );
+
+      // Open raw TCP connection and send 0 bytes; server must close it after handshakeTimeoutMs.
+      const stalled = await TcpStream.connect("127.0.0.1", srv.port);
+      try {
+        const start = Date.now();
+        const got = await stalled.read(64);
+        const elapsed = Date.now() - start;
+        assert(
+          got.length === 0,
+          "stalled unauthenticated connection must be closed by server",
+        );
+        assert(
+          elapsed < 2500,
+          "handshake timeout should close stalled client promptly, took " +
+            String(elapsed) +
+            "ms",
+        );
+      } finally {
+        stalled.shutdown("both");
+      }
+
+      // Server remains healthy for valid peers.
+      const peer = await cli.connect("127.0.0.1", srv.port, {
+        heartbeatIntervalMs: 0,
+      });
+      try {
+        const pinger = peer.ref<string, string>("pinger");
+        const rep = await pinger.ask("ok", 2000);
+        assert(rep === "pong:ok", "expected pong:ok, got " + rep);
+      } finally {
+        await peer.close();
+      }
+    } catch (e) {
+      assert(false, "unexpected error: " + e.message);
+    }
+  } finally {
+    await cli.close();
+    await srv.close();
+  }
+});
+
+test("cross-node link cancel and node close complete cleanly without deadlock or leaked tasks", async () => {
+  const remoteNode = await listenOrFail({
+    nodeId: "link-remote",
+    hostname: "127.0.0.1",
+    port: 0,
+    heartbeatIntervalMs: 0,
+  });
+  const localNode = ActorNode.create({
+    nodeId: "link-local",
+    heartbeatIntervalMs: 0,
+  });
+  try {
+    try {
+      await remoteNode.spawn<string, string>(
+        "upstream",
+        async (msg: string): Promise<string> => {
+          return msg;
+        },
+      );
+      await localNode.spawn<string, string>(
+        "child-a",
+        async (msg: string): Promise<string> => {
+          return msg;
+        },
+      );
+      await localNode.spawn<string, string>(
+        "child-b",
+        async (msg: string): Promise<string> => {
+          return msg;
+        },
+      );
+
+      const peer = await localNode.connect("127.0.0.1", remoteNode.port, {
+        heartbeatIntervalMs: 0,
+      });
+      const upstream = peer.ref<string, string>("upstream");
+
+      // Link child-a and explicitly cancel the link before closing.
+      const linkA = await localNode.link<string, string>("child-a", upstream);
+      await linkA.cancel();
+
+      // Link child-b and leave it active while closing localNode first (must not deadlock).
+      const linkB = await localNode.link<string, string>("child-b", upstream);
+
+      await localNode.close();
+      await linkB.cancel();
+      await peer.close();
+    } catch (e) {
+      assert(false, "unexpected error: " + e.message);
+    }
+  } finally {
+    await localNode.close();
+    await remoteNode.close();
+  }
+});
+
+test("invalid RestartPolicy windowMs <= 0 is rejected with INVALID_ARGUMENT", async () => {
+  const node = ActorNode.create({
+    nodeId: "policy-node",
+    heartbeatIntervalMs: 0,
+  });
+  try {
+    let errCode = "";
+    try {
+      await node.spawnSupervised<string, string>(
+        "bad-policy",
+        () =>
+          async (msg: string): Promise<string> throws Error =>
+            msg,
+        { maxRestarts: 2, windowMs: 0, backoffMs: 10, restartOn: "crash" },
+      );
+      assert(false, "windowMs === 0 should be rejected");
+    } catch (e) {
+      errCode = e.code;
+    }
+    assert(
+      errCode === "INVALID_ARGUMENT",
+      "expected INVALID_ARGUMENT, got " + errCode,
+    );
+
+    let negCode = "";
+    try {
+      await node.spawnSupervised<string, string>(
+        "bad-policy-neg",
+        () =>
+          async (msg: string): Promise<string> throws Error =>
+            msg,
+        { maxRestarts: 2, windowMs: -100, backoffMs: 10, restartOn: "crash" },
+      );
+      assert(false, "negative windowMs should be rejected");
+    } catch (e) {
+      negCode = e.code;
+    }
+    assert(
+      negCode === "INVALID_ARGUMENT",
+      "expected INVALID_ARGUMENT, got " + negCode,
+    );
+  } finally {
+    await node.close();
   }
 });
