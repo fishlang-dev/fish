@@ -46,6 +46,7 @@ import {
 import { cloneExpr } from "./rebuild.fsh";
 import {
   FILE_SPAN,
+  fileAt,
   fileIndexAt,
   stdModuleAt,
   textAt,
@@ -68,13 +69,23 @@ import {
   ARRAY,
   Conversions,
   frameOf,
+  layoutOf,
   llvmOf,
   structNames,
   typeDefinitions,
+  typeName,
   type Leaf,
 } from "./layout.fsh";
 import { made } from "./match.fsh";
-import { STD_BASE } from "./std.fsh";
+import { programMade, STD_BASE } from "./std.fsh";
+import {
+  STD_GROUP,
+  StreamUnits,
+  stripQuotes,
+  type EmittedUnit,
+  type StreamResult,
+  type UnitSink,
+} from "./streamunits.fsh";
 import {
   GIVEN_ERROR,
   GIVEN_RETURN,
@@ -182,6 +193,7 @@ import {
   STRIDE,
   Scope,
   Share,
+  type StreamConfig,
   TYPED_HELPERS,
   UNWINDS,
   breadcrumbs,
@@ -542,6 +554,8 @@ class Codegen implements PrintHost, CodegenHost {
   fnReach: boolean;
   fnReachEntries: string[];
   fnReachIndex: Map<string, usize>;
+  streamConfig: StreamConfig | undefined;
+  streamResult: StreamResult | undefined;
 
   constructor(checked: Checked, options: Options) {
     const first = checked.instances[0]!;
@@ -569,6 +583,8 @@ class Codegen implements PrintHost, CodegenHost {
     this.fnReach = options.fnReach === true && !(options.library ?? false);
     this.fnReachEntries = [];
     this.fnReachIndex = new Map<string, usize>();
+    this.streamConfig = options.stream;
+    this.streamResult = undefined;
     this.sources = options.sources !== undefined ? options.sources : [];
     this.newlines = new Map<string, usize[]>();
     this.refusals = new Map<string, usize>();
@@ -894,7 +910,8 @@ class Codegen implements PrintHost, CodegenHost {
   // `prior` is what the last build's codegen made, when a function nothing changed may take its define.
   module(
     this: Mut<this>,
-    prior: Ref<Emitted> | undefined = undefined,
+    prior: Ref<Emitted> | undefined,
+    sink: Mut<Dyn<UnitSink>>,
   ): string[] {
     let timer = partStart(this.tables.session);
     this.newlines.set(this.file, newlinesOf(this.src));
@@ -981,6 +998,131 @@ class Codegen implements PrintHost, CodegenHost {
     // The current function's parameters taken as a closure's address and code, by their slots.
     this.pairs = new Map<LocalId, string>();
 
+    // Streaming mode: emit instances grouped by unit (std, then each source file, then program)
+    // and flush each completed unit immediately so clang can compile it while codegen continues.
+    let streamer: StreamUnits | undefined = undefined;
+    let workList: { group: string; instance: InstanceId }[] = [];
+    let activeGroup: string | undefined = undefined;
+    let globalsCursor: usize = 0;
+    let intrinsicsSeen = new Set<string>();
+    let rustDropsSeen = new Set<string>();
+    let structTypesByName = new Map<string, Type>();
+
+    if (this.streamConfig !== undefined && prior === undefined) {
+      const cfg = this.streamConfig!.clone();
+      for (const t of this.tables.typing.typeIds()) {
+        if (this.tables.typing.collapsed.has(t as UnionType)) continue;
+        const n =
+          this.tables.typing.structNames.get(t) ??
+          typeName(this.tables.typing, t);
+        if (n !== undefined && !structTypesByName.has(n))
+          structTypesByName.set(n, t);
+      }
+      let stdKeys = new Set<string>();
+      let ownKeys = new Set<string>();
+      let foreignItems: InstanceId[] = [];
+      let stdItems: [string, InstanceId][] = [];
+      let fileGroups = new Map<string, [string, InstanceId][]>();
+      let programItems: [string, InstanceId][] = [];
+      let concreteInstances: InstanceId[] = [];
+
+      for (const inst of [...this.instances]) {
+        const bComptime = this.bodyAt(inst).comptime !== undefined;
+        const bForeign = this.bodyAt(inst).foreign === true;
+        const bStart = this.bodyAt(inst).start;
+        const bName = this.bodyAt(inst).name.clone();
+        if (
+          bComptime &&
+          (!this.runtimeConsts.has(inst) || this.partOf(inst) !== undefined)
+        )
+          continue;
+        if (this.shares.has(inst) && this.shares.get(inst)!.template !== inst)
+          continue;
+        if (bForeign) {
+          foreignItems.push(inst);
+          continue;
+        }
+        concreteInstances.push(inst);
+        const sym = this.symbol(inst);
+        const symKey = stripQuotes(sym.slice(1));
+        const ptrSym = pointerSymbol(sym);
+        const ptrKey = stripQuotes(ptrSym.slice(1));
+        if (bStart >= STD_BASE && !programMade(bName)) {
+          stdKeys.add(symKey);
+          stdKeys.add(ptrKey);
+          stdItems.push([sym, inst]);
+        } else {
+          ownKeys.add(symKey);
+          ownKeys.add(ptrKey);
+          if (cfg.forceSplit && bName === "main") {
+            programItems.push([sym, inst]);
+          } else {
+            const file = fileAt(this.tables.files, bStart);
+            const had = fileGroups.get(file);
+            if (had === undefined) fileGroups.set(file, [[sym, inst]]);
+            else {
+              let list = had;
+              list.push([sym, inst]);
+              fileGroups.set(file, list);
+            }
+          }
+        }
+      }
+
+      for (const inst of foreignItems)
+        workList.push({ group: "__foreign__", instance: inst });
+      stdItems.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      for (const [_s, inst] of stdItems)
+        workList.push({ group: STD_GROUP, instance: inst });
+      const sortedFiles = [...fileGroups.keys()].toSorted();
+      for (const f of sortedFiles) {
+        let items = fileGroups.get(f)!;
+        items.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+        for (const [_s, inst] of items)
+          workList.push({ group: f, instance: inst });
+      }
+      programItems.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      for (const [_s, inst] of programItems)
+        workList.push({ group: "", instance: inst });
+
+      let su = new StreamUnits({
+        stdKeys,
+        ownKeys,
+        externalKeys: cfg.external,
+        limit: cfg.limit,
+        unwind: cfg.unwind,
+        fold: cfg.fold,
+        deferUntilBytes: cfg.deferUntilBytes,
+      });
+
+      for (const [n, t] of structTypesByName)
+        su.addType(n, `${n} = type ${layoutOf(this.tables.typing, t)}`);
+      for (const inst of concreteInstances) {
+        su.addDeclare(this.declarationForInstance(inst, "value"));
+        const isMachine =
+          this.inst(inst).future !== undefined ||
+          this.inst(inst).generator !== undefined;
+        if (isMachine) {
+          su.addDeclare(this.declarationForInstance(inst, "cancel"));
+        } else if (this.pointers(inst).any) {
+          su.addDeclare(this.declarationForInstance(inst, "pointer"));
+        }
+      }
+
+      const baseDecls =
+        this.release && !this.leaks && !this.heapProfile && !this.ownership
+          ? withAllocatorAttrs(RUNTIME)
+          : RUNTIME;
+      for (const line of baseDecls) su.addDeclare(line);
+      if (this.exportPanicHook !== undefined)
+        su.addDeclare(`declare void @"${this.exportPanicHook!}"() noreturn`);
+      su.addDeclare("@fsh_rt_frames = external thread_local global ptr");
+      su.addDeclare("@fsh_panic_abort = external constant i32");
+      for (const g of this.globals) su.addInitialGlobal(g);
+      globalsCursor = this.globals.length;
+      streamer = su;
+    }
+
     // Where the lines of the function being emitted begin.
     let mark = this.out.length;
 
@@ -1005,7 +1147,15 @@ class Codegen implements PrintHost, CodegenHost {
     // The last of all keeps them until every table goes: it is still the current instance while
     // what follows the functions is made.
     let entered: InstanceId | undefined = undefined;
-    for (const instance of [...this.instances]) {
+    const totalCount: usize =
+      streamer !== undefined ? workList.length : this.instances.length;
+    const plainList: InstanceId[] =
+      streamer !== undefined ? [] : [...this.instances];
+    for (let idx: usize = 0; idx < totalCount; idx++) {
+      const instance: InstanceId =
+        streamer !== undefined ? workList[idx]!.instance : plainList[idx]!;
+      const nextGroup: string | undefined =
+        streamer !== undefined ? workList[idx]!.group : undefined;
       fileEnd(this.tables.session, turnAt, "codegen", turn, true);
       if (fnTurn.timing)
         fnEnd(this.tables.session, turnAt, fnTurnName, "codegen", fnTurn);
@@ -1016,7 +1166,52 @@ class Codegen implements PrintHost, CodegenHost {
         turnAt = b.start;
         if (fnTurn.timing) fnTurnName = b.name.clone();
       }
-      if (prior === undefined) {
+      if (streamer !== undefined) {
+        const spliced = this.out.splice(mark as i64);
+        const drained = this.packLines(spliced);
+        const newGlobals = this.globals.slice(globalsCursor as i64);
+        globalsCursor = this.globals.length;
+        let newIntrinsics: string[] = [];
+        for (const line of this.intrinsics) {
+          if (intrinsicsSeen.has(line)) continue;
+          intrinsicsSeen.add(line);
+          const m = /@([\w.]+)\(/.exec(line);
+          if (m === null || !this.foreign.has(m[1]!)) newIntrinsics.push(line);
+        }
+        let newRustDrops: string[] = [];
+        for (const name of this.rustDrops) {
+          if (rustDropsSeen.has(name)) continue;
+          rustDropsSeen.add(name);
+          newRustDrops.push(name);
+        }
+        if (activeGroup === "__foreign__") {
+          for (const p of drained)
+            for (const l of p.split("\n")) streamer.addDeclare(l);
+          for (const g of newGlobals) streamer.addDeclare(g);
+        } else if (activeGroup !== undefined) {
+          streamer.addInstanceOutput(
+            drained,
+            newGlobals,
+            newIntrinsics,
+            newRustDrops,
+          );
+          { let ready = streamer.takeReady(); while (ready.length > 0) sink.onUnit(ready.shift()!); }
+        }
+        mark = this.out.length;
+        if (nextGroup !== activeGroup) {
+          if (
+            activeGroup !== undefined &&
+            activeGroup !== "__foreign__" &&
+            activeGroup !== ""
+          ) {
+            streamer.finishGroup();
+            { let ready = streamer.takeReady(); while (ready.length > 0) sink.onUnit(ready.shift()!); }
+          }
+          if (nextGroup !== undefined && nextGroup !== "__foreign__")
+            streamer.beginGroup(nextGroup);
+          activeGroup = nextGroup;
+        }
+      } else if (prior === undefined) {
         this.pack(mark);
         mark = this.out.length;
       }
@@ -1596,7 +1791,48 @@ class Codegen implements PrintHost, CodegenHost {
     fileEnd(this.tables.session, turnAt, "codegen", turn, true);
     if (fnTurn.timing)
       fnEnd(this.tables.session, turnAt, fnTurnName, "codegen", fnTurn);
-    if (prior === undefined) this.pack(mark);
+    if (streamer !== undefined) {
+      const spliced = this.out.splice(mark as i64);
+        const drained = this.packLines(spliced);
+      const newGlobals = this.globals.slice(globalsCursor as i64);
+      globalsCursor = this.globals.length;
+      let newIntrinsics: string[] = [];
+      for (const line of this.intrinsics) {
+        if (intrinsicsSeen.has(line)) continue;
+        intrinsicsSeen.add(line);
+        const m = /@([\w.]+)\(/.exec(line);
+        if (m === null || !this.foreign.has(m[1]!)) newIntrinsics.push(line);
+      }
+      let newRustDrops: string[] = [];
+      for (const name of this.rustDrops) {
+        if (rustDropsSeen.has(name)) continue;
+        rustDropsSeen.add(name);
+        newRustDrops.push(name);
+      }
+      if (activeGroup === "__foreign__") {
+        for (const p of drained)
+          for (const l of p.split("\n")) streamer.addDeclare(l);
+        for (const g of newGlobals) streamer.addDeclare(g);
+      } else if (activeGroup !== undefined) {
+        streamer.addInstanceOutput(
+          drained,
+          newGlobals,
+          newIntrinsics,
+          newRustDrops,
+        );
+        { let ready = streamer.takeReady(); while (ready.length > 0) sink.onUnit(ready.shift()!); }
+      }
+      if (
+        activeGroup !== undefined &&
+        activeGroup !== "__foreign__" &&
+        activeGroup !== ""
+      ) {
+        streamer.finishGroup();
+        { let ready = streamer.takeReady(); while (ready.length > 0) sink.onUnit(ready.shift()!); }
+      }
+    } else if (prior === undefined) {
+      this.pack(mark);
+    }
     partEnd(this.tables.session, "codegen functions", timer);
     timer = partStart(this.tables.session);
     this.framingOn = false;
@@ -1641,6 +1877,52 @@ class Codegen implements PrintHost, CodegenHost {
     // Last, so what the entry and the fillers made is not taken from the last build as well.
     if (prior !== undefined) this.pullKept(prior!);
     partEnd(this.tables.session, "codegen tail", timer);
+
+    if (streamer !== undefined) {
+      timer = partStart(this.tables.session);
+      const abort: string[] =
+        this.library && !this.fuzz
+          ? []
+          : [
+              `@fsh_panic_abort = constant i32 ${this.panic === "abort" || this.fuzz ? 1 : 0}`,
+            ];
+      const splicedTail = this.out.splice(0);
+      const tailOut = this.packLines(splicedTail);
+      const startPacked = this.packLines([...this.start]);
+      const filledPacked = this.packLines([...this.filled]);
+      let tailPieces: string[] = [...tailOut, ...startPacked, ...filledPacked];
+      let tailGlobals: string[] = [
+        ...this.globals.slice(globalsCursor as i64),
+        ...abort,
+      ];
+      let tailIntrinsics: string[] = [];
+      for (const line of this.intrinsics) {
+        if (intrinsicsSeen.has(line)) continue;
+        intrinsicsSeen.add(line);
+        const m = /@([\w.]+)\(/.exec(line);
+        if (m === null || !this.foreign.has(m[1]!)) tailIntrinsics.push(line);
+      }
+      let tailRustDrops: string[] = [];
+      for (const name of this.rustDrops) {
+        if (rustDropsSeen.has(name)) continue;
+        rustDropsSeen.add(name);
+        tailRustDrops.push(name);
+      }
+      const shims = cShimText(this.cLines, this.cShims);
+      this.streamResult = streamer.finishProgram(
+        tailPieces,
+        tailGlobals,
+        tailIntrinsics,
+        tailRustDrops,
+        shims,
+      );
+      { let ready = streamer.takeReady(); while (ready.length > 0) sink.onUnit(ready.shift()!); }
+      this.out = [];
+      if (!this.keepsCheck) this.releaseTables();
+      partEnd(this.tables.session, "codegen assembly", timer);
+      return [];
+    }
+
     // Every function is emitted, so nothing reads what the check recorded of each expression again,
     // and putting the module together below is where codegen holds the most. They can't go one
     // instance at a time: the comptime interpreter walks an emitted function's body by them when a
@@ -1711,6 +1993,88 @@ class Codegen implements PrintHost, CodegenHost {
     this.out = [];
     partEnd(this.tables.session, "codegen assembly", timer);
     return whole;
+  }
+
+  // Joins `lines` into one string for each function among them, from its `define` line to its
+  // closing brace, leaving other lines as-is.
+  packLines(lines: string[]): string[] {
+    let out: string[] = [];
+    let chunk: string[] = [];
+    for (const line of lines) {
+      if (chunk.length === 0 && !line.startsWith("define ")) {
+        out.push(line);
+        continue;
+      }
+      chunk.push(line);
+      if (line === "}") {
+        out.push(chunk.join("\n"));
+        chunk = [];
+      }
+    }
+    if (chunk.length > 0) out.push(chunk.join("\n"));
+    return out;
+  }
+
+  // Computes the LLVM `declare` line for an instance before its body is emitted, so units
+  // flushed earlier can declare forward references to functions emitted in later units.
+  declarationForInstance(
+    this: Mut<this>,
+    i: InstanceId,
+    kind: "value" | "pointer" | "cancel",
+  ): string {
+    if (kind === "cancel")
+      return `declare void ${this.futures().cancelSymbol(i)}(ptr, ptr)`;
+    const generator = this.inst(i).generator;
+    const future = this.inst(i).future;
+    const machine: GeneratorType | FutureType | undefined =
+      generator !== undefined ? generator : future;
+    if (machine !== undefined) {
+      const resumed = this.tables.typing.rec(machine);
+      const sends = resumed.kind === "generator" ? resumed.sends : undefined;
+      const takes =
+        resumed.kind === "future" || resumed.async === true
+          ? "ptr, ptr"
+          : sends !== undefined
+            ? `ptr, ${this.llvm(sends)}, i1`
+            : "ptr";
+      const retType = this.futures().resultType(i);
+      const sym = this.symbol(i);
+      return `declare ${retType} ${sym}(${takes})`;
+    }
+    const pointers = this.pointers(i);
+    const hasClosure =
+      this.bodyAt(i).closure !== undefined || this.hasTailEnv(i);
+    const hasSelf = this.bodyAt(i).self !== undefined;
+    const paramCount = this.bodyAt(i).params.length;
+    let params: string[] = [];
+    if (kind === "pointer" && pointers.result !== undefined)
+      params.push("ptr noalias");
+    if (hasClosure) params.push("ptr");
+    if (hasSelf) params.push("ptr");
+    for (let k: usize = 0; k < paramCount; k++) {
+      const p: Ref<Param> = this.bodyAt(i).params[k]!;
+      if (p.comptime) continue;
+      const share = this.shares.get(i);
+      if (share !== undefined && share.code.has(k)) {
+        params.push(PAIR);
+      } else if (
+        kind === "pointer" &&
+        pointers.params.length > 0 &&
+        pointers.params[k]! !== ""
+      ) {
+        params.push("ptr noalias");
+      } else {
+        const localType = this.loc(this.inst(i).locals.get(p)!).type;
+        params.push(this.llvm(localType));
+      }
+    }
+    const gives =
+      kind === "pointer" && pointers.result !== undefined
+        ? "void"
+        : this.futures().resultType(i);
+    const baseSym = this.symbol(i);
+    const sym = kind === "pointer" ? pointerSymbol(baseSym) : baseSym;
+    return `declare ${gives} ${sym}(${params.join(", ")})`;
   }
 
   // Joins the lines emitted since `from` into one string for each function among them, from its
@@ -1917,6 +2281,13 @@ class Codegen implements PrintHost, CodegenHost {
   // A function's symbol as code that reaches it other than by a direct call names it: the entry
   // taking every value as one, made for it when its body takes some through pointers.
   valueSymbol(this: Mut<this>, i: InstanceId): string {
+    const share = this.shares.get(i);
+    if (
+      share !== undefined &&
+      share.template !== i &&
+      share.code.size === 0
+    )
+      return this.valueSymbol(share.template);
     if (this.pointers(i).any) this.wanted.add(i);
     return this.symbol(i);
   }
@@ -2957,6 +3328,95 @@ class Codegen implements PrintHost, CodegenHost {
         });
         todo.push(t);
       }
+    }
+    // Generic instances of the same non-std function whose bound type parameters are scalar
+    // non-dropping types with identical LLVM representation and identical calls/locals share one
+    // body ahead of time so streaming units never need retroactive rewrites across units.
+    let scalarGroups = new Map<string, InstanceId[]>();
+    for (const i of this.instances) {
+      if (out.has(i)) continue;
+      const b = this.bodyAt(i);
+      const x = this.inst(i);
+      if (
+        b.start >= STD_BASE ||
+        programMade(b.name) ||
+        !x.symbol.includes("#") ||
+        b.foreign === true ||
+        b.comptime !== undefined ||
+        b.exported === true ||
+        b.weak === true ||
+        b.closure !== undefined ||
+        b.self !== undefined ||
+        x.generator !== undefined ||
+        x.future !== undefined ||
+        x.coercions.size > 0 ||
+        x.setters.size > 0 ||
+        b.params.some((p) => p.comptime)
+      )
+        continue;
+      let eligible = x.bindings.size > 0;
+      if (eligible) {
+        for (const t of x.bindings.values()) {
+          if (
+            needsDrop(this.tables.typing, t) ||
+            !(
+              isNumeric(t) ||
+              t === "boolean" ||
+              t === "void" ||
+              t === "null" ||
+              t === "never"
+            )
+          ) {
+            eligible = false;
+            break;
+          }
+        }
+      }
+      if (!eligible) continue;
+      const scalarTag = (t: Type): string =>
+        needsDrop(this.tables.typing, t)
+          ? this.tables.typing.keyId(t)
+          : isNumeric(t)
+            ? `${t}`
+            : `${llvmOf(this.tables.typing, t)}:${byteSize(this.tables.typing, t)}`;
+      let parts: string[] = [
+        `${b.name}@${b.start}`,
+        scalarTag(x.returns),
+        x.throws === undefined ? "" : this.tables.typing.keyId(x.throws!),
+      ];
+      for (const p of b.params) {
+        const lt = this.loc(x.locals.get(p)!).type;
+        parts.push(scalarTag(lt));
+      }
+      let callKeys: string[] = [];
+      for (const [node, target] of x.calls) {
+        const resolved =
+          target === i
+            ? "self"
+            : `${out.has(target) ? out.get(target)!.template : target}`;
+        callKeys.push(`${node.start}:${node.end}=${resolved}`);
+      }
+      callKeys.sort();
+      parts.push(`calls=${callKeys.join(",")}`);
+      let exprKeys: string[] = [];
+      for (const [node, t] of x.types) {
+        exprKeys.push(`${node.start}:${node.end}=${scalarTag(t)}`);
+      }
+      exprKeys.sort();
+      parts.push(`exprs=${exprKeys.join(",")}`);
+      const skey = parts.join("|");
+      scalarGroups.getOrInsert(skey, []).push(i);
+    }
+    for (const group of scalarGroups.values()) {
+      if (group.length < 2) continue;
+      let template = group[0]!;
+      for (const id of group)
+        if (this.inst(id).symbol < this.inst(template).symbol) template = id;
+      for (const id of group)
+        out.set(id, {
+          template,
+          code: new Map<usize, InstanceId | undefined>(),
+        });
     }
     return out;
   }
@@ -6990,7 +7450,12 @@ export function codegen(checked: Checked, options: Options): string {
   checked.tables.typing.structNames = named.names;
   checked.tables.typing.structColors = named.colors;
   checked.tables.typing.structSignatures = named.signatures;
-  return new Codegen(checked, options).module().join("\n");
+  let sink: Dyn<UnitSink> = new NullUnitSink();
+  return new Codegen(checked, options).module(undefined, sink).join("\n");
+}
+
+class NullUnitSink implements UnitSink {
+  onUnit(this: Mut<this>, _unit: EmittedUnit): void {}
 }
 
 // The module's globals and declarations by name, and where each goes.
@@ -7025,6 +7490,25 @@ export function codegenChecked(
   emitted: Emitted | undefined;
   helpers: Map<string, string>;
   defines: Functions;
+  streamed?: StreamResult;
+} {
+  let sink: Dyn<UnitSink> = new NullUnitSink();
+  return codegenCheckedWithSink(checked, options, sink);
+}
+
+// `codegenChecked` delivering completed units to `sink` as codegen emits them.
+/** @throws {CompileError} */
+export function codegenCheckedWithSink(
+  checked: Checked,
+  options: Options,
+  sink: Mut<Dyn<UnitSink>>,
+): {
+  ir: string[];
+  checked: Checked;
+  emitted: Emitted | undefined;
+  helpers: Map<string, string>;
+  defines: Functions;
+  streamed?: StreamResult;
 } {
   let { instances, tables, warnings } = checked;
   const naming = partStart(tables.session);
@@ -7043,7 +7527,9 @@ export function codegenChecked(
   let generator = new Codegen({ instances, tables, warnings: [] }, options);
   partEnd(generator.tables.session, "codegen setup", setup);
   const ir =
-    prior !== undefined ? generator.module(prior!) : generator.module();
+    prior !== undefined
+      ? generator.module(prior!, sink)
+      : generator.module(undefined, sink);
   tookNotes(generator.tables, warnings);
   unboxMembers(generator.tables.typing);
   if (!keep)
@@ -7057,6 +7543,7 @@ export function codegenChecked(
       emitted: undefined,
       helpers: generator.helperTypes,
       defines: generator.defines,
+      streamed: generator.streamResult,
     };
   const keeping = partStart(generator.tables.session);
   let made = new Map<InstanceId, Made>();
