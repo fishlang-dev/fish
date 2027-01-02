@@ -18,6 +18,7 @@ import { basename, dirname, join, relative, resolve, sep } from "std:path";
 import { parseArgs } from "std:util";
 import { bodyOf, type Arenas, type Instance } from "./arenas.fsh";
 import { C_KEYWORDS } from "./check.fsh";
+import { linkMachOFiles, validateFishLinkerFlags } from "./macholink.fsh";
 import { codegenChecked } from "./codegen.fsh";
 import {
   demangled,
@@ -4362,6 +4363,61 @@ function linked(
   const g = debug ? ["-g"] : none;
   const tls = [...natives.links];
   const cc = session.cc ?? "clang";
+  if (target.linker === "fish") {
+    let extraFlags: string[] = [];
+    for (const f of target.link) extraFlags.push(f);
+    for (const f of tls) extraFlags.push(f);
+    if (shim !== undefined) {
+      for (const f of shim.links) extraFlags.push(f);
+    }
+    const sysroot = validateFishLinkerFlags(links, extraFlags, target.compile);
+    const linkInputs =
+      shim !== undefined ? [...objects, shim.lib] : [...objects];
+    if (alongside) {
+      const linking = stageStart(session);
+      linkMachOFiles(linkInputs, out, { sysroot });
+      stageEnd(session, "link", linking);
+      return collected;
+    }
+    const dir = scratchDir("fishc-");
+    try {
+      const object = join(dir, "program.o");
+      const compiling = stageStart(session);
+      if (nativeBuild(session, release, leaks, target)) {
+        writeFileSync(
+          object,
+          nativeObjectForTarget(
+            new TextEncoder().encode(program),
+            target.triple === "" ? undefined : target.triple,
+          ),
+        );
+      } else {
+        clang(
+          [
+            cc,
+            ...target.compile,
+            "-c",
+            "-x",
+            "ir",
+            "-",
+            "-o",
+            object,
+            "-funwind-tables",
+            ...optimization(release, target),
+            ...g,
+          ],
+          program,
+        );
+      }
+      stageEnd(session, "compile", compiling);
+      const linking = stageStart(session);
+      linkMachOFiles([object, ...linkInputs], out, { sysroot });
+      stageEnd(session, "link", linking);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    return collected;
+  }
   if (alongside) {
     const linking = stageStart(session);
     clang([
@@ -14523,6 +14579,14 @@ async function main(): Promise<void> {
       values.out!,
       nativeObjectForTarget(readFileSync(0), values.target),
     );
+    return;
+  }
+  if (command === "macho-link") {
+    if (values.out === undefined || positionals.length < 2)
+      fail("usage: fishc macho-link -o <out> <input.o|archive.a>...");
+    linkMachOFiles(positionals.slice(1), values.out!, {
+      sysroot: values.sysroot,
+    });
     return;
   }
   throughWorkspace(

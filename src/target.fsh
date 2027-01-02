@@ -127,7 +127,7 @@ export function copyTarget(target: Ref<Target>): Target {
   };
 }
 
-export const LINKERS = ["system", "lld", "mold"];
+export const LINKERS = ["system", "lld", "mold", "fish"];
 
 // The linkers searched for when none is chosen, fastest first, by OS. On macOS Apple's own links
 // faster than lld, so none is.
@@ -171,6 +171,14 @@ export function linkerFlags(
       throw new Error(
         `fishc: unknown linker '${target.linker}'; use one of ${LINKERS.join(", ")}`,
       );
+    if (target.linker === "fish") {
+      const effective = triple ?? hostTriple();
+      if (effective !== "aarch64-apple-darwin")
+        throw new Error(
+          `fishc: '--linker fish' currently supports macOS arm64 (aarch64-apple-darwin), not '${effective ?? `${process.platform}/${process.arch}`}'`,
+        );
+      return none;
+    }
     if (!found(target.linker))
       throw new Error(
         `fishc: '--linker ${target.linker}' links with '${binary(target.linker)}', which isn't on PATH; install ${target.linker}, or leave out '--linker' to use the fastest linker found`,
