@@ -18891,6 +18891,7 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
@@ -18927,6 +18928,7 @@ async function main(): Promise<void> {
       values.npm === true ||
       values.python === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
       lib !== undefined ||
       llvm ||
       values.static === true ||
@@ -18960,6 +18962,7 @@ async function main(): Promise<void> {
       values.addon === true ||
       values.npm === true ||
       values["pg-extension"] === true ||
+      values["wasm-ui"] === true ||
       lib !== undefined ||
       llvm ||
       values.static === true ||

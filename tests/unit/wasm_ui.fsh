@@ -48,6 +48,7 @@ interface TodoUi {
   mount(propsJson: string): string throws string;
   dispatch(eventJson: string): string throws string;
   render(): string;
+  countOrFail(fail: boolean): i64 throws string;
 }
 
 const state = new Lock<AppState>({
@@ -145,6 +146,11 @@ function renderView(s: Ref<AppState>): string {
   render(): string {
     return state.update((s) => renderView(s));
   }
+
+  countOrFail(fail: boolean): i64 throws string {
+    if (fail) throw "count failed on i64 result";
+    return state.update((s) => s.todos.length as i64);
+  }
 }
 `;
 
@@ -191,7 +197,7 @@ test("wasmUiOf extracts component metadata, shared types, JS bridge, .d.ts, and 
   same(made.jsFile, "todo_app.js", "js filename");
   same(made.dtsFile, "todo_app.d.ts", "dts filename");
   same(made.htmlFile, "index.html", "html filename");
-  same(`${made.methods.length}`, "3", "three exported methods");
+  same(`${made.methods.length}`, "4", "four exported methods");
 
   same(made.methods[0]!.name, "mount", "first method");
   same(
@@ -234,10 +240,14 @@ test("wasmUiOf extracts component metadata, shared types, JS bridge, .d.ts, and 
     "JS bridge exports createRpcClient",
   );
 
-  const safeHtml = htmlShellOf('Fish <UI> & "App"', "app.js");
+  const safeHtml = htmlShellOf('Fish <UI> & "App"', "a</script>.js");
   assert(
     safeHtml.includes("<title>Fish &lt;UI&gt; &amp; &quot;App&quot;</title>"),
     `title not escaped:\n${safeHtml}`,
+  );
+  assert(
+    safeHtml.includes("\\u003c/script>.js"),
+    `script import path not escaped:\n${safeHtml}`,
   );
 });
 
@@ -498,7 +508,57 @@ assert.deepEqual(seenReq, {
   body: { title: "Demo" },
 });
 
-// 7. unmount removes delegated event listeners.
+// 7. Regression: throwing from an i64-returning component method lifts the real error string.
+assert.equal(app.api.countOrFail(false), 3n);
+let i64Err = "";
+try {
+  app.api.countOrFail(true);
+} catch (e) {
+  i64Err = e.message;
+}
+assert.equal(i64Err, "count failed on i64 result");
+
+// 8. Regression: patchDom strips dangerous tags/attrs, javascript: URLs, and survives out-of-range entities.
+const secBox = doc.createElement("div");
+mod.patchDom(
+  secBox,
+  '<div data-key="sec">' +
+    '<img src="https://example.test/a.png" onerror="alert(1)" />' +
+    '<a href="  java\tscript:alert(2)" data-ok="yes">bad link</a>' +
+    '<a href="https://example.test">good link</a>' +
+    '<iframe src="https://evil.test">nope</iframe>' +
+    '<script>evil()</script   >' +
+    '<span>bad entity: &#x99999999;</span>' +
+  '</div>',
+  doc,
+);
+const secRoot = secBox.queryByKey("sec");
+assert.equal(secBox.queryAllTags("iframe").length, 0, "iframe stripped");
+assert.equal(secBox.queryAllTags("script").length, 0, "script with trailing whitespace stripped");
+const imgs = secBox.queryAllTags("img");
+assert.equal(imgs.length, 1);
+assert.equal(imgs[0].getAttribute("onerror"), null, "onerror stripped");
+assert.equal(imgs[0].getAttribute("src"), "https://example.test/a.png");
+const links = secBox.queryAllTags("a");
+assert.equal(links.length, 2);
+assert.equal(links[0].getAttribute("href"), null, "javascript: href stripped");
+assert.equal(links[0].getAttribute("data-ok"), "yes");
+assert.equal(links[1].getAttribute("href"), "https://example.test");
+const spans = secBox.queryAllTags("span");
+assert.equal(spans[0].textContent, "bad entity: &#x99999999;");
+
+// 9. Regression: duplicate data-key siblings do not drop nodes across patches.
+const dupBox = doc.createElement("div");
+mod.patchDom(dupBox, '<li data-key="dup">first</li><li data-key="dup">second</li>', doc);
+assert.equal(dupBox.childNodes.length, 2);
+assert.equal(dupBox.childNodes[0].textContent, "first");
+assert.equal(dupBox.childNodes[1].textContent, "second");
+mod.patchDom(dupBox, '<li data-key="dup">first-2</li><li data-key="dup">second-2</li>', doc);
+assert.equal(dupBox.childNodes.length, 2, "duplicate keyed siblings preserved");
+assert.equal(dupBox.childNodes[0].textContent, "first-2");
+assert.equal(dupBox.childNodes[1].textContent, "second-2");
+
+// 10. unmount removes delegated event listeners.
 app.unmount();
 const btnAfter = container.queryByKey("todo-1").childNodes[0];
 btnAfter.dispatchEvent({ type: "click" });

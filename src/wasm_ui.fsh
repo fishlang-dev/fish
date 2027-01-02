@@ -348,6 +348,7 @@ export function htmlShellOf(title: string, jsFile: string): string {
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+  const safeImport = JSON.stringify(`./${jsFile}`).replaceAll("<", "\\u003c");
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -358,7 +359,7 @@ export function htmlShellOf(title: string, jsFile: string): string {
 <body>
   <div id="app"></div>
   <script type="module">
-    import { mount } from ${JSON.stringify(`./${jsFile}`)};
+    import { mount } from ${safeImport};
     const root = document.getElementById("app");
     if (root) {
       await mount(root);
@@ -473,6 +474,16 @@ const VOID_TAGS = new Set([
   "link", "meta", "param", "source", "track", "wbr",
 ]);
 
+const DANGEROUS_TAGS = new Set([
+  "script", "iframe", "object", "embed", "base", "meta", "style",
+]);
+
+const URL_ATTRS = new Set([
+  "href", "src", "action", "formaction", "xlink:href", "poster",
+]);
+
+const VALID_ATTR_NAME = /^[a-zA-Z_:][a-zA-Z0-9_.:-]*$/;
+
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
@@ -495,17 +506,34 @@ function decodeEntities(text) {
     if (ent === "#39" || ent === "apos") return "'";
     if (ent.startsWith("#x") || ent.startsWith("#X")) {
       const cp = parseInt(ent.slice(2), 16);
-      return Number.isFinite(cp) ? String.fromCodePoint(cp) : _m;
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10FFFF ? String.fromCodePoint(cp) : _m;
     }
     if (ent.startsWith("#")) {
       const cp = parseInt(ent.slice(1), 10);
-      return Number.isFinite(cp) ? String.fromCodePoint(cp) : _m;
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10FFFF ? String.fromCodePoint(cp) : _m;
     }
     return _m;
   });
 }
 
-// Parses HTML into a lightweight VNode list. Strips <script> elements by default for XSS safety.
+function isSafeAttribute(attrName, attrVal) {
+  if (!VALID_ATTR_NAME.test(attrName)) return false;
+  const lower = attrName.toLowerCase();
+  if (lower.startsWith("on") || lower === "srcdoc") return false;
+  if (URL_ATTRS.has(lower)) {
+    const normalized = attrVal.replace(/[\u0000-\u0020]+/g, "").toLowerCase();
+    if (
+      normalized.startsWith("javascript:") ||
+      normalized.startsWith("vbscript:") ||
+      normalized.startsWith("data:")
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Parses HTML into a lightweight VNode list, sanitizing dangerous tags and attributes by default.
 export function parseHtml(html, options = {}) {
   const allowScripts = options.allowScripts === true;
   const src = String(html);
@@ -567,7 +595,7 @@ export function parseHtml(html, options = {}) {
       continue;
     }
     const tag = src.slice(lt + 1, p).toLowerCase();
-    const attrs = {};
+    const attrs = Object.create(null);
     let selfClosing = false;
     while (p < len) {
       while (p < len && /\s/.test(src[p])) p++;
@@ -597,18 +625,21 @@ export function parseHtml(html, options = {}) {
           if (p < len && src[p] === quote) p++;
         } else {
           const valStart = p;
-          while (p < len && !/[\s>]/.test(src[p])) p++;
+          while (p < len && !/[\s>]/.test(src[p]) && !(src[p] === "/" && src[p + 1] === ">")) p++;
           attrVal = decodeEntities(src.slice(valStart, p));
         }
       }
-      if (attrName.length > 0) {
+      if (attrName.length > 0 && (allowScripts || isSafeAttribute(attrName, attrVal))) {
         attrs[attrName] = attrVal;
       }
     }
     i = p;
-    if (tag === "script" && !allowScripts) {
-      const closeIdx = src.toLowerCase().indexOf("</script>", i);
-      i = closeIdx === -1 ? len : closeIdx + 9;
+    if (DANGEROUS_TAGS.has(tag) && !allowScripts) {
+      if (!selfClosing && !VOID_TAGS.has(tag)) {
+        const closeRe = new RegExp("</" + tag + "\\s*>", "i");
+        const m = closeRe.exec(src.slice(i));
+        i = m === null ? len : i + m.index + m[0].length;
+      }
       continue;
     }
     const key = attrs["data-key"] ?? attrs["key"] ?? attrs["id"] ?? null;
@@ -631,13 +662,17 @@ function createDomNode(vnode, doc) {
     return doc.createTextNode(vnode.text);
   }
   const el = doc.createElement(vnode.tag);
+  let pendingValue;
   for (const [k, v] of Object.entries(vnode.attrs)) {
     el.setAttribute(k, v);
-    if (k === "value" && "value" in el) el.value = v;
-    if (k === "checked" && "checked" in el) el.checked = true;
+    if (k === "value") pendingValue = v;
+    if (k === "checked" && "checked" in el) el.checked = v !== "false";
   }
   for (const child of vnode.children) {
     el.appendChild(createDomNode(child, doc));
+  }
+  if (pendingValue !== undefined && "value" in el) {
+    el.value = pendingValue;
   }
   return el;
 }
@@ -647,6 +682,7 @@ function patchAttributes(el, nextAttrs) {
   for (const attr of existing) {
     if (!(attr.name in nextAttrs)) {
       el.removeAttribute(attr.name);
+      if (attr.name === "value" && "value" in el) el.value = "";
       if (attr.name === "checked" && "checked" in el) el.checked = false;
     }
   }
@@ -668,7 +704,10 @@ function patchChildren(parent, nextChildren, doc) {
   const keyed = new Map();
   for (const node of existing) {
     const k = getDomKey(node);
-    if (k !== null) keyed.set(k, node);
+    if (k !== null) {
+      if (!keyed.has(k)) keyed.set(k, []);
+      keyed.get(k).push(node);
+    }
   }
   const used = new Set();
 
@@ -676,9 +715,14 @@ function patchChildren(parent, nextChildren, doc) {
     const vnode = nextChildren[idx];
     let match = null;
     if (vnode.type === "element" && vnode.key !== null && keyed.has(vnode.key)) {
-      const candidate = keyed.get(vnode.key);
-      if (candidate.tagName && candidate.tagName.toLowerCase() === vnode.tag) {
-        match = candidate;
+      const queue = keyed.get(vnode.key);
+      for (let q = 0; q < queue.length; q++) {
+        const candidate = queue[q];
+        if (!used.has(candidate) && candidate.tagName && candidate.tagName.toLowerCase() === vnode.tag) {
+          match = candidate;
+          queue.splice(q, 1);
+          break;
+        }
       }
     }
     if (match === null) {
@@ -888,7 +932,11 @@ function createWasiImports(options, getMemory) {
               const realloc = options._getRealloc?.();
               const ptr = realloc ? realloc(0, 0, 1, n) : 0;
               if (n > 0 && ptr !== 0) {
-                globalThis.crypto.getRandomValues(new Uint8Array(getMemory().buffer, ptr, n));
+                for (let off = 0; off < n; off += 65536) {
+                  globalThis.crypto.getRandomValues(
+                    new Uint8Array(getMemory().buffer, ptr + off, Math.min(65536, n - off)),
+                  );
+                }
               }
               const v = view();
               v.setUint32(retPtr, ptr, true);
@@ -975,6 +1023,7 @@ export async function loadComponent(options = {}) {
     const encoded = textEncoder.encode(String(str));
     if (encoded.length === 0) return [0, 0];
     const ptr = reallocFn(0, 0, 1, encoded.length);
+    if (ptr === 0) throw new Error("wasm component out of memory");
     new Uint8Array(memory.buffer, ptr, encoded.length).set(encoded);
     return [ptr, encoded.length];
   }
@@ -994,9 +1043,10 @@ export async function loadComponent(options = {}) {
     try {
       const v = new DataView(memory.buffer);
       const tag = v.getUint8(retPtr);
+      const payloadOff = (returnKind === "i64" || returnKind === "u64" || returnKind === "f64") ? 8 : 4;
       if (tag === 1) {
-        const ptr = v.getUint32(retPtr + 4, true);
-        const len = v.getUint32(retPtr + 8, true);
+        const ptr = v.getUint32(retPtr + payloadOff, true);
+        const len = v.getUint32(retPtr + payloadOff + 4, true);
         const msg = textDecoder.decode(new Uint8Array(memory.buffer, ptr, len));
         throw new Error(msg);
       }
@@ -1197,7 +1247,7 @@ export async function mount(container, options = {}) {
       );
     } else if (typeof api.handle === "function") {
       html = api.handle(action, String(payload || value || arg));
-    } else if (typeof api[action] === "function") {
+    } else if (Object.hasOwn(api, action) && typeof api[action] === "function") {
       const meta = METHODS.find((m) => m.name === action);
       const count = meta ? meta.params.length : 1;
       if (count === 0) html = api[action]();
