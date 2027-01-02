@@ -75,6 +75,33 @@ import {
 import { bindings, templateBounds } from "./match.fsh";
 import { integerMethod, isDyn } from "./context.fsh";
 import { category, ofKind } from "./narrow.fsh";
+import type { BytecodeChunk } from "./compilation.fsh";
+import {
+  argsFitBytecode,
+  executeBytecode,
+  getOrCompileBytecode,
+  isPlainBytecodeTarget,
+  type BcExecOutcome,
+  type BcHost,
+  type BcResult,
+} from "./comptime_bc.fsh";
+import {
+  cloneComptimeDeps,
+  comptimeCacheKey,
+  encodeArgs,
+  encodeValue,
+  exprDigest,
+  instanceDigest,
+  lookupComptimeCache,
+  mergeComptimeDeps,
+  newComptimeDeps,
+  recordComptimeHit,
+  recordComptimeMiss,
+  sha256Bytes,
+  shouldUseComptimeCache,
+  storeComptimeCache,
+  type ComptimeDeps,
+} from "./comptime_cache.fsh";
 
 // Comptime: Fish code run while compiling, by interpreting the checked program. What it computes
 // is baked into the binary. It is pure computation: anything that would reach outside the
@@ -272,6 +299,11 @@ export class ComptimeHost<T extends Tables> {
   tables: Mut<T>;
   private checking: CheckingHost | undefined;
   needCheck: InstanceId | undefined = undefined;
+  // When true, skips bytecode compilation and executes every function in the tree walker.
+  forceTreeWalker = false;
+  // Lazily populated symbol -> InstanceId index for on-disk comptime cache callee validation.
+  symbolIndex = new Map<string, InstanceId>();
+  symbolIndexCount: { n: usize } = { n: 0 };
 
   constructor(tables: Mut<T>, checking?: CheckingHost) {
     this.tables = tables;
@@ -297,16 +329,52 @@ export function comptimeValue(
   instance: InstanceId,
   site: Ref<Extract<Expr, { kind: "comptime" }>>,
 ): Value {
-  kept(
-    host.tables,
-    host.tables.arenas.instanceOf(instance).types.get(site.expr),
-    site,
-  );
+  const expectedType = host.tables.arenas.instanceOf(instance).types.get(site.expr);
+  kept(host.tables, expectedType, site);
   const frame = seeded(host.tables, instance);
+  let cacheKey: string | undefined = undefined;
+  if (shouldUseComptimeCache(host.tables, site.expr.start, host.forceTreeWalker)) {
+    const digest = exprDigest(
+      host.tables,
+      instance,
+      site.expr.start,
+      site.expr.end,
+      frame.locals,
+    );
+    if (digest !== undefined) {
+      const key = comptimeCacheKey(host.tables.session, digest!, "0\n");
+      cacheKey = key;
+      const hit = lookupComptimeCache(
+        host.tables,
+        host.symbolIndex,
+        host.symbolIndexCount,
+        key,
+        expectedType,
+      );
+      if (hit !== undefined) {
+        recordComptimeHit(host.tables.session);
+        for (const n of hit!.notes) {
+          host.tables.comptimeNotes.push(
+            new CompileError(NOTE, n.message, site.start, site.end),
+          );
+        }
+        return hit!.value;
+      }
+      recordComptimeMiss(host.tables.session);
+    }
+  }
   let run = new Interpreter(host);
+  if (cacheKey !== undefined) run.deps = newComptimeDeps();
   try {
     const f = run.enter(frame);
-    return run.expr(f, site.expr);
+    const v = run.expr(f, site.expr);
+    if (cacheKey !== undefined && run.deps !== undefined && !run.deps!.uncacheable) {
+      const encoded = encodeValue(run.host.tables.typing, v);
+      if (encoded !== undefined) {
+        storeComptimeCache(run.host.tables, cacheKey!, encoded!, run.deps!);
+      }
+    }
+    return v;
   } catch (e) {
     throw run.failure(e as Failure, site);
   } finally {
@@ -435,9 +503,49 @@ export function comptimeCall(
   args: Value[],
   site: Ref<Span>,
 ): Value {
+  const body = bodyOf(
+    host.tables.arenas,
+    host.tables.arenas.instanceOf(instance),
+  );
+  let cacheKey: string | undefined = undefined;
+  if (shouldUseComptimeCache(host.tables, body.start, host.forceTreeWalker)) {
+    const argsEnc = encodeArgs(host.tables.typing, args);
+    const digest =
+      argsEnc !== undefined ? instanceDigest(host.tables, instance) : undefined;
+    if (argsEnc !== undefined && digest !== undefined) {
+      const key = comptimeCacheKey(host.tables.session, digest!, argsEnc!);
+      cacheKey = key;
+      const expectedType = host.tables.arenas.instanceOf(instance).returns;
+      const hit = lookupComptimeCache(
+        host.tables,
+        host.symbolIndex,
+        host.symbolIndexCount,
+        key,
+        expectedType,
+      );
+      if (hit !== undefined) {
+        recordComptimeHit(host.tables.session);
+        for (const n of hit!.notes) {
+          host.tables.comptimeNotes.push(
+            new CompileError(NOTE, n.message, site.start, site.end),
+          );
+        }
+        return hit!.value;
+      }
+      recordComptimeMiss(host.tables.session);
+    }
+  }
   let run = new Interpreter(host);
+  if (cacheKey !== undefined) run.deps = newComptimeDeps();
   try {
-    return run.call(instance, args, undefined, site);
+    const v = run.call(instance, args, undefined, site);
+    if (cacheKey !== undefined && run.deps !== undefined && !run.deps!.uncacheable) {
+      const encoded = encodeValue(run.host.tables.typing, v);
+      if (encoded !== undefined) {
+        storeComptimeCache(run.host.tables, cacheKey!, encoded!, run.deps!);
+      }
+    }
+    return v;
   } catch (e) {
     throw run.failure(e as Failure, site);
   } finally {
@@ -709,11 +817,52 @@ export function comptimeBody(
     host.tables.arenas.instanceOf(instance),
   );
   const site: Span = { start: body.start, end: body.end };
-  kept(host.tables, host.tables.arenas.instanceOf(instance).returns, site);
+  const expectedType = host.tables.arenas.instanceOf(instance).returns;
+  kept(host.tables, expectedType, site);
+  let cacheKey: string | undefined = undefined;
+  if (shouldUseComptimeCache(host.tables, body.start, host.forceTreeWalker)) {
+    const digest = instanceDigest(host.tables, instance);
+    if (digest !== undefined) {
+      const key = comptimeCacheKey(host.tables.session, digest!, "0\n");
+      cacheKey = key;
+      const hit = lookupComptimeCache(
+        host.tables,
+        host.symbolIndex,
+        host.symbolIndexCount,
+        key,
+        expectedType,
+      );
+      if (hit !== undefined) {
+        recordComptimeHit(host.tables.session);
+        for (const n of hit!.notes) {
+          host.tables.comptimeNotes.push(
+            new CompileError(NOTE, n.message, site.start, site.end),
+          );
+        }
+        let recorded = newComptimeDeps();
+        for (const dep of hit!.files) recorded.files.set(dep.path, dep.sha256);
+        for (const cid of hit!.calleeIds) recorded.callees.add(cid);
+        host.tables.constDeps.set(instance, recorded);
+        host.tables.constants.set(instance, copyValue(hit!.value));
+        return hit!.value;
+      }
+      recordComptimeMiss(host.tables.session);
+    }
+  }
   let run = new Interpreter(host);
+  if (cacheKey !== undefined) run.deps = newComptimeDeps();
   try {
     const v = run.constant(instance, site);
     run.host.tables.constants.set(instance, copyValue(v));
+    if (cacheKey !== undefined && run.deps !== undefined) {
+      if (!run.deps!.uncacheable) {
+        const encoded = encodeValue(run.host.tables.typing, v);
+        if (encoded !== undefined) {
+          storeComptimeCache(run.host.tables, cacheKey!, encoded!, run.deps!);
+        }
+      }
+      run.host.tables.constDeps.set(instance, cloneComptimeDeps(run.deps!));
+    }
     return v;
   } catch (e) {
     throw run.failure(e as Failure, site);
@@ -886,7 +1035,7 @@ const constName = (arenas: Ref<Arenas>, c: InstanceId) =>
 // What comptime code may throw out of a run.
 type Failure = CompileError | Stop | Return | Jump | Thrown;
 
-class Interpreter {
+class Interpreter implements BcHost {
   host: Mut<ComptimeHost<Tables>>;
   // When set, `console.*` calls are kept here, each its arguments' values and types, rather than
   // refused: how the playground runs `main()`.
@@ -935,6 +1084,141 @@ class Interpreter {
   finish(this: Mut<this>) {
     if (this.outermost) this.host.tables.comptimeFloor = undefined;
     timingEnd(this.host.tables, "comptime", this.started);
+  }
+
+  private failureToBc(e: Failure): BcResult {
+    if (e instanceof CompileError) return { kind: "compileError", error: e };
+    if (e instanceof Thrown)
+      return {
+        kind: "throw",
+        value: e.value,
+        start: e.at.start,
+        end: e.at.end,
+      };
+    if (e instanceof Stop) {
+      if (e.exited)
+        return {
+          kind: "exited",
+          exitCode: e.exitCode,
+          start: e.at.start,
+          end: e.at.end,
+        };
+      if (e.panic || e.assertion)
+        return {
+          kind: "panic",
+          message: e.message,
+          assertion: e.assertion,
+          start: e.at.start,
+          end: e.at.end,
+        };
+      return {
+        kind: "stop",
+        key: e.key,
+        args: e.args,
+        start: e.at.start,
+        end: e.at.end,
+      };
+    }
+    return {
+      kind: "panic",
+      message: "internal error: unexpected control transfer in comptime",
+      assertion: false,
+      start: 0,
+      end: 0,
+    };
+  }
+
+  callFn(
+    this: Mut<this>,
+    callee: InstanceId,
+    args: Value[],
+    start: usize,
+    end: usize,
+    steps: i64,
+    depth: i64,
+  ): BcExecOutcome {
+    this.steps = steps;
+    const prevDepth = this.depth;
+    this.depth = depth;
+    const at: Span = { start, end };
+    try {
+      const v = this.call(callee, args, undefined, at);
+      return { result: { kind: "return", value: v }, steps: this.steps };
+    } catch (e) {
+      return { result: this.failureToBc(e as Failure), steps: this.steps };
+    } finally {
+      this.depth = prevDepth;
+    }
+  }
+
+  readConst(
+    this: Mut<this>,
+    id: InstanceId,
+    start: usize,
+    end: usize,
+    steps: i64,
+    depth: i64,
+  ): BcExecOutcome {
+    this.steps = steps;
+    const prevDepth = this.depth;
+    this.depth = depth;
+    const at: Span = { start, end };
+    try {
+      const v = this.constant(id, at);
+      return { result: { kind: "return", value: v }, steps: this.steps };
+    } catch (e) {
+      return { result: this.failureToBc(e as Failure), steps: this.steps };
+    } finally {
+      this.depth = prevDepth;
+    }
+  }
+
+  ensureChecked(this: Mut<this>, id: InstanceId): BcResult | undefined {
+    try {
+      if (!this.host.ensureChecked(id))
+        return {
+          kind: "stop",
+          key: "comptime.stillChecking",
+          args: [this.body(id).name.clone()],
+          start: 0,
+          end: 0,
+        };
+      return undefined;
+    } catch (e) {
+      return { kind: "compileError", error: e as CompileError };
+    }
+  }
+
+  getCompiledChunk(
+    this: Mut<this>,
+    callee: InstanceId,
+  ): BytecodeChunk | undefined {
+    const chunk = getOrCompileBytecode(this.host.tables, callee);
+    if (chunk === undefined) return undefined;
+    this.host.tables.ranWhileCompiling.add(callee);
+    if (this.deps !== undefined) this.deps!.callees.add(callee);
+    return chunk;
+  }
+
+  calleeName(this: Ref<this>, callee: InstanceId): string {
+    return this.body(callee).name.clone();
+  }
+
+  recordUnwound(this: Mut<this>, name: string, start: usize, end: usize): void {
+    this.unwound.push({ name, start, end });
+  }
+
+  clearUnwound(this: Mut<this>): void {
+    this.unwound = [];
+  }
+
+  isFastDirectEligible(this: Ref<this>, callee: InstanceId): boolean {
+    return (
+      !this.tracing &&
+      !this.programMode &&
+      !this.checkingUnsafe &&
+      isPlainBytecodeTarget(this.host.tables, callee)
+    );
   }
 
   // A panic, a refusal or an error comptime code didn't catch, as the compile error at the
@@ -1037,6 +1321,8 @@ class Interpreter {
   private exposed: Pointer[] = [];
   // Cached cloned bodies per instance so repeated calls don't re-clone the AST.
   private cachedBodies = new Map<InstanceId, shared<{ stmts: Stmt[] }>>();
+  // Per-evaluation dependency recorder for the on-disk comptime cache.
+  deps: ComptimeDeps | undefined = undefined;
 
   enter(this: Mut<this>, frame: Frame): usize {
     this.frames.push(frame);
@@ -1086,6 +1372,11 @@ class Interpreter {
   // A const's value, computed once; one that reads itself never ends, so it is refused.
   /** @throws {CompileError | Jump | Stop | Thrown} */
   constant<S extends Span>(this: Mut<this>, c: InstanceId, at: Ref<S>): Value {
+    if (this.deps !== undefined) {
+      this.deps!.callees.add(c);
+      if (this.host.tables.constDeps.has(c))
+        mergeComptimeDeps(this.deps!, this.host.tables.constDeps.get(c)!);
+    }
     if (this.host.tables.constants.has(c))
       return this.host.tables.constants.get(c);
     if (this.host.tables.computing.has(c)) {
@@ -1102,13 +1393,33 @@ class Interpreter {
     this.host.tables.computing.add(c);
     const plain = this.body(c).comptime === "const";
     if (plain) this.inConst++;
+    const prevDeps: ComptimeDeps | undefined =
+      this.deps !== undefined ? cloneComptimeDeps(this.deps!) : undefined;
+    this.deps = newComptimeDeps();
+    let computedOk = false;
     try {
       const v = this.call(c, [], undefined, at);
       this.host.tables.constants.set(c, copyValue(v));
+      computedOk = true;
       return v;
     } finally {
       this.host.tables.computing.delete(c);
       if (plain) this.inConst--;
+      let restored = prevDeps;
+      if (computedOk && this.deps !== undefined) {
+        const collected = cloneComptimeDeps(this.deps!);
+        if (restored !== undefined) {
+          mergeComptimeDeps(restored!, collected);
+          for (const n of collected.notes)
+            restored!.notes.push({
+              message: n.message,
+              start: n.start,
+              end: n.end,
+            });
+        }
+        this.host.tables.constDeps.set(c, collected);
+      }
+      this.deps = restored;
     }
   }
 
@@ -1170,9 +1481,12 @@ class Interpreter {
     const found = readable(reads!, written);
     if ("why" in found) throw stopped(found.key, found.args, span(at));
     try {
+      const bytes = readFileSync(found.path);
+      if (this.deps !== undefined)
+        this.deps!.files.set(found.path, sha256Bytes(bytes));
       if (name === "readText") return readFileSync(found.path, "utf8");
       let items: Value[] = [];
-      for (const b of readFileSync(found.path)) items.push(BigInt(b));
+      for (const b of bytes) items.push(BigInt(b));
       return { kind: "array", items };
     } catch (_e) {
       throw stopped("comptime.unreadable", [written], span(at));
@@ -1189,6 +1503,7 @@ class Interpreter {
     args: Value[],
     at: Ref<S>,
   ): Value {
+    if (this.deps !== undefined) this.deps!.uncacheable = true;
     let given = args;
     const name = given.length > 0 ? given.shift()! : undefined;
     if (typeof name !== "string")
@@ -1234,6 +1549,7 @@ class Interpreter {
     name: string,
     at: Ref<S>,
   ): Value {
+    if (this.deps !== undefined) this.deps!.callees.add(callee);
     const instance = this.host.tables.arenas.instanceOf(callee);
     const bound = instance.bindings.get(name === "variantsOf" ? "E" : "T");
     const returns = instance.returns;
@@ -1861,6 +2177,56 @@ class Interpreter {
       if (!this.host.ensureChecked(callee))
         throw stopped("comptime.stillChecking", [name], span(at));
       this.host.tables.ranWhileCompiling.add(callee);
+      if (this.deps !== undefined) this.deps!.callees.add(callee);
+      const broken = this.claimed(callee, args);
+      if (
+        !this.host.forceTreeWalker &&
+        !generator &&
+        !isAsync &&
+        self === undefined &&
+        broken === undefined &&
+        !this.checkingUnsafe &&
+        argsFitBytecode(args)
+      ) {
+        const chunk = getOrCompileBytecode(this.host.tables, callee);
+        if (chunk !== undefined) {
+          const limit =
+            this.limit ?? this.host.tables.session.comptimeSteps ?? STEPS;
+          const curSteps = this.steps;
+          const curFloor = this.floor;
+          const curDepth = this.depth;
+          const out = executeBytecode(
+            this,
+            chunk,
+            args,
+            curSteps,
+            limit,
+            curFloor,
+            curDepth,
+            deepest,
+          );
+          this.steps = out.steps;
+          const res = out.result;
+          if (res.kind === "return") return res.value;
+          if (res.kind === "throw")
+            throw new Thrown(res.value, { start: res.start, end: res.end });
+          if (res.kind === "panic")
+            throw new Stop(
+              res.message,
+              { start: res.start, end: res.end },
+              true,
+              res.assertion,
+            );
+          if (res.kind === "stop")
+            throw stopped(res.key, res.args, {
+              start: res.start,
+              end: res.end,
+            });
+          if (res.kind === "exited")
+            throw exitedStop(res.exitCode, { start: res.start, end: res.end });
+          throw res.error;
+        }
+      }
       const by: Loop[] = generator ? this.reader(callee, at) : [];
       this.serials++;
       let frame: Frame = {
@@ -1874,7 +2240,6 @@ class Interpreter {
         yields: [],
         serial: this.serials,
       };
-      const broken = this.claimed(callee, args);
       let given = args;
       const params = this.body(callee).params.clone();
       const instance = this.host.tables.arenas.instanceOf(callee);
@@ -3277,9 +3642,12 @@ class Interpreter {
             for (const x of v.items) parts.push(inspected(x, false));
           else parts.push(inspected(v, false));
         }
+        const noteMsg = parts.join(" ");
         this.host.tables.comptimeNotes.push(
-          new CompileError(NOTE, parts.join(" "), e.start, e.end),
+          new CompileError(NOTE, noteMsg, e.start, e.end),
         );
+        if (this.deps !== undefined)
+          this.deps!.notes.push({ message: noteMsg, start: e.start, end: e.end });
         return undefined;
       }
       let line: [Value, Type][] = [];
@@ -3553,6 +3921,8 @@ class Interpreter {
       const measured = this.host.tables.typing.lower(
         this.inst(f).types.get(callee)!,
       );
+      if (this.deps !== undefined && typeof measured !== "string")
+        this.deps!.uncacheable = true;
       const [size, align] = sizeOf(this.host.tables.typing, measured);
       return BigInt(callee.name === "sizeOf" ? size : align);
     }

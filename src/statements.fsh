@@ -63,7 +63,7 @@ import {
   quoted,
   stmtKey,
 } from "./emit.fsh";
-import { byteSize, sizeOf, startsWith } from "./sizes.fsh";
+import { byteSize, nullPointerMember, sizeOf, startsWith } from "./sizes.fsh";
 import { madeConst } from "./startup.fsh";
 import {
   hasFields,
@@ -4201,6 +4201,8 @@ export class Statements<H extends CodegenHost> {
     }
     if (stands?.kind !== "union")
       return this.fieldAt(at, whole as ObjectType | ClassType, name);
+    const other = nullPointerMember(this.host.tables.typing, whole);
+    if (other !== undefined) return this.sharedIn(at, other, read, name);
     const all = membersOf(this.host.tables.typing, whole);
     const held = all.map((m) => this.host.tables.typing.unboxed(m));
     const tag = this.host.temp();
@@ -4936,6 +4938,20 @@ export class Statements<H extends CodegenHost> {
     whole: Mut<InPlace>,
     within: Ref<Type[]>,
   ): boolean {
+    const other = nullPointerMember(this.host.tables.typing, type);
+    if (other !== undefined) {
+      if (!this.host.dropRuns(other)) return true;
+      const [p, some] = [this.host.temp(), this.host.temp()];
+      const [nonNull, done] = [this.host.label(), this.host.label()];
+      this.host.emit(`${p} = load ptr, ptr ${at}`);
+      this.host.emit(`${some} = icmp ne ptr ${p}, null`);
+      this.host.emit(`br i1 ${some}, label %${nonNull}, label %${done}`);
+      this.host.startBlock(nonNull);
+      const reached = this.disposedInPlace(other, at, whole, within, "");
+      this.host.emit(`br label %${done}`);
+      this.host.startBlock(done);
+      return reached;
+    }
     const t = this.host.llvm(type);
     const [tagAt, tag, value] = [
       this.host.temp(),
@@ -5181,12 +5197,22 @@ export class Statements<H extends CodegenHost> {
     ];
     this.host.emit(`${found} = load ${t}, ptr ${at}`);
     if (r.kind === "union") {
-      let owners = "";
-      for (let i: usize = 0; i < r.members.length; i++)
-        if (this.host.dropRuns(r.members[i]!))
-          owners += ` i32 ${i}, label %${ask}`;
-      this.host.emit(`${size} = extractvalue ${t} ${found}, 0`);
-      this.host.emit(`switch i32 ${size}, label %${done} [${owners} ]`);
+      const other = nullPointerMember(this.host.tables.typing, type);
+      if (other !== undefined) {
+        if (this.host.dropRuns(other)) {
+          this.host.emit(`${holds} = icmp ne ptr ${found}, null`);
+          this.host.emit(`br i1 ${holds}, label %${ask}, label %${done}`);
+        } else {
+          this.host.emit(`br label %${done}`);
+        }
+      } else {
+        let owners = "";
+        for (let i: usize = 0; i < r.members.length; i++)
+          if (this.host.dropRuns(r.members[i]!))
+            owners += ` i32 ${i}, label %${ask}`;
+        this.host.emit(`${size} = extractvalue ${t} ${found}, 0`);
+        this.host.emit(`switch i32 ${size}, label %${done} [${owners} ]`);
+      }
     } else {
       this.host.emit(
         r.kind === "map"

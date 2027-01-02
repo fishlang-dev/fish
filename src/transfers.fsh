@@ -7,6 +7,7 @@ import { catalogued } from "./diag.fsh";
 import type { Expr, Span, Stmt } from "./parser.fsh";
 import { Lowering } from "./arithmetic.fsh";
 import { ARRAY, Conversions } from "./layout.fsh";
+import { nullPointerMember } from "./sizes.fsh";
 import { made } from "./match.fsh";
 import {
   idOf,
@@ -1043,8 +1044,7 @@ export class Transfers<H extends CodegenHost> {
     if (source?.kind === "union") {
       const left = this.leaving(from, to);
       const members = source.members.slice();
-      const tag = this.host.temp();
-      this.host.emit(`${tag} = extractvalue ${this.host.llvm(from)} ${v}, 0`);
+      const tag = new Conversions(this.host).unionTag(v, from as UnionType);
       const cases = left.map(() => this.host.label());
       const end = this.host.label();
       this.host.emit(
@@ -1104,6 +1104,25 @@ export class Transfers<H extends CodegenHost> {
     const same =
       this.host.tables.typing.lower(from) === this.host.tables.typing.lower(to);
     if (source?.kind === "union" && !same) {
+      const other = nullPointerMember(this.host.tables.typing, from);
+      if (other !== undefined) {
+        const held = this.host.tables.typing.unboxed(other);
+        if (
+          !new Conversions(this.host).absent(held, into) &&
+          this.host.tables.typing.fits(held, into)
+        ) {
+          const [p, some] = [this.host.temp(), this.host.temp()];
+          const [nonNull, end] = [this.host.label(), this.host.label()];
+          this.host.emit(`${p} = load ptr, ptr ${at}`);
+          this.host.emit(`${some} = icmp ne ptr ${p}, null`);
+          this.host.emit(`br i1 ${some}, label %${nonNull}, label %${end}`);
+          this.host.startBlock(nonNull);
+          this.emptyPart(at, other, into);
+          this.host.emit(`br label %${end}`);
+          this.host.startBlock(end);
+        }
+        return;
+      }
       const members = source.members.slice();
       const [tag, payload] = [this.host.temp(), this.host.temp()];
       this.host.emit(`${tag} = load i32, ptr ${at}`);
@@ -1432,8 +1451,7 @@ export class Transfers<H extends CodegenHost> {
     if (r?.kind !== "union") return;
     const blocks = opened(this.host.tables.typing, type, read);
     if (blocks.length === 0) return;
-    const tag = this.host.temp();
-    this.host.emit(`${tag} = extractvalue ${this.host.llvm(type)} ${v}, 0`);
+    const tag = new Conversions(this.host).unionTag(v, type as UnionType);
     const cases = blocks.map(() => this.host.label());
     const end = this.host.label();
     this.host.emit(

@@ -13,6 +13,47 @@ import { needsDrop, soleOf } from "./places.fsh";
 
 type Sizes = TypeMap<Type, [usize, usize]>;
 
+// Whether a value of `t` is laid out as a non-null LLVM `ptr` managed by Fish (never 0x0).
+// Excludes `Pointer<T>` (since `nullPtr()` is 0x0), `@c` structs/unions, and Rust FFI handles.
+export function isNonNullPointer(typing: Ref<Typing>, t: Type): boolean {
+  if (typeof t === "string") return t === "string" || t === "bigint";
+  const r = typing.recRef(t);
+  if (r.kind === "brand") return isNonNullPointer(typing, r.base);
+  if (r.kind === "param" && r.concrete !== undefined && r.within !== true)
+    return isNonNullPointer(typing, r.concrete);
+  if (r.kind === "pattern") return true;
+  if (r.kind === "pointer" || r.kind === "class") return false;
+  if (
+    r.kind === "ref" ||
+    r.kind === "handle" ||
+    r.kind === "shared" ||
+    r.kind === "block" ||
+    r.kind === "map" ||
+    r.kind === "regex" ||
+    r.kind === "recursive"
+  )
+    return true;
+  if (typing.heldFrame(t)) return true;
+  return false;
+}
+
+// When `t` is a 2-member union of `"null"` and one Fish-managed non-null pointer type, returns
+// that non-null member; `t` is then laid out as a single `ptr` (0x0 for null) with no tag.
+export function nullPointerMember(
+  typing: Ref<Typing>,
+  t: Type,
+): Type | undefined {
+  if (typeof t === "string") return undefined;
+  const r = typing.recRef(t);
+  if (r.kind !== "union" || r.unknown === true || r.members.length !== 2)
+    return undefined;
+  const a = r.members[0]!;
+  const b = r.members[1]!;
+  const other = a === "null" ? b : b === "null" ? a : undefined;
+  if (other === undefined) return undefined;
+  return isNonNullPointer(typing, other) ? other : undefined;
+}
+
 // A type's size in bytes as it is laid out.
 export const byteSize = (typing: Ref<Typing>, t: Type): usize =>
   size(typing, t, new TypeMap<Type, [usize, usize]>())[0];
@@ -28,6 +69,11 @@ export function startsWith(
   if (typeof stored === "string" || typeof read === "string") return false;
   const [whole, start] = [typing.rec(stored), typing.rec(read)];
   if (whole.kind === "union" && start.kind === "union") {
+    if (
+      (nullPointerMember(typing, stored) !== undefined) !==
+      (nullPointerMember(typing, read) !== undefined)
+    )
+      return false;
     const [held, given] = [soleOf(typing, stored), soleOf(typing, read)];
     if (held === undefined || given === undefined) return false;
     // A union that leads back to itself keeps a large member in a block of its own.
@@ -222,9 +268,22 @@ function measured(
   )
     return [8, 8];
   if (typing.heldFrame(t)) return [8, 8];
-  // The tag is padded to the 8-byte alignment of the payload words, even when there are none.
-  if (r.kind === "union")
+  // The tag is padded to the 8-byte alignment of the payload words, even when there are none,
+  // except when null joins a single non-null pointer (laid out as a single 8-byte `ptr`).
+  if (r.kind === "union") {
+    if (nullPointerMember(typing, t) !== undefined) return [8, 8];
+    if (
+      !typing.boxing &&
+      r.unknown !== true &&
+      r.members.length === 2 &&
+      r.members.includes("null")
+    ) {
+      const other = r.members[0]! === "null" ? r.members[1]! : r.members[0]!;
+      if (largeMembers(typing, t as UnionType, memo).includes(other))
+        return [8, 8];
+    }
     return [8 + 8 * wordsOf(typing, t as UnionType, memo), 8];
+  }
   if (r.kind === "interior" && !isLock(r)) return size(typing, r.of, memo);
   if (r.kind === "class" && r.cUnion === true) {
     let align: usize = r.align ?? 1;
