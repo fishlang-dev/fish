@@ -26,6 +26,7 @@ import {
 } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
 import { BARE_METAL } from "./mcu.fsh";
+import { UNIKERNEL_TARGETS } from "./unikernel.fsh";
 
 // Numbers: casts and mixed arithmetic, big integers, `Math` and number formatting, and SIMD
 // vectors.
@@ -1583,7 +1584,8 @@ export class Numbers<H extends CodegenHost> {
   recorded(this: Mut<this>, cond: Ref<Expr>, text: string): Kept[] {
     if (
       text.includes("\n") ||
-      BARE_METAL.includes(this.host.tables.session.build?.triple ?? "")
+      BARE_METAL.includes(this.host.tables.session.build?.triple ?? "") ||
+      UNIKERNEL_TARGETS.includes(this.host.tables.session.build?.triple ?? "")
     )
       return [];
     let parts: Parts = { shown: [], dirty: false, suspends: false };
