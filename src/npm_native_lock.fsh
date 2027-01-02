@@ -12,7 +12,7 @@ import {
   statSync,
   writeFileSync,
 } from "std:fs";
-import { dirname, join, relative, resolve } from "std:path";
+import { dirname, isAbsolute, join, relative, resolve } from "std:path";
 import { NODE_MODULES } from "./noderesolve.fsh";
 import { tomlTables, type Table, type TomlValue } from "./toml.fsh";
 import { bestPattern } from "./typings.fsh";
@@ -117,12 +117,14 @@ export function isTsSourceFile(path: string): boolean {
 }
 
 // Splits a bare npm specifier into its package name and optional subpath, returning undefined
-// for relative paths, built-ins, or Fish/Rust/std specifiers.
+// for relative paths, built-ins, Fish/Rust/std specifiers, or invalid/traversal names.
 export function splitNpmSpecifier(
   specifier: string,
 ): { name: string; sub: string } | undefined {
   if (
     specifier === "" ||
+    specifier.includes("\0") ||
+    specifier.includes("\\") ||
     specifier.startsWith(".") ||
     specifier.startsWith("/") ||
     specifier.startsWith("#") ||
@@ -139,8 +141,19 @@ export function splitNpmSpecifier(
   const scoped = specifier.startsWith("@");
   if (scoped && parts.length < 2) return undefined;
   const name = parts.slice(0, scoped ? 2 : 1).join("/");
-  if (name === "" || (!scoped && NODE_MODULES.has(name))) return undefined;
-  const sub = parts.slice(scoped ? 2 : 1).join("/");
+  if (
+    name === "" ||
+    name.length > 214 ||
+    name.includes("..") ||
+    !/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(name)
+  )
+    return undefined;
+  if (!scoped && NODE_MODULES.has(name)) return undefined;
+  const subParts = parts.slice(scoped ? 2 : 1);
+  for (const seg of subParts) {
+    if (seg === "" || seg === "." || seg === "..") return undefined;
+  }
+  const sub = subParts.join("/");
   return { name, sub };
 }
 
@@ -174,10 +187,17 @@ function readPackageManifest(pkgDir: string): PackageManifest {
   }
 }
 
-// Resolves a relative candidate inside `pkgDir` only if it stays within `pkgDir` and is a
-// TypeScript source file (not a `.d.ts` declaration file).
-function insideTsFile(pkgDir: string, rel: string): string | undefined {
-  if (rel === "" || rel.includes("\0")) return undefined;
+// Resolves a relative candidate inside `pkgDir` only if it is a non-absolute path that stays
+// within `pkgDir` (after resolving symlinks) and is a TypeScript source file (not `.d.ts`).
+export function insideTsFile(pkgDir: string, rel: string): string | undefined {
+  if (
+    rel === "" ||
+    rel.includes("\0") ||
+    rel.includes("\\") ||
+    isAbsolute(rel) ||
+    rel.startsWith("/")
+  )
+    return undefined;
   const clean = rel.startsWith("./") ? rel.slice(2) : rel;
   const full = resolve(pkgDir, clean);
   const realRoot = realOr(pkgDir);
@@ -407,13 +427,9 @@ function tableList(
   return [found.clone()];
 }
 
-function parseNpmLockEntries(src: string): NpmLockEntry[] {
-  let tables: Map<string, Table | Table[]>;
-  try {
-    tables = tomlTables(src);
-  } catch (_e) {
-    return [];
-  }
+function extractNpmLockEntries(
+  tables: Ref<Map<string, Table | Table[]>>,
+): NpmLockEntry[] {
   let out: NpmLockEntry[] = [];
   for (const t of tableList(tables, "npm")) {
     const name = tableString(t, "name");
@@ -432,6 +448,28 @@ function parseNpmLockEntries(src: string): NpmLockEntry[] {
     });
   }
   return out;
+}
+
+function parseNpmLockEntries(src: string): NpmLockEntry[] {
+  try {
+    const tables = tomlTables(src);
+    return extractNpmLockEntries(tables);
+  } catch (_e) {
+    return [];
+  }
+}
+
+/** @throws {Error} */
+function parseNpmLockEntriesStrict(
+  src: string,
+  lockPath: string,
+): NpmLockEntry[] {
+  try {
+    const tables = tomlTables(src);
+    return extractNpmLockEntries(tables);
+  } catch (e) {
+    throw new Error(`can't parse ${lockPath}: ${e.message}`);
+  }
 }
 
 // Reads all `[[npm]]` entries in `rootDir/fish.lock` that carry a recorded compilation mode.
@@ -517,7 +555,8 @@ function formatNpmEntry(e: Ref<NpmLockEntry>): string {
 
 // Records or updates an `[[npm]]` native/js compilation decision in `rootDir/fish.lock`,
 // preserving all existing `[[package]]`, `[[rust]]`, `[[crate]]`, and other `[[npm]]` entries.
-/** @throws {IoError} */
+// Throws instead of overwriting if an existing `fish.lock` cannot be parsed as valid TOML.
+/** @throws {Error | IoError} */
 export function writeNpmNativeLock(
   rootDir: string,
   record: Ref<NpmNativeRecord>,
@@ -525,7 +564,9 @@ export function writeNpmNativeLock(
   const lockPath = join(resolve(rootDir), LOCKFILE);
   const had = isFile(lockPath) ? readFileSync(lockPath, "utf8") : undefined;
   let entries: NpmLockEntry[] =
-    had === undefined ? [] : parseNpmLockEntries(had);
+    had === undefined || had.trim() === ""
+      ? []
+      : parseNpmLockEntriesStrict(had, lockPath);
   let updated = false;
   for (let i: usize = 0; i < entries.length; i++) {
     if (entries[i]!.name !== record.name) continue;

@@ -28,6 +28,7 @@ export {
   discoverNpmTsEntry,
   discoverNpmTsForSpecifier,
   findNpmPackageRoot,
+  insideTsFile,
   isTsSourceFile,
   lookupNpmNativeLock,
   npmLockRootFor,
@@ -188,9 +189,9 @@ export function runNpmNativeProbe(
 }
 
 // Discovers an npm package's TS source for `specifier`, consults `fish.lock` in `rootDir`,
-// probes with Fish's checker if missing or stale, and records the decision in `fish.lock`
-// unless `locked` is true.
-/** @throws {IoError} */
+// probes with Fish's checker if missing or stale, and records the decision in `fish.lock`.
+// Under `locked = true`, never probes or writes `fish.lock` when the entry is missing or stale.
+/** @throws {Error | IoError} */
 export function resolveAndRecordNpmNative(
   rootDir: string,
   fromFile: string,
@@ -203,6 +204,7 @@ export function resolveAndRecordNpmNative(
   const looked = lookupNpmNativeLock(rootDir, entry.packageName, digest);
   if (looked.status === "valid")
     return { entry, record: looked.record, probed: false };
+  if (locked) return undefined;
   const probe = probeNpmTsNative(
     entry.entryFile,
     entry.packageDir,
@@ -215,6 +217,6 @@ export function resolveAndRecordNpmNative(
     sourceEntry: entry.sourceEntry,
     sourceDigest: digest,
   };
-  if (!locked) writeNpmNativeLock(rootDir, record);
+  if (entry.subpath === "") writeNpmNativeLock(rootDir, record);
   return { entry, record, probed: true };
 }

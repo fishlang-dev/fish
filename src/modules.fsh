@@ -31,7 +31,7 @@ import { message } from "./messages.fsh";
 import { NODE_MODULES } from "./noderesolve.fsh";
 import {
   discoverNpmTsForSpecifier,
-  isTsSourceFile,
+  insideTsFile,
   lookupNpmNativeLock,
   npmLockRootFor,
   npmSourceDigest,
@@ -548,13 +548,17 @@ class Loader {
     this.nativeNpmRoots.push(real);
   }
 
-  isNativeNpmFile(this: Ref<this>, key: string): boolean {
-    if (this.nativeNpmRoots.length === 0) return false;
+  nativeNpmRootOf(this: Ref<this>, key: string): string | undefined {
+    if (this.nativeNpmRoots.length === 0) return undefined;
     const real = realPathOr(key);
     for (const root of this.nativeNpmRoots) {
-      if (real === root || real.startsWith(`${root}/`)) return true;
+      if (real === root || real.startsWith(`${root}/`)) return root;
     }
-    return false;
+    return undefined;
+  }
+
+  isNativeNpmFile(this: Ref<this>, key: string): boolean {
+    return this.nativeNpmRootOf(key) !== undefined;
   }
 
   /** @throws {CompileError | Error | IoError} */
@@ -1022,8 +1026,15 @@ class Loader {
       this.fish !== undefined && !std
         ? dependencyOf(this.fish, path)
         : undefined;
-    const ownerDir = owner !== undefined ? owner.dir : undefined;
-    const ownerName = owner !== undefined ? owner.manifest.name : "";
+    const npmRoot =
+      owner === undefined && !std ? this.nativeNpmRootOf(path) : undefined;
+    const ownerDir = owner !== undefined ? owner.dir : npmRoot;
+    const ownerName =
+      owner !== undefined
+        ? owner.manifest.name
+        : npmRoot !== undefined
+          ? basename(npmRoot!)
+          : "";
     if (outside(ownerDir, join(dirname(realPathOr(path)), specifier)))
       throw escaped(specifier, ownerName, s);
     const attributed = attributeType(s);
@@ -1552,30 +1563,53 @@ class Loader {
     const lockRoot = npmLockRootFor(this.entry, fishDir);
     const looked = lookupNpmNativeLock(lockRoot, entry.packageName, digest);
     let targetFile = entry.entryFile;
-    if (looked.status === "valid") {
-      if (looked.record.mode === "js") return undefined;
-      if (entry.subpath === "" && looked.record.sourceEntry !== "") {
-        const candidate = resolve(entry.packageDir, looked.record.sourceEntry);
-        if (existsSync(candidate) && isTsSourceFile(candidate))
-          targetFile = candidate;
+    if (entry.subpath === "") {
+      if (looked.status === "valid") {
+        if (looked.record.mode === "js") return undefined;
+        if (looked.record.sourceEntry !== "") {
+          const safe = insideTsFile(
+            entry.packageDir,
+            looked.record.sourceEntry,
+          );
+          if (safe === undefined) return undefined;
+          targetFile = safe!;
+        }
+      } else {
+        if (
+          cx.session.locking.locked ||
+          cx.session.npmNativeProbe === undefined
+        )
+          return undefined;
+        const probed = cx.session.npmNativeProbe!(
+          entry.entryFile,
+          entry.packageDir,
+        );
+        const mode: NpmCompileMode = probed.ok ? "native" : "js";
+        const record: NpmNativeRecord = {
+          name: entry.packageName,
+          version: entry.version,
+          mode,
+          sourceEntry: entry.sourceEntry,
+          sourceDigest: digest,
+        };
+        if (cx.session.locking.dryRun !== true)
+          writeNpmNativeLock(lockRoot, record);
+        if (!probed.ok) return undefined;
       }
     } else {
-      if (cx.session.npmNativeProbe === undefined) return undefined;
-      const probed = cx.session.npmNativeProbe!(
-        entry.entryFile,
-        entry.packageDir,
-      );
-      const mode: NpmCompileMode = probed.ok ? "native" : "js";
-      const record: NpmNativeRecord = {
-        name: entry.packageName,
-        version: entry.version,
-        mode,
-        sourceEntry: entry.sourceEntry,
-        sourceDigest: digest,
-      };
-      if (!cx.session.locking.locked && cx.session.locking.dryRun !== true)
-        writeNpmNativeLock(lockRoot, record);
-      if (!probed.ok) return undefined;
+      if (looked.status === "valid" && looked.record.mode === "js")
+        return undefined;
+      if (cx.session.locking.locked) {
+        if (looked.status !== "valid" || looked.record.mode !== "native")
+          return undefined;
+      } else {
+        if (cx.session.npmNativeProbe === undefined) return undefined;
+        const probed = cx.session.npmNativeProbe!(
+          entry.entryFile,
+          entry.packageDir,
+        );
+        if (!probed.ok) return undefined;
+      }
     }
     this.addNativeNpmRoot(entry.packageDir);
     const text = readWith(read, targetFile);
