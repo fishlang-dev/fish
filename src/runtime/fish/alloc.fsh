@@ -3,6 +3,9 @@
 import {
   fishAlloc,
   fishAllocPurge,
+  fishAllocThreadExit,
+  fishAllocThreadExitState,
+  fishAllocThreadState,
   fishCalloc,
   fishFree,
   fishRealloc,
@@ -31,4 +34,16 @@ export function fsh_fish_usable_size(ptr: MutPtr<u8>): i64 {
 
 export function fsh_fish_alloc_purge(): void {
   fishAllocPurge();
+}
+
+export function fsh_fish_alloc_thread_exit(): void {
+  fishAllocThreadExit();
+}
+
+export function fsh_fish_alloc_thread_state(): MutPtr<u8> {
+  return fishAllocThreadState();
+}
+
+export function fsh_fish_alloc_thread_exit_state(state: MutPtr<u8>): void {
+  fishAllocThreadExitState(state);
 }

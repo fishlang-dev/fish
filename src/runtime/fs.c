@@ -781,19 +781,19 @@ int64_t fsh_rt_mmap_map(int64_t fd, int64_t length) {
     if (__atomic_load_n(&fsh_maps[i][0], __ATOMIC_ACQUIRE) != 0) continue;
     if (!__atomic_compare_exchange_n(&fsh_maps[i][0], &free_slot, (uintptr_t)at, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) continue;
     __atomic_store_n(&fsh_maps[i][1], (uintptr_t)at + (uintptr_t)length, __ATOMIC_RELEASE);
-    __atomic_fetch_add(&fsh_maps_count, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&fsh_maps_count, 1, __ATOMIC_RELEASE);
     break;
   }
   return (int64_t)(uintptr_t)at;
 }
 
 void fsh_rt_mmap_unmap(int64_t at, int64_t length) {
-  if (__atomic_load_n(&fsh_maps_count, __ATOMIC_RELAXED) > 0) {
+  if (__atomic_load_n(&fsh_maps_count, __ATOMIC_ACQUIRE) > 0) {
     for (int i = 0; i < FSH_MAPS; i++) {
       if (__atomic_load_n(&fsh_maps[i][0], __ATOMIC_ACQUIRE) != (uintptr_t)at) continue;
       __atomic_store_n(&fsh_maps[i][1], 0, __ATOMIC_RELEASE);
       __atomic_store_n(&fsh_maps[i][0], 0, __ATOMIC_RELEASE);
-      __atomic_fetch_sub(&fsh_maps_count, 1, __ATOMIC_RELAXED);
+      __atomic_fetch_sub(&fsh_maps_count, 1, __ATOMIC_RELEASE);
       break;
     }
   }

@@ -16,11 +16,13 @@ export const MAX_ALLOC_SIZE: i64 = 1099511627776;
 // Minimum alignment guaranteed for every returned pointer.
 export const MIN_ALIGN: usize = 16;
 
-// Small/medium slab geometry: 16 KiB aligned slabs with an 80-byte (16-byte aligned) header.
+// Small/medium slab geometry: 16 KiB aligned slabs with a 256-byte (16-byte aligned) header
+// containing slab metadata (bytes 0..80) and a 128-byte (1024-bit) atomic live-block bitmap
+// (bytes 96..224). Maximum blocks per slab is (16384 - 256) / 16 = 1008 <= 1024.
 export const SLAB_SIZE: i64 = 16384;
 const SLAB_SIZE_U: usize = 16384;
 const SLAB_ALIGN_MASK: usize = ~(SLAB_SIZE_U - 1);
-const SLAB_HEADER_SIZE: i64 = 80;
+const SLAB_HEADER_SIZE: i64 = 256;
 export const MAX_SMALL_SIZE: i64 = 4096;
 
 // Large-object header geometry: 64 bytes at a 16 KiB aligned base, giving 64-byte user alignment.
@@ -34,17 +36,16 @@ export const NUM_SIZE_CLASSES: i64 = 14;
 const MAX_TLS_SPARE_SLABS: i64 = 8;
 const MAX_CENTRAL_SPARE_SLABS: i64 = 64;
 
-// Magic tags for O(1) slab vs large-object dispatch and double-free / invalid-pointer checks.
+// Magic tags for O(1) slab vs large-object dispatch and state validation.
 const SLAB_MAGIC: u64 = 0x465348534c414231 as u64;
 const SLAB_MAGIC_DEAD: u64 = 0x4653484445414431 as u64;
 const LARGE_MAGIC: u64 = 0x4653484c41524731 as u64;
 const LARGE_MAGIC_DEAD: u64 = 0x4653484445414432 as u64;
-const FREE_BLOCK_TAG: u64 = 0x7154a110c0def8ee as u64;
 
 const LARGE_STATE_LIVE: i64 = 1;
 const LARGE_STATE_FREED: i64 = 2;
 
-// Slab header byte offsets (80 bytes total).
+// Slab header byte offsets (256 bytes total).
 const SLAB_OFF_MAGIC: usize = 0;
 const SLAB_OFF_CLASS: usize = 8;
 const SLAB_OFF_OWNER: usize = 16;
@@ -55,11 +56,14 @@ const SLAB_OFF_BUMP: usize = 48;
 const SLAB_OFF_PREV: usize = 56;
 const SLAB_OFF_NEXT: usize = 64;
 const SLAB_OFF_LIST_KIND: usize = 72;
+const SLAB_OFF_BITMAP: usize = 96;
+const SLAB_BITMAP_WORDS: usize = 16;
 
 // Slab list membership tags.
 const LIST_NONE: i64 = 0;
 const LIST_ACTIVE: i64 = 1;
 const LIST_FULL: i64 = 2;
+const LIST_ABANDONED: i64 = 3;
 
 // Large-object header byte offsets (64 bytes total).
 const LARGE_OFF_MAGIC: usize = 0;
@@ -67,13 +71,30 @@ const LARGE_OFF_MAPPED: usize = 8;
 const LARGE_OFF_USABLE: usize = 16;
 const LARGE_OFF_STATE: usize = 24;
 
-// Global thread-ID counter (starts at 1 so 0 means unowned / central).
-const gNextTid = new Atomic<i64>(1);
+// Global thread-ID counter (zero-initialized in .bss; currentTid adds 1 so every tid >= 1).
+const gNextTid = new Atomic<i64>(0);
 
 // Central spare-slab pool spinlock and state (zero heap allocation, lives in .bss).
 const gCentralLock = new Atomic<i32>(0);
 const gCentralSpareHead = new Atomic<usize>(0);
 const gCentralSpareCount = new Atomic<i64>(0);
+
+// Spinlock-protected per-class abandoned-slab lists (slabs left behind by exited threads).
+const gAbandonedLock = new Atomic<i32>(0);
+const gAbHead0 = new Atomic<usize>(0);
+const gAbHead1 = new Atomic<usize>(0);
+const gAbHead2 = new Atomic<usize>(0);
+const gAbHead3 = new Atomic<usize>(0);
+const gAbHead4 = new Atomic<usize>(0);
+const gAbHead5 = new Atomic<usize>(0);
+const gAbHead6 = new Atomic<usize>(0);
+const gAbHead7 = new Atomic<usize>(0);
+const gAbHead8 = new Atomic<usize>(0);
+const gAbHead9 = new Atomic<usize>(0);
+const gAbHead10 = new Atomic<usize>(0);
+const gAbHead11 = new Atomic<usize>(0);
+const gAbHead12 = new Atomic<usize>(0);
+const gAbHead13 = new Atomic<usize>(0);
 
 // Optional OS page-provider hooks (gUsePageHooks == 0 uses built-in fsh_rt_mmap_map / unmap).
 export type FishPageHooks = {
@@ -95,21 +116,18 @@ const gStatSlabsUnmapped = new Atomic<i64>(0);
 const gStatLargeAllocs = new Atomic<i64>(0);
 const gStatLargeFrees = new Atomic<i64>(0);
 
-// Per-thread allocator cache state.
-@threadLocal
-let tlsTid: usize = 0;
+// Per-thread cache page offsets (a 16 KiB page acquired from acquireEmptySlab and returned to
+// releaseEmptySlabToCentral on thread exit, so POSIX pthread_key_create / Windows FlsAlloc
+// destructors receive the cache pointer directly even after platform TLS teardown on macOS).
+const TC_OFF_TID: usize = 0;
+const TC_OFF_SPARE_HEAD: usize = 8;
+const TC_OFF_SPARE_COUNT: usize = 16;
+const TC_OFF_ACTIVE_BASE: usize = 24;
+const TC_OFF_FULL_BASE: usize = 136;
 
+// Per-thread pointer to this thread's ThreadCache page (0 until first allocation).
 @threadLocal
-let tlsActiveSlabs: FixedArray<usize, 14> = FixedArray.filled(0);
-
-@threadLocal
-let tlsFullSlabs: FixedArray<usize, 14> = FixedArray.filled(0);
-
-@threadLocal
-let tlsSpareHead: usize = 0;
-
-@threadLocal
-let tlsSpareCount: i64 = 0;
+let tlsCache: usize = 0;
 
 export type FishAllocStats = {
   allocCalls: i64;
@@ -314,14 +332,39 @@ function recordFreeStats(usableBytes: i64): void {
   gStatLiveBytes.sub(usableBytes);
 }
 
-// Returns the calling thread's unique non-zero ID.
-function currentTid(): usize {
-  unsafe {
-    if (tlsTid !== 0) return tlsTid;
-    const id = (gNextTid.add(1) as usize);
-    tlsTid = id;
-    return id;
+// Returns this thread's ThreadCache address if already initialized, or 0 without allocating.
+function getThreadCacheIfAny(): usize {
+  return unsafe { tlsCache };
+}
+
+// Ensures this thread has a ThreadCache page and returns its address (0 on OS OOM).
+function ensureThreadCache(): usize {
+  const existing = unsafe { tlsCache };
+  if (existing !== 0) return existing;
+  const page = acquireEmptySlab();
+  if (page === 0) return 0;
+  const id = (gNextTid.add(1) + 1) as usize;
+  writeUsize(page, TC_OFF_TID, id);
+  writeUsize(page, TC_OFF_SPARE_HEAD, 0);
+  writeI64(page, TC_OFF_SPARE_COUNT, 0);
+  for (let cls: usize = 0; cls < (NUM_SIZE_CLASSES as usize); cls += 1) {
+    writeUsize(page, TC_OFF_ACTIVE_BASE + cls * 8, 0);
+    writeUsize(page, TC_OFF_FULL_BASE + cls * 8, 0);
   }
+  unsafe {
+    tlsCache = page;
+  }
+  return page;
+}
+
+// Returns the calling thread's opaque ThreadCache pointer for runtime thread-exit registration.
+export function fishAllocThreadState(): MutPtr<u8> {
+  return unsafe { ensureThreadCache() as MutPtr<u8> };
+}
+
+function currentTidIfAny(): usize {
+  const tc = getThreadCacheIfAny();
+  return tc === 0 ? 0 : readUsize(tc, TC_OFF_TID);
 }
 
 // Optional override for OS page mapping (undefined restores default fsh_rt_mmap_map / unmap).
@@ -399,35 +442,27 @@ function osUnmapAligned(addr: usize, size: i64): void {
   rawOsUnmap(addr, size);
 }
 
-// Doubly-linked slab list helpers for the owning thread's active and full lists.
-function listHeadGet(cls: i64, kind: i64): usize {
-  unsafe {
-    return kind === LIST_ACTIVE
-      ? tlsActiveSlabs[cls as usize]
-      : tlsFullSlabs[cls as usize];
-  }
+// Doubly-linked slab list helpers for a ThreadCache's active and full lists.
+function listHeadGet(tc: usize, cls: i64, kind: i64): usize {
+  const base = kind === LIST_ACTIVE ? TC_OFF_ACTIVE_BASE : TC_OFF_FULL_BASE;
+  return readUsize(tc, base + (cls as usize) * 8);
 }
 
-function listHeadSet(cls: i64, kind: i64, head: usize): void {
-  unsafe {
-    if (kind === LIST_ACTIVE) {
-      tlsActiveSlabs[cls as usize] = head;
-    } else {
-      tlsFullSlabs[cls as usize] = head;
-    }
-  }
+function listHeadSet(tc: usize, cls: i64, kind: i64, head: usize): void {
+  const base = kind === LIST_ACTIVE ? TC_OFF_ACTIVE_BASE : TC_OFF_FULL_BASE;
+  writeUsize(tc, base + (cls as usize) * 8, head);
 }
 
-function slabListPush(cls: i64, kind: i64, slab: usize): void {
-  const head = listHeadGet(cls, kind);
+function slabListPush(tc: usize, cls: i64, kind: i64, slab: usize): void {
+  const head = listHeadGet(tc, cls, kind);
   writeUsize(slab, SLAB_OFF_PREV, 0);
   writeUsize(slab, SLAB_OFF_NEXT, head);
   writeI64(slab, SLAB_OFF_LIST_KIND, kind);
   if (head !== 0) writeUsize(head, SLAB_OFF_PREV, slab);
-  listHeadSet(cls, kind, slab);
+  listHeadSet(tc, cls, kind, slab);
 }
 
-function slabListRemove(cls: i64, slab: usize): void {
+function slabListRemove(tc: usize, cls: i64, slab: usize): void {
   const kind = readI64(slab, SLAB_OFF_LIST_KIND);
   if (kind === LIST_NONE) return;
   const prev = readUsize(slab, SLAB_OFF_PREV);
@@ -435,7 +470,102 @@ function slabListRemove(cls: i64, slab: usize): void {
   if (prev !== 0) {
     writeUsize(prev, SLAB_OFF_NEXT, next);
   } else {
-    listHeadSet(cls, kind, next);
+    listHeadSet(tc, cls, kind, next);
+  }
+  if (next !== 0) writeUsize(next, SLAB_OFF_PREV, prev);
+  writeUsize(slab, SLAB_OFF_PREV, 0);
+  writeUsize(slab, SLAB_OFF_NEXT, 0);
+  writeI64(slab, SLAB_OFF_LIST_KIND, LIST_NONE);
+}
+
+// Spinlock protecting the per-class abandoned-slab lists.
+function abandonedLock(): void {
+  while (gAbandonedLock.compareExchange(0, 1) !== 0) {
+    while (gAbandonedLock.load() !== 0) {}
+  }
+}
+
+function abandonedUnlock(): void {
+  gAbandonedLock.store(0);
+}
+
+function abandonedHeadGet(cls: i64): usize {
+  if (cls === 0) return gAbHead0.load();
+  if (cls === 1) return gAbHead1.load();
+  if (cls === 2) return gAbHead2.load();
+  if (cls === 3) return gAbHead3.load();
+  if (cls === 4) return gAbHead4.load();
+  if (cls === 5) return gAbHead5.load();
+  if (cls === 6) return gAbHead6.load();
+  if (cls === 7) return gAbHead7.load();
+  if (cls === 8) return gAbHead8.load();
+  if (cls === 9) return gAbHead9.load();
+  if (cls === 10) return gAbHead10.load();
+  if (cls === 11) return gAbHead11.load();
+  if (cls === 12) return gAbHead12.load();
+  if (cls === 13) return gAbHead13.load();
+  return 0;
+}
+
+function abandonedHeadSet(cls: i64, head: usize): void {
+  if (cls === 0) { gAbHead0.store(head); return; }
+  if (cls === 1) { gAbHead1.store(head); return; }
+  if (cls === 2) { gAbHead2.store(head); return; }
+  if (cls === 3) { gAbHead3.store(head); return; }
+  if (cls === 4) { gAbHead4.store(head); return; }
+  if (cls === 5) { gAbHead5.store(head); return; }
+  if (cls === 6) { gAbHead6.store(head); return; }
+  if (cls === 7) { gAbHead7.store(head); return; }
+  if (cls === 8) { gAbHead8.store(head); return; }
+  if (cls === 9) { gAbHead9.store(head); return; }
+  if (cls === 10) { gAbHead10.store(head); return; }
+  if (cls === 11) { gAbHead11.store(head); return; }
+  if (cls === 12) { gAbHead12.store(head); return; }
+  if (cls === 13) { gAbHead13.store(head); return; }
+}
+
+// Per-slab atomic allocated-block bitmap helpers (O(1) race-free double-free protection).
+function slabBlockIndex(slab: usize, addr: usize, blockSize: i64): i64 {
+  return ((addr - slab) as i64 - SLAB_HEADER_SIZE) / blockSize;
+}
+
+function bitmapSetLive(slab: usize, blockIdx: i64): void {
+  const wordIdx = (blockIdx >> 6) as usize;
+  const bit = (1 as u64) << ((blockIdx & 63) as u64);
+  const wordAddr = slab + SLAB_OFF_BITMAP + wordIdx * 8;
+  unsafe {
+    atomicFetchOr(wordAddr as MutPtr<u64>, bit, "acq_rel");
+  }
+}
+
+function bitmapTryClearLive(slab: usize, blockIdx: i64): boolean {
+  const wordIdx = (blockIdx >> 6) as usize;
+  const bit = (1 as u64) << ((blockIdx & 63) as u64);
+  const wordAddr = slab + SLAB_OFF_BITMAP + wordIdx * 8;
+  const prev = unsafe {
+    atomicFetchAnd(wordAddr as MutPtr<u64>, ~bit, "acq_rel")
+  };
+  return (prev & bit) !== (0 as u64);
+}
+
+// Doubly-linked abandoned-slab list helpers (caller must hold gAbandonedLock).
+function abandonedListPushLocked(cls: i64, slab: usize): void {
+  const head = abandonedHeadGet(cls);
+  writeUsize(slab, SLAB_OFF_PREV, 0);
+  writeUsize(slab, SLAB_OFF_NEXT, head);
+  writeI64(slab, SLAB_OFF_LIST_KIND, LIST_ABANDONED);
+  if (head !== 0) writeUsize(head, SLAB_OFF_PREV, slab);
+  abandonedHeadSet(cls, slab);
+}
+
+function abandonedListRemoveLocked(cls: i64, slab: usize): void {
+  if (readI64(slab, SLAB_OFF_LIST_KIND) !== LIST_ABANDONED) return;
+  const prev = readUsize(slab, SLAB_OFF_PREV);
+  const next = readUsize(slab, SLAB_OFF_NEXT);
+  if (prev !== 0) {
+    writeUsize(prev, SLAB_OFF_NEXT, next);
+  } else {
+    abandonedHeadSet(cls, next);
   }
   if (next !== 0) writeUsize(next, SLAB_OFF_PREV, prev);
   writeUsize(slab, SLAB_OFF_PREV, 0);
@@ -444,7 +574,7 @@ function slabListRemove(cls: i64, slab: usize): void {
 }
 
 // Drains any blocks freed by other threads onto `slab`'s local freelist.
-// Must only be called by the thread that owns `slab`.
+// Must only be called by the owning thread or while holding `gAbandonedLock` with ownerTid == 0.
 function drainRemoteFree(slab: usize): i64 {
   const remote = atomicSwapUsizeAt(slab + SLAB_OFF_REMOTE_FREE, 0);
   if (remote === 0) return 0;
@@ -454,7 +584,6 @@ function drainRemoteFree(slab: usize): i64 {
   while (cur !== 0) {
     const next = readUsize(cur, 0);
     writeUsize(cur, 0, localHead);
-    writeU64(cur, 8, FREE_BLOCK_TAG);
     localHead = cur;
     count += 1;
     cur = next;
@@ -465,14 +594,15 @@ function drainRemoteFree(slab: usize): i64 {
   return count;
 }
 
-// Obtains an empty 16 KiB slab from TLS spare pool, central spare pool, or the OS.
-function acquireEmptySlab(): usize {
-  unsafe {
-    if (tlsSpareHead !== 0) {
-      const slab = tlsSpareHead;
-      tlsSpareHead = readUsize(slab, SLAB_OFF_NEXT);
-      tlsSpareCount -= 1;
-      return slab;
+// Obtains an empty 16 KiB slab from TLS spare pool (if `tc` is non-zero), central spare pool,
+// or the OS.
+function acquireEmptySlab(tc: usize = 0): usize {
+  if (tc !== 0) {
+    const spare = readUsize(tc, TC_OFF_SPARE_HEAD);
+    if (spare !== 0) {
+      writeUsize(tc, TC_OFF_SPARE_HEAD, readUsize(spare, SLAB_OFF_NEXT));
+      writeI64(tc, TC_OFF_SPARE_COUNT, readI64(tc, TC_OFF_SPARE_COUNT) - 1);
+      return spare;
     }
   }
   centralLock();
@@ -490,9 +620,8 @@ function acquireEmptySlab(): usize {
   return fresh;
 }
 
-// Returns a completely empty slab (liveCount == 0, remoteFreeHead == 0) to TLS spare pool,
-// central spare pool, or unmaps it back to the OS.
-function releaseEmptySlab(slab: usize): void {
+// Returns an empty slab directly to the central spare pool, or unmaps it back to the OS if full.
+function releaseEmptySlabToCentral(slab: usize): void {
   writeI64(slab, SLAB_OFF_CLASS, -1);
   atomicStoreUsizeAt(slab + SLAB_OFF_OWNER, 0);
   writeI64(slab, SLAB_OFF_LIVE, 0);
@@ -500,16 +629,8 @@ function releaseEmptySlab(slab: usize): void {
   atomicStoreUsizeAt(slab + SLAB_OFF_REMOTE_FREE, 0);
   writeI64(slab, SLAB_OFF_BUMP, SLAB_HEADER_SIZE);
   writeUsize(slab, SLAB_OFF_PREV, 0);
+  writeUsize(slab, SLAB_OFF_NEXT, 0);
   writeI64(slab, SLAB_OFF_LIST_KIND, LIST_NONE);
-
-  unsafe {
-    if (tlsSpareCount < MAX_TLS_SPARE_SLABS) {
-      writeUsize(slab, SLAB_OFF_NEXT, tlsSpareHead);
-      tlsSpareHead = slab;
-      tlsSpareCount += 1;
-      return;
-    }
-  }
 
   centralLock();
   if (gCentralSpareCount.load() < MAX_CENTRAL_SPARE_SLABS) {
@@ -527,6 +648,31 @@ function releaseEmptySlab(slab: usize): void {
   osUnmapAligned(slab, SLAB_SIZE);
 }
 
+// Returns a completely empty slab (liveCount == 0, remoteFreeHead == 0) to TLS spare pool,
+// central spare pool, or unmaps it back to the OS.
+function releaseEmptySlab(tc: usize, slab: usize): void {
+  writeI64(slab, SLAB_OFF_CLASS, -1);
+  atomicStoreUsizeAt(slab + SLAB_OFF_OWNER, 0);
+  writeI64(slab, SLAB_OFF_LIVE, 0);
+  writeUsize(slab, SLAB_OFF_LOCAL_FREE, 0);
+  atomicStoreUsizeAt(slab + SLAB_OFF_REMOTE_FREE, 0);
+  writeI64(slab, SLAB_OFF_BUMP, SLAB_HEADER_SIZE);
+  writeUsize(slab, SLAB_OFF_PREV, 0);
+  writeI64(slab, SLAB_OFF_LIST_KIND, LIST_NONE);
+
+  if (tc !== 0) {
+    const count = readI64(tc, TC_OFF_SPARE_COUNT);
+    if (count < MAX_TLS_SPARE_SLABS) {
+      writeUsize(slab, SLAB_OFF_NEXT, readUsize(tc, TC_OFF_SPARE_HEAD));
+      writeUsize(tc, TC_OFF_SPARE_HEAD, slab);
+      writeI64(tc, TC_OFF_SPARE_COUNT, count + 1);
+      return;
+    }
+  }
+
+  releaseEmptySlabToCentral(slab);
+}
+
 // Initializes a freshly acquired slab for size class `cls` owned by `tid`.
 function initSlab(slab: usize, cls: i64, tid: usize): void {
   writeU64(slab, SLAB_OFF_MAGIC, SLAB_MAGIC);
@@ -539,12 +685,51 @@ function initSlab(slab: usize, cls: i64, tid: usize): void {
   writeUsize(slab, SLAB_OFF_PREV, 0);
   writeUsize(slab, SLAB_OFF_NEXT, 0);
   writeI64(slab, SLAB_OFF_LIST_KIND, LIST_NONE);
+  for (let w: usize = 0; w < SLAB_BITMAP_WORDS; w += 1) {
+    writeU64(slab, SLAB_OFF_BITMAP + w * 8, 0 as u64);
+  }
+}
+
+// Attempts to adopt an abandoned slab for `cls` into the calling thread's cache.
+// Returns true if at least one slab with available capacity was moved onto `tc`'s active list.
+function adoptAbandonedSlab(
+  tc: usize,
+  cls: i64,
+  blockSize: i64,
+  tid: usize,
+): boolean {
+  while (true) {
+    abandonedLock();
+    const slab = abandonedHeadGet(cls);
+    if (slab === 0) {
+      abandonedUnlock();
+      return false;
+    }
+    abandonedListRemoveLocked(cls, slab);
+    atomicStoreUsizeAt(slab + SLAB_OFF_OWNER, tid);
+    abandonedUnlock();
+
+    drainRemoteFree(slab);
+    if (readI64(slab, SLAB_OFF_LIVE) === 0) {
+      initSlab(slab, cls, tid);
+      slabListPush(tc, cls, LIST_ACTIVE, slab);
+      return true;
+    }
+    if (
+      readUsize(slab, SLAB_OFF_LOCAL_FREE) !== 0 ||
+      readI64(slab, SLAB_OFF_BUMP) + blockSize <= SLAB_SIZE
+    ) {
+      slabListPush(tc, cls, LIST_ACTIVE, slab);
+      return true;
+    }
+    slabListPush(tc, cls, LIST_FULL, slab);
+  }
 }
 
 // Reclaims any remote frees sitting on this thread's full slabs for `cls`, moving slabs with
 // available slots back to active or releasing completely empty slabs.
-function scavengeFullSlabs(cls: i64): boolean {
-  let cur = listHeadGet(cls, LIST_FULL);
+function scavengeFullSlabs(tc: usize, cls: i64): boolean {
+  let cur = listHeadGet(tc, cls, LIST_FULL);
   let recovered = false;
   while (cur !== 0) {
     const next = readUsize(cur, SLAB_OFF_NEXT);
@@ -552,11 +737,11 @@ function scavengeFullSlabs(cls: i64): boolean {
       drainRemoteFree(cur);
       const live = readI64(cur, SLAB_OFF_LIVE);
       if (live === 0) {
-        slabListRemove(cls, cur);
-        releaseEmptySlab(cur);
+        slabListRemove(tc, cls, cur);
+        releaseEmptySlab(tc, cur);
       } else if (readUsize(cur, SLAB_OFF_LOCAL_FREE) !== 0) {
-        slabListRemove(cls, cur);
-        slabListPush(cls, LIST_ACTIVE, cur);
+        slabListRemove(tc, cls, cur);
+        slabListPush(tc, cls, LIST_ACTIVE, cur);
         recovered = true;
       }
     }
@@ -566,13 +751,18 @@ function scavengeFullSlabs(cls: i64): boolean {
 }
 
 // Allocates a single block from `slab` (known to belong to `cls`), or returns 0 if full.
-function allocFromSlab(slab: usize, cls: i64, blockSize: i64): usize {
+function allocFromSlab(
+  tc: usize,
+  slab: usize,
+  cls: i64,
+  blockSize: i64,
+): usize {
   let head = readUsize(slab, SLAB_OFF_LOCAL_FREE);
   if (head !== 0) {
     const next = readUsize(head, 0);
     writeUsize(slab, SLAB_OFF_LOCAL_FREE, next);
-    writeU64(head, 8, 0 as u64);
     writeI64(slab, SLAB_OFF_LIVE, readI64(slab, SLAB_OFF_LIVE) + 1);
+    bitmapSetLive(slab, slabBlockIndex(slab, head, blockSize));
     return head;
   }
   const bump = readI64(slab, SLAB_OFF_BUMP);
@@ -580,7 +770,7 @@ function allocFromSlab(slab: usize, cls: i64, blockSize: i64): usize {
     writeI64(slab, SLAB_OFF_BUMP, bump + blockSize);
     writeI64(slab, SLAB_OFF_LIVE, readI64(slab, SLAB_OFF_LIVE) + 1);
     const ptr = slab + (bump as usize);
-    writeU64(ptr, 8, 0 as u64);
+    bitmapSetLive(slab, slabBlockIndex(slab, ptr, blockSize));
     return ptr;
   }
   if (drainRemoteFree(slab) > 0) {
@@ -588,27 +778,29 @@ function allocFromSlab(slab: usize, cls: i64, blockSize: i64): usize {
     if (head !== 0) {
       const next = readUsize(head, 0);
       writeUsize(slab, SLAB_OFF_LOCAL_FREE, next);
-      writeU64(head, 8, 0 as u64);
       writeI64(slab, SLAB_OFF_LIVE, readI64(slab, SLAB_OFF_LIVE) + 1);
+      bitmapSetLive(slab, slabBlockIndex(slab, head, blockSize));
       return head;
     }
   }
   // Slab is now completely full; move it out of the active list so future allocations skip it.
-  slabListRemove(cls, slab);
-  slabListPush(cls, LIST_FULL, slab);
+  slabListRemove(tc, cls, slab);
+  slabListPush(tc, cls, LIST_FULL, slab);
   return 0;
 }
 
 function allocSmall(size: i64): MutPtr<u8> {
+  const tc = ensureThreadCache();
+  if (tc === 0) return unsafe { nullPtr<u8>() };
   const cls = sizeToClass(size);
   const blockSize = classToSize(cls);
-  const tid = currentTid();
+  const tid = readUsize(tc, TC_OFF_TID);
 
   // Fast path: try active slabs in this thread's cache.
-  let slab = listHeadGet(cls, LIST_ACTIVE);
+  let slab = listHeadGet(tc, cls, LIST_ACTIVE);
   while (slab !== 0) {
     const next = readUsize(slab, SLAB_OFF_NEXT);
-    const ptr = allocFromSlab(slab, cls, blockSize);
+    const ptr = allocFromSlab(tc, slab, cls, blockSize);
     if (ptr !== 0) {
       recordAllocStats(blockSize);
       return unsafe { ptr as MutPtr<u8> };
@@ -617,11 +809,11 @@ function allocSmall(size: i64): MutPtr<u8> {
   }
 
   // Slow path 1: check whether remote frees made any of our full slabs available again.
-  if (scavengeFullSlabs(cls)) {
-    slab = listHeadGet(cls, LIST_ACTIVE);
+  if (scavengeFullSlabs(tc, cls)) {
+    slab = listHeadGet(tc, cls, LIST_ACTIVE);
     while (slab !== 0) {
       const next = readUsize(slab, SLAB_OFF_NEXT);
-      const ptr = allocFromSlab(slab, cls, blockSize);
+      const ptr = allocFromSlab(tc, slab, cls, blockSize);
       if (ptr !== 0) {
         recordAllocStats(blockSize);
         return unsafe { ptr as MutPtr<u8> };
@@ -630,12 +822,26 @@ function allocSmall(size: i64): MutPtr<u8> {
     }
   }
 
-  // Slow path 2: acquire a fresh slab from TLS spare, central spare, or OS mmap.
-  const fresh = acquireEmptySlab();
+  // Slow path 2: adopt an abandoned slab left behind by an exited thread.
+  if (adoptAbandonedSlab(tc, cls, blockSize, tid)) {
+    slab = listHeadGet(tc, cls, LIST_ACTIVE);
+    while (slab !== 0) {
+      const next = readUsize(slab, SLAB_OFF_NEXT);
+      const ptr = allocFromSlab(tc, slab, cls, blockSize);
+      if (ptr !== 0) {
+        recordAllocStats(blockSize);
+        return unsafe { ptr as MutPtr<u8> };
+      }
+      slab = next;
+    }
+  }
+
+  // Slow path 3: acquire a fresh slab from TLS spare, central spare, or OS mmap.
+  const fresh = acquireEmptySlab(tc);
   if (fresh === 0) return unsafe { nullPtr<u8>() };
   initSlab(fresh, cls, tid);
-  slabListPush(cls, LIST_ACTIVE, fresh);
-  const ptr = allocFromSlab(fresh, cls, blockSize);
+  slabListPush(tc, cls, LIST_ACTIVE, fresh);
+  const ptr = allocFromSlab(tc, fresh, cls, blockSize);
   if (ptr === 0) return unsafe { nullPtr<u8>() };
   recordAllocStats(blockSize);
   return unsafe { ptr as MutPtr<u8> };
@@ -653,18 +859,6 @@ function allocLarge(size: i64): MutPtr<u8> {
   gStatLargeAllocs.add(1);
   recordAllocStats(usableBytes);
   return unsafe { (base + (LARGE_HEADER_SIZE as usize)) as MutPtr<u8> };
-}
-
-// Checks whether `ptr` is already present in `listHead` (only invoked when FREE_BLOCK_TAG matches).
-function isInFreeList(listHead: usize, target: usize): boolean {
-  let cur = listHead;
-  let steps: i64 = 0;
-  while (cur !== 0 && steps < 2048) {
-    if (cur === target) return true;
-    cur = readUsize(cur, 0);
-    steps += 1;
-  }
-  return false;
 }
 
 // Allocates `size` bytes with at least 16-byte alignment. Returns null on invalid/overflowing size
@@ -715,7 +909,8 @@ export function fishUsableSize(ptr: MutPtr<u8>): i64 {
   return 0;
 }
 
-// Frees a previously allocated pointer. Safe on null, double-free, and invalid pointers.
+// Frees a previously allocated pointer. Safe on null, unaligned pointers, and double-free of
+// managed slab or large blocks (arbitrary unmapped addresses cannot be probed without OS support).
 export function fishFree(ptr: MutPtr<u8>): void {
   if (unsafe { ptr.isNull() }) return;
   const addr = unsafe { ptr as usize };
@@ -731,48 +926,45 @@ export function fishFree(ptr: MutPtr<u8>): void {
     if (rel < SLAB_HEADER_SIZE || rel + blockSize > SLAB_SIZE) return;
     if ((rel - SLAB_HEADER_SIZE) % blockSize !== 0) return;
 
-    const owner = atomicLoadUsizeAt(base + SLAB_OFF_OWNER);
-    const tid = currentTid();
+    // Atomically test-and-clear the block's live bit before mutating any freelist or counter.
+    // Prevents same-thread and concurrent cross-thread double-frees in O(1).
+    const blockIdx = (rel - SLAB_HEADER_SIZE) / blockSize;
+    if (!bitmapTryClearLive(base, blockIdx)) return;
 
-    if (owner === tid) {
+    const owner = atomicLoadUsizeAt(base + SLAB_OFF_OWNER);
+    const tid = currentTidIfAny();
+
+    if (tid !== 0 && owner === tid) {
       // Same-thread fast path.
-      const liveNow = readI64(base, SLAB_OFF_LIVE);
-      if (liveNow <= 0) return;
+      const tc = getThreadCacheIfAny();
       const localHead = readUsize(base, SLAB_OFF_LOCAL_FREE);
-      if (
-        readU64(addr, 8) === FREE_BLOCK_TAG &&
-        isInFreeList(localHead, addr)
-      ) {
-        return;
-      }
       writeUsize(addr, 0, localHead);
-      writeU64(addr, 8, FREE_BLOCK_TAG);
       writeUsize(base, SLAB_OFF_LOCAL_FREE, addr);
-      const nextLive = liveNow - 1;
+      let nextLive = readI64(base, SLAB_OFF_LIVE) - 1;
       writeI64(base, SLAB_OFF_LIVE, nextLive);
       recordFreeStats(blockSize);
 
-      if (nextLive === 0) {
-        // Drain any concurrent remote frees before checking emptiness.
+      // Drain any pending remote frees so slabs freed cross-thread reclaim promptly.
+      if (atomicLoadUsizeAt(base + SLAB_OFF_REMOTE_FREE) !== 0) {
         drainRemoteFree(base);
-        if (readI64(base, SLAB_OFF_LIVE) === 0) {
-          slabListRemove(cls, base);
-          releaseEmptySlab(base);
-          return;
-        }
+        nextLive = readI64(base, SLAB_OFF_LIVE);
+      }
+      if (nextLive === 0) {
+        slabListRemove(tc, cls, base);
+        releaseEmptySlab(tc, base);
+        return;
       }
       if (readI64(base, SLAB_OFF_LIST_KIND) === LIST_FULL) {
-        slabListRemove(cls, base);
-        slabListPush(cls, LIST_ACTIVE, base);
+        slabListRemove(tc, cls, base);
+        slabListPush(tc, cls, LIST_ACTIVE, base);
       }
       return;
     }
 
     // Cross-thread path: lock-free Treiber push onto the slab's remote free stack.
-    // Because `liveCount` stays >= 1 until the owner drains this entry, the slab cannot be
-    // unmapped while this CAS loop executes.
+    // Because `liveCount` stays >= 1 until drained, the slab cannot be unmapped while this
+    // CAS loop executes.
     const remoteAddr = base + SLAB_OFF_REMOTE_FREE;
-    writeU64(addr, 8, FREE_BLOCK_TAG);
     let head = atomicLoadUsizeAt(remoteAddr);
     while (true) {
       writeUsize(addr, 0, head);
@@ -781,6 +973,26 @@ export function fishFree(ptr: MutPtr<u8>): void {
       head = prev;
     }
     recordFreeStats(blockSize);
+
+    // Dekker fence paired with fishAllocThreadExit(): if the owning thread abandoned this slab
+    // (ownerTid == 0), drain its remote queue under gAbandonedLock and reclaim it when empty.
+    atomicFence("seq_cst");
+    if (atomicLoadUsizeAt(base + SLAB_OFF_OWNER) === 0) {
+      abandonedLock();
+      if (
+        atomicLoadUsizeAt(base + SLAB_OFF_OWNER) === 0 &&
+        readI64(base, SLAB_OFF_LIST_KIND) === LIST_ABANDONED
+      ) {
+        drainRemoteFree(base);
+        if (readI64(base, SLAB_OFF_LIVE) === 0) {
+          abandonedListRemoveLocked(cls, base);
+          abandonedUnlock();
+          releaseEmptySlabToCentral(base);
+          return;
+        }
+      }
+      abandonedUnlock();
+    }
     return;
   }
 
@@ -837,33 +1049,124 @@ export function fishRealloc(ptr: MutPtr<u8>, newSize: i64): MutPtr<u8> {
   return next;
 }
 
-// Drains remote frees on all slabs owned by the calling thread, releasing empty slabs and
-// unmapping all thread-local spare slabs back to the OS.
-export function fishAllocScavengeThread(): void {
+// Detaches a list of slabs owned by an exiting thread: empty slabs return to the central spare
+// pool (or OS), and non-empty slabs are marked unowned (ownerTid = 0) and published on the
+// global abandoned list for adoption or reclamation on final remote free.
+function abandonSlabList(cls: i64, start: usize): void {
+  let cur = start;
+  while (cur !== 0) {
+    const next = readUsize(cur, SLAB_OFF_NEXT);
+    writeUsize(cur, SLAB_OFF_PREV, 0);
+    writeUsize(cur, SLAB_OFF_NEXT, 0);
+    writeI64(cur, SLAB_OFF_LIST_KIND, LIST_NONE);
+
+    drainRemoteFree(cur);
+    if (readI64(cur, SLAB_OFF_LIVE) === 0) {
+      releaseEmptySlabToCentral(cur);
+      cur = next;
+      continue;
+    }
+
+    abandonedLock();
+    atomicStoreUsizeAt(cur + SLAB_OFF_OWNER, 0);
+    atomicFence("seq_cst");
+    drainRemoteFree(cur);
+    if (readI64(cur, SLAB_OFF_LIVE) === 0) {
+      abandonedUnlock();
+      releaseEmptySlabToCentral(cur);
+    } else {
+      abandonedListPushLocked(cls, cur);
+      abandonedUnlock();
+    }
+    cur = next;
+  }
+}
+
+// Reclaims thread-local spares, abandons any still-live slabs, and recycles `state` (an opaque
+// ThreadCache pointer returned by fishAllocThreadState). Safe to invoke from POSIX
+// pthread_key_create / Windows FlsAlloc destructors even after platform TLS teardown.
+export function fishAllocThreadExitState(state: MutPtr<u8>): void {
+  const tc = unsafe { state as usize };
+  if (tc === 0) return;
+  if (unsafe { tlsCache } === tc) {
+    unsafe {
+      tlsCache = 0;
+    }
+  }
+  let spare = readUsize(tc, TC_OFF_SPARE_HEAD);
+  writeUsize(tc, TC_OFF_SPARE_HEAD, 0);
+  writeI64(tc, TC_OFF_SPARE_COUNT, 0);
+  while (spare !== 0) {
+    const next = readUsize(spare, SLAB_OFF_NEXT);
+    releaseEmptySlabToCentral(spare);
+    spare = next;
+  }
   for (let cls: i64 = 0; cls < NUM_SIZE_CLASSES; cls += 1) {
-    scavengeFullSlabs(cls);
-    let cur = listHeadGet(cls, LIST_ACTIVE);
+    const activeHead = listHeadGet(tc, cls, LIST_ACTIVE);
+    const fullHead = listHeadGet(tc, cls, LIST_FULL);
+    listHeadSet(tc, cls, LIST_ACTIVE, 0);
+    listHeadSet(tc, cls, LIST_FULL, 0);
+    abandonSlabList(cls, activeHead);
+    abandonSlabList(cls, fullHead);
+  }
+  releaseEmptySlabToCentral(tc);
+}
+
+// Reclaims the calling thread's ThreadCache and abandons any still-live slabs.
+export function fishAllocThreadExit(): void {
+  const tc = unsafe { tlsCache };
+  if (tc === 0) return;
+  unsafe {
+    tlsCache = 0;
+  }
+  fishAllocThreadExitState(unsafe { tc as MutPtr<u8> });
+}
+
+// Drains remote frees on all slabs owned by the calling thread, releasing empty slabs and
+// unmapping all thread-local spare slabs back to the OS. If the thread owns no live slabs,
+// its ThreadCache page is also unmapped.
+export function fishAllocScavengeThread(): void {
+  const tc = getThreadCacheIfAny();
+  if (tc === 0) return;
+  let hasLiveSlabs = false;
+  for (let cls: i64 = 0; cls < NUM_SIZE_CLASSES; cls += 1) {
+    scavengeFullSlabs(tc, cls);
+    let cur = listHeadGet(tc, cls, LIST_ACTIVE);
     while (cur !== 0) {
       const next = readUsize(cur, SLAB_OFF_NEXT);
       if (atomicLoadUsizeAt(cur + SLAB_OFF_REMOTE_FREE) !== 0) {
         drainRemoteFree(cur);
       }
       if (readI64(cur, SLAB_OFF_LIVE) === 0) {
-        slabListRemove(cls, cur);
-        releaseEmptySlab(cur);
+        slabListRemove(tc, cls, cur);
+        releaseEmptySlab(tc, cur);
       }
       cur = next;
     }
-  }
-  unsafe {
-    while (tlsSpareHead !== 0) {
-      const slab = tlsSpareHead;
-      tlsSpareHead = readUsize(slab, SLAB_OFF_NEXT);
-      tlsSpareCount -= 1;
-      writeU64(slab, SLAB_OFF_MAGIC, SLAB_MAGIC_DEAD);
-      gStatSlabsUnmapped.add(1);
-      osUnmapAligned(slab, SLAB_SIZE);
+    if (
+      listHeadGet(tc, cls, LIST_ACTIVE) !== 0 ||
+      listHeadGet(tc, cls, LIST_FULL) !== 0
+    ) {
+      hasLiveSlabs = true;
     }
+  }
+  let spare = readUsize(tc, TC_OFF_SPARE_HEAD);
+  writeUsize(tc, TC_OFF_SPARE_HEAD, 0);
+  writeI64(tc, TC_OFF_SPARE_COUNT, 0);
+  while (spare !== 0) {
+    const next = readUsize(spare, SLAB_OFF_NEXT);
+    writeU64(spare, SLAB_OFF_MAGIC, SLAB_MAGIC_DEAD);
+    gStatSlabsUnmapped.add(1);
+    osUnmapAligned(spare, SLAB_SIZE);
+    spare = next;
+  }
+  if (!hasLiveSlabs) {
+    unsafe {
+      tlsCache = 0;
+    }
+    writeU64(tc, SLAB_OFF_MAGIC, SLAB_MAGIC_DEAD);
+    gStatSlabsUnmapped.add(1);
+    osUnmapAligned(tc, SLAB_SIZE);
   }
 }
 

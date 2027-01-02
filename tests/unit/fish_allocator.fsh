@@ -8,6 +8,7 @@ import { join, relative, resolve } from "std:path";
 import {
   fsh_fish_alloc,
   fsh_fish_alloc_purge,
+  fsh_fish_alloc_thread_exit,
   fsh_fish_calloc,
   fsh_fish_free,
   fsh_fish_realloc,
@@ -20,6 +21,7 @@ import {
   fishAllocScavengeThread,
   fishAllocSetPageHooks,
   fishAllocStats,
+  fishAllocThreadExit,
   fishCalloc,
   fishFree,
   fishRealloc,
@@ -580,6 +582,32 @@ test(
       `producer scavenge ack failed: ${producerAck}`,
     );
 
+    // Part C: Cross-thread double-free safety (atomic per-slab bitmap must reject duplicate
+    // remote and local frees without corrupting freelists or live counts).
+    const keepPtr = fishAlloc(64);
+    const dupPtr = fishAlloc(64);
+    assert(!unsafe { keepPtr.isNull() } && !unsafe { dupPtr.isNull() }, "Part C alloc failed");
+    fillPattern(keepPtr, 64, 123);
+    const dupAddr = unsafe { dupPtr as usize };
+    const beforeDup = fishAllocStats();
+    const dupWorker = spawnBlocking((): i64 => {
+      const p = unsafe { dupAddr as MutPtr<u8> };
+      fishFree(p);
+      fishFree(p);
+      fishFree(p);
+      return 1;
+    });
+    assert((await dupWorker) === 1, "Part C double-free worker failed");
+    // Also free again on the owning thread after the remote thread already freed it.
+    fishFree(dupPtr);
+    const afterDup = fishAllocStats();
+    assert(
+      afterDup.liveObjects === beforeDup.liveObjects - 1,
+      `cross-thread double-free corrupted liveObjects: ${afterDup.liveObjects} vs ${beforeDup.liveObjects - 1}`,
+    );
+    assert(verifyPattern(keepPtr, 64, 123), "cross-thread double-free corrupted sibling");
+    fishFree(keepPtr);
+
     fishAllocPurge();
     const after = fishAllocStats();
     assert(
@@ -593,6 +621,121 @@ test(
     assert(
       after.mappedBytes === before.mappedBytes,
       `multi-thread mappedBytes not reclaimed: ${after.mappedBytes} vs ${before.mappedBytes}`,
+    );
+  },
+  { timeout: 120_000 },
+);
+
+test(
+  "thread-exit slab abandonment reclaims spares and abandoned slabs automatically",
+  async () => {
+    ensureOsPages();
+    fishAllocPurge();
+    const before = fishAllocStats();
+
+    // Part A: Worker allocates blocks across several classes, builds TLS spare slabs, hands live
+    // blocks to the main thread, and exits via fishAllocThreadExit() (no scavenge call).
+    const handed = shared({
+      addrs: new Lock<usize[]>([]),
+      sizes: new Lock<i64[]>([]),
+      seeds: new Lock<u8[]>([]),
+    });
+    const handedWorker = handed.clone();
+
+    const exitingWorker = spawnBlocking((): i64 => {
+      // Allocate & free enough 64B blocks to populate TLS spares.
+      let temp: usize[] = [];
+      for (let i: i64 = 0; i < 600; i += 1) {
+        const p = fishAlloc(64);
+        if (unsafe { p.isNull() }) return -1;
+        temp.push(unsafe { p as usize });
+      }
+      for (let i: usize = 0; i < temp.length; i += 1) {
+        fishFree(unsafe { temp[i]! as MutPtr<u8> });
+      }
+
+      // Now allocate live blocks across multiple size classes to be abandoned on exit.
+      let liveAddrs: usize[] = [];
+      let liveSizes: i64[] = [];
+      let liveSeeds: u8[] = [];
+      for (let i: i64 = 0; i < 200; i += 1) {
+        const sz: i64 = 16 + ((i * 53) % 1024);
+        const p = fishAlloc(sz);
+        if (unsafe { p.isNull() }) return -2;
+        const seed = ((i * 17 + 9) & 255) as u8;
+        fillPattern(p, sz, seed);
+        liveAddrs.push(unsafe { p as usize });
+        liveSizes.push(sz);
+        liveSeeds.push(seed);
+      }
+      handedWorker.addrs.update((a) => { a = liveAddrs; });
+      handedWorker.sizes.update((s) => { s = liveSizes; });
+      handedWorker.seeds.update((d) => { d = liveSeeds; });
+
+      // Simulate OS thread exit without calling fishAllocScavengeThread().
+      fishAllocThreadExit();
+      return 200;
+    });
+    assert((await exitingWorker) === 200, "exiting worker failed");
+
+    // Verify all abandoned blocks are still intact, then free them from another thread without
+    // allocating from those classes again: abandoned slabs must reclaim automatically.
+    const freedAll = handed.addrs.update((addrs): i64 => {
+      let n: i64 = 0;
+      handed.sizes.update((sizes) => {
+        handed.seeds.update((seeds) => {
+          for (let i: usize = 0; i < addrs.length; i += 1) {
+            const p = unsafe { addrs[i]! as MutPtr<u8> };
+            if (!verifyPattern(p, sizes[i]!, seeds[i]!)) {
+              n = -1;
+              return;
+            }
+            fishFree(p);
+            n += 1;
+          }
+        });
+      });
+      return n;
+    });
+    assert(freedAll === 200, `failed verifying/freeing abandoned blocks: ${freedAll}`);
+
+    // Part B: Adoption path - worker allocates a 128B block and exits, then another worker
+    // allocates a 128B block (adopting the abandoned slab) and frees both before exiting.
+    const adoptAddr = await spawnBlocking((): usize => {
+      const p = fishAlloc(128);
+      if (unsafe { p.isNull() }) return 0;
+      fillPattern(p, 128, 88);
+      const a = unsafe { p as usize };
+      fishAllocThreadExit();
+      return a;
+    });
+    assert(adoptAddr !== 0, "adoption producer failed");
+
+    const adoptOk = await spawnBlocking((): i64 => {
+      const p2 = fishAlloc(128);
+      if (unsafe { p2.isNull() }) return -1;
+      const p1 = unsafe { adoptAddr as MutPtr<u8> };
+      if (!verifyPattern(p1, 128, 88)) return -2;
+      fishFree(p1);
+      fishFree(p2);
+      fishAllocThreadExit();
+      return 1;
+    });
+    assert(adoptOk === 1, `adoption consumer failed: ${adoptOk}`);
+
+    fishAllocPurge();
+    const after = fishAllocStats();
+    assert(
+      after.liveObjects === before.liveObjects,
+      `abandonment liveObjects leak: ${after.liveObjects} vs ${before.liveObjects}`,
+    );
+    assert(
+      after.liveBytes === before.liveBytes,
+      `abandonment liveBytes leak: ${after.liveBytes} vs ${before.liveBytes}`,
+    );
+    assert(
+      after.mappedBytes === before.mappedBytes,
+      `abandonment mappedBytes leak: ${after.mappedBytes} vs ${before.mappedBytes}`,
     );
   },
   { timeout: 120_000 },
@@ -748,6 +891,158 @@ test(
         out === "ok sum=230272 live=0 mapped=0",
         `unexpected e2e_alloc output: ${out}`,
       );
+
+      // 3. End-to-end FSH_ALLOC_FISH C-runtime integration: compile a C driver with
+      // -DFSH_ALLOC_FISH linking runtime-fish-alloc.o directly, exercising anonymous mmap,
+      // pthread_key_create automatic thread-exit reclamation across real OS pthreads,
+      // cross-thread double-free safety, and full OS unmapping.
+      const cDriverPath = join(tmpRoot, "fish_alloc_c_e2e.c");
+      const cBinPath = join(tmpRoot, "fish_alloc_c_e2e");
+      const cDriverSrc = [
+        "#include <errno.h>",
+        "#include <pthread.h>",
+        "#include <stdint.h>",
+        "#include <stdio.h>",
+        "#include <stdlib.h>",
+        "#include <string.h>",
+        "#include <sys/mman.h>",
+        "#ifndef MAP_ANON",
+        "#define MAP_ANON MAP_ANONYMOUS",
+        "#endif",
+        "",
+        "extern void *fsh_fish_alloc(int64_t size);",
+        "extern void *fsh_fish_calloc(int64_t count, int64_t size);",
+        "extern void *fsh_fish_realloc(void *p, int64_t size);",
+        "extern void fsh_fish_free(void *p);",
+        "extern int64_t fsh_fish_usable_size(void *p);",
+        "extern void fsh_fish_alloc_purge(void);",
+        "extern void *fsh_fish_alloc_thread_state(void);",
+        "extern void fsh_fish_alloc_thread_exit_state(void *state);",
+        "",
+        "static int64_t g_mapped = 0;",
+        "int64_t fsh_rt_mmap_map(int64_t fd, int64_t length) {",
+        "  if (fd >= 0 || length <= 0) return -EINVAL;",
+        "  void *at = mmap(NULL, (size_t)length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);",
+        "  if (at == MAP_FAILED) return -errno;",
+        "  __atomic_fetch_add(&g_mapped, length, __ATOMIC_RELAXED);",
+        "  return (int64_t)(uintptr_t)at;",
+        "}",
+        "void fsh_rt_mmap_unmap(int64_t at, int64_t length) {",
+        "  if (at > 0 && length > 0) {",
+        "    __atomic_fetch_sub(&g_mapped, length, __ATOMIC_RELAXED);",
+        "    munmap((void *)(uintptr_t)at, (size_t)length);",
+        "  }",
+        "}",
+        "void fsh_rt_panic(const char *msg) { fprintf(stderr, \"panic: %s\\n\", msg ? msg : \"\"); abort(); }",
+        "void fsh_rt_panic_bounds(int64_t i, int64_t n) { fprintf(stderr, \"bounds: %lld/%lld\\n\", (long long)i, (long long)n); abort(); }",
+        "void fsh_rt_constants(void (*drop)(void)) { (void)drop; }",
+        "void *fsh_rt_alloc(int64_t n) { return malloc((size_t)(n > 0 ? n : 1)); }",
+        "void fsh_rt_free(void *p) { free(p); }",
+        "void fsh_rt_emptied(void) {}",
+        "void fsh_rt_made(void *m, void (*drop)(void)) { (void)m; (void)drop; }",
+        "void fsh_rt_errno_keep(void *p) { (void)p; }",
+        "uint64_t fsh_rt_fn_next_id(void) { return 1; }",
+        "void *fsh_rt_lock_new(void *p) { return p; }",
+        "void *fsh_rt_lock_at(void *p) { return p; }",
+        "void fsh_rt_unlock(void *p) { (void)p; }",
+        "int32_t fsh_rt_once_begin(void *p) { (void)p; return 0; }",
+        "void fsh_rt_once_end(void *p) { (void)p; }",
+        "",
+        "static pthread_once_t tls_once = PTHREAD_ONCE_INIT;",
+        "static pthread_key_t tls_key;",
+        "static _Thread_local int tls_reg = 0;",
+        "static int64_t g_dtor_calls = 0;",
+        "static void tls_dtor(void *arg) {",
+        "  tls_reg = 0;",
+        "  __atomic_fetch_add(&g_dtor_calls, 1, __ATOMIC_RELAXED);",
+        "  if (arg) fsh_fish_alloc_thread_exit_state(arg);",
+        "}",
+        "static void tls_init(void) { pthread_key_create(&tls_key, tls_dtor); }",
+        "static void *fish_malloc(int64_t n) {",
+        "  if (!tls_reg) {",
+        "    void *state = fsh_fish_alloc_thread_state();",
+        "    if (state) {",
+        "      tls_reg = 1;",
+        "      pthread_once(&tls_once, tls_init);",
+        "      pthread_setspecific(tls_key, state);",
+        "    }",
+        "  }",
+        "  return fsh_fish_alloc(n);",
+        "}",
+        "",
+        "typedef struct { void *ptrs[128]; int64_t sizes[128]; unsigned char seed; } worker_out;",
+        "static void *worker_fn(void *arg) {",
+        "  worker_out *out = (worker_out *)arg;",
+        "  for (int i = 0; i < 128; i++) {",
+        "    int64_t sz = (i == 127) ? 20000 : (16 + ((i * 29) % 512));",
+        "    unsigned char *p = (unsigned char *)fish_malloc(sz);",
+        "    if (!p || ((uintptr_t)p & 15) != 0) abort();",
+        "    memset(p, (int)(out->seed + i), (size_t)sz);",
+        "    out->ptrs[i] = p;",
+        "    out->sizes[i] = sz;",
+        "  }",
+        "  // Exit without calling fsh_fish_alloc_thread_exit or purge manually.",
+        "  return NULL;",
+        "}",
+        "",
+        "int main(void) {",
+        "  pthread_t th[4];",
+        "  worker_out outs[4];",
+        "  for (int t = 0; t < 4; t++) {",
+        "    outs[t].seed = (unsigned char)(17 + t * 31);",
+        "    if (pthread_create(&th[t], NULL, worker_fn, &outs[t]) != 0) return 1;",
+        "  }",
+        "  for (int t = 0; t < 4; t++) pthread_join(th[t], NULL);",
+        "  if (__atomic_load_n(&g_dtor_calls, __ATOMIC_ACQUIRE) != 4) return 2;",
+        "  for (int t = 0; t < 4; t++) {",
+        "    for (int i = 0; i < 128; i++) {",
+        "      unsigned char *p = (unsigned char *)outs[t].ptrs[i];",
+        "      int64_t sz = outs[t].sizes[i];",
+        "      if (fsh_fish_usable_size(p) < sz) return 3;",
+        "      unsigned char want = (unsigned char)(outs[t].seed + i);",
+        "      if (p[0] != want || p[sz - 1] != want) return 4;",
+        "      fsh_fish_free(p);",
+        "      if (i < 127) fsh_fish_free(p); // double-free on managed slab block must be a safe no-op",
+        "    }",
+        "  }",
+        "  void *z = fsh_fish_calloc(16, 16);",
+        "  if (!z) return 5;",
+        "  z = fsh_fish_realloc(z, 2048);",
+        "  if (!z || fsh_fish_usable_size(z) < 2048) return 6;",
+        "  fsh_fish_free(z);",
+        "  fsh_fish_alloc_purge();",
+        "  int64_t mapped = __atomic_load_n(&g_mapped, __ATOMIC_ACQUIRE);",
+        "  printf(\"c-e2e ok dtors=%lld mapped=%lld\\n\", (long long)g_dtor_calls, (long long)mapped);",
+        "  return mapped == 0 ? 0 : 7;",
+        "}",
+        "",
+      ].join("\n");
+      writeFileSync(cDriverPath, cDriverSrc);
+
+      const ccRes = spawnSync("clang", [
+        "-DFSH_ALLOC_FISH",
+        cDriverPath,
+        objPath,
+        "-lpthread",
+        "-o",
+        cBinPath,
+      ]);
+      assert(
+        ccRes.status === 0,
+        `clang failed linking runtime-fish-alloc.o:\n${new TextDecoder().decode(ccRes.stderr)}`,
+      );
+      const cRun = spawnSync(cBinPath, []);
+      assert(
+        cRun.status === 0,
+        `fish_alloc_c_e2e failed (${cRun.status ?? -1}):\n${new TextDecoder().decode(cRun.stderr)}`,
+      );
+      const cOut = new TextDecoder().decode(cRun.stdout).trim();
+      assert(
+        cOut === "c-e2e ok dtors=4 mapped=0",
+        `unexpected fish_alloc_c_e2e output: ${cOut}`,
+      );
+      // Verify exported thread-exit wrapper compiles cleanly in-process as well.
+      fsh_fish_alloc_thread_exit();
     } catch (e) {
       assert(false, `e2e allocator test threw: ${e.message}`);
     } finally {
