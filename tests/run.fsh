@@ -28,6 +28,7 @@
 //   // mode: all-errors  build with --all-errors: errors that follow from another are shown, not folded
 //   // mode: parse      only parse; passing means it parsed
 //   // mode: llvm       build with --emit-llvm and run nothing; the IR is checked by:
+//   // mode: sim        build with --sim and run with FISH_SIM_SEED=1 (unless // env: sets one)
 //   // ir: <text>       text that must appear in the emitted IR
 //   // ir-not: <text>   text that must not appear in it
 //   // link: <name>     link the C library <name>, as `--link <name>` does
@@ -151,6 +152,18 @@ import {
 } from "./remotecache.fsh";
 import { caseReplaced, rewritten } from "./goldenupdate.fsh";
 import { FishcWorker, probeWorkerSupport } from "./goldenworker.fsh";
+import {
+  hashBinary,
+  hashBytes,
+  isSimCacheDisabled,
+  isSimCacheEligibleSource,
+  readSimTestResult,
+  SIM_TEST_CACHE_VERSION,
+  simTestKey,
+  writeSimTestResult,
+  type SimTestKeyInput,
+  type SimTestResult,
+} from "../src/simtestcache.fsh";
 
 // How many errors a build's printed output names.
 function errorCount(text: string): i64 {
@@ -198,7 +211,29 @@ const MODES = [
   "all-errors",
   "parse",
   "llvm",
+  "sim",
 ];
+
+// Whether a program names `mode` in a `// mode:` directive.
+function hasMode(src: string, mode: string): boolean {
+  return directive(src, "mode").some((m) => m.trim() === mode);
+}
+
+// Whether `fishc build` accepts `--sim`, probed once from `fishc help build`.
+async function probeSimBuildSupport(fishc: string): Promise<boolean> {
+  try {
+    const res = await ran(
+      [fishc, "help", "build"],
+      process.cwd(),
+      environment("NO_COLOR"),
+      null,
+      15000,
+    );
+    return res.exitCode === 0 && res.stdout.includes("--sim");
+  } catch (_e) {
+    return false;
+  }
+}
 
 // Why a program's `// mode:` lines can't be used, or "" when they can or it has none.
 function modeProblem(src: string): string {
@@ -327,6 +362,8 @@ type OutcomeResult = {
   run: Outcome;
   cacheKind: i64;
   pendingIr: PendingIr | undefined;
+  simCacheHit: boolean;
+  pendingSimKey: string;
 };
 
 async function outcome(
@@ -339,6 +376,7 @@ async function outcome(
   rtHash: string,
   irTarget: string,
   release: boolean,
+  simBuild: boolean,
   fcWorker: Mut<FishcWorker>,
   runtimeUnit = "",
 ): Promise<OutcomeResult> {
@@ -346,6 +384,8 @@ async function outcome(
   try {
     const parseOnly = p.src.includes("// mode: parse");
     const llvm = p.src.includes("// mode: llvm");
+    const simMode = hasMode(p.src, "sim");
+    const releaseMode = p.src.includes("// mode: release") || (release && !llvm);
     const unitSuffix =
       runtimeUnit === "" ? "" : `-${runtimeUnit.replaceAll("=", "-")}`;
     const out =
@@ -365,8 +405,9 @@ async function outcome(
           wine,
         ])
           extraFlags.push(a);
-      if (p.src.includes("// mode: release") || (release && !llvm))
-        extraFlags.push("--release");
+      if (releaseMode) extraFlags.push("--release");
+      if (simMode && !llvm && (simBuild || releaseMode))
+        extraFlags.push("--sim");
       if (p.src.includes("// mode: overflow-checks"))
         extraFlags.push("--overflow-checks");
       if (p.src.includes("// mode: abort")) extraFlags.push("--panic=abort");
@@ -449,6 +490,8 @@ async function outcome(
             },
             cacheKind: 0,
             pendingIr: undefined,
+            simCacheHit: false,
+            pendingSimKey: "",
           };
         }
         irHash = contentHash(irBuilt.stdout);
@@ -481,6 +524,8 @@ async function outcome(
             },
             cacheKind: 2,
             pendingIr: undefined,
+            simCacheHit: false,
+            pendingSimKey: "",
           };
         }
       }
@@ -503,9 +548,18 @@ async function outcome(
         },
         cacheKind,
         pendingIr: undefined,
+        simCacheHit: false,
+        pendingSimKey: "",
       };
     }
-    if (parseOnly) return { run: empty, cacheKind, pendingIr: undefined };
+    if (parseOnly)
+      return {
+        run: empty,
+        cacheKind,
+        pendingIr: undefined,
+        simCacheHit: false,
+        pendingSimKey: "",
+      };
     if (llvm)
       return {
         run: {
@@ -516,6 +570,8 @@ async function outcome(
         },
         cacheKind,
         pendingIr: undefined,
+        simCacheHit: false,
+        pendingSimKey: "",
       };
     const input = directive(p.src, "stdin");
     let joined = "";
@@ -524,9 +580,79 @@ async function outcome(
     // Every program is checked for leaks: the runtime reports what is still allocated at exit. It
     // runs where the runner does, so its paths to fixtures are relative to the repository.
     let vars = directive(p.src, "env");
-    if (directive(p.src, "allocs").length > 0) vars.push("FISH_ALLOCS=1");
+    const hasAllocs = directive(p.src, "allocs").length > 0;
+    if (hasAllocs) vars.push("FISH_ALLOCS=1");
+    if (simMode && !vars.some((v) => v.startsWith("FISH_SIM_SEED=")))
+      vars.push("FISH_SIM_SEED=1");
+    let parsedArgs: string[] = [];
+    for (const a of directive(p.src, "args"))
+      parsedArgs.push(JSON.parse<string>(a));
+    let pendingSimKey = "";
+    if (
+      simMode &&
+      wine === "" &&
+      runtimeUnit === "" &&
+      cache !== "" &&
+      !isSimCacheDisabled(false) &&
+      isSimCacheEligibleSource(p.src)
+    ) {
+      const binHash = hashBinary(binary) ?? "";
+      if (binHash !== "") {
+        let simSeedVal = "";
+        let propSeedVal = "";
+        let envPairs: [string, string][] = [];
+        for (const e of vars) {
+          const at = e.indexOf("=");
+          if (at <= 0) continue;
+          const k = e.slice(0, at);
+          const v = e.slice(at + 1);
+          if (k === "FISH_SIM_SEED") simSeedVal = v;
+          else if (k === "FISH_PROP_SEED") propSeedVal = v;
+          else if (k !== "FISH_ALLOCS") envPairs.push([k, v]);
+        }
+        if (simSeedVal !== "") {
+          const simKeyInput: SimTestKeyInput = {
+            binaryHash: binHash,
+            testId: p.name.clone(),
+            simSeed: simSeedVal,
+            propSeed: propSeedVal,
+            leaks: true,
+            allocs: hasAllocs,
+            budgetReport: false,
+            args: parsedArgs.clone(),
+            stdinHash: hashBytes(stdin),
+            env: envPairs,
+            snapshotHash: "",
+            os: process.platform,
+            arch: process.arch,
+          };
+          const simKey = simTestKey(simKeyInput);
+          const cachedSim = readSimTestResult(simKey);
+          if (cachedSim !== undefined) {
+            return {
+              run: {
+                failed: false,
+                printed: "",
+                warnings: reportedOf(built.stderr, "warning"),
+                notes: reportedOf(built.stderr, "note:"),
+                stdout: cachedSim!.stdout,
+                stderr: cachedSim!.stderr,
+                exitCode: cachedSim!.exitCode,
+                signal: "",
+                timedOut: false,
+              },
+              cacheKind,
+              pendingIr: undefined,
+              simCacheHit: true,
+              pendingSimKey: "",
+            };
+          }
+          pendingSimKey = simKey;
+        }
+      }
+    }
     let cmd = runner(wine, tmp, binary, vars.clone());
-    for (const a of directive(p.src, "args")) cmd.push(JSON.parse<string>(a));
+    for (const a of parsedArgs) cmd.push(a);
     let env = environment("FISH_LEAKS");
     // A release build's panic writes a crash report; the scratch directory takes it.
     env["FISH_CRASH_DIR"] = tmp;
@@ -562,6 +688,8 @@ async function outcome(
       },
       cacheKind,
       pendingIr,
+      simCacheHit: false,
+      pendingSimKey,
     };
   } catch (e) {
     return {
@@ -572,6 +700,8 @@ async function outcome(
       },
       cacheKind: -1,
       pendingIr: undefined,
+      simCacheHit: false,
+      pendingSimKey: "",
     };
   }
 }
@@ -820,6 +950,7 @@ type Queue = {
   update: boolean;
   spec: boolean;
   release: boolean;
+  simBuild: boolean;
   interpret: boolean;
   workerPool: boolean;
   diffRuntime: string;
@@ -841,6 +972,7 @@ type Seen = {
   updates: Update[];
   primaryHits: i64;
   irHits: i64;
+  simCacheHits: i64;
   builtCount: i64;
   interpretStats: InterpretStats;
 };
@@ -883,7 +1015,7 @@ function finishOutcome(
   }
 }
 
-type SingleRun = { cacheKind: i64; interpretKind: i64 };
+type SingleRun = { cacheKind: i64; simCacheHit: boolean; interpretKind: i64 };
 
 async function runSingle(
   q: shared<Queue>,
@@ -907,6 +1039,7 @@ async function runSingle(
     q.irTarget,
     q.spec,
     q.release,
+    q.simBuild,
     fcWorker,
     q.diffRuntime,
     q.interpret,
@@ -922,7 +1055,11 @@ async function runSingle(
     times,
     updates,
   );
-  return { cacheKind: seen.cacheKind, interpretKind: seen.interpretKind };
+  return {
+    cacheKind: seen.cacheKind,
+    simCacheHit: seen.simCacheHit,
+    interpretKind: seen.interpretKind,
+  };
 }
 
 async function worker(q: shared<Queue>): Promise<Seen> {
@@ -931,6 +1068,7 @@ async function worker(q: shared<Queue>): Promise<Seen> {
   let updates: Update[] = [];
   let primaryHits: i64 = 0;
   let irHits: i64 = 0;
+  let simCacheHits: i64 = 0;
   let builtCount: i64 = 0;
   let interpretStats = emptyInterpretStats();
   let fcWorker = new FishcWorker(
@@ -957,6 +1095,7 @@ async function worker(q: shared<Queue>): Promise<Seen> {
         if (res.cacheKind === 1) primaryHits++;
         else if (res.cacheKind === 2) irHits++;
         else if (res.cacheKind === 0) builtCount++;
+        if (res.simCacheHit) simCacheHits++;
         if (res.interpretKind === 1) {
           interpretStats.totalRunnable++;
           interpretStats.interpretedCount++;
@@ -1045,6 +1184,7 @@ async function worker(q: shared<Queue>): Promise<Seen> {
           if (res.cacheKind === 1) primaryHits++;
           else if (res.cacheKind === 2) irHits++;
           else if (res.cacheKind === 0) builtCount++;
+          if (res.simCacheHit) simCacheHits++;
         }
         continue;
       }
@@ -1099,6 +1239,7 @@ async function worker(q: shared<Queue>): Promise<Seen> {
     updates,
     primaryHits,
     irHits,
+    simCacheHits,
     builtCount,
     interpretStats,
   };
@@ -1109,11 +1250,13 @@ type Checked = {
   why: string;
   run: Outcome;
   cacheKind: i64;
+  simCacheHit: boolean;
   interpretKind: i64;
 };
 
 // Whether a program uses timers, timeouts, or network servers that can miss a deadline under load.
 function retryable(p: Ref<Program>): boolean {
+  if (hasMode(p.src, "sim")) return false;
   return (
     p.label.startsWith("http_") ||
     p.label.startsWith("tcp_") ||
@@ -1135,29 +1278,60 @@ async function checked(
   irTarget: string,
   spec: boolean,
   release: boolean,
+  simBuild: boolean,
   fcWorker: Mut<FishcWorker>,
   diffRuntime = "",
   interpret = false,
 ): Promise<Checked> {
   if (p.problem !== "")
-    return { why: p.problem, run: nothing(), cacheKind: -1, interpretKind: 0 };
+    return {
+      why: p.problem,
+      run: nothing(),
+      cacheKind: -1,
+      simCacheHit: false,
+      interpretKind: 0,
+    };
   const mode = modeProblem(p.src);
   if (mode !== "")
-    return { why: mode, run: nothing(), cacheKind: -1, interpretKind: 0 };
+    return {
+      why: mode,
+      run: nothing(),
+      cacheKind: -1,
+      simCacheHit: false,
+      interpretKind: 0,
+    };
   const timing = timeoutProblem(p.src);
   if (timing !== "")
-    return { why: timing, run: nothing(), cacheKind: -1, interpretKind: 0 };
+    return {
+      why: timing,
+      run: nothing(),
+      cacheKind: -1,
+      simCacheHit: false,
+      interpretKind: 0,
+    };
   const os = osProblem(p.src);
   if (os !== "")
-    return { why: os, run: nothing(), cacheKind: -1, interpretKind: 0 };
+    return {
+      why: os,
+      run: nothing(),
+      cacheKind: -1,
+      simCacheHit: false,
+      interpretKind: 0,
+    };
   const allocs = allocsProblem(p.src);
   if (allocs !== "")
-    return { why: allocs, run: nothing(), cacheKind: -1, interpretKind: 0 };
+    return {
+      why: allocs,
+      run: nothing(),
+      cacheKind: -1,
+      simCacheHit: false,
+      interpretKind: 0,
+    };
   if (interpret && isInterpretEligible(p)) {
     const timeoutMs = 300000 + limit(p);
     const run = await interpretOutcome(fishc, tmp, p.clone(), timeoutMs);
     const why = verifyInterpretOutcome(p, run, spec, timeoutMs);
-    return { why, run, cacheKind: -1, interpretKind: 1 };
+    return { why, run, cacheKind: -1, simCacheHit: false, interpretKind: 1 };
   }
   const interpretKind: i64 = interpret && isRunnableCase(p) ? 2 : 0;
   if (
@@ -1176,6 +1350,7 @@ async function checked(
       "",
       "",
       release,
+      simBuild,
       fcWorker,
       `${diffRuntime}=c`,
     );
@@ -1185,6 +1360,7 @@ async function checked(
         why: `[${diffRuntime}=c] ${cWhy}`,
         run: cRes.run,
         cacheKind: cRes.cacheKind,
+        simCacheHit: false,
         interpretKind,
       };
     const fishRes = await outcome(
@@ -1197,6 +1373,7 @@ async function checked(
       "",
       "",
       release,
+      simBuild,
       fcWorker,
       `${diffRuntime}=fish`,
     );
@@ -1206,6 +1383,7 @@ async function checked(
         why: diff,
         run: fishRes.run,
         cacheKind: fishRes.cacheKind,
+        simCacheHit: false,
         interpretKind,
       };
     const fishWhy = verdict(p.clone(), fishRes.run.clone(), spec);
@@ -1214,12 +1392,14 @@ async function checked(
         why: `[${diffRuntime}=fish] ${fishWhy}`,
         run: fishRes.run,
         cacheKind: fishRes.cacheKind,
+        simCacheHit: false,
         interpretKind,
       };
     return {
       why: "",
       run: fishRes.run,
       cacheKind: fishRes.cacheKind,
+      simCacheHit: false,
       interpretKind,
     };
   }
@@ -1233,6 +1413,7 @@ async function checked(
     rtHash,
     irTarget,
     release,
+    simBuild,
     fcWorker,
   );
   const why = verdict(p.clone(), res.run.clone(), spec);
@@ -1251,7 +1432,30 @@ async function checked(
       p,
     );
   }
-  return { why, run: res.run, cacheKind: res.cacheKind, interpretKind };
+  if (
+    why === "" &&
+    res.pendingSimKey !== "" &&
+    !res.run.timedOut &&
+    res.run.signal === ""
+  ) {
+    const simEntry: SimTestResult = {
+      version: SIM_TEST_CACHE_VERSION,
+      key: res.pendingSimKey,
+      passed: true,
+      stdout: res.run.stdout.clone(),
+      stderr: res.run.stderr.clone(),
+      exitCode: res.run.exitCode,
+      output: "",
+    };
+    writeSimTestResult(simEntry);
+  }
+  return {
+    why,
+    run: res.run,
+    cacheKind: res.cacheKind,
+    simCacheHit: res.simCacheHit,
+    interpretKind,
+  };
 }
 
 // Why a program fails, or "" when it passes.
@@ -1266,6 +1470,7 @@ async function failure(
   irTarget: string,
   spec: boolean,
   release: boolean,
+  simBuild: boolean,
   diffRuntime = "",
   interpret = false,
 ): Promise<string> {
@@ -1286,6 +1491,7 @@ async function failure(
     irTarget,
     spec,
     release,
+    simBuild,
     fcWorker,
     diffRuntime,
     interpret,
@@ -1608,6 +1814,10 @@ async function main(): Promise<void> throws IoError {
           for (let i: usize = 0; i < programs.length; i++)
             work.push({ batchFile: "", programIndices: [i] });
         }
+        let simCount: i64 = 0;
+        for (const p of programs) if (hasMode(p.src, "sim")) simCount++;
+        let simBuild = false;
+        if (simCount > 0) simBuild = await probeSimBuildSupport(fishc);
         let useWorkerPool = false;
         if (workerPool && !interpret)
           useWorkerPool = await probeWorkerSupport(fishc);
@@ -1628,6 +1838,7 @@ async function main(): Promise<void> throws IoError {
           update,
           spec,
           release,
+          simBuild,
           interpret,
           workerPool: useWorkerPool,
           diffRuntime,
@@ -1641,6 +1852,7 @@ async function main(): Promise<void> throws IoError {
         let updates: Update[] = [];
         let primaryHits: i64 = 0;
         let irHits: i64 = 0;
+        let simCacheHits: i64 = 0;
         let builtCount: i64 = 0;
         let totalInterpretStats = emptyInterpretStats();
         while (workers.length > 0) {
@@ -1651,6 +1863,7 @@ async function main(): Promise<void> throws IoError {
           for (const u of saw.updates) updates.push(u.clone());
           primaryHits += saw.primaryHits;
           irHits += saw.irHits;
+          simCacheHits += saw.simCacheHits;
           builtCount += saw.builtCount;
           totalInterpretStats.interpretedCount +=
             saw.interpretStats.interpretedCount;
@@ -1697,6 +1910,7 @@ async function main(): Promise<void> throws IoError {
               "",
               spec,
               release,
+              simBuild,
               diffRuntime,
               interpret,
             );
@@ -1735,12 +1949,18 @@ async function main(): Promise<void> throws IoError {
         const away =
           elsewhere.length === 0 ? "" : `, ${elsewhere.length} skipped`;
         const rewrote = update ? `, ${updates.length} updated` : "";
+        const simNote =
+          simCount === 0
+            ? ""
+            : simCacheHits === 0
+              ? `, ${simCount} sim`
+              : `, ${simCount} sim (${simCacheHits} cached)`;
         const cacheNote =
           cache === ""
             ? ""
             : ` (${primaryHits} cached, ${irHits} ir-reused, ${builtCount} built)`;
         console.log(
-          `${total - failed - skipped} pass${seconds}, ${failed} fail${unrun}${away}${rewrote}, ${total + (elsewhere.length as i64)} programs${cacheNote} in ${((performance.now() - started) / 1000).toFixed(0)}s`,
+          `${total - failed - skipped} pass${seconds}, ${failed} fail${unrun}${away}${rewrote}, ${total + (elsewhere.length as i64)} programs${simNote}${cacheNote} in ${((performance.now() - started) / 1000).toFixed(0)}s`,
         );
         if (interpret) {
           console.log(formatInterpretSummary(totalInterpretStats));

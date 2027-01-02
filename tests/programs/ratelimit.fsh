@@ -67,6 +67,7 @@ async function main(): Promise<void> {
   console.log("route ran", ran.n.load());
 }
 // case: ratelimit_key
+// mode: sim
 // expect: alice 200
 // expect: bob 200
 // expect: alice 429

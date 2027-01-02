@@ -1583,6 +1583,8 @@ export interface InstancingHost {
   failure(f: Ref<Body>): CompileError | undefined;
   /** @throws {CompileError} */
   replaced(this: Mut<this>, t: Type, swap: Ref<TypeMap<Type, Type>>): Type;
+  // Marks a class as reached in reachable-only build mode so its lifecycle members are settled.
+  reachClass(this: Mut<this>, body: BodyId): void;
 }
 
 // The instances of every body: one for a plain function, and for a generic one, its
@@ -2237,6 +2239,12 @@ export class Instancing<H extends InstancingHost> {
       this.host.instancingState.requestTo.push(known as usize);
       if (this.host.instancingState.abandoned.delete(known))
         this.host.instancingState.pending.push(known);
+      if (
+        this.host.tables.session.reachableOnly === true &&
+        this.host.tables.arenas.instanceOf(known).concrete &&
+        f.owner !== undefined
+      )
+        this.host.reachClass(f.bodyId);
       return this.host.tables.arenas.instanceOf(known);
     }
     // Every type parameter, implicit ones included, needs a concrete binding to compile.
@@ -2282,12 +2290,19 @@ export class Instancing<H extends InstancingHost> {
       returns: "void",
       ...emptyTables(this.host.tables.session.plain === true),
     });
-    byKey.set(key, found.id);
+    const foundId = found.id;
+    byKey.set(key, foundId);
     this.host.instancingState.instances.set(f.bodyId, byKey);
-    this.host.instancingState.pending.push(found.id);
+    this.host.instancingState.pending.push(foundId);
     this.host.instancingState.requestFrom.push(asking);
-    this.host.instancingState.requestTo.push(found.id as usize);
-    return found;
+    this.host.instancingState.requestTo.push(foundId as usize);
+    if (
+      this.host.tables.session.reachableOnly === true &&
+      isConcrete &&
+      f.owner !== undefined
+    )
+      this.host.reachClass(body);
+    return this.host.tables.arenas.instanceOf(foundId);
   }
 
   // The instance of a static `from` that wraps a raised error of type `error`, and the type it takes

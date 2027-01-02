@@ -1124,6 +1124,7 @@ export function handleWorkerRequest(
 
     const release = req.release === true;
     const leaks = req.leaks === true;
+    const sim = req.sim === true;
     const debug = req.debug === true;
     const deny = req.denyWarnings === true;
     const targetName =
@@ -1156,6 +1157,8 @@ export function handleWorkerRequest(
       }
       return { id: req.id.clone(), exitCode: 0, stdout: "", stderr };
     }
+
+    session.reachableOnly = true;
 
     if (req.emitLlvm === true) {
       let looked: string[] = [];
@@ -1229,6 +1232,8 @@ export function handleWorkerRequest(
       debug,
       looked,
       false,
+      false,
+      sim,
     );
     cache.std = {
       kept: made.session.std.kept.splice(0),
@@ -1413,6 +1418,7 @@ function apart(session: BuildSession): { core: Session; caches: Caches } {
       comptimeCacheDir: session.comptimeCacheDir,
       comptimeCacheHits: session.comptimeCacheHits,
       comptimeCacheMisses: session.comptimeCacheMisses,
+      reachableOnly: session.reachableOnly,
       build: session.build,
       comptimeSteps: session.comptimeSteps,
       comptimeDepth: session.comptimeDepth,
@@ -1444,6 +1450,7 @@ function together(core: Session, caches: Caches): BuildSession {
     comptimeCacheDir: core.comptimeCacheDir,
     comptimeCacheHits: core.comptimeCacheHits,
     comptimeCacheMisses: core.comptimeCacheMisses,
+    reachableOnly: core.reachableOnly,
     build: core.build,
     comptimeSteps: core.comptimeSteps,
     comptimeDepth: core.comptimeDepth,
@@ -2695,6 +2702,7 @@ export function build(
   leaks = false,
   debug = false,
   profile: Profiling = false,
+  sim = false,
 ): CompileError[] {
   let looked: string[] = [];
   return built(
@@ -2709,6 +2717,8 @@ export function build(
     debug,
     looked,
     profile,
+    false,
+    sim,
   ).warnings;
 }
 
@@ -2749,6 +2759,7 @@ export function built(
   looked: Mut<string[]>,
   profile: Profiling = false,
   hotPatch: boolean = false,
+  sim: boolean = false,
   samplePgo: SamplePgoInput | undefined = undefined,
 ): {
   warnings: CompileError[];
@@ -2772,6 +2783,7 @@ export function built(
     target,
     profile,
     hotPatch,
+    sim,
     samplePgo,
   );
   let { natives, split, shim, warnings, building, names, npm, sampleTarget } =
@@ -2810,6 +2822,7 @@ function readied(
   target: Ref<Target>,
   profile: Profiling = false,
   hotPatch: boolean = false,
+  sim: boolean = false,
   samplePgo: SamplePgoInput | undefined = undefined,
 ): {
   natives: Natives;
@@ -2833,7 +2846,10 @@ function readied(
     if (!links.includes(l)) links.push(l);
   // An unchanged program built the same way links from what its last build kept, unchecked.
   const key =
-    prepared.key === "" || hotPatch || samplePgo !== undefined
+    prepared.key === "" ||
+    hotPatch ||
+    samplePgo !== undefined ||
+    prepared.compilation.session.reachableOnly !== true
       ? ""
       : outputKey(
           prepared.key,
@@ -2860,6 +2876,7 @@ function readied(
       target,
       leaks,
       profile,
+      sim,
     );
     return {
       natives: cached.natives,
@@ -2980,6 +2997,7 @@ function readied(
     leaks,
     profile,
     building.runtimeUnits ?? [],
+    sim,
   );
   return {
     natives,
@@ -3005,6 +3023,7 @@ function linkedFrom(
   target: Ref<Target>,
   leaks: boolean,
   profile: Profiling,
+  sim: boolean = false,
 ): {
   natives: Natives;
   split: { cached: Unit[]; program: string; times: [string, f64][] };
@@ -3032,6 +3051,7 @@ function linkedFrom(
       leaks,
       profile,
       session.runtimeUnits ?? [],
+      sim,
     ),
     split,
     shim: undefined,
@@ -3905,6 +3925,7 @@ function nativesOf(
   leaks: boolean,
   profile: Profiling,
   overrides: Ref<RuntimeUnitOverride[]>,
+  sim: boolean = false,
 ): Natives {
   return {
     units: runtimeUnits(
@@ -3915,6 +3936,7 @@ function nativesOf(
       leaks,
       profile,
       copyRuntimeUnitOverrides(overrides),
+      sim,
     ),
     links: runtimeLinks(ir, target),
     tls: callsTls(ir),
@@ -4393,6 +4415,7 @@ export function buildTests(
   target: Target = hostTarget(),
   read?: (path: string) => string | undefined,
   checkUnsafe = false,
+  sim = false,
 ): BuiltTests {
   // The harness is read as the manifest's path, which every package has and no `.fsh` file is, so
   // the files' names are written from the package's directory.
@@ -4496,6 +4519,7 @@ export function buildTests(
     false,
     false,
     building.runtimeUnits ?? [],
+    sim,
   );
   linked(
     building,
@@ -5242,6 +5266,7 @@ async function testsBuilt(
       options.target === undefined ? hostTarget() : copyTarget(options.target!),
       undefined,
       options.checkUnsafe,
+      options.sim,
     );
     const tests = built.tests;
     if (tests.length === 0) {
@@ -5324,6 +5349,7 @@ async function testsBuilt(
               : copyTarget(options.target!),
             undefined,
             options.checkUnsafe,
+            options.sim,
           );
           let indices = new Map<usize, usize>();
           for (const t of chosen) {
@@ -7802,6 +7828,7 @@ export function runtimeUnits(
   leaks = false,
   profile: Profiling = false,
   overrides?: RuntimeUnitOverride[],
+  sim = false,
 ): Unit[] {
   const activeOverrides: RuntimeUnitOverride[] = overrides ?? [];
   const js = callsEngine(ir);
@@ -7872,7 +7899,7 @@ export function runtimeUnits(
     unitKey === ""
       ? ""
       : `-ru-${createHash("sha256").update(unitKey).digest("hex").slice(0, 8)}`;
-  const name = `${js ? "runtime-js" : "runtime"}${tls}${leaks ? "-leaks" : ""}${target.ownership === true ? "-ownership" : ""}${profile === false ? "" : profilingFlag(profile).slice(1)}${target.allocator === undefined ? "" : `-${target.allocator!}`}${unitTag}`;
+  const name = `${js ? "runtime-js" : "runtime"}${tls}${leaks ? "-leaks" : ""}${sim ? "-sim" : ""}${target.ownership === true ? "-ownership" : ""}${profile === false ? "" : profilingFlag(profile).slice(1)}${target.allocator === undefined ? "" : `-${target.allocator!}`}${unitTag}`;
   // A debug build's runtime checks the order Locks are taken in.
   // A release build's runtime writes a crash report on a panic, naming the fishc that built it.
   const source = [
@@ -7897,6 +7924,7 @@ export function runtimeUnits(
       ...tlsFlags,
       ...allocatorFlags,
       ...(leaks ? ["-DFSH_LEAK_SITES"] : none),
+      ...(sim ? ["-DFSH_SIM_ENABLED"] : none),
       ...(target.ownership === true ? ["-DFSH_CHECK_OWNERSHIP"] : none),
       ...(profile === true
         ? ["-DFSH_PROFILE"]
@@ -12780,6 +12808,8 @@ async function main(): Promise<void> {
           "explain-errors": { type: "boolean" },
           "deny-warnings": { type: "boolean" },
           "no-check-cache": { type: "boolean" },
+          "no-cache": { type: "boolean" },
+          "check-all": { type: "boolean" },
           "comptime-steps": { type: "string" },
           "comptime-depth": { type: "string" },
           "layout-seed": { type: "string" },
@@ -13046,6 +13076,12 @@ async function main(): Promise<void> {
       made.checkCache = false;
     // A check or a build read from the cache runs no comptime code to trace or bodies to time.
     if (tracing || timingsFunctions) made.checkCache = false;
+    if (
+      (command === "build" || command === "run" || command === "test") &&
+      values["check-all"] !== true &&
+      values["emit-types"] !== true
+    )
+      made.reachableOnly = true;
     // Debug builds check overflow unless a profile says not to; the flag keeps the checks in a release build.
     if (overflowChecks !== undefined)
       made.build = {
@@ -14769,6 +14805,7 @@ async function main(): Promise<void> {
           k !== "seed" &&
           k !== "seeds" &&
           k !== "no-doc" &&
+          k !== "no-cache" &&
           k !== "flag" &&
           k !== "watch" &&
           k !== "interpret" &&
@@ -14796,6 +14833,7 @@ async function main(): Promise<void> {
           k !== "runtime-unit" &&
           k !== "target" &&
           k !== "sysroot" &&
+          k !== "check-all" &&
           k !== "list",
       ) ||
       values.panic !== "unwind" ||
@@ -14924,6 +14962,7 @@ async function main(): Promise<void> {
         "fishc test: --mutate runs the tests against each mutant of the code; it can't be given with --watch, --interpret, --check-unsafe, --coverage, --sim, --repeat, --failed, --shard, --update or -g",
       );
     if (values["no-doc"] === true) options.docs = false;
+    if (values["no-cache"] === true) options.noCache = true;
     if (values.timeout !== undefined)
       options.timeout =
         wholeNumber(values.timeout) ??
@@ -16923,6 +16962,7 @@ async function main(): Promise<void> {
       "linker",
       "leaks",
       "copies",
+      "sim",
       "profile",
       "heap-profile",
       "trace-runtime",
@@ -16967,6 +17007,7 @@ async function main(): Promise<void> {
       "timings-functions",
       "timings-json",
       "no-check-cache",
+      "check-all",
       "backend",
       "flag",
       "comptime-steps",
@@ -17075,7 +17116,6 @@ async function main(): Promise<void> {
     values.replay !== undefined ||
     values["no-asan"] === true ||
     values.list === true ||
-    values.sim === true ||
     values.seed !== undefined ||
     values.seeds !== undefined;
   // A plain build or check goes to a running `fishc daemon`, which builds from what it kept.
@@ -17132,6 +17172,7 @@ async function main(): Promise<void> {
       "timings-functions",
       "timings-json",
       "no-check-cache",
+      "check-all",
       "backend",
       "flag",
       "comptime-steps",
@@ -17203,6 +17244,7 @@ async function main(): Promise<void> {
       "timings-functions",
       "timings-json",
       "no-check-cache",
+      "check-all",
       "backend",
       "flag",
       "comptime-steps",
@@ -17378,6 +17420,7 @@ async function main(): Promise<void> {
       "timings-functions",
       "timings-json",
       "no-check-cache",
+      "check-all",
       "backend",
       "flag",
       "comptime-steps",
@@ -17415,6 +17458,7 @@ async function main(): Promise<void> {
       "timings-functions",
       "timings-json",
       "no-check-cache",
+      "check-all",
       "backend",
       "flag",
       "comptime-steps",
@@ -17731,6 +17775,10 @@ async function main(): Promise<void> {
   if (leaks && lib !== undefined)
     fail(
       "fishc build: '--leaks' can't build a library; build the program that uses it with '--leaks' instead",
+    );
+  if (values.sim === true && lib !== undefined)
+    fail(
+      "fishc build: '--sim' can't build a library; build the program that uses it with '--sim' instead",
     );
   if (profile !== false && lib !== undefined) {
     const flag = profilingFlag(profile);
@@ -18176,6 +18224,7 @@ async function main(): Promise<void> {
             looked,
             profile,
             values["hot-patch"] === true,
+            values.sim === true,
             samplePgo,
           );
           reportTimings(
