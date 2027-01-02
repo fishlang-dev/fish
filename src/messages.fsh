@@ -4455,8 +4455,18 @@ export const ENGLISH: Record<string, string> = {
     "isolated code may not use raw pointer '{0}' (capability 'unsafe' is denied in sandbox mode)",
   "isolation.cFunction":
     "isolated code may not declare foreign function '{0}' (capability 'ffi' is denied in sandbox mode)",
+  "isolation.cDeclare":
+    "isolated code may not use ambient declare declaration '{0}' (capability 'ffi' is denied in sandbox mode)",
   "isolation.cStruct":
     "isolated code may not declare @c struct '{0}' (capability 'ffi' is denied in sandbox mode)",
+  "isolation.initHook":
+    "isolated code may not use '@init' startup hook '{0}' (capability 'process-control' is denied in sandbox mode)",
+  "isolation.weakSymbol":
+    "isolated code may not use '@weak' symbol override '{0}' (capability 'ffi' is denied in sandbox mode)",
+  "isolation.buildScript":
+    "isolated code may not import 'build:' build scripts (arbitrary host build execution is denied in sandbox mode)",
+  "isolation.embedFile":
+    "isolated code may not embed host file '{0}' via import attributes (requires capability 'fs', which is not granted)",
   "isolation.importCrate":
     "isolated code may not import Rust crate '{0}' (capability 'ffi' is denied in sandbox mode)",
   "isolation.importNpm":

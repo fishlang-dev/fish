@@ -1,16 +1,24 @@
 // Compile-time isolation for untrusted and sandboxed Fish modules.
 // Enforces that isolated modules and their transitive imports hold no `unsafe` blocks or
-// expressions, no raw pointers, no FFI (`declare function`, `@c`, `rust:`, `npm:`/`pkg:`,
-// `std:ffi`), and no ambient host capabilities (fs, net, spawn, env, process-control, os,
-// stdio, introspect, nested-vm) unless explicitly granted.
+// expressions, no raw pointers, no FFI (`declare`, `@c`, `@weak`, `rust:`, `npm:`/`pkg:`,
+// `std:ffi`), no `@init` startup hooks, no `build:` scripts, and no ambient host capabilities
+// (fs, net, spawn, env, process-control, os, stdio, introspect, nested-vm) unless explicitly
+// granted.
 import { moduleNeeds, preludeNeeds } from "./capabilities.fsh";
 import type { Package } from "./dependencies.fsh";
 import { catalogued, type CompileError } from "./diag.fsh";
-import type { Capability } from "./manifest.fsh";
+import type { Capability, Dependency } from "./manifest.fsh";
 import { specifierOf, type Loaded, type Module } from "./modules.fsh";
 import type { Stmt } from "./parser.fsh";
-import { scopedWalk, type Scoping } from "./scoping.fsh";
-import type { AnyNode } from "./walk.fsh";
+import {
+  bindings,
+  headBindings,
+  joined,
+  namesOf,
+  paramsOf,
+  typeParamsOf,
+} from "./scoping.fsh";
+import { forEachChild, type AnyNode } from "./walk.fsh";
 
 // Capabilities controlled in sandboxed/isolated mode: the five package capabilities plus the
 // ambient host-access categories that normal safe Fish exposes without a manifest grant.
@@ -78,7 +86,11 @@ export type IsolationKind =
   | "unsafeExpr"
   | "rawPointer"
   | "cFunction"
+  | "cDeclare"
   | "cStruct"
+  | "initHook"
+  | "weakSymbol"
+  | "buildScript"
   | "importCrate"
   | "importNpm"
   | "import"
@@ -100,10 +112,16 @@ const SANDBOX_MODULES = new Map<string, SandboxCapability[]>([
   ["ffi", ["ffi"]],
   ["inspect", ["introspect"]],
   ["pprof", ["introspect"]],
+  ["diagnostics_channel", ["introspect"]],
+  ["metrics", ["introspect"]],
+  ["perf_hooks", ["introspect"]],
   ["wasm", ["nested-vm"]],
   ["interp", ["nested-vm"]],
   ["stdin", ["stdio"]],
   ["readline", ["stdio"]],
+  ["log", ["stdio", "env", "net"]],
+  ["logger", ["stdio", "env"]],
+  ["faults", ["env"]],
 ]);
 
 const SANDBOX_MEMBERS = new Map<string, SandboxRow[]>([
@@ -147,6 +165,57 @@ const SANDBOX_MEMBERS = new Map<string, SandboxRow[]>([
     ],
   ],
   [
+    "env",
+    [
+      [["fs", "env"], "loadEnv liveEnv LiveEnv"],
+      [["env"], "EnvValues envProblems parseDotenv"],
+    ],
+  ],
+  [
+    "util",
+    [
+      [["os", "process-control"], "parseArgs"],
+      [["env", "stdio"], "styleText debuglog"],
+    ],
+  ],
+  [
+    "cli",
+    [
+      [["spawn"], "openExternal"],
+      [
+        ["stdio", "os", "env"],
+        "OpenError ProgressBar PromptError RawMode Spinner appDirs appDirsFor confirm displayWidth formatTable input keys parseKeys password printTable rawMode select terminalSize",
+      ],
+    ],
+  ],
+  [
+    "tty",
+    [
+      [["fs", "net", "stdio"], "WriteStream"],
+      [["stdio"], "isatty ReadStream"],
+    ],
+  ],
+  [
+    "trace",
+    [
+      [["net", "introspect"], "configureTracing flushTraces span"],
+      [["introspect"], "Span dbQueries spanTree takeSpans"],
+    ],
+  ],
+  [
+    "worker_threads",
+    [
+      [
+        ["spawn"],
+        "Worker __nodeWorkerNumber __runNodeWorker __runNodeWorkerSync __runNodeWorkerPort __runNodeWorkerPortSync __noNodeWorker",
+      ],
+      [
+        ["introspect"],
+        "MessageChannel MessagePort isMainThread threadId workerData parentPort SHARE_ENV receiveMessageOnPort getEnvironmentData setEnvironmentData markAsUntransferable isMarkedAsUntransferable moveMessagePortToContext SharedArrayBuffer",
+      ],
+    ],
+  ],
+  [
     "comptime",
     [
       [["fs"], "readText readBytes"],
@@ -155,6 +224,7 @@ const SANDBOX_MEMBERS = new Map<string, SandboxRow[]>([
 ]);
 
 const SANDBOX_PRELUDE = new Map<string, SandboxCapability[]>([
+  ["console", ["stdio"]],
   ["setPanicHook", ["process-control"]],
   ["print", ["stdio"]],
   ["prompt", ["stdio"]],
@@ -198,6 +268,11 @@ export function sandboxModuleNeeds(
       return out;
     }
     if (module === "os") return ["os"];
+    if (module === "env") return ["env"];
+    if (module === "cli") return ["stdio", "os", "env"];
+    if (module === "tty") return ["stdio"];
+    if (module === "trace") return ["introspect"];
+    if (module === "worker_threads") return ["introspect"];
     return undefined;
   }
   const base = moduleNeeds(module, name);
@@ -220,24 +295,31 @@ export function sandboxPreludeNeeds(
   return out;
 }
 
-function topImportedNames(statements: Ref<Stmt[]>): Set<string> {
-  let names = new Set<string>();
-  for (const s of statements) {
-    const d: Ref<Stmt> = s.kind === "export" ? s.body : s;
-    if (d.kind === "import") {
-      if (d.default !== undefined) names.add(d.default);
-      if (d.namespace !== undefined) names.add(d.namespace);
-      if (d.named !== undefined)
-        for (const sp of d.named)
-          names.add(sp.alias !== undefined ? sp.alias : sp.name);
-    } else if (d.kind === "typeAlias" || d.kind === "interface") {
-      names.add(d.name);
-    }
+function declareTargetName(body: Ref<Stmt>): string {
+  switch (body.kind) {
+    case "function":
+      return body.name;
+    case "class":
+      return body.name ?? "<class>";
+    case "let":
+      for (const decl of body.declarations) {
+        if (decl.target.kind === "ident") return decl.target.name;
+      }
+      return "variable";
+    case "enum":
+      return body.name;
+    case "namespace":
+      return body.name;
+    case "typeAlias":
+      return body.name;
+    case "interface":
+      return body.name;
+    default:
+      return body.kind;
   }
-  return names;
 }
 
-class IsolationWalker implements Scoping {
+class IsolationScanner {
   mod: Module;
   allowed: Set<SandboxCapability>;
   findings: IsolationFinding[];
@@ -252,20 +334,6 @@ class IsolationWalker implements Scoping {
     this.allowed = allowed;
     this.findings = [];
     this.firstOnly = firstOnly;
-  }
-
-  matters(name: string): boolean {
-    if (
-      name === "Ptr" ||
-      name === "MutPtr" ||
-      name === "ptrOf" ||
-      name === "mutPtrOf" ||
-      name === "nullPtr" ||
-      this.mod.globals.has(name)
-    )
-      return true;
-    const needs = sandboxPreludeNeeds(name);
-    return needs !== undefined && needs.length > 0;
   }
 
   stopped(): boolean {
@@ -311,17 +379,130 @@ class IsolationWalker implements Scoping {
     }
   }
 
-  visit(this: Mut<this>, n: Ref<AnyNode>, hidden: Ref<Set<string>>): boolean {
+  // Walks `n` keeping value-namespace bindings (`valueHidden`) strictly separate from
+  // type-namespace bindings (`typeHidden`), so a `type fetch = ...` cannot shadow prelude
+  // value `fetch`, and `const Ptr = 1` cannot shadow raw pointer type `Ptr<T>`.
+  walk(
+    this: Mut<this>,
+    n: AnyNode,
+    valueHidden: Ref<Set<string>>,
+    typeHidden: Ref<Set<string>>,
+  ): void {
+    if (this.stopped()) return;
+    if (n.of === "stmts") {
+      let valNames: string[] = [];
+      let typeNames: string[] = [];
+      for (const s of n.node) {
+        const d: Ref<Stmt> = s.kind === "export" ? s.body : s;
+        if (d.kind === "let") {
+          for (const x of d.declarations)
+            for (const b of bindings(x.target)) valNames.push(b);
+        } else if (d.kind === "function") {
+          valNames.push(d.name);
+        } else if (d.kind === "class" || d.kind === "enum") {
+          for (const b of namesOf(d)) {
+            valNames.push(b);
+            typeNames.push(b);
+          }
+        } else if (d.kind === "namespace") {
+          valNames.push(d.name.split(".")[0]!);
+          typeNames.push(d.name.split(".")[0]!);
+        } else if (d.kind === "typeAlias" || d.kind === "interface") {
+          typeNames.push(d.name);
+        } else if (d.kind === "import") {
+          if (d.default !== undefined) {
+            if (!d.typeOnly) valNames.push(d.default);
+            typeNames.push(d.default);
+          }
+          if (d.namespace !== undefined) {
+            if (!d.typeOnly) valNames.push(d.namespace);
+            typeNames.push(d.namespace);
+          }
+          if (d.named !== undefined) {
+            for (const sp of d.named) {
+              const local = sp.alias !== undefined ? sp.alias : sp.name;
+              if (!d.typeOnly && !sp.typeOnly) valNames.push(local);
+              typeNames.push(local);
+            }
+          }
+        }
+      }
+      const nextVal =
+        valNames.length > 0 ? joined(valueHidden, valNames) : valueHidden.clone();
+      const nextType =
+        typeNames.length > 0 ? joined(typeHidden, typeNames) : typeHidden.clone();
+      for (const s of n.node) {
+        if (this.stopped()) return;
+        this.walk({ of: "stmt", node: s }, nextVal, nextType);
+      }
+      return;
+    }
+
+    if (n.of === "stmt") {
+      const s = n.node;
+      if (s.kind === "try" && s.param !== undefined) {
+        const caught = bindings(s.param);
+        this.walk({ of: "stmts", node: s.block }, valueHidden, typeHidden);
+        if (s.handler !== undefined) {
+          const nextVal =
+            caught.length > 0 ? joined(valueHidden, caught) : valueHidden.clone();
+          this.walk({ of: "stmts", node: s.handler }, nextVal, typeHidden);
+        }
+        if (s.finalizer !== undefined)
+          this.walk({ of: "stmts", node: s.finalizer }, valueHidden, typeHidden);
+        return;
+      }
+    }
+
+    let ownVal: string[] = [];
+    const params = paramsOf(n);
+    if (params !== undefined)
+      for (const p of params) for (const b of bindings(p.pattern)) ownVal.push(b);
+    for (const b of headBindings(n)) ownVal.push(b);
+
+    let ownType: string[] = [];
+    const tparams = typeParamsOf(n);
+    if (tparams !== undefined) for (const tp of tparams) ownType.push(tp.name);
+
+    const innerVal =
+      ownVal.length > 0 ? joined(valueHidden, ownVal) : valueHidden.clone();
+    const innerType =
+      ownType.length > 0 ? joined(typeHidden, ownType) : typeHidden.clone();
+
+    this.visit(n, innerVal, innerType);
+    if (this.stopped()) return;
+    forEachChild(n, (c) => this.walk(c, innerVal, innerType));
+  }
+
+  visit(
+    this: Mut<this>,
+    n: Ref<AnyNode>,
+    valueHidden: Ref<Set<string>>,
+    typeHidden: Ref<Set<string>>,
+  ): void {
     if (n.of === "stmt") {
       const s = n.node;
       if (s.kind === "unsafe") {
         this.record("unsafe", "unsafeBlock", "unsafe", s.start, s.end);
-      } else if (
-        s.kind === "declare" &&
-        s.body.kind === "function" &&
-        s.body.body === undefined
-      ) {
-        this.record("ffi", "cFunction", s.body.name, s.start, s.end);
+      } else if (s.kind === "declare") {
+        if (s.body.kind === "function" && s.body.body === undefined) {
+          this.record("ffi", "cFunction", s.body.name, s.start, s.end);
+        } else {
+          this.record(
+            "ffi",
+            "cDeclare",
+            declareTargetName(s.body),
+            s.start,
+            s.end,
+          );
+        }
+      } else if (s.kind === "function") {
+        if (s.init === true) {
+          this.record("process-control", "initHook", s.name, s.start, s.end);
+        }
+        if (s.weak === true) {
+          this.record("ffi", "weakSymbol", s.name, s.start, s.end);
+        }
       } else if (
         s.kind === "class" &&
         s.derives !== undefined &&
@@ -340,26 +521,26 @@ class IsolationWalker implements Scoping {
       if (
         t.kind === "ref" &&
         (t.name === "Ptr" || t.name === "MutPtr") &&
-        !hidden.has(t.name)
+        !typeHidden.has(t.name)
       ) {
         this.record("unsafe", "rawPointer", t.name, t.start, t.end);
       }
     } else if (n.of === "objectProp") {
       const p = n.node;
-      if (p.kind === "shorthand" && !hidden.has(p.name)) {
+      if (p.kind === "shorthand" && !valueHidden.has(p.name)) {
         this.checkPrelude(p.name, p.start, p.end);
       }
     } else if (n.of === "expr") {
       const e = n.node;
       if (e.kind === "unsafe") {
         this.record("unsafe", "unsafeExpr", "unsafe", e.start, e.end);
-      } else if (e.kind === "ident" && !hidden.has(e.name)) {
+      } else if (e.kind === "ident" && !valueHidden.has(e.name)) {
         this.checkPrelude(e.name, e.start, e.end);
       } else if (e.kind === "member") {
         if (
           e.object.kind === "ident" &&
           this.mod.globals.has(e.object.name) &&
-          !hidden.has(e.object.name)
+          !valueHidden.has(e.object.name)
         ) {
           const objName = e.object.name;
           const needs = sandboxModuleNeeds(objName, e.name);
@@ -379,10 +560,12 @@ class IsolationWalker implements Scoping {
               }
             }
           }
+        } else if (e.name === "static") {
+          // Router.static serves files from a directory on disk.
+          this.record("fs", "name", "static", e.start, e.end);
         }
       }
     }
-    return false;
   }
 }
 
@@ -397,6 +580,18 @@ function scanModule(
     const specifier = specifierOf(s);
     if (specifier === undefined) continue;
     const target = m.targets.get(s);
+    if (specifier === "build:" || (target !== undefined && target.path === "build:")) {
+      findings.push({
+        capability: undefined,
+        kind: "buildScript",
+        name: "build:",
+        file: m.file.clone(),
+        start: s.start,
+        end: s.end,
+      });
+      if (firstOnly) return findings;
+      continue;
+    }
     if (target === undefined) continue;
     if (target.path.startsWith("pkg:")) {
       if (!allowed.has("ffi")) {
@@ -466,10 +661,11 @@ function scanModule(
       }
     }
   }
-  const hidden = topImportedNames(m.statements);
-  let walker = new IsolationWalker(m.clone(), allowed.clone(), firstOnly);
-  scopedWalk(walker, { of: "stmts", node: m.statements }, hidden);
-  for (const f of walker.findings) findings.push(f.clone());
+  let scanner = new IsolationScanner(m.clone(), allowed.clone(), firstOnly);
+  const emptyVal = new Set<string>();
+  const emptyType = new Set<string>();
+  scanner.walk({ of: "stmts", node: m.statements }, emptyVal, emptyType);
+  for (const f of scanner.findings) findings.push(f.clone());
   return findings;
 }
 
@@ -496,8 +692,34 @@ export function isolationError(f: Ref<IsolationFinding>): CompileError {
         f.start,
         f.end,
       );
+    case "cDeclare":
+      return catalogued(
+        "E0914",
+        "isolation.cDeclare",
+        [f.name],
+        f.start,
+        f.end,
+      );
     case "cStruct":
       return catalogued("E0914", "isolation.cStruct", [f.name], f.start, f.end);
+    case "initHook":
+      return catalogued(
+        "E0914",
+        "isolation.initHook",
+        [f.name],
+        f.start,
+        f.end,
+      );
+    case "weakSymbol":
+      return catalogued(
+        "E0914",
+        "isolation.weakSymbol",
+        [f.name],
+        f.start,
+        f.end,
+      );
+    case "buildScript":
+      return catalogued("E0914", "isolation.buildScript", [], f.start, f.end);
     case "importCrate":
       return catalogued(
         "E0914",
@@ -582,7 +804,8 @@ export function checkIsolation(
   }
 }
 
-// Collects `pkgDir` and every transitive dependency package directory reachable from it.
+// Collects `pkgDir` and every transitive dependency package directory reachable from it
+// (including both dependencies and dev-dependencies).
 function transitivePackageDirs(
   startDir: string,
   packages: Ref<Package[]>,
@@ -598,49 +821,82 @@ function transitivePackageDirs(
       for (const depDir of p.deps.values()) {
         if (!seen.has(depDir)) queue.push(depDir);
       }
+      for (const depDir of p.devDeps.values()) {
+        if (!seen.has(depDir)) queue.push(depDir);
+      }
     }
   }
   return seen;
 }
 
-// Enforces `isolated = true` declared in `fish.toml` on the root package or on any dependency
-// (applying transitively to all dependencies of an isolated package).
 /** @throws {CompileError} */
-export function checkManifestIsolation(loaded: Ref<Loaded>): void {
-  const packages: Ref<Package[] | undefined> = loaded.fish;
-  if (packages === undefined || packages.length === 0) return;
-  const root: Ref<Package> = packages[0]!;
-
-  // 1. If the root package itself declares `isolated = true`, check the entire program against its
-  //    declared `[package] capabilities`.
-  if (root.manifest.isolated === true) {
-    let allowed: SandboxCapability[] = [];
-    for (const c of root.manifest.capabilities) allowed.push(c);
-    checkIsolation(loaded, { enabled: true, allowed });
-    return;
+function enforcePackageSubgraph(
+  loaded: Ref<Loaded>,
+  packages: Ref<Package[]>,
+  startDir: string,
+  allowSet: Ref<Set<SandboxCapability>>,
+): void {
+  const dirs = transitivePackageDirs(startDir, packages);
+  for (const m of loaded.modules) {
+    if (!isUserFile(m)) continue;
+    if (m.pkg === undefined || !dirs.has(m.pkg!)) continue;
+    const found = scanModule(m, allowSet, true);
+    if (found.length > 0) throw isolationError(found[0]!);
   }
+}
 
-  // 2. If any dependency is marked `isolated = true` (either by the root's dependency entry or in
-  //    the dependency's own `[package]`), enforce strict sandbox isolation across that dependency
-  //    and all of its transitive dependencies.
-  for (const dep of root.manifest.dependencies) {
-    const depDir = root.deps.get(dep.name);
+/** @throws {CompileError} */
+function checkIsolatedDeps(
+  loaded: Ref<Loaded>,
+  packages: Ref<Package[]>,
+  deps: Ref<Dependency[]>,
+  depMap: Ref<Map<string, string>>,
+): void {
+  for (const dep of deps) {
+    if (dep.isolated !== true) continue;
+    const depDir = depMap.get(dep.name);
     if (depDir === undefined) continue;
     const depPkg = packages.find((p) => p.dir === depDir);
     if (depPkg === undefined) continue;
-    if (dep.isolated !== true && depPkg.manifest.isolated !== true) continue;
     let allowSet = new Set<SandboxCapability>();
     if (dep.capabilities !== undefined) {
       for (const c of dep.capabilities!) {
         if (depPkg.manifest.capabilities.includes(c)) allowSet.add(c);
       }
     }
-    const dirs = transitivePackageDirs(depDir, packages);
-    for (const m of loaded.modules) {
-      if (!isUserFile(m)) continue;
-      if (m.pkg === undefined || !dirs.has(m.pkg!)) continue;
-      const found = scanModule(m, allowSet, true);
-      if (found.length > 0) throw isolationError(found[0]!);
+    enforcePackageSubgraph(loaded, packages, depDir, allowSet);
+  }
+}
+
+// Enforces `isolated = true` declared in `fish.toml` on any package or dependency anywhere in the
+// dependency graph (both `[dependencies]` and `[dev-dependencies]`), applying transitively to all
+// packages beneath it.
+/** @throws {CompileError} */
+export function checkManifestIsolation(loaded: Ref<Loaded>): void {
+  const packages: Ref<Package[] | undefined> = loaded.fish;
+  if (packages === undefined || packages.length === 0) return;
+
+  for (let i: usize = 0; i < packages.length; i++) {
+    const p: Ref<Package> = packages[i]!;
+    if (p.manifest.isolated === true) {
+      let allowSet = new Set<SandboxCapability>();
+      for (const c of p.manifest.capabilities) allowSet.add(c);
+      if (i === 0) {
+        let allowed: SandboxCapability[] = [];
+        for (const c of p.manifest.capabilities) allowed.push(c);
+        checkIsolation(loaded, { enabled: true, allowed });
+      } else {
+        enforcePackageSubgraph(loaded, packages, p.dir, allowSet);
+      }
+    }
+    checkIsolatedDeps(loaded, packages, p.manifest.dependencies, p.deps);
+    if (p.manifest.devDependencies !== undefined) {
+      checkIsolatedDeps(
+        loaded,
+        packages,
+        p.manifest.devDependencies!,
+        p.devDeps,
+      );
     }
   }
 }

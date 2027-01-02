@@ -106,11 +106,16 @@ export function expanded(
   stripTests(loaded);
   stripFuzz(loaded);
   stripBenches(loaded);
-  if (
+  const sandboxNoFs =
     compilation.session.sandbox !== undefined &&
     compilation.session.sandbox!.enabled &&
-    !compilation.session.sandbox!.allowed.includes("fs")
-  ) {
+    !compilation.session.sandbox!.allowed.includes("fs");
+  const rootIsolatedNoFs =
+    loaded.fish !== undefined &&
+    loaded.fish!.length > 0 &&
+    loaded.fish![0]!.manifest.isolated === true &&
+    !loaded.fish![0]!.manifest.capabilities.includes("fs");
+  if (sandboxNoFs || rootIsolatedNoFs) {
     compilation.reads = undefined;
     compilation.readsAt = undefined;
   }

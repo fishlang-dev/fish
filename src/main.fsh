@@ -1499,6 +1499,7 @@ function apart(session: BuildSession): { core: Session; caches: Caches } {
       moveWorkers: session.moveWorkers,
       runtimeUnits: session.runtimeUnits,
       buildScripts: session.buildScripts,
+      sandbox: session.sandbox,
     },
     caches: {
       clang: session.clang,
@@ -1531,6 +1532,7 @@ function together(core: Session, caches: Caches): BuildSession {
     moveWorkers: core.moveWorkers,
     runtimeUnits: core.runtimeUnits,
     buildScripts: core.buildScripts,
+    sandbox: core.sandbox,
     clang: caches.clang,
     clangCc: caches.clangCc,
     cc: caches.cc,
@@ -3037,8 +3039,20 @@ function readied(
   for (const l of packageLinks(prepared.loaded.fish, []))
     if (!links.includes(l)) links.push(l);
   // An unchanged program built the same way links from what its last build kept, unchecked.
+  const sandboxed =
+    (prepared.compilation.session.sandbox !== undefined &&
+      prepared.compilation.session.sandbox!.enabled) ||
+    (prepared.loaded.fish !== undefined &&
+      prepared.loaded.fish!.some(
+        (p) =>
+          p.manifest.isolated === true ||
+          p.manifest.dependencies.some((d) => d.isolated === true) ||
+          (p.manifest.devDependencies !== undefined &&
+            p.manifest.devDependencies!.some((d) => d.isolated === true)),
+      ));
   const key =
     prepared.key === "" ||
+    sandboxed ||
     hotPatch ||
     fnReach ||
     emitManifest ||
