@@ -38,8 +38,27 @@ export type SiteOptions = {
   islandsScript?: string;
 };
 
-// Emits a `<script type="module" src="...">` tag to hydrate `<fish-island>` markers on the page.
+// Returns whether `url` has a safe scheme for `<script src="...">`, stripping ASCII
+// control and whitespace characters (<= 0x20) before checking.
+function isSafeSiteScriptUrl(url: string): boolean {
+  let normalized = "";
+  for (let i: usize = 0; i < url.length; i++) {
+    const code = url.charCodeAt(i);
+    if (code > 0x20) normalized = normalized + url.slice(i as i64, (i + 1) as i64);
+  }
+  const lower = normalized.toLowerCase();
+  return (
+    lower !== "" &&
+    !lower.startsWith("javascript:") &&
+    !lower.startsWith("vbscript:") &&
+    !lower.startsWith("data:")
+  );
+}
+
+// Emits a `<script type="module" src="...">` tag to hydrate `<fish-island>` markers on the page,
+// returning empty Html if the URL uses an unsafe scheme (`javascript:`, `vbscript:`, `data:`).
 export function islandScriptTag(src: string): Html {
+  if (!isSafeSiteScriptUrl(src)) return Html.raw("");
   const safe = src
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
@@ -140,11 +159,13 @@ export function buildSite(options: SiteOptions): i64 throws IoError {
       html.includes("<fish-island")
     ) {
       const tag = islandScriptTag(options.islandsScript!).toString();
-      const close = html.lastIndexOf("</body>");
-      html =
-        close < 0
-          ? html + tag
-          : html.slice(0, close) + tag + html.slice(close);
+      if (tag !== "") {
+        const close = html.lastIndexOf("</body>");
+        html =
+          close < 0
+            ? html + tag
+            : html.slice(0, close) + tag + html.slice(close);
+      }
     }
     if (options.reload === true) {
       const close = html.lastIndexOf("</body>");

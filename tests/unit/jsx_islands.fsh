@@ -10,6 +10,7 @@ import { commandNamed, flagsOf, usageOf } from "../../src/commands.fsh";
 import { CompileError } from "../../src/diag.fsh";
 import {
   discoverIslands,
+  isSafeScriptUrl,
   islandScriptTag,
   islandsBundleOf,
   islandsHtmlShell,
@@ -283,6 +284,10 @@ test("discoverIslands rejects non-serializable props and invalid @client usages 
     "multiple params",
   );
   expectE1127(
+    `@client export function Bad(...args: string[]): Html { return <div />; }`,
+    "rest param",
+  );
+  expectE1127(
     `@client export function Bad(props): Html { return <div />; }`,
     "untyped props",
   );
@@ -324,17 +329,40 @@ test("SSR marker, script-safe JSON escaping, and script tag helpers prevent XSS 
     `marker leaked raw <img tag in data-props: ${marker}`,
   );
 
-  const tag = islandScriptTag('/assets/app.islands.js?v="1"&a=<x>');
+  let tag = "";
+  let siteTag = "";
+  try {
+    tag = islandScriptTag('/assets/app.islands.js?v="1"&a=<x>');
+    siteTag = islandScriptTag('/static/"islands".js');
+  } catch (e) {
+    assert(false, `valid islandScriptTag threw: ${e.message}`);
+  }
   assert(
     tag.includes("&quot;1&quot;") && tag.includes("&lt;x&gt;"),
     `islandScriptTag did not escape attribute: ${tag}`,
   );
-
-  const siteTag = islandScriptTag('/static/"islands".js');
   assert(
     siteTag === '<script type="module" src="/static/&quot;islands&quot;.js"></script>',
     `islandScriptTag unexpected: ${siteTag}`,
   );
+
+  for (const badUrl of [
+    "javascript:alert(1)",
+    "  java\tscript:alert(2)",
+    "\x01JaVaScRiPt:alert(3)",
+    "vbscript:msgbox(1)",
+    "data:text/javascript,alert(1)",
+    "   ",
+  ]) {
+    assert(!isSafeScriptUrl(badUrl), `expected unsafe URL: ${badUrl}`);
+    let threw = false;
+    try {
+      const _x = islandScriptTag(badUrl);
+    } catch (_e) {
+      threw = true;
+    }
+    assert(threw, `expected islandScriptTag to reject: ${badUrl}`);
+  }
 
   const shell = islandsHtmlShell('App <Title> & "Islands"', marker, "a</script>.js");
   assert(
@@ -376,6 +404,19 @@ test("server-side @client macro expansion typechecks valid islands and refuses n
       if (e instanceof CompileError) errCode = e.code;
     }
     same(errCode, "E1127", "invalid @client prop rejected during typechecking");
+
+    const siteSrc = `import { buildSite, islandScriptTag, type Page } from "std:site";
+function layout(page: Page): Html {
+  return <html><body>{page.content}{islandScriptTag("/islands.js")}</body></html>;
+}
+function main(): void throws IoError {
+  const _n = buildSite({ root: ".", out: "./dist", layout, islandsScript: "/islands.js" });
+}
+`;
+    const sitePath = join(dir, "site_check.fsh");
+    writeFileSync(sitePath, siteSrc);
+    const siteWarnings = checkProgram(cachedSession(), sitePath);
+    same(`${siteWarnings.length}`, "0", "std:site islandsScript and islandScriptTag typecheck cleanly");
   } catch (e) {
     assert(false, e.message);
   } finally {
@@ -616,18 +657,26 @@ assert.notEqual(added, null);
 assert.equal(added.textContent, "Ship <islands> & 'js'");
 assert.equal(pageRoot.queryAllTags("script").length, 0);
 
-// 6. Sanitized patchDom strips dangerous tags, inline handlers, and javascript: URLs.
+// 6. Sanitized patchDom strips dangerous tags, inline handlers, javascript: URLs, and decodes &#X...; entities.
 const secBox = doc.createElement("div");
 mod.patchDom(
   secBox,
-  '<div data-key="sec"><img src="https://example.test/a.png" onerror="alert(1)" /><a href="javascript:alert(2)">bad</a><script>evil()</script></div>',
+  '<div data-key="sec"><img src="https://example.test/a.png" onerror="alert(1)" /><a href="javascript:alert(2)">bad</a><script>evil()</script><span>&#X3C;ok&#X3E;</span></div>',
   doc,
 );
 assert.equal(secBox.queryAllTags("script").length, 0);
 assert.equal(secBox.queryAllTags("img")[0].getAttribute("onerror"), null);
 assert.equal(secBox.queryAllTags("a")[0].getAttribute("href"), null);
+assert.equal(secBox.queryAllTags("span")[0].textContent, "<ok>");
 
-// 7. Unmount cleans up event listeners on Counter #1.
+// 7. Prototype-chain island names ("toString", "__proto__") are refused by hydrateIsland.
+for (const protoName of ["toString", "__proto__", "constructor"]) {
+  const fakeEl = doc.createElement("fish-island");
+  fakeEl.setAttribute("data-island", protoName);
+  assert.throws(() => mod.hydrateIsland(fakeEl, { document: doc }), /unknown fish island/);
+}
+
+// 8. Unmount cleans up event listeners on Counter #1.
 mounted[0].unmount();
 counter1El.queryByKey("inc").dispatchEvent({ type: "click" });
 assert.equal(counter1El.queryByKey("value").textContent, "12", "unmounted listener does not fire");

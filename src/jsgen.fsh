@@ -5625,6 +5625,9 @@ class JsEmitter {
       if (e.callee.kind === "ident" && e.callee.name === "Lock") {
         return `({ _v: ${args}, update(f) { return f(this._v); }, read(f) { return f(this._v); }, get() { return this._v; }, set(v) { this._v = v; } })`;
       }
+      if (e.callee.kind === "ident" && e.callee.name === "Atomic") {
+        return `({ _v: ${args}, load() { return this._v; }, store(v) { this._v = v; }, add(d) { const p = this._v; this._v += d; return p; }, sub(d) { const p = this._v; this._v -= d; return p; } })`;
+      }
       throw this.refused("cells", e);
     }
     if (kind === "shared" || kind === "handle" || kind === "block")
