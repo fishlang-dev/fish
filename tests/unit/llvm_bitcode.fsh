@@ -27,7 +27,7 @@ import {
   LINKAGE_PRIVATE,
   STRTAB_BLOB,
 } from "../../src/bitcode.fsh";
-import { same } from "./support.fsh";
+import { fishc, same, write } from "./support.fsh";
 
 function readU32LE(buf: Ref<u8[]>, off: usize): u64 {
   const b0 = buf[off]! as u64;
@@ -104,12 +104,14 @@ test("bitstream primitives: magic, VBR6, signed VBR, char6, align32, and block b
   const expectedWord: u64 = 31 | (0x20 << 6) | (1 << 12);
   same(`${word}`, `${expectedWord}`, "exact VBR6 bit packing");
 
-  // Signed VBR encoding
+  // Signed VBR encoding (including i64 minimum without overflow)
   same(`${encodeSignedVbr(0)}`, "0", "svbr(0)");
   same(`${encodeSignedVbr(1)}`, "2", "svbr(1)");
   same(`${encodeSignedVbr(-1)}`, "3", "svbr(-1)");
   same(`${encodeSignedVbr(42)}`, "84", "svbr(42)");
   same(`${encodeSignedVbr(-42)}`, "85", "svbr(-42)");
+  const i64Min: i64 = (-9223372036854775807 as i64) - 1;
+  same(`${encodeSignedVbr(i64Min)}`, "1", "svbr(INT64_MIN) wraps mag<<1 | 1 without overflow");
 
   // Char6 alphabet
   same(`${encodeChar6(97)}`, "0", "char6 'a'");
@@ -358,7 +360,12 @@ test("irToBitcode converts LLVM IR text into runnable bitcode via clang", () => 
     "",
   ].join("\n");
 
-  const bc = irToBitcode(ir);
+  let bc: u8[] = [];
+  try {
+    bc = irToBitcode(ir);
+  } catch (e) {
+    assert(false, `irToBitcode failed: ${e.message}`);
+  }
   assert(
     bc.length >= 4 &&
       bc[0]! === BC_MAGIC_0 &&
@@ -380,6 +387,179 @@ test("irToBitcode converts LLVM IR text into runnable bitcode via clang", () => 
     // fib(10) = 55
     same(`${run.code}`, "55", "fib(10) exit code");
     assert(run.stdout.startsWith("hello bc!"), `unexpected stdout: ${run.stdout}`);
+  } finally {
+    removeDir(dir);
+  }
+});
+
+test("irToBitcode handles ptrtoint/inttoptr casts and 0-extra-arg variadic calls", () => {
+  const ir = [
+    "@msg = private constant [7 x i8] c\"va_ok\\0A\\00\"",
+    "",
+    "declare i32 @printf(ptr, ...)",
+    "",
+    "define i64 @roundtrip(ptr %p) {",
+    "entry:",
+    "  %as_int = ptrtoint ptr %p to i64",
+    "  %back = inttoptr i64 %as_int to ptr",
+    "  %final = ptrtoint ptr %back to i64",
+    "  %diff = sub i64 %final, %as_int",
+    "  ret i64 %diff",
+    "}",
+    "",
+    "define i32 @main() {",
+    "entry:",
+    "  %p = getelementptr inbounds [7 x i8], ptr @msg, i64 0, i64 0",
+    "  %rc = call i32 (ptr, ...) @printf(ptr %p)",
+    "  %d = call i64 @roundtrip(ptr %p)",
+    "  %r = trunc i64 %d to i32",
+    "  ret i32 %r",
+    "}",
+    "",
+  ].join("\n");
+
+  let bc: u8[] = [];
+  try {
+    bc = irToBitcode(ir);
+  } catch (e) {
+    assert(false, `irToBitcode failed: ${e.message}`);
+  }
+
+  const dir = makeTempDir("fish-ir2bc-cast-va-");
+  try {
+    const bcPath = join(dir, "va.bc");
+    const binPath = join(dir, "va");
+    writeBytes(bcPath, bc);
+
+    const dis = runCmd("clang", ["-S", "-emit-llvm", bcPath, "-o", "-"]);
+    assert(dis.code === 0, `clang disassembly failed:\n${dis.stderr}`);
+    assert(dis.stdout.includes("ptrtoint"), `expected ptrtoint in IR:\n${dis.stdout}`);
+    assert(dis.stdout.includes("inttoptr"), `expected inttoptr in IR:\n${dis.stdout}`);
+    assert(
+      dis.stdout.includes("declare i32 @printf(ptr, ...)"),
+      `expected variadic printf declaration in IR:\n${dis.stdout}`,
+    );
+
+    const cc = runCmd("clang", [bcPath, "-o", binPath]);
+    assert(cc.code === 0, `clang compile va.bc failed:\n${cc.stderr}`);
+    const run = runCmd(binPath, []);
+    same(`${run.code}`, "0", "roundtrip exit code");
+    same(run.stdout, "va_ok\n", "0-extra-arg printf output");
+  } finally {
+    removeDir(dir);
+  }
+});
+
+test("irToBitcode rejects unsupported opcodes, atomic load/store, relocated globals, and unresolved operands", () => {
+  const expectErr = (name: string, ir: string, needle: string): void => {
+    let msg = "";
+    try {
+      irToBitcode(ir);
+    } catch (e) {
+      msg = e.message;
+    }
+    assert(
+      msg.includes(needle),
+      `${name}: expected error containing '${needle}', got '${msg}'`,
+    );
+  };
+
+  // Unsupported opcode (fence)
+  expectErr(
+    "unsupported opcode fence",
+    [
+      "define void @f() {",
+      "entry:",
+      "  fence seq_cst",
+      "  ret void",
+      "}",
+      "",
+    ].join("\n"),
+    "unsupported IR opcode",
+  );
+
+  // Atomic load
+  expectErr(
+    "atomic load",
+    [
+      "define i64 @f(ptr %p) {",
+      "entry:",
+      "  %v = load atomic i64, ptr %p monotonic, align 8",
+      "  ret i64 %v",
+      "}",
+      "",
+    ].join("\n"),
+    "atomic load is not supported",
+  );
+
+  // Atomic store
+  expectErr(
+    "atomic store",
+    [
+      "define void @f(ptr %p) {",
+      "entry:",
+      "  store atomic i64 1, ptr %p monotonic, align 8",
+      "  ret void",
+      "}",
+      "",
+    ].join("\n"),
+    "atomic store is not supported",
+  );
+
+  // Global with pointer relocation
+  expectErr(
+    "relocated global",
+    [
+      "@target = global i64 7, align 8",
+      "@ptr_g = global ptr @target, align 8",
+      "define void @f() {",
+      "entry:",
+      "  ret void",
+      "}",
+      "",
+    ].join("\n"),
+    "pointer relocations is not supported",
+  );
+
+  // Thread-local global
+  expectErr(
+    "thread-local global",
+    [
+      "@tls_g = thread_local global i64 0, align 8",
+      "define void @f() {",
+      "entry:",
+      "  ret void",
+      "}",
+      "",
+    ].join("\n"),
+    "thread-local global",
+  );
+
+  // Unresolved symbol operand
+  expectErr(
+    "unresolved symbol",
+    [
+      "define ptr @f() {",
+      "entry:",
+      "  ret ptr @missing_sym",
+      "}",
+      "",
+    ].join("\n"),
+    "unresolved symbol @missing_sym",
+  );
+});
+
+test("fishc build --emit-bc rejects incompatible flags such as --emit-llvm", () => {
+  const dir = makeTempDir("fish-emit-bc-cli-");
+  try {
+    const srcPath = join(dir, "tiny.fsh");
+    write(srcPath, "function main() { console.log(1); }\n");
+    const r = fishc(dir, ["build", "--emit-bc", "--emit-llvm", srcPath]);
+    assert(r.code !== 0, "expected non-zero exit for --emit-bc --emit-llvm");
+    assert(
+      r.err.includes("--emit-bc") || r.err.includes("usage:") || r.err.includes("fishc build"),
+      `unexpected stderr: ${r.err}`,
+    );
   } finally {
     removeDir(dir);
   }

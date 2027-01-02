@@ -19,6 +19,7 @@ import {
   B_SUB,
   B_UDIV,
   B_UREM,
+  C_BITCAST,
   C_FPEXT,
   C_FPTOSI,
   C_FPTOUI,
@@ -72,6 +73,7 @@ import {
   K_PTR,
   K_STRUCT,
   K_VOID,
+  O_BLOB,
   O_INT,
   O_LOCAL,
   O_SYM,
@@ -2402,7 +2404,7 @@ function irBinopToBc(op: i64): i64 {
   return BINOP_XOR;
 }
 
-function irCastToBc(op: i64): i64 {
+function irCastToBc(op: i64, srcKind: i64, dstKind: i64): i64 {
   if (op === C_TRUNC) return CAST_TRUNC;
   if (op === C_ZEXT) return CAST_ZEXT;
   if (op === C_SEXT) return CAST_SEXT;
@@ -2412,6 +2414,10 @@ function irCastToBc(op: i64): i64 {
   if (op === C_SITOFP) return CAST_SITOFP;
   if (op === C_FPTRUNC) return CAST_FPTRUNC;
   if (op === C_FPEXT) return CAST_FPEXT;
+  if (op === C_BITCAST) {
+    if (srcKind === K_PTR && dstKind === K_INT) return CAST_PTRTOINT;
+    if (srcKind === K_INT && dstKind === K_PTR) return CAST_INTTOPTR;
+  }
   return CAST_BITCAST;
 }
 
@@ -2493,7 +2499,7 @@ function extractHeaderString(irText: string, prefix: string): string {
 }
 
 // Translates LLVM IR text (as emitted by fishc or written in tests) into valid LLVM 15+ bitcode.
-export function irToBitcode(irText: string): u8[] {
+export function irToBitcode(irText: string): u8[] throws Error {
   const srcBytes = new TextEncoder().encode(irText);
   let ir = new Ir(srcBytes);
   ir.softRefuse = true;
@@ -2511,13 +2517,26 @@ export function irToBitcode(irText: string): u8[] {
   // 1. Globals
   for (let i: usize = 0; i < scanned.globals.length; i++) {
     const g = ir.global(scanned.globals[i]!);
-    if (g.skip || g.ctors) continue;
+    if (g.ctors) {
+      throw new Error("irToBitcode: @llvm.global_ctors is not supported");
+    }
+    if (g.skip) continue;
     const name = decodeSymName(ir.symName[g.sym as usize]!);
+    if (ir.symTls[g.sym as usize]!) {
+      throw new Error(`irToBitcode: thread-local global @${name} is not supported`);
+    }
+    if (g.data.relOff.length > 0) {
+      throw new Error(
+        `irToBitcode: global @${name} with pointer relocations is not supported`,
+      );
+    }
     const linkage = ir.symPrivate[g.sym as usize]!
       ? LINKAGE_PRIVATE
       : ir.symLocal[g.sym as usize]!
         ? LINKAGE_INTERNAL
-        : LINKAGE_EXTERNAL;
+        : ir.symWeak[g.sym as usize]!
+          ? LINKAGE_WEAK_ANY
+          : LINKAGE_EXTERNAL;
     const len = g.data.bytes.length as i64;
     if (len > 0) {
       const i8Ty = m.i8Type();
@@ -2556,7 +2575,9 @@ export function irToBitcode(irText: string): u8[] {
       ? LINKAGE_PRIVATE
       : ir.symLocal[sym as usize]!
         ? LINKAGE_INTERNAL
-        : LINKAGE_EXTERNAL;
+        : ir.symWeak[sym as usize]!
+          ? LINKAGE_WEAK_ANY
+          : LINKAGE_EXTERNAL;
     const fh = m.defineFunction(name, fnTy, linkage);
     symHandles.set(sym, fh);
     fnHandles.push(fh);
@@ -2577,7 +2598,7 @@ export function irToBitcode(irText: string): u8[] {
           const retTy = mapIrType(ir, m, parsedFuncs[i]!.ity[ii]!, typeCache);
           let argTys: i64[] = [];
           const fixedArgs = parsedFuncs[i]!.iaux2[ii]!;
-          const isVarArg = fixedArgs >= 0 && fixedArgs < ((count as i64) - 1);
+          const isVarArg = fixedArgs >= 0;
           const sigCount: usize = isVarArg ? (fixedArgs as usize) : count - 1;
           for (let a: usize = 0; a < sigCount; a++) {
             argTys.push(
@@ -2617,17 +2638,22 @@ function irOperandHandle(
   symHandles: Ref<Map<i64, i64>>,
   valMap: Ref<Map<i64, i64>>,
   opIdx: usize,
-): i64 {
+): i64 throws Error {
   const k = pf.ok[opIdx]!;
   const t = pf.ot[opIdx]!;
   const v = pf.ov[opIdx]!;
+  const x = pf.ox[opIdx]!;
   if (k === O_LOCAL) {
     const h = valMap.get(v);
     if (h !== undefined) return h;
-    const bcTy = mapIrType(ir, m, t, typeCache);
-    return m.functions[fnIdx]!.constUndef(bcTy);
+    throw new Error(`irToBitcode: unresolved local value %${v}`);
   }
   if (k === O_INT) {
+    if (x !== 0) {
+      throw new Error(
+        "irToBitcode: 128-bit integer constants with non-zero high word are not supported",
+      );
+    }
     const bcTy = mapIrType(ir, m, t, typeCache);
     const tk = ir.tk[t as usize]!;
     if (tk === K_DOUBLE || tk === K_FLOAT) {
@@ -2640,13 +2666,22 @@ function irOperandHandle(
     return m.functions[fnIdx]!.constNull(bcTy);
   }
   if (k === O_SYM) {
+    const symName = decodeSymName(ir.symName[v as usize]!);
+    if (x !== 0) {
+      throw new Error(
+        `irToBitcode: symbol operand @${symName} with non-zero constant offset is not supported`,
+      );
+    }
     const sh = symHandles.get(v);
     if (sh !== undefined) return sh;
-    const ptrTy = m.ptrType(0);
-    return m.functions[fnIdx]!.constNull(ptrTy);
+    throw new Error(`irToBitcode: unresolved symbol @${symName}`);
   }
-  const bcTy = mapIrType(ir, m, t, typeCache);
-  return m.functions[fnIdx]!.constUndef(bcTy);
+  if (k === O_BLOB) {
+    throw new Error(
+      "irToBitcode: constant aggregate blob operands are not supported",
+    );
+  }
+  throw new Error(`irToBitcode: unsupported operand kind ${k}`);
 }
 
 function emitParsedIrFunc(
@@ -2656,7 +2691,7 @@ function emitParsedIrFunc(
   fnIdx: usize,
   typeCache: Mut<Map<i64, i64>>,
   symHandles: Ref<Map<i64, i64>>,
-): void {
+): void throws Error {
   // Create all basic blocks up front.
   for (let bi: usize = 0; bi < pf.bfirst.length; bi++) {
     m.functions[fnIdx]!.newBlock(`bb${bi}`);
@@ -2702,16 +2737,24 @@ function emitParsedIrFunc(
         outHandle = m.functions[fnIdx]!.icmp(irPredToBc(aux), lhs, rhs);
       } else if (op === I_CAST) {
         const destTy = mapIrType(ir, m, ty, typeCache);
+        const srcKind = ir.tk[pf.ot[first]! as usize]!;
+        const dstKind = ir.tk[ty as usize]!;
         const vH = irOperandHandle(ir, m, pf, fnIdx, typeCache, symHandles, valMap, first);
-        outHandle = m.functions[fnIdx]!.cast(irCastToBc(aux), vH, destTy);
+        outHandle = m.functions[fnIdx]!.cast(irCastToBc(aux, srcKind, dstKind), vH, destTy);
       } else if (op === I_ALLOCA) {
         const elemTy = mapIrType(ir, m, aux2, typeCache);
         outHandle = m.functions[fnIdx]!.alloca(elemTy, 0);
       } else if (op === I_LOAD) {
+        if (aux === 1) {
+          throw new Error("irToBitcode: atomic load is not supported");
+        }
         const destTy = mapIrType(ir, m, ty, typeCache);
         const ptrH = irOperandHandle(ir, m, pf, fnIdx, typeCache, symHandles, valMap, first);
         outHandle = m.functions[fnIdx]!.load(destTy, ptrH, 0, false);
       } else if (op === I_STORE) {
+        if (aux === 1) {
+          throw new Error("irToBitcode: atomic store is not supported");
+        }
         const valH = irOperandHandle(ir, m, pf, fnIdx, typeCache, symHandles, valMap, first);
         const ptrH = irOperandHandle(ir, m, pf, fnIdx, typeCache, symHandles, valMap, first + 1);
         m.functions[fnIdx]!.store(valH, ptrH, 0, false);
@@ -2752,7 +2795,7 @@ function emitParsedIrFunc(
         let args: i64[] = [];
         let argTys: i64[] = [];
         const fixedArgs = aux2;
-        const isVarArg = fixedArgs >= 0 && fixedArgs < ((cnt as i64) - 1);
+        const isVarArg = fixedArgs >= 0;
         const sigCount: usize = isVarArg ? (fixedArgs as usize) : cnt - 1;
         for (let k: usize = 1; k < cnt; k++) {
           args.push(irOperandHandle(ir, m, pf, fnIdx, typeCache, symHandles, valMap, first + k));
@@ -2795,6 +2838,8 @@ function emitParsedIrFunc(
         }
       } else if (op === I_UNREACHABLE) {
         m.functions[fnIdx]!.unreachable();
+      } else {
+        throw new Error(`irToBitcode: unsupported IR opcode ${op}`);
       }
 
       if (res >= 0 && outHandle !== -1) {
