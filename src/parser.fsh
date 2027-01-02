@@ -1619,7 +1619,7 @@ export function isMark(d: Ref<Expr>, name: string): boolean {
 
 // The decorators the checker reads: `@mustUse`, or `@mustUse("note")`, `@allow("name", ...)`,
 // `@warn("name", ...)`, `@budget({ bytes: N })`, `@align(N)`, `@constantTime`, `@signalSafe`,
-// `@requires(cond)`, `@ensures(cond)` and `@invariant(cond)`.
+// `@noalloc`, `@requires(cond)`, `@ensures(cond)` and `@invariant(cond)`.
 const MARKS = new Set([
   "mustUse",
   "allow",
@@ -1628,6 +1628,8 @@ const MARKS = new Set([
   "align",
   "constantTime",
   "signalSafe",
+  "noalloc",
+  "noAlloc",
   "requires",
   "ensures",
   "invariant",
@@ -1756,6 +1758,28 @@ export function signalSafeExpr(
   return undefined;
 }
 
+// Whether `@noalloc` (or `@noAlloc`) is among `marks`.
+export function hasNoAllocMark(marks: Ref<Expr[] | undefined>): boolean {
+  if (marks === undefined) return false;
+  for (const d of marks) {
+    const n = markName(d);
+    if (n === "noalloc" || n === "noAlloc") return true;
+  }
+  return false;
+}
+
+// The first `@noalloc` (or `@noAlloc`) mark in `marks`, for error spans.
+export function noAllocExpr(
+  marks: Ref<Expr[] | undefined>,
+): Ref<Expr> | undefined {
+  if (marks === undefined) return undefined;
+  for (const d of marks) {
+    const n = markName(d);
+    if (n === "noalloc" || n === "noAlloc") return d;
+  }
+  return undefined;
+}
+
 // The first `@requires` or `@ensures` mark in `marks`, for error spans.
 export function contractExpr(
   marks: Ref<Expr[] | undefined>,
@@ -1835,6 +1859,12 @@ export function splitMarks(
     if (name === "signalSafe") {
       if (d.kind === "call")
         throw catalogued("E1104", "parser.signalSafeArg", [], d.start, d.end);
+      marks.push(d);
+      continue;
+    }
+    if (name === "noalloc" || name === "noAlloc") {
+      if (d.kind === "call")
+        throw catalogued("E1104", "parser.noallocArg", [], d.start, d.end);
       marks.push(d);
       continue;
     }
@@ -2236,6 +2266,18 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
       [],
       badSs.start,
       badSs.end,
+    );
+  const badNoAlloc = noAllocExpr(marks);
+  if (
+    badNoAlloc !== undefined &&
+    (s.kind !== "function" || s.body === undefined || s.generator || s.macro)
+  )
+    throw catalogued(
+      "E1104",
+      "parser.noalloc",
+      [],
+      badNoAlloc.start,
+      badNoAlloc.end,
     );
   const badContract2 = contractExpr(marks);
   if (

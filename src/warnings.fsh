@@ -11,6 +11,7 @@ import {
 import { bodyWritten } from "./context.fsh";
 import type { Tables } from "./compilation.fsh";
 import type { Type } from "./typing.fsh";
+import { isBlockingInstance, type EffectTable } from "./effects.fsh";
 import { cancelHazards } from "./cancels.fsh";
 import { deadStores } from "./deadstores.fsh";
 import { deepCopies } from "./deepcopies.fsh";
@@ -102,6 +103,7 @@ export function warnings(
   broken: Ref<NodeSet<Stmt>>,
   continued: Ref<NodeSet<Stmt>>,
   exhaustive: Ref<NodeSet<Stmt>>,
+  effects: Ref<EffectTable>,
 ): CompileError[] {
   let used = new Set<LocalId>();
   for (const l of tables.nestedUsed) used.add(l);
@@ -203,7 +205,7 @@ export function warnings(
   all = all.concat([...unreachable.values()]);
   all = all.concat(unreachableArms(tables, compiled));
   all = all.concat(constantPatterns(tables, compiled));
-  all = all.concat(blockingCalls(tables, compiled));
+  all = all.concat(blockingCalls(tables, compiled, effects));
   all = all.concat(deprecatedCalls(tables, compiled));
   all = all.concat(queriesInLoops(tables, compiled));
   all = all.concat(unusedThrows(tables, compiled, signed));
@@ -505,6 +507,7 @@ function unreachableInBlocks(
 function blockingCalls(
   tables: Ref<Tables>,
   compiled: Ref<InstanceId[]>,
+  effects: Ref<EffectTable>,
 ): CompileError[] {
   // Each instance's chain of calls to a blocking function; empty for none, and while being found.
   let chains = new Map<InstanceId, string[]>();
@@ -524,7 +527,7 @@ function blockingCalls(
     // starts before any other task; what it calls that blocks still warns.
     const entry =
       b.name === "main" && b.closure === undefined && b.owner === undefined;
-    blockingIn(tables, id, entry, chains, out);
+    blockingIn(tables, id, entry, effects, chains, out);
   }
   return [...out.values()];
 }
@@ -534,6 +537,7 @@ function blockingIn(
   tables: Ref<Tables>,
   id: InstanceId,
   entry: boolean,
+  effects: Ref<EffectTable>,
   chains: Mut<Map<InstanceId, string[]>>,
   out: Mut<Map<usize, CompileError>>,
 ): void {
@@ -548,6 +552,7 @@ function blockingIn(
       (called.blocking !== true || makes(called, span))
     )
       continue;
+    if (!isBlockingInstance(effects, callee)) continue;
     let chain = chainOf(tables, callee, chains);
     if (
       chain.length === 0 ||
@@ -583,7 +588,7 @@ function blockingIn(
     );
   }
   for (const c of inlineClosures(tables, id))
-    blockingIn(tables, c, entry, chains, out);
+    blockingIn(tables, c, entry, effects, chains, out);
 }
 
 // Whether what a body records at `at` only makes the closure `b`, where it is written.
