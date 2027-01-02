@@ -22,6 +22,7 @@ import {
   hasConstantTimeMark,
   hasSignalSafeMark,
   hasSoaMark,
+  hasNoAllocMark,
   hintsFromMarks,
   markNote,
   soaExpr,
@@ -603,6 +604,7 @@ export function declareClass(
     if (budget !== undefined) ctorBody.budget = budget;
     if (hasConstantTimeMark(ctor.marks)) ctorBody.constantTime = true;
     if (hasSignalSafeMark(ctor.marks)) ctorBody.signalSafe = true;
+    if (hasNoAllocMark(ctor.marks)) ctorBody.noAlloc = true;
     const hints = hintsFromMarks(ctor.marks);
     if (hints !== undefined) ctorBody.hints = hints;
   }
@@ -1766,6 +1768,7 @@ function accessor(
   if (budget !== undefined) added.budget = budget;
   if (hasConstantTimeMark(m.marks)) added.constantTime = true;
   if (hasSignalSafeMark(m.marks)) added.signalSafe = true;
+  if (hasNoAllocMark(m.marks)) added.noAlloc = true;
   const accContracts = extractContractsWithClass(
     tables.ids,
     m.marks,
@@ -1932,6 +1935,7 @@ function method(
   if (budget !== undefined) body.budget = budget;
   if (hasConstantTimeMark(m.marks)) body.constantTime = true;
   if (hasSignalSafeMark(m.marks)) body.signalSafe = true;
+  if (hasNoAllocMark(m.marks)) body.noAlloc = true;
   const methodContracts = extractContractsWithClass(
     tables.ids,
     m.marks,

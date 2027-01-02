@@ -24,7 +24,9 @@ import {
   contractExpr,
   contractMarkKind,
   invariantExpr,
+  kernelExpr,
   signalSafeExpr,
+  noAllocExpr,
   splitMarks,
   statement,
   type ClassMember,
@@ -265,6 +267,18 @@ export function unionDeclaration(
       badSoaUnion.start,
       badSoaUnion.end,
     );
+  const badKernel = kernelExpr(marks);
+  if (badKernel !== undefined)
+    throw catalogued("E1104", "parser.kernel", [], badKernel.start, badKernel.end);
+  const badNoAlloc = noAllocExpr(marks);
+  if (badNoAlloc !== undefined)
+    throw catalogued(
+      "E1104",
+      "parser.noalloc",
+      [],
+      badNoAlloc.start,
+      badNoAlloc.end,
+    );
   const badContract = contractExpr(marks);
   if (badContract !== undefined)
     throw catalogued(
@@ -355,6 +369,18 @@ export function classNode(
   const badSs = signalSafeExpr(marks);
   if (badSs !== undefined)
     throw catalogued("E1104", "parser.signalSafe", [], badSs.start, badSs.end);
+  const badKernel = kernelExpr(marks);
+  if (badKernel !== undefined)
+    throw catalogued("E1104", "parser.kernel", [], badKernel.start, badKernel.end);
+  const badNoAlloc = noAllocExpr(marks);
+  if (badNoAlloc !== undefined)
+    throw catalogued(
+      "E1104",
+      "parser.noalloc",
+      [],
+      badNoAlloc.start,
+      badNoAlloc.end,
+    );
   const badContract = contractExpr(marks);
   if (badContract !== undefined)
     throw catalogued(
@@ -479,6 +505,15 @@ function classMember(c: Mut<Cursor>): ClassMember {
       badSoaMember.start,
       badSoaMember.end,
     );
+  const badKernelMember = kernelExpr(marks);
+  if (badKernelMember !== undefined)
+    throw catalogued(
+      "E1104",
+      "parser.kernel",
+      [],
+      badKernelMember.start,
+      badKernelMember.end,
+    );
   if (modifiers.length === 1 && modifiers[0] === "static" && c.at("{")) {
     const badContractStatic = contractExpr(marks);
     if (badContractStatic !== undefined)
@@ -497,6 +532,15 @@ function classMember(c: Mut<Cursor>): ClassMember {
         [],
         badBudget.start,
         badBudget.end,
+      );
+    const badNoAllocStatic = noAllocExpr(marks);
+    if (badNoAllocStatic !== undefined)
+      throw catalogued(
+        "E1104",
+        "parser.noalloc",
+        [],
+        badNoAllocStatic.start,
+        badNoAllocStatic.end,
       );
     const badAlign = alignExpr(marks);
     if (badAlign !== undefined)
@@ -535,6 +579,15 @@ function classMember(c: Mut<Cursor>): ClassMember {
         [],
         badBudget.start,
         badBudget.end,
+      );
+    const badNoAllocIdx = noAllocExpr(member.marks);
+    if (badNoAllocIdx !== undefined)
+      throw catalogued(
+        "E1104",
+        "parser.noalloc",
+        [],
+        badNoAllocIdx.start,
+        badNoAllocIdx.end,
       );
     const badAlign = alignExpr(member.marks);
     if (badAlign !== undefined)
@@ -587,6 +640,15 @@ function classMember(c: Mut<Cursor>): ClassMember {
         [],
         badBudget.start,
         badBudget.end,
+      );
+    const badNoAllocBody = noAllocExpr(member.marks);
+    if (badNoAllocBody !== undefined && body === undefined)
+      throw catalogued(
+        "E1104",
+        "parser.noalloc",
+        [],
+        badNoAllocBody.start,
+        badNoAllocBody.end,
       );
     const badContractCtor = contractExpr(member.marks);
     if (badContractCtor !== undefined && body === undefined)
@@ -642,6 +704,15 @@ function classMember(c: Mut<Cursor>): ClassMember {
         [],
         badBudget.start,
         badBudget.end,
+      );
+    const badNoAllocBody = noAllocExpr(member.marks);
+    if (badNoAllocBody !== undefined && body === undefined)
+      throw catalogued(
+        "E1104",
+        "parser.noalloc",
+        [],
+        badNoAllocBody.start,
+        badNoAllocBody.end,
       );
     const badContractCtor = contractExpr(member.marks);
     if (badContractCtor !== undefined && body === undefined)
@@ -699,6 +770,15 @@ function classMember(c: Mut<Cursor>): ClassMember {
         [],
         badBudget.start,
         badBudget.end,
+      );
+    const badNoAllocMethod = noAllocExpr(member.marks);
+    if (badNoAllocMethod !== undefined && (body === undefined || generator))
+      throw catalogued(
+        "E1104",
+        "parser.noalloc",
+        [],
+        badNoAllocMethod.start,
+        badNoAllocMethod.end,
       );
     const badContractMethod = contractExpr(member.marks);
     if (badContractMethod !== undefined && (body === undefined || generator))
@@ -758,6 +838,15 @@ function classMember(c: Mut<Cursor>): ClassMember {
       [],
       badBudget.start,
       badBudget.end,
+    );
+  const badNoAllocField = noAllocExpr(member.marks);
+  if (badNoAllocField !== undefined)
+    throw catalogued(
+      "E1104",
+      "parser.noalloc",
+      [],
+      badNoAllocField.start,
+      badNoAllocField.end,
     );
   if (hints.length > 0)
     throw catalogued(

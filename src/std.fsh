@@ -678,6 +678,8 @@ export const STD_MODULES: Record<string, string> = {
   actors: readText("src/std/modules/actors.fsh"),
   // A microcontroller's peripherals, imported as std:mcu.
   mcu: readText("src/std/modules/mcu.fsh"),
+  // GPU kernels: typed device buffers, thread/block/grid intrinsics, and CPU fallback launchers.
+  gpu: readText("src/std/modules/gpu.fsh"),
   grpc: readText("src/std/modules/grpc.fsh"),
   // GraphQL over @objectType classes, imported as std:graphql: the document parser, validation,
   // DataLoader, execution, introspection, the graphql-ws protocol, then the macro, Schema and its
@@ -1185,6 +1187,7 @@ export const STD_ONLY = new Set<string>([
   "metrics",
   "durable",
   "mcu",
+  "gpu",
   "comptime",
   "mmap",
   "mem",
@@ -1331,6 +1334,17 @@ const HTML_NAMES = [
   "__htmlStyle",
 ];
 const HTML = readText("src/std/html.fsh");
+// Interactive JSX islands runtime (`@client` SSR wrapper and reactive state hooks).
+const ISLAND_NAMES = [
+  "IslandEvent",
+  "__islandSafeJson",
+  "__islandWrap",
+  "islandBeginPass",
+  "islandEndPass",
+  "useIslandEvent",
+  "useState",
+];
+const ISLANDS = readText("src/std/islands.fsh");
 
 // Arena<T>, for a program that names it and declares no Arena of its own.
 const ARENA = readText("src/std/arena.fsh");
@@ -1479,6 +1493,7 @@ export const STD_SOURCE =
   ARENA +
   BINARY +
   HTML +
+  ISLANDS +
   PATTERN +
   SIMD +
   CONCURRENT +
@@ -1581,6 +1596,7 @@ export function stdFor(
     ARENA,
     BINARY,
     HTML,
+    ISLANDS,
     PATTERN,
     SIMD,
     CONCURRENT,
@@ -1667,6 +1683,7 @@ export function stdFor(
   let arenas = sections.shift()!;
   let binaries = sections.shift()!;
   let htmls = sections.shift()!;
+  let islands = sections.shift()!;
   let patterns = sections.shift()!;
   let simds = sections.shift()!;
   let concurrent = sections.shift()!;
@@ -1954,7 +1971,8 @@ export function stdFor(
   if (httpUsed || urlWanted) take(compilation, chosen, core);
   if (urlWanted) take(compilation, chosen, url);
   if (urlPatternUsed) take(compilation, chosen, urlPatterns);
-  if (jsonUsed) take(compilation, chosen, json);
+  const islandsUsed = uses(compilation, seen, islands, ISLAND_NAMES);
+  if (jsonUsed || islandsUsed) take(compilation, chosen, json);
   if (jsonNameUsed) take(compilation, chosen, jsonName);
   if (astUsed) take(compilation, chosen, ast);
   if (jsUsed) take(compilation, chosen, js);
@@ -2006,8 +2024,9 @@ export function stdFor(
   if (uses(compilation, seen, binaries, ["BinaryCursor", "BinaryError"]))
     take(compilation, chosen, binaries);
   // Response.html takes an Html, so every program that serves HTTP has it.
-  if (httpUsed || uses(compilation, seen, htmls, HTML_NAMES))
+  if (httpUsed || islandsUsed || uses(compilation, seen, htmls, HTML_NAMES))
     take(compilation, chosen, htmls);
+  if (islandsUsed) take(compilation, chosen, islands);
   // The checker turns 's matches T' and 'parsePattern<T>(s)' into calls of these helpers.
   if (seen.pattern || uses(compilation, seen, patterns, ["parsePattern"]))
     take(compilation, chosen, patterns);

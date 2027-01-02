@@ -17,6 +17,7 @@ import {
 import { availableParallelism, tmpdir } from "std:os";
 import { basename, dirname, join, resolve } from "std:path";
 import { runBuildScript } from "./buildscript.fsh";
+import { runNpmNativeProbe } from "./npm_native.fsh";
 import { newSession, stopAfter, type Session } from "./compilation.fsh";
 import { structCost } from "./layout.fsh";
 import { type MirUnit, tryObjectOfMirUnit } from "./mir.fsh";
@@ -182,6 +183,7 @@ export function cachedSession(): BuildSession {
 export function scriptedSession(): Session {
   let session = newSession();
   session.buildScripts = runBuildScript;
+  session.npmNativeProbe = runNpmNativeProbe;
   return session;
 }
 
@@ -243,10 +245,11 @@ export function objectPath(session: Mut<BuildSession>, u: Ref<Unit>): string {
     const digest = digestOf(session, f);
     hash.update(f).update(digest);
   }
+  const ltoTag = u.args.includes("-flto=thin") ? "-thinlto" : "";
   return join(
     cacheDir(),
     "objects",
-    `${u.name}-${hash.digest("hex").slice(0, 16)}.o`,
+    `${u.name}${ltoTag}-${hash.digest("hex").slice(0, 16)}.o`,
   );
 }
 

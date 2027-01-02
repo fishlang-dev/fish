@@ -10,6 +10,7 @@ type CompilerOptions = {
   lib?: string[];
   strict?: boolean;
   noImplicitAny?: boolean;
+  strictNullChecks?: boolean;
   noUncheckedIndexedAccess?: boolean;
   baseUrl?: string;
   paths?: { [pattern: string]: string[] };
@@ -17,6 +18,9 @@ type CompilerOptions = {
 type Written = {
   extends?: string | string[];
   compilerOptions?: CompilerOptions;
+  include?: string[];
+  exclude?: string[];
+  files?: string[];
 };
 
 // The options a config and those it extends give, merged as tsc merges them: a config's own
@@ -27,10 +31,14 @@ export type TsConfig = {
   lib?: string[];
   strict?: boolean;
   noImplicitAny?: boolean;
+  strictNullChecks?: boolean;
   noUncheckedIndexedAccess?: boolean;
   baseUrl?: string;
   paths?: { [pattern: string]: string[] };
   pathsBase: string;
+  include?: string[];
+  exclude?: string[];
+  files?: string[];
 };
 
 // The nearest tsconfig.json from `dir` up, as tsc and editors find it.
@@ -113,6 +121,8 @@ export function readTsConfig(path: string, depth: i64 = 0): TsConfig {
     if (base.strict !== undefined) merged.strict = base.strict;
     if (base.noImplicitAny !== undefined)
       merged.noImplicitAny = base.noImplicitAny;
+    if (base.strictNullChecks !== undefined)
+      merged.strictNullChecks = base.strictNullChecks;
     if (base.noUncheckedIndexedAccess !== undefined)
       merged.noUncheckedIndexedAccess = base.noUncheckedIndexedAccess;
     if (base.baseUrl !== undefined) merged.baseUrl = base.baseUrl;
@@ -120,12 +130,20 @@ export function readTsConfig(path: string, depth: i64 = 0): TsConfig {
       merged.paths = base.paths;
       merged.pathsBase = base.pathsBase;
     }
+    if (base.include !== undefined) merged.include = base.include;
+    if (base.exclude !== undefined) merged.exclude = base.exclude;
+    if (base.files !== undefined) merged.files = base.files;
   }
+  if (written.include !== undefined) merged.include = written.include;
+  if (written.exclude !== undefined) merged.exclude = written.exclude;
+  if (written.files !== undefined) merged.files = written.files;
   const own = written.compilerOptions;
   if (own === undefined) return merged;
   if (own.lib !== undefined) merged.lib = own.lib;
   if (own.strict !== undefined) merged.strict = own.strict;
   if (own.noImplicitAny !== undefined) merged.noImplicitAny = own.noImplicitAny;
+  if (own.strictNullChecks !== undefined)
+    merged.strictNullChecks = own.strictNullChecks;
   if (own.noUncheckedIndexedAccess !== undefined)
     merged.noUncheckedIndexedAccess = own.noUncheckedIndexedAccess;
   if (own.baseUrl !== undefined) merged.baseUrl = resolve(dir, own.baseUrl);

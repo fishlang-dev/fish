@@ -70,6 +70,8 @@ import { declaringName, refuseUnstable, warnings } from "./warnings.fsh";
 import { checkNoPanic } from "./nopanic.fsh";
 import { checkConstantTime } from "./constant_time.fsh";
 import { checkSignalSafe } from "./signalsafe.fsh";
+import { checkGpuKernels } from "./gpu.fsh";
+import { checkNoAlloc, inferEffects, type EffectTable } from "./effects.fsh";
 import {
   cloneContracts,
   extractContracts,
@@ -117,6 +119,8 @@ import {
   budgetMark,
   hasConstantTimeMark,
   hasSignalSafeMark,
+  hasKernelMark,
+  hasNoAllocMark,
   markNote,
 } from "./parser.fsh";
 import {
@@ -535,6 +539,7 @@ export type Checked = {
   instances: InstanceId[];
   tables: Tables;
   warnings: CompileError[];
+  effects?: EffectTable;
 };
 
 // The instances a checked program compiles, read from its arena.
@@ -2948,6 +2953,8 @@ function addBodyTo(tables: Mut<Tables>, f: Func): BodyId {
   const budget = budgetMark(f.marks);
   const constantTime = hasConstantTimeMark(f.marks);
   const signalSafe = hasSignalSafeMark(f.marks);
+  const kernel = hasKernelMark(f.marks);
+  const noAlloc = hasNoAllocMark(f.marks);
   const contracts = extractContracts(tables.ids, f.marks);
   const unstable = unstability(f.name, f.doc);
   let body = tables.arenas.addBody(f);
@@ -2956,6 +2963,8 @@ function addBodyTo(tables: Mut<Tables>, f: Func): BodyId {
   if (budget !== undefined) body.budget = budget;
   if (constantTime) body.constantTime = true;
   if (signalSafe) body.signalSafe = true;
+  if (kernel) body.kernel = true;
+  if (noAlloc) body.noAlloc = true;
   if (contracts !== undefined) body.contracts = contracts;
   if (unstable !== undefined) body.unstable = unstable;
   return body.bodyId;
@@ -3128,7 +3137,7 @@ function checkAll(
     module,
   );
   let outcome:
-    { instances: InstanceId[]; warnings: CompileError[] } | undefined;
+    { instances: InstanceId[]; warnings: CompileError[]; effects: EffectTable } | undefined;
   try {
     checker.prepare();
     outcome = checker.run();
@@ -3143,10 +3152,10 @@ function checkAll(
       failure.borrows = checker.tables.session.borrows.map((b) => ({ ...b }));
     throw failure;
   }
-  const { instances, warnings } = outcome!;
+  const { instances, warnings, effects } = outcome!;
   let taken = checkerApart(checker);
   return {
-    checked: { instances, tables: taken.tables, warnings },
+    checked: { instances, tables: taken.tables, warnings, effects },
     parts: taken.parts,
   };
 }
@@ -3196,7 +3205,7 @@ async function checkAllAsync(
   checker.parallelMoves = workers > 1 && !macros;
   checker.moveWorkersExplicit = configured !== undefined;
   let outcome:
-    { instances: InstanceId[]; warnings: CompileError[] } | undefined;
+    { instances: InstanceId[]; warnings: CompileError[]; effects: EffectTable } | undefined;
   try {
     checker.prepare();
     outcome = await checker.runAsync();
@@ -3211,10 +3220,10 @@ async function checkAllAsync(
       failure.borrows = checker.tables.session.borrows.map((b) => ({ ...b }));
     throw failure;
   }
-  const { instances, warnings } = outcome!;
+  const { instances, warnings, effects } = outcome!;
   let taken = checkerApart(checker);
   return {
-    checked: { instances, tables: taken.tables, warnings },
+    checked: { instances, tables: taken.tables, warnings, effects },
     parts: taken.parts,
   };
 }
@@ -3284,7 +3293,7 @@ export function recheckKept(
     };
   }
   let outcome:
-    { instances: InstanceId[]; warnings: CompileError[] } | undefined;
+    { instances: InstanceId[]; warnings: CompileError[]; effects: EffectTable } | undefined;
   try {
     outcome = checker.finish();
   } catch (e) {
@@ -3295,7 +3304,7 @@ export function recheckKept(
         )
       : e;
   }
-  const { instances, warnings } = outcome!;
+  const { instances, warnings, effects } = outcome!;
   const rechecked = checker.rechecked;
   checker.rechecked = new Set<InstanceId>();
   let taken = checkerApart(checker);
@@ -3304,7 +3313,7 @@ export function recheckKept(
   while (found.length > 0)
     renamed.push(named(found.shift()!, copyNames(taken.tables.names)));
   return {
-    checked: { instances, tables: taken.tables, warnings: renamed },
+    checked: { instances, tables: taken.tables, warnings: renamed, effects },
     parts: taken.parts,
     fallback: undefined,
     rechecked,
@@ -5655,7 +5664,11 @@ class Checker
   }
 
   /** @throws {CompileError} */
-  run(this: Mut<this>): { instances: InstanceId[]; warnings: CompileError[] } {
+  run(this: Mut<this>): {
+    instances: InstanceId[];
+    warnings: CompileError[];
+    effects: EffectTable;
+  } {
     this.runBodies();
     stopAfter(this.tables.session, "moves");
     // What follows reads every body's results.
@@ -5666,7 +5679,11 @@ class Checker
   @allow("blocking")
   async runAsync(
     this: Mut<this>,
-  ): Promise<{ instances: InstanceId[]; warnings: CompileError[] }> throws CompileError {
+  ): Promise<{
+    instances: InstanceId[];
+    warnings: CompileError[];
+    effects: EffectTable;
+  }> throws CompileError {
     this.runBodies();
     await this.drainDeferredMoves();
     stopAfter(this.tables.session, "moves");
@@ -5832,6 +5849,7 @@ class Checker
         id === this.main ||
         b.name === START_UP ||
         b.init === true ||
+        b.kernel === true ||
         b.comptime === "block" ||
         b.name.startsWith("tls ") ||
         (this.library && b.exported === true) ||
@@ -6858,6 +6876,7 @@ class Checker
   finish(this: Mut<this>): {
     instances: InstanceId[];
     warnings: CompileError[];
+    effects: EffectTable;
   } {
     this.stopOnErrors();
     // What the declarations put in `unknown`s, apart from what is noted from here on, which the
@@ -6888,6 +6907,34 @@ class Checker
     }
     let initInstances = new Map<string, InstanceId>();
     let initFallback: InstanceId[] = [];
+    for (const id of [...this.funcs]) {
+      const b = this.tables.arenas.bodyOf(id);
+      if (b.kernel !== true) continue;
+      const f = cloneSignature(b);
+      if (id === mainId || f.name === "main")
+        throw catalogued("E1128", "gpu.main", [], f.start, f.end);
+      if (f.typeParams !== undefined && f.typeParams!.length > 0)
+        throw catalogued("E1128", "gpu.generic", [f.name], f.start, f.end);
+      if (f.async === true)
+        throw catalogued("E1128", "gpu.async", [f.name, "async"], f.start, f.end);
+      if (f.generator === true)
+        throw catalogued(
+          "E1128",
+          "gpu.async",
+          [f.name, "generator"],
+          f.start,
+          f.end,
+        );
+      if (f.throws !== undefined)
+        throw catalogued(
+          "E1128",
+          "gpu.exception",
+          [f.name, "throws"],
+          f.start,
+          f.end,
+        );
+      this.instanceOf(id);
+    }
     for (const id of [...this.funcs]) {
       const b = this.tables.arenas.bodyOf(id);
       if (b.init !== true) continue;
@@ -7184,6 +7231,9 @@ class Checker
     checkNoPanic(this.tables, compiledIds);
     checkConstantTime(this.tables, compiledIds);
     checkSignalSafe(this.tables, compiledIds);
+    checkGpuKernels(this.tables, compiledIds);
+    const effects = inferEffects(this.tables, compiledIds);
+    checkNoAlloc(this.tables, compiledIds, effects);
     verifyContracts(this.tables, compiledIds);
     refuseHandedOn(this.tables, compiledIds);
     refuseHeldCopies(this.tables, compiledIds);
@@ -7213,6 +7263,7 @@ class Checker
       this.broken,
       this.continued,
       this.exhaustive,
+      effects,
     );
     if (this.tables.editionWarnings !== undefined)
       for (const w of this.tables.editionWarnings!) found.push(w.clone());
@@ -7230,7 +7281,7 @@ class Checker
     while (shadows.length > 0) found.push(shadows.pop()!);
     found = this.unsuppressed(found);
     tookNotes(this.tables, found);
-    return { instances: compiledIds, warnings: found };
+    return { instances: compiledIds, warnings: found, effects };
   }
 
   // A call checked before its callee was gets the generator or future the callee's definition
@@ -14937,6 +14988,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       noPanic: marks?.noPanic,
       constantTime: marks?.constantTime,
       signalSafe: marks?.signalSafe,
+      noAlloc: marks?.noAlloc,
       contracts: cloneContracts(this.cx.tables.ids, marks?.contracts),
       hints: marks?.hints?.slice(),
       mustUse: marks?.mustUse,
