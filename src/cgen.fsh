@@ -168,7 +168,12 @@ export function cIdent(raw: string): string {
     }
   }
   if (out.length === 0) return "_v";
-  if (C_RESERVED.has(out) || out.startsWith("fsh_") || out.startsWith("_")) {
+  if (
+    C_RESERVED.has(out) ||
+    out.startsWith("fsh_") ||
+    out.startsWith("v_") ||
+    out.startsWith("_")
+  ) {
     return `v_${out}`;
   }
   return out;
@@ -193,6 +198,8 @@ export function cStringLit(s: string): { lit: string; byteLen: usize } {
       out += '\\"';
     } else if (b === 92) {
       out += "\\\\";
+    } else if (b === 63) {
+      out += "\\?";
     } else if (b === 10) {
       out += "\\n";
     } else if (b === 13) {
@@ -216,6 +223,8 @@ type IntSpec = {
   cType: string;
   uType: string;
   bits: i64;
+  bitsExpr: string;
+  maskExpr: string;
   signed: boolean;
   minExpr: string;
   maxExpr: string;
@@ -227,6 +236,8 @@ const INT_SPECS: IntSpec[] = [
     cType: "int8_t",
     uType: "uint8_t",
     bits: 8,
+    bitsExpr: "8",
+    maskExpr: "7u",
     signed: true,
     minExpr: "INT8_MIN",
     maxExpr: "INT8_MAX",
@@ -236,6 +247,8 @@ const INT_SPECS: IntSpec[] = [
     cType: "int16_t",
     uType: "uint16_t",
     bits: 16,
+    bitsExpr: "16",
+    maskExpr: "15u",
     signed: true,
     minExpr: "INT16_MIN",
     maxExpr: "INT16_MAX",
@@ -245,6 +258,8 @@ const INT_SPECS: IntSpec[] = [
     cType: "int32_t",
     uType: "uint32_t",
     bits: 32,
+    bitsExpr: "32",
+    maskExpr: "31u",
     signed: true,
     minExpr: "INT32_MIN",
     maxExpr: "INT32_MAX",
@@ -254,6 +269,8 @@ const INT_SPECS: IntSpec[] = [
     cType: "int64_t",
     uType: "uint64_t",
     bits: 64,
+    bitsExpr: "64",
+    maskExpr: "63u",
     signed: true,
     minExpr: "INT64_MIN",
     maxExpr: "INT64_MAX",
@@ -263,6 +280,8 @@ const INT_SPECS: IntSpec[] = [
     cType: "intptr_t",
     uType: "uintptr_t",
     bits: 64,
+    bitsExpr: "((intptr_t)(sizeof(intptr_t) * 8))",
+    maskExpr: "((unsigned)(sizeof(intptr_t) * 8 - 1))",
     signed: true,
     minExpr: "INTPTR_MIN",
     maxExpr: "INTPTR_MAX",
@@ -272,6 +291,8 @@ const INT_SPECS: IntSpec[] = [
     cType: "uint8_t",
     uType: "uint8_t",
     bits: 8,
+    bitsExpr: "8",
+    maskExpr: "7u",
     signed: false,
     minExpr: "0",
     maxExpr: "UINT8_MAX",
@@ -281,6 +302,8 @@ const INT_SPECS: IntSpec[] = [
     cType: "uint16_t",
     uType: "uint16_t",
     bits: 16,
+    bitsExpr: "16",
+    maskExpr: "15u",
     signed: false,
     minExpr: "0",
     maxExpr: "UINT16_MAX",
@@ -290,6 +313,8 @@ const INT_SPECS: IntSpec[] = [
     cType: "uint32_t",
     uType: "uint32_t",
     bits: 32,
+    bitsExpr: "32",
+    maskExpr: "31u",
     signed: false,
     minExpr: "0",
     maxExpr: "UINT32_MAX",
@@ -299,6 +324,8 @@ const INT_SPECS: IntSpec[] = [
     cType: "uint64_t",
     uType: "uint64_t",
     bits: 64,
+    bitsExpr: "64",
+    maskExpr: "63u",
     signed: false,
     minExpr: "0",
     maxExpr: "UINT64_MAX",
@@ -308,6 +335,8 @@ const INT_SPECS: IntSpec[] = [
     cType: "size_t",
     uType: "size_t",
     bits: 64,
+    bitsExpr: "(sizeof(size_t) * 8)",
+    maskExpr: "((unsigned)(sizeof(size_t) * 8 - 1))",
     signed: false,
     minExpr: "0",
     maxExpr: "SIZE_MAX",
@@ -340,6 +369,7 @@ function emitPrelude(overflowChecks: boolean): string {
     "#include <stdlib.h>",
     "#include <string.h>",
     "#include <inttypes.h>",
+    "#include <math.h>",
     "",
     "#if defined(__GNUC__) || defined(__clang__)",
     "#define FSH_MAYBE_UNUSED __attribute__((unused))",
@@ -365,7 +395,7 @@ function emitPrelude(overflowChecks: boolean): string {
     "}",
     "",
     "FSH_MAYBE_UNUSED static inline size_t fsh_bounds(int64_t idx, size_t len) {",
-    '  if (idx < 0 || (size_t)idx >= len) fsh_panic("index out of bounds");',
+    '  if (idx < 0 || (uint64_t)idx >= (uint64_t)len) fsh_panic("index out of bounds");',
     "  return (size_t)idx;",
     "}",
     "",
@@ -388,6 +418,7 @@ function emitPrelude(overflowChecks: boolean): string {
     "}",
     "",
     "FSH_MAYBE_UNUSED static inline fsh_str fsh_str_concat(fsh_str a, fsh_str b) {",
+    '  if (a.len > SIZE_MAX - 1 || b.len > (SIZE_MAX - 1) - a.len) fsh_panic("allocation overflow");',
     "  size_t n = a.len + b.len;",
     "  char *buf = (char *)fsh_alloc(n + 1);",
     "  if (a.len > 0) memcpy(buf, a.data, a.len);",
@@ -412,6 +443,16 @@ function emitPrelude(overflowChecks: boolean): string {
     "  buf[n] = '\\0';",
     "  fsh_str r = { buf, n };",
     "  return r;",
+    "}",
+    "",
+    "FSH_MAYBE_UNUSED static inline fsh_str fsh_str_substring(fsh_str s, int64_t start, int64_t end) {",
+    "  int64_t len = (int64_t)s.len;",
+    "  if (start < 0) start = 0;",
+    "  if (end < 0) end = 0;",
+    "  if (start > len) start = len;",
+    "  if (end > len) end = len;",
+    "  if (start > end) { int64_t tmp = start; start = end; end = tmp; }",
+    "  return fsh_str_slice(s, start, end);",
     "}",
     "",
     "FSH_MAYBE_UNUSED static inline fsh_str fsh_str_char_at(fsh_str s, int64_t idx) {",
@@ -478,9 +519,11 @@ function emitPrelude(overflowChecks: boolean): string {
     "FSH_MAYBE_UNUSED static inline fsh_str fsh_str_repeat(fsh_str s, int64_t count) {",
     '  if (count < 0) fsh_panic("invalid repeat count");',
     '  if (count == 0 || s.len == 0) return fsh_str_lit("", 0);',
-    "  size_t total = s.len * (size_t)count;",
+    "  size_t cnt = (size_t)count;",
+    '  if (cnt > (SIZE_MAX - 1) / s.len) fsh_panic("allocation overflow");',
+    "  size_t total = s.len * cnt;",
     "  char *buf = (char *)fsh_alloc(total + 1);",
-    "  for (int64_t i = 0; i < count; i++) memcpy(buf + ((size_t)i * s.len), s.data, s.len);",
+    "  for (size_t i = 0; i < cnt; i++) memcpy(buf + (i * s.len), s.data, s.len);",
     "  buf[total] = '\\0';",
     "  fsh_str r = { buf, total };",
     "  return r;",
@@ -531,11 +574,32 @@ function emitPrelude(overflowChecks: boolean): string {
     "  if (s.len > 0) (void)fwrite(s.data, 1, s.len, fp);",
     "}",
     "",
+    "FSH_MAYBE_UNUSED static inline int fsh_cmp_i64_u64(int64_t a, uint64_t b) {",
+    "  if (a < 0) return -1;",
+    "  uint64_t ua = (uint64_t)a;",
+    "  return ua < b ? -1 : (ua > b ? 1 : 0);",
+    "}",
+    "",
     "FSH_MAYBE_UNUSED static inline double fsh_fmod(double a, double b) {",
-    "  if (b == 0.0 || a != a || b != b) return 0.0 / 0.0;",
-    "  double q = a / b;",
-    "  int64_t qi = (int64_t)q;",
-    "  return a - (double)qi * b;",
+    "  return fmod(a, b);",
+    "}",
+    "",
+    "FSH_MAYBE_UNUSED static inline double fsh_floor(double x) {",
+    "  if (x != x || x >= 4503599627370496.0 || x <= -4503599627370496.0) return x;",
+    "  int64_t i = (int64_t)x;",
+    "  return x < (double)i ? (double)(i - 1) : (double)i;",
+    "}",
+    "",
+    "FSH_MAYBE_UNUSED static inline double fsh_ceil(double x) {",
+    "  if (x != x || x >= 4503599627370496.0 || x <= -4503599627370496.0) return x;",
+    "  int64_t i = (int64_t)x;",
+    "  return x > (double)i ? (double)(i + 1) : (double)i;",
+    "}",
+    "",
+    "FSH_MAYBE_UNUSED static inline double fsh_trunc(double x) {",
+    "  if (x != x || x >= 4503599627370496.0 || x <= -4503599627370496.0) return x;",
+    "  int64_t i = (int64_t)x;",
+    "  return (i == 0 && x < 0.0) ? -0.0 : (double)i;",
     "}",
     "",
   ];
@@ -607,26 +671,31 @@ function emitPrelude(overflowChecks: boolean): string {
           `  return (${T})(a % b);`,
           `}`,
           `FSH_MAYBE_UNUSED static inline ${T} fsh_shl_${fn}(${T} a, ${T} b) {`,
-          `  if (b < 0 || b >= ${spec.bits}) fsh_panic("shift overflow");`,
+          `  if (b < 0 || b >= ${spec.bitsExpr}) fsh_panic("shift overflow");`,
           `  return (${T})((${U})a << (unsigned)b);`,
           `}`,
           `FSH_MAYBE_UNUSED static inline ${T} fsh_shr_${fn}(${T} a, ${T} b) {`,
-          `  if (b < 0 || b >= ${spec.bits}) fsh_panic("shift overflow");`,
+          `  if (b < 0 || b >= ${spec.bitsExpr}) fsh_panic("shift overflow");`,
           `  ${U} ua = (${U})a;`,
           `  unsigned s = (unsigned)b;`,
           `  if (a >= 0 || s == 0) return (${T})(ua >> s);`,
-          `  return (${T})((ua >> s) | ~((~(${U})0) >> s));`,
+          `  ${U} full = (${U})~(${U})0;`,
+          `  return (${T})((ua >> s) | (${U})~(full >> s));`,
           `}`,
           `FSH_MAYBE_UNUSED static inline ${T} fsh_ushr_${fn}(${T} a, ${T} b) {`,
-          `  if (b < 0 || b >= ${spec.bits}) fsh_panic("shift overflow");`,
+          `  if (b < 0 || b >= ${spec.bitsExpr}) fsh_panic("shift overflow");`,
           `  return (${T})((${U})a >> (unsigned)b);`,
           `}`,
         ]);
       } else {
+        const mulExpr =
+          spec.bits <= 16
+            ? `(${T})((uint32_t)(${U})a * (uint32_t)(${U})b)`
+            : `(${T})((${U})a * (${U})b)`;
         pushAll(lines, [
           `FSH_MAYBE_UNUSED static inline ${T} fsh_add_${fn}(${T} a, ${T} b) { return (${T})((${U})a + (${U})b); }`,
           `FSH_MAYBE_UNUSED static inline ${T} fsh_sub_${fn}(${T} a, ${T} b) { return (${T})((${U})a - (${U})b); }`,
-          `FSH_MAYBE_UNUSED static inline ${T} fsh_mul_${fn}(${T} a, ${T} b) { return (${T})((${U})a * (${U})b); }`,
+          `FSH_MAYBE_UNUSED static inline ${T} fsh_mul_${fn}(${T} a, ${T} b) { return ${mulExpr}; }`,
           `FSH_MAYBE_UNUSED static inline ${T} fsh_neg_${fn}(${T} a) { return (${T})((${U})0 - (${U})a); }`,
           `FSH_MAYBE_UNUSED static inline ${T} fsh_div_${fn}(${T} a, ${T} b) {`,
           `  if (b == 0) fsh_panic("division by zero");`,
@@ -639,22 +708,27 @@ function emitPrelude(overflowChecks: boolean): string {
           `  return (${T})(a % b);`,
           `}`,
           `FSH_MAYBE_UNUSED static inline ${T} fsh_shl_${fn}(${T} a, ${T} b) {`,
-          `  unsigned s = (unsigned)b & ${(spec.bits - 1) as i64}u;`,
+          `  unsigned s = (unsigned)b & ${spec.maskExpr};`,
           `  return (${T})((${U})a << s);`,
           `}`,
           `FSH_MAYBE_UNUSED static inline ${T} fsh_shr_${fn}(${T} a, ${T} b) {`,
-          `  unsigned s = (unsigned)b & ${(spec.bits - 1) as i64}u;`,
+          `  unsigned s = (unsigned)b & ${spec.maskExpr};`,
           `  ${U} ua = (${U})a;`,
           `  if (a >= 0 || s == 0) return (${T})(ua >> s);`,
-          `  return (${T})((ua >> s) | ~((~(${U})0) >> s));`,
+          `  ${U} full = (${U})~(${U})0;`,
+          `  return (${T})((ua >> s) | (${U})~(full >> s));`,
           `}`,
           `FSH_MAYBE_UNUSED static inline ${T} fsh_ushr_${fn}(${T} a, ${T} b) {`,
-          `  unsigned s = (unsigned)b & ${(spec.bits - 1) as i64}u;`,
+          `  unsigned s = (unsigned)b & ${spec.maskExpr};`,
           `  return (${T})((${U})a >> s);`,
           `}`,
         ]);
       }
     } else {
+      const uMulExpr =
+        spec.bits <= 16
+          ? `(${T})((uint32_t)a * (uint32_t)b)`
+          : `(${T})(a * b)`;
       if (overflowChecks) {
         pushAll(lines, [
           `FSH_MAYBE_UNUSED static inline ${T} fsh_add_${fn}(${T} a, ${T} b) {`,
@@ -668,7 +742,7 @@ function emitPrelude(overflowChecks: boolean): string {
           `}`,
           `FSH_MAYBE_UNUSED static inline ${T} fsh_mul_${fn}(${T} a, ${T} b) {`,
           `  if (b != 0 && a > (${T})(${spec.maxExpr} / b)) fsh_panic("integer overflow");`,
-          `  return (${T})(a * b);`,
+          `  return ${uMulExpr};`,
           `}`,
           `FSH_MAYBE_UNUSED static inline ${T} fsh_div_${fn}(${T} a, ${T} b) {`,
           `  if (b == 0) fsh_panic("division by zero");`,
@@ -679,15 +753,15 @@ function emitPrelude(overflowChecks: boolean): string {
           `  return (${T})(a % b);`,
           `}`,
           `FSH_MAYBE_UNUSED static inline ${T} fsh_shl_${fn}(${T} a, ${T} b) {`,
-          `  if (b >= ${spec.bits}) fsh_panic("shift overflow");`,
+          `  if (b >= ${spec.bitsExpr}) fsh_panic("shift overflow");`,
           `  return (${T})(a << (unsigned)b);`,
           `}`,
           `FSH_MAYBE_UNUSED static inline ${T} fsh_shr_${fn}(${T} a, ${T} b) {`,
-          `  if (b >= ${spec.bits}) fsh_panic("shift overflow");`,
+          `  if (b >= ${spec.bitsExpr}) fsh_panic("shift overflow");`,
           `  return (${T})(a >> (unsigned)b);`,
           `}`,
           `FSH_MAYBE_UNUSED static inline ${T} fsh_ushr_${fn}(${T} a, ${T} b) {`,
-          `  if (b >= ${spec.bits}) fsh_panic("shift overflow");`,
+          `  if (b >= ${spec.bitsExpr}) fsh_panic("shift overflow");`,
           `  return (${T})(a >> (unsigned)b);`,
           `}`,
         ]);
@@ -695,7 +769,7 @@ function emitPrelude(overflowChecks: boolean): string {
         pushAll(lines, [
           `FSH_MAYBE_UNUSED static inline ${T} fsh_add_${fn}(${T} a, ${T} b) { return (${T})(a + b); }`,
           `FSH_MAYBE_UNUSED static inline ${T} fsh_sub_${fn}(${T} a, ${T} b) { return (${T})(a - b); }`,
-          `FSH_MAYBE_UNUSED static inline ${T} fsh_mul_${fn}(${T} a, ${T} b) { return (${T})(a * b); }`,
+          `FSH_MAYBE_UNUSED static inline ${T} fsh_mul_${fn}(${T} a, ${T} b) { return ${uMulExpr}; }`,
           `FSH_MAYBE_UNUSED static inline ${T} fsh_div_${fn}(${T} a, ${T} b) {`,
           `  if (b == 0) fsh_panic("division by zero");`,
           `  return (${T})(a / b);`,
@@ -705,13 +779,13 @@ function emitPrelude(overflowChecks: boolean): string {
           `  return (${T})(a % b);`,
           `}`,
           `FSH_MAYBE_UNUSED static inline ${T} fsh_shl_${fn}(${T} a, ${T} b) {`,
-          `  return (${T})(a << ((unsigned)b & ${(spec.bits - 1) as i64}u));`,
+          `  return (${T})(a << ((unsigned)b & ${spec.maskExpr}));`,
           `}`,
           `FSH_MAYBE_UNUSED static inline ${T} fsh_shr_${fn}(${T} a, ${T} b) {`,
-          `  return (${T})(a >> ((unsigned)b & ${(spec.bits - 1) as i64}u));`,
+          `  return (${T})(a >> ((unsigned)b & ${spec.maskExpr}));`,
           `}`,
           `FSH_MAYBE_UNUSED static inline ${T} fsh_ushr_${fn}(${T} a, ${T} b) {`,
-          `  return (${T})(a >> ((unsigned)b & ${(spec.bits - 1) as i64}u));`,
+          `  return (${T})(a >> ((unsigned)b & ${spec.maskExpr}));`,
           `}`,
         ]);
       }
@@ -767,6 +841,9 @@ class CEmitter {
   labelCounter: usize = 0;
   localNames = new Map<LocalId, string>();
   localTypes = new Map<LocalId, Type>();
+  // Locals captured by-ref by any reachable closure are heap-boxed so escaping closures stay valid.
+  capturedByRefLocals = new Set<LocalId>();
+  boxedPtrNames = new Map<LocalId, string>();
   jumpTargets = new Map<usize, JumpLabels>();
   usedLabels = new Set<string>();
   pipeTopics: string[] = [];
@@ -1053,6 +1130,7 @@ class CEmitter {
         pushAll(this.typeDecls, [
           `typedef struct ${name} {\n  ${elemC} *data;\n  size_t len;\n  size_t cap;\n} ${name};`,
           `FSH_MAYBE_UNUSED static inline ${name} ${name}_new(size_t cap) {`,
+          `  if (cap > SIZE_MAX / sizeof(${elemC})) fsh_panic("allocation overflow");`,
           `  ${name} a;`,
           `  a.len = 0;`,
           `  a.cap = cap;`,
@@ -1061,7 +1139,9 @@ class CEmitter {
           `}`,
           `FSH_MAYBE_UNUSED static inline void ${name}_push(${name} *a, ${elemC} v) {`,
           `  if (a->len == a->cap) {`,
+          `    if (a->cap > SIZE_MAX / 2) fsh_panic("allocation overflow");`,
           `    size_t nc = a->cap == 0 ? 4 : a->cap * 2;`,
+          `    if (nc > SIZE_MAX / sizeof(${elemC})) fsh_panic("allocation overflow");`,
           `    a->data = (${elemC} *)fsh_realloc(a->data, nc * sizeof(${elemC}));`,
           `    a->cap = nc;`,
           `  }`,
@@ -1126,6 +1206,16 @@ class CEmitter {
       const ret = r.returns;
       const sig = this.closureSig(params, ret, at);
       return sig.name;
+    }
+
+    if (r.kind === "dyn") {
+      const iface = this.typing().rec(r.of);
+      if (iface.fields.length === 0 && iface.methods.length === 1) {
+        const params = iface.methods[0]!.params.clone();
+        const ret = iface.methods[0]!.returns;
+        const sig = this.closureSig(params, ret, at);
+        return sig.name;
+      }
     }
 
     throw this.unsupported(`type kind '${r.kind}'`, at);
@@ -1258,9 +1348,27 @@ class CEmitter {
   emit(this: Mut<this>): string {
     const mainId = this.collectReachable();
 
-    // Assign C names to all reachable instances first.
+    // Assign C names to all reachable instances first, and record all locals captured by-ref
+    // by any reachable closure so they can be heap-boxed for safe escaping closures.
     for (let i: usize = 0; i < this.reachable.length; i++) {
-      this.fnName(this.reachable[i]!);
+      const id = this.reachable[i]!;
+      this.fnName(id);
+      const caps =
+        this.inst(id).captures === undefined
+          ? undefined
+          : this.inst(id).captures.clone();
+      if (caps !== undefined) {
+        let capIdx: usize = 0;
+        for (const [innerLocal, outerTarget] of caps!) {
+          const byRef =
+            outerTarget === "this" ||
+            this.isCaptureByRef(id, innerLocal, capIdx);
+          capIdx++;
+          if (byRef && outerTarget !== "this") {
+            this.capturedByRefLocals.add(outerTarget as LocalId);
+          }
+        }
+      }
     }
 
     // Emit function bodies into `fnBodies` and forward declarations into `fnDecls`.
@@ -1406,6 +1514,7 @@ class CEmitter {
     this.labelCounter = 0;
     this.localNames = new Map<LocalId, string>();
     this.localTypes = new Map<LocalId, Type>();
+    this.boxedPtrNames = new Map<LocalId, string>();
     this.jumpTargets = new Map<usize, JumpLabels>();
     this.usedLabels = new Set<string>();
     this.pipeTopics = [];
@@ -1481,6 +1590,7 @@ class CEmitter {
             const locType = this.checked.tables.arenas.localOf(innerLocal)!.type;
             this.localTypes.set(innerLocal, locType);
             if (byRef) {
+              this.boxedPtrNames.set(innerLocal, `_cenv->c_${innerLocal}`);
               this.localNames.set(innerLocal, `(*_cenv->c_${innerLocal})`);
             } else {
               this.localNames.set(innerLocal, `(_cenv->c_${innerLocal})`);
@@ -1510,10 +1620,23 @@ class CEmitter {
           const locType = this.checked.tables.arenas.localOf(localId!)!.type;
           const pTypeC = this.cValueType(locType, pSpan);
           const pName = `p_${cIdent(locName)}_${localId}`;
-          this.localNames.set(localId!, pName);
-          this.localTypes.set(localId!, locType);
           cParams.push(`${pTypeC} ${pName}`);
           unusedSuppress.push(`(void)${pName};`);
+          this.localTypes.set(localId!, locType);
+          if (
+            this.capturedByRefLocals.has(localId!) &&
+            !this.isRefType(locType)
+          ) {
+            const boxName = `box_${cIdent(locName)}_${localId}`;
+            this.boxedPtrNames.set(localId!, boxName);
+            this.localNames.set(localId!, `(*${boxName})`);
+            unusedSuppress.push(
+              `${pTypeC} *${boxName} = (${pTypeC} *)fsh_alloc(sizeof(${pTypeC}));`,
+            );
+            unusedSuppress.push(`*${boxName} = ${pName};`);
+          } else {
+            this.localNames.set(localId!, pName);
+          }
         } else {
           const pt =
             this.currentHir.typeOf(p.pattern.id) ??
@@ -1790,14 +1913,16 @@ class CEmitter {
       }
     }
 
-    // Closure -> FunctionType (identical fat pointer struct!)
+    // Closure -> FunctionType / callable DynType (identical fat pointer struct!)
     if (
       typeof uf !== "string" &&
       typeof ut !== "string" &&
       (this.typing().rec(uf).kind === "closure" ||
-        this.typing().rec(uf).kind === "function") &&
+        this.typing().rec(uf).kind === "function" ||
+        this.typing().rec(uf).kind === "dyn") &&
       (this.typing().rec(ut).kind === "closure" ||
-        this.typing().rec(ut).kind === "function")
+        this.typing().rec(ut).kind === "function" ||
+        this.typing().rec(ut).kind === "dyn")
     ) {
       return val;
     }
@@ -2049,7 +2174,25 @@ class CEmitter {
         stmtLocal;
       if (localId === undefined) return;
       const locType = this.checked.tables.arenas.localOf(localId!)!.type;
+      const locName = this.checked.tables.arenas.localOf(localId!)!.name;
       const cT = this.cValueType(locType, dSpan);
+      if (this.capturedByRefLocals.has(localId!) && !this.isRefType(locType)) {
+        const boxName = `box_${cIdent(locName)}_${localId}`;
+        this.boxedPtrNames.set(localId!, boxName);
+        this.localNames.set(localId!, `(*${boxName})`);
+        this.localTypes.set(localId!, locType);
+        this.push(`${cT} *${boxName} = (${cT} *)fsh_alloc(sizeof(${cT}));`);
+        if (d.init !== undefined) {
+          const raw = this.emitExpr(d.init!);
+          const exprT = this.exprType(d.init!);
+          const coerced = this.coerce(raw, exprT, locType, dSpan);
+          this.push(`*${boxName} = ${coerced};`);
+        } else {
+          this.push(`memset(${boxName}, 0, sizeof(${cT}));`);
+        }
+        this.push(`(void)${boxName};`);
+        return;
+      }
       const name = this.localName(localId!);
       if (d.init !== undefined) {
         const raw = this.emitExpr(d.init!);
@@ -2170,8 +2313,7 @@ class CEmitter {
     }
 
     if (pat.kind === "default") {
-      this.bindPatternDecl(pat.target, srcExpr, srcType);
-      return;
+      throw this.unsupported("default values in destructuring patterns", pSpan);
     }
 
     throw this.unsupported(`destructuring pattern '${pat.kind}'`, pSpan);
@@ -2906,10 +3048,17 @@ class CEmitter {
         } else {
           const outerLocal = outerTarget as LocalId;
           const outerName = this.localName(outerLocal);
+          const outerT = this.checked.tables.arenas.localOf(outerLocal)!.type;
           if (byRef) {
-            this.push(`${envTmp}->c_${innerLocal} = &(${outerName});`);
+            if (this.boxedPtrNames.has(outerLocal)) {
+              const bp = this.boxedPtrNames.get(outerLocal)!;
+              this.push(`${envTmp}->c_${innerLocal} = ${bp};`);
+            } else if (this.isRefType(outerT)) {
+              this.push(`${envTmp}->c_${innerLocal} = ${outerName};`);
+            } else {
+              this.push(`${envTmp}->c_${innerLocal} = &(${outerName});`);
+            }
           } else {
-            const outerT = this.checked.tables.arenas.localOf(outerLocal)!.type;
             const innerT = this.checked.tables.arenas.localOf(innerLocal)!.type;
             const coerced = this.coerce(outerName, outerT, innerT, at);
             this.push(`${envTmp}->c_${innerLocal} = ${coerced};`);
@@ -3074,6 +3223,8 @@ class CEmitter {
     const eSpan = sp(e.start, e.end);
     const objVal = this.emitExpr(e.object);
     const rawObjT = this.exprType(e.object);
+    const isPtr =
+      e.object.kind === "this" || this.isRefType(this.unwrapType(rawObjT));
     const objT = this.derefType(rawObjT);
     const resT = this.exprType(e);
     if (typeof objT === "string" || this.typing().rec(objT).kind !== "union") {
@@ -3085,34 +3236,41 @@ class CEmitter {
     const outTmp = this.freshTemp();
     const objC = this.cType(objT, eSpan);
     const resC = this.cValueType(resT, eSpan);
-    this.push(`${objC} ${srcTmp} = ${objVal};`);
+    this.push(`${objC} ${srcTmp} = ${isPtr ? `(*(${objVal}))` : objVal};`);
     this.push(`${resC} ${outTmp};`);
     this.push(`memset(&${outTmp}, 0, sizeof(${outTmp}));`);
+    this.push(`switch (${srcTmp}.tag) {`);
+    this.indent++;
     if (nullIdx >= 0) {
-      this.push(`if (${srcTmp}.tag == ${nullIdx}u) {`);
+      this.push(`case ${nullIdx}u: {`);
       this.indent++;
       const nullVal = this.coerce("((uint8_t)0)", "null", resT, eSpan);
       this.push(`${outTmp} = ${nullVal};`);
-      this.indent--;
-      this.push("} else {");
-      this.indent++;
-      for (let i: usize = 0; i < members.length; i++) {
-        if ((i as i64) === nullIdx) continue;
-        const m = members[i]!;
-        const fa = this.readFieldExpr(
-          `${srcTmp}.u.v${i}`,
-          m,
-          e.name,
-          false,
-          eSpan,
-        );
-        const coerced = this.coerce(fa.expr, fa.type, resT, eSpan);
-        this.push(`${outTmp} = ${coerced};`);
-        break;
-      }
+      this.push("break;");
       this.indent--;
       this.push("}");
     }
+    for (let i: usize = 0; i < members.length; i++) {
+      if ((i as i64) === nullIdx) continue;
+      const m = members[i]!;
+      this.push(`case ${i}u: {`);
+      this.indent++;
+      const fa = this.readFieldExpr(
+        `${srcTmp}.u.v${i}`,
+        m,
+        e.name,
+        false,
+        eSpan,
+      );
+      const coerced = this.coerce(fa.expr, fa.type, resT, eSpan);
+      this.push(`${outTmp} = ${coerced};`);
+      this.push("break;");
+      this.indent--;
+      this.push("}");
+    }
+    this.push('default: fsh_panic("invalid union tag");');
+    this.indent--;
+    this.push("}");
     return outTmp;
   }
 
@@ -3265,14 +3423,18 @@ class CEmitter {
             : this.emitExpr(e.object);
       if (typeof uObj !== "string" && this.typing().rec(uObj).kind === "array") {
         const idxVal = this.emitExpr(e.index);
+        const idxTmp = this.freshTemp();
+        this.push(`int64_t ${idxTmp} = (int64_t)(${idxVal});`);
         const op = isPtr ? "->" : ".";
-        return `(${base})${op}data[fsh_bounds((int64_t)(${idxVal}), (${base})${op}len)]`;
+        return `(${base})${op}data[fsh_bounds(${idxTmp}, (${base})${op}len)]`;
       }
       if (typeof uObj !== "string" && this.typing().rec(uObj).kind === "fixed") {
         const size = this.typing().rec(uObj as FixedType).size;
         const idxVal = this.emitExpr(e.index);
+        const idxTmp = this.freshTemp();
+        this.push(`int64_t ${idxTmp} = (int64_t)(${idxVal});`);
         const op = isPtr ? "->" : ".";
-        return `(${base})${op}data[fsh_bounds((int64_t)(${idxVal}), ${size})]`;
+        return `(${base})${op}data[fsh_bounds(${idxTmp}, ${size})]`;
       }
       if (typeof uObj !== "string" && this.typing().rec(uObj).kind === "object") {
         if (e.index.kind === "int") {
@@ -3430,6 +3592,10 @@ class CEmitter {
         }
       }
 
+      if (e.args.length < paramTypes.length) {
+        throw this.unsupported("omitted default arguments", eSpan);
+      }
+
       for (let i: usize = 0; i < e.args.length; i++) {
         const argExpr: Ref<Expr> = e.args[i]!;
         const av = this.emitExpr(argExpr);
@@ -3460,13 +3626,14 @@ class CEmitter {
       if (builtin !== undefined) return builtin!;
     }
 
-    // 7. Indirect call through a closure / function value.
+    // 7. Indirect call through a closure / function / callable dyn value.
     const rawCalleeT = this.exprType(e.callee);
     const calleeT = this.derefType(rawCalleeT);
     if (
       typeof calleeT !== "string" &&
       (this.typing().rec(calleeT).kind === "closure" ||
-        this.typing().rec(calleeT).kind === "function")
+        this.typing().rec(calleeT).kind === "function" ||
+        this.typing().rec(calleeT).kind === "dyn")
     ) {
       const calleeVal = this.emitExpr(e.callee);
       const calleeC = this.cType(calleeT, eSpan);
@@ -3482,9 +3649,19 @@ class CEmitter {
       } else if (cr.kind === "function") {
         paramTypes = cr.params.clone();
         retType = cr.returns;
+      } else if (cr.kind === "dyn") {
+        const iface = this.typing().rec(cr.of);
+        if (iface.methods.length === 1) {
+          paramTypes = iface.methods[0]!.params.clone();
+          retType = iface.methods[0]!.returns;
+        }
       }
 
       let cArgs: string[] = [`${fnTmp}._env`];
+      if (e.args.length < paramTypes.length) {
+        throw this.unsupported("omitted default arguments", eSpan);
+      }
+
       for (let i: usize = 0; i < e.args.length; i++) {
         const argExpr: Ref<Expr> = e.args[i]!;
         const av = this.emitExpr(argExpr);
@@ -3525,11 +3702,17 @@ class CEmitter {
       if (m === "abs" && e.args.length === 1) {
         const av = this.emitExpr(e.args[0]!);
         const at = this.unwrapType(this.exprType(e.args[0]!));
+        const uRes = this.unwrapType(resT);
         const tmp = this.freshTemp();
         const cT = this.cType(resT, eSpan);
         const coerced = this.coerce(av, at, resT, eSpan);
         this.push(`${cT} ${tmp} = ${coerced};`);
-        return `(${tmp} < 0 ? (${cT})(-${tmp}) : ${tmp})`;
+        const spec = intSpecOf(uRes);
+        if (spec !== undefined) {
+          if (!spec.signed) return tmp;
+          return `(${tmp} < 0 ? fsh_neg_${spec.fish}(${tmp}) : ${tmp})`;
+        }
+        return `(${tmp} < 0.0 ? -${tmp} : (${tmp} == 0.0 ? 0.0 : ${tmp}))`;
       }
       if ((m === "min" || m === "max") && e.args.length === 2) {
         const a = this.emitExpr(e.args[0]!);
@@ -3547,23 +3730,15 @@ class CEmitter {
       }
       if (m === "floor" && e.args.length === 1) {
         const av = this.emitExpr(e.args[0]!);
-        const ta = this.freshTemp();
-        const ti = this.freshTemp();
-        this.push(`double ${ta} = (double)(${av});`);
-        this.push(`int64_t ${ti} = (int64_t)${ta};`);
-        return `((double)(${ta} < (double)${ti} ? ${ti} - 1 : ${ti}))`;
+        return `fsh_floor((double)(${av}))`;
       }
       if (m === "ceil" && e.args.length === 1) {
         const av = this.emitExpr(e.args[0]!);
-        const ta = this.freshTemp();
-        const ti = this.freshTemp();
-        this.push(`double ${ta} = (double)(${av});`);
-        this.push(`int64_t ${ti} = (int64_t)${ta};`);
-        return `((double)(${ta} > (double)${ti} ? ${ti} + 1 : ${ti}))`;
+        return `fsh_ceil((double)(${av}))`;
       }
       if (m === "trunc" && e.args.length === 1) {
         const av = this.emitExpr(e.args[0]!);
-        return `((double)(int64_t)(${av}))`;
+        return `fsh_trunc((double)(${av}))`;
       }
       return undefined;
     }
@@ -3578,13 +3753,16 @@ class CEmitter {
       const sv = this.emitExpr(callee.object);
       const sExpr = isPtr ? `(*(${sv}))` : sv;
       if (m === "slice" || m === "substring") {
+        const sTmp = this.freshTemp();
+        this.push(`fsh_str ${sTmp} = ${sExpr};`);
         const a0 =
           e.args.length > 0 ? `(int64_t)(${this.emitExpr(e.args[0]!)})` : "0";
         const a1 =
           e.args.length > 1
             ? `(int64_t)(${this.emitExpr(e.args[1]!)})`
-            : `(int64_t)(${sExpr}).len`;
-        return `fsh_str_slice(${sExpr}, ${a0}, ${a1})`;
+            : `(int64_t)${sTmp}.len`;
+        const helper = m === "substring" ? "fsh_str_substring" : "fsh_str_slice";
+        return `${helper}(${sTmp}, ${a0}, ${a1})`;
       }
       if (m === "charAt" && e.args.length >= 1) {
         const a0 = `(int64_t)(${this.emitExpr(e.args[0]!)})`;
@@ -3872,6 +4050,7 @@ class CEmitter {
     const eSpan = sp(e.start, e.end);
     const val = this.emitExpr(e.expr);
     const rawFromT = this.exprType(e.expr);
+    const isPtr = this.isRefType(this.unwrapType(rawFromT));
     const fromT = this.derefType(rawFromT);
     const toT = this.exprType(e);
     if (typeof fromT !== "string" && this.typing().rec(fromT).kind === "union") {
@@ -3881,14 +4060,14 @@ class CEmitter {
       if (nullIdx >= 0 && targetIdx >= 0) {
         const tmp = this.freshTemp();
         const fromC = this.cType(uFrom, eSpan);
-        this.push(`${fromC} ${tmp} = ${val};`);
+        this.push(`${fromC} ${tmp} = ${isPtr ? `(*(${val}))` : val};`);
         this.push(
           `if (${tmp}.tag == ${nullIdx}u) fsh_panic("unwrapped null value");`,
         );
         return `${tmp}.u.v${targetIdx}`;
       }
     }
-    return this.coerce(val, fromT, toT, eSpan);
+    return this.coerce(isPtr ? `(*(${val}))` : val, fromT, toT, eSpan);
   }
 
   /** @throws {CompileError} */
@@ -3946,8 +4125,10 @@ class CEmitter {
     const rawT = this.exprType(e.operand);
     const t = this.unwrapType(rawT);
     const cT = this.cType(t, eSpan);
+    const ptrTmp = this.freshTemp();
     const oldTmp = this.freshTemp();
-    this.push(`${cT} ${oldTmp} = ${lval};`);
+    this.push(`${cT} *${ptrTmp} = &(${lval});`);
+    this.push(`${cT} ${oldTmp} = *${ptrTmp};`);
     const spec = intSpecOf(t);
     let nextVal: string;
     if (spec !== undefined) {
@@ -3957,8 +4138,8 @@ class CEmitter {
     } else {
       nextVal = e.op === "++" ? `(${oldTmp} + 1.0)` : `(${oldTmp} - 1.0)`;
     }
-    this.push(`${lval} = ${nextVal};`);
-    return e.prefix ? lval : oldTmp;
+    this.push(`*${ptrTmp} = ${nextVal};`);
+    return e.prefix ? `(*${ptrTmp})` : oldTmp;
   }
 
   /** @throws {CompileError} */
@@ -4024,7 +4205,10 @@ class CEmitter {
         const sl = intSpecOf(ul);
         const sr = intSpecOf(ur);
         if (sl !== undefined && sr !== undefined && sl.signed !== sr.signed) {
-          return `(((int64_t)(${lActual})) ${cOp} ((int64_t)(${rActual})))`;
+          const cmp = sl.signed
+            ? `fsh_cmp_i64_u64((int64_t)(${lActual}), (uint64_t)(${rActual}))`
+            : `fsh_cmp_i64_u64((int64_t)(${rActual}), (uint64_t)(${lActual}))`;
+          return `(${cmp} ${cOp} 0)`;
         }
       }
       return `((${lActual}) ${cOp} (${rActual}))`;
@@ -4069,10 +4253,17 @@ class CEmitter {
       const outTmp = this.freshTemp();
       const lv = this.emitExpr(e.left);
       const lt = this.exprType(e.left);
+      const ul = this.derefType(lt);
       const lc = this.coerce(lv, lt, resT, eSpan);
       this.push(`${resC} ${outTmp} = ${lc};`);
       const cond =
-        this.derefType(lt) === "boolean" ? outTmp : `((bool)(${outTmp}))`;
+        ul === "boolean"
+          ? outTmp
+          : ul === "string"
+            ? `((${outTmp}).len != 0)`
+            : isNumeric(ul)
+              ? `((${outTmp}) != 0)`
+              : `((bool)(${outTmp}))`;
       this.push(op === "&&" ? `if (${cond}) {` : `if (!(${cond})) {`);
       this.indent++;
       const rv = this.emitExpr(e.right);
@@ -4088,6 +4279,7 @@ class CEmitter {
     if (op === "??") {
       const lv = this.emitExpr(e.left);
       const rawLt = this.exprType(e.left);
+      const isLeftPtr = this.isRefType(this.unwrapType(rawLt));
       const lt = this.derefType(rawLt);
       const resC = this.cValueType(resT, eSpan);
       const outTmp = this.freshTemp();
@@ -4096,36 +4288,43 @@ class CEmitter {
         const nullIdx = this.unionMemberIndex(uLeft, "null");
         const srcTmp = this.freshTemp();
         const uLeftC = this.cType(uLeft, eSpan);
-        this.push(`${uLeftC} ${srcTmp} = ${lv};`);
+        this.push(`${uLeftC} ${srcTmp} = ${isLeftPtr ? `(*(${lv}))` : lv};`);
         this.push(`${resC} ${outTmp};`);
         this.push(`memset(&${outTmp}, 0, sizeof(${outTmp}));`);
+        const members = this.typing().rec(uLeft).members.clone();
+        this.push(`switch (${srcTmp}.tag) {`);
+        this.indent++;
         if (nullIdx >= 0) {
-          this.push(`if (${srcTmp}.tag == ${nullIdx}u) {`);
+          this.push(`case ${nullIdx}u: {`);
           this.indent++;
           const rv = this.emitExpr(e.right);
           const rc = this.coerce(rv, this.exprType(e.right), resT, eSpan);
           this.push(`${outTmp} = ${rc};`);
-          this.indent--;
-          this.push("} else {");
-          this.indent++;
-          const members = this.typing().rec(uLeft).members.clone();
-          for (let i: usize = 0; i < members.length; i++) {
-            if ((i as i64) === nullIdx) continue;
-            const mc = this.coerce(
-              `${srcTmp}.u.v${i}`,
-              members[i]!,
-              resT,
-              eSpan,
-            );
-            this.push(`${outTmp} = ${mc};`);
-            break;
-          }
+          this.push("break;");
           this.indent--;
           this.push("}");
-          return outTmp;
         }
+        for (let i: usize = 0; i < members.length; i++) {
+          if ((i as i64) === nullIdx) continue;
+          this.push(`case ${i}u: {`);
+          this.indent++;
+          const mc = this.coerce(
+            `${srcTmp}.u.v${i}`,
+            members[i]!,
+            resT,
+            eSpan,
+          );
+          this.push(`${outTmp} = ${mc};`);
+          this.push("break;");
+          this.indent--;
+          this.push("}");
+        }
+        this.push('default: fsh_panic("invalid union tag");');
+        this.indent--;
+        this.push("}");
+        return outTmp;
       }
-      return this.coerce(lv, lt, resT, eSpan);
+      return this.coerce(isLeftPtr ? `(*(${lv}))` : lv, lt, resT, eSpan);
     }
 
     const lv = this.emitExpr(e.left);
@@ -4164,7 +4363,18 @@ class CEmitter {
       const sl = intSpecOf(ul);
       const sr = intSpecOf(ur);
       if (sl !== undefined && sr !== undefined && sl.signed !== sr.signed) {
-        return `(((int64_t)(${lv})) ${op} ((int64_t)(${rv})))`;
+        if (sl.signed) {
+          return `(fsh_cmp_i64_u64((int64_t)(${lv}), (uint64_t)(${rv})) ${op} 0)`;
+        }
+        const flipped =
+          op === "<"
+            ? ">"
+            : op === "<="
+              ? ">="
+              : op === ">"
+                ? "<"
+                : "<=";
+        return `(fsh_cmp_i64_u64((int64_t)(${rv}), (uint64_t)(${lv})) ${flipped} 0)`;
       }
       return `((${lv}) ${op} (${rv}))`;
     }
@@ -4319,50 +4529,55 @@ class CEmitter {
       return lval;
     }
 
-    // Compound assignment.
+    // Compound assignment: bind lvalue address into a temp pointer so side-effecting
+    // target expressions (e.g. `arr[f()] += 1`) are evaluated strictly once.
     const ut = this.unwrapType(targetT);
+    const targetC = this.cType(ut, eSpan);
+    const ptrTmp = this.freshTemp();
+    this.push(`${targetC} *${ptrTmp} = &(${lval});`);
+
     if (e.op === "+=" && ut === "string") {
       const rs = this.toStrExpr(rhsVal, rhsT, sp(e.value.start, e.value.end));
-      this.push(`${lval} = fsh_str_concat(${lval}, ${rs});`);
-      return lval;
+      this.push(`*${ptrTmp} = fsh_str_concat(*${ptrTmp}, ${rs});`);
+      return `(*${ptrTmp})`;
     }
 
     const spec = intSpecOf(ut);
     if (spec !== undefined) {
       const b = `((${spec.cType})(${rhsVal}))`;
       let next: string;
-      if (e.op === "+=") next = `fsh_add_${spec.fish}(${lval}, ${b})`;
-      else if (e.op === "-=") next = `fsh_sub_${spec.fish}(${lval}, ${b})`;
-      else if (e.op === "*=") next = `fsh_mul_${spec.fish}(${lval}, ${b})`;
-      else if (e.op === "/=") next = `fsh_div_${spec.fish}(${lval}, ${b})`;
-      else if (e.op === "%=") next = `fsh_mod_${spec.fish}(${lval}, ${b})`;
-      else if (e.op === "<<=") next = `fsh_shl_${spec.fish}(${lval}, ${b})`;
-      else if (e.op === ">>=") next = `fsh_shr_${spec.fish}(${lval}, ${b})`;
-      else if (e.op === ">>>=") next = `fsh_ushr_${spec.fish}(${lval}, ${b})`;
+      if (e.op === "+=") next = `fsh_add_${spec.fish}(*${ptrTmp}, ${b})`;
+      else if (e.op === "-=") next = `fsh_sub_${spec.fish}(*${ptrTmp}, ${b})`;
+      else if (e.op === "*=") next = `fsh_mul_${spec.fish}(*${ptrTmp}, ${b})`;
+      else if (e.op === "/=") next = `fsh_div_${spec.fish}(*${ptrTmp}, ${b})`;
+      else if (e.op === "%=") next = `fsh_mod_${spec.fish}(*${ptrTmp}, ${b})`;
+      else if (e.op === "<<=") next = `fsh_shl_${spec.fish}(*${ptrTmp}, ${b})`;
+      else if (e.op === ">>=") next = `fsh_shr_${spec.fish}(*${ptrTmp}, ${b})`;
+      else if (e.op === ">>>=")
+        next = `fsh_ushr_${spec.fish}(*${ptrTmp}, ${b})`;
       else if (e.op === "&=")
-        next = `((${spec.cType})(((${spec.uType})${lval}) & ((${spec.uType})${b})))`;
+        next = `((${spec.cType})(((${spec.uType})(*${ptrTmp})) & ((${spec.uType})${b})))`;
       else if (e.op === "|=")
-        next = `((${spec.cType})(((${spec.uType})${lval}) | ((${spec.uType})${b})))`;
+        next = `((${spec.cType})(((${spec.uType})(*${ptrTmp})) | ((${spec.uType})${b})))`;
       else if (e.op === "^=")
-        next = `((${spec.cType})(((${spec.uType})${lval}) ^ ((${spec.uType})${b})))`;
+        next = `((${spec.cType})(((${spec.uType})(*${ptrTmp})) ^ ((${spec.uType})${b})))`;
       else throw this.unsupported(`compound assignment '${e.op}'`, eSpan);
-      this.push(`${lval} = ${next};`);
-      return lval;
+      this.push(`*${ptrTmp} = ${next};`);
+      return `(*${ptrTmp})`;
     }
 
     if (isFloat(ut)) {
-      const cT = this.cType(ut, eSpan);
-      const b = `((${cT})(${rhsVal}))`;
-      if (e.op === "+=") this.push(`${lval} = (${lval} + ${b});`);
-      else if (e.op === "-=") this.push(`${lval} = (${lval} - ${b});`);
-      else if (e.op === "*=") this.push(`${lval} = (${lval} * ${b});`);
-      else if (e.op === "/=") this.push(`${lval} = (${lval} / ${b});`);
+      const b = `((${targetC})(${rhsVal}))`;
+      if (e.op === "+=") this.push(`*${ptrTmp} = (*${ptrTmp} + ${b});`);
+      else if (e.op === "-=") this.push(`*${ptrTmp} = (*${ptrTmp} - ${b});`);
+      else if (e.op === "*=") this.push(`*${ptrTmp} = (*${ptrTmp} * ${b});`);
+      else if (e.op === "/=") this.push(`*${ptrTmp} = (*${ptrTmp} / ${b});`);
       else if (e.op === "%=")
         this.push(
-          `${lval} = ((${cT})fsh_fmod((double)${lval}, (double)${b}));`,
+          `*${ptrTmp} = ((${targetC})fsh_fmod((double)(*${ptrTmp}), (double)${b}));`,
         );
       else throw this.unsupported(`float compound assignment '${e.op}'`, eSpan);
-      return lval;
+      return `(*${ptrTmp})`;
     }
 
     throw this.unsupported(`assignment operator '${e.op}'`, eSpan);
@@ -4563,10 +4778,18 @@ class CEmitter {
             failLabel,
           );
         } else {
-          this.emitIfGoto(
-            `(int64_t)(${subjExpr}) < ${info.low}LL || (int64_t)(${subjExpr}) > ${info.high}LL`,
-            failLabel,
-          );
+          const spec = intSpecOf(uSubj);
+          if (spec !== undefined && !spec.signed) {
+            this.emitIfGoto(
+              `(uint64_t)(${subjExpr}) < ${info.low}ULL || (uint64_t)(${subjExpr}) > ${info.high}ULL`,
+              failLabel,
+            );
+          } else {
+            this.emitIfGoto(
+              `(int64_t)(${subjExpr}) < ${info.low}LL || (int64_t)(${subjExpr}) > ${info.high}LL`,
+              failLabel,
+            );
+          }
         }
         return;
       }

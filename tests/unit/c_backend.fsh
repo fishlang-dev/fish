@@ -87,10 +87,20 @@ function assertParity(
       assert(false, `failed to write ${cPath}: ${e.message}`);
     }
 
-    // Compile emitted C with strict C11 + -Wall -Wextra -Werror (zero warnings allowed).
+    // Compile emitted C with strict C11 + -Wall -Wextra -Werror + UBSan (zero warnings, zero UB).
     const cc = spawnSync(
       "clang",
-      ["-std=c11", "-Wall", "-Wextra", "-Werror", cPath, "-o", cBin],
+      [
+        "-std=c11",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-fsanitize=undefined",
+        "-fno-sanitize-recover=undefined",
+        cPath,
+        "-o",
+        cBin,
+      ],
       { cwd: dir },
     );
     const ccErr = text(cc.stderr);
@@ -127,10 +137,14 @@ function assertParity(
 test("cIdent and cStringLit produce safe C11 identifiers and literals", () => {
   same(cIdent("foo"), "foo", "plain identifier");
   same(cIdent("int"), "v_int", "reserved C keyword");
+  same(cIdent("v_int"), "v_v_int", "v_ prefix avoids collision with keyword");
+  assert(cIdent("int") !== cIdent("v_int"), "no collision between int and v_int");
   same(cIdent("fsh_x"), "v_fsh_x", "fsh_ prefix avoided");
   const lit = cStringLit('hi\n"there"\\');
   same(lit.lit, '"hi\\n\\"there\\"\\\\"', "escaped string literal");
   assert(lit.byteLen === 11, "byte length matches UTF-8 bytes");
+  const trigraph = cStringLit("a??/b??!c");
+  same(trigraph.lit, '"a\\?\\?/b\\?\\?!c"', "trigraph question marks escaped");
 });
 
 test("CLI command metadata exposes --emit-c on build", () => {
@@ -433,4 +447,112 @@ function main() {
   } finally {
     removed(dir);
   }
+});
+
+test("escaping closures and Ref<T> + mutable captures pass UBSan", () => {
+  const src = `function makeAdder(base: i64) {
+  return move (x: i64): i64 => base + x;
+}
+
+function accumulate(step: Ref<i64>, times: i64): i64 {
+  let total: i64 = 0;
+  const bump = (): void => {
+    total += step;
+  };
+  for (let i: i64 = 0; i < times; i++) {
+    bump();
+  }
+  return total;
+}
+
+function main() {
+  const add10 = makeAdder(10);
+  const add100 = makeAdder(100);
+  const s: i64 = 7;
+  console.log(add10(5), add100(23), accumulate(s, 4));
+}
+`;
+  assertParity("escaping_closure", src);
+});
+
+test("i8/i16 negative shifts, i16/u16 release multiply, and Math edge cases pass UBSan", () => {
+  const shiftAndMathSrc = `function main() {
+  const a: i8 = -16;
+  const b: i16 = -256;
+  const s8: i8 = a >> 2;
+  const s16: i16 = b >> 3;
+  const big: f64 = 1e20;
+  console.log(s8, s16);
+  console.log(Math.floor(-2.3), Math.ceil(-2.3), Math.trunc(-2.7));
+  console.log(Math.floor(big) === big, Math.ceil(big) === big, Math.trunc(big) === big);
+  console.log(Math.abs(-42), Math.abs(-3.5));
+}
+`;
+  assertParity("shifts_math_edge", shiftAndMathSrc, false, true);
+
+  const mulWrapSrc = `function mulI16(a: i16, b: i16): i16 {
+  return a * b;
+}
+
+function mulU16(a: u16, b: u16): u16 {
+  return a * b;
+}
+
+function main() {
+  const x: i16 = 30000;
+  const y: i16 = 30000;
+  const u: u16 = 65535;
+  const v: u16 = 65535;
+  console.log(mulI16(x, y), mulU16(u, v));
+}
+`;
+  assertParity("mul16_release_wrap", mulWrapSrc, true, false);
+});
+
+test("trigraphs, substring semantics, side-effect single evaluation, and multi-member unions match native", () => {
+  const src = `type A = { kind: "a"; val: i64 };
+type B = { kind: "b"; val: i64 };
+
+function pickVal(x: A | B | null): i64 {
+  return x?.val ?? -1;
+}
+
+function pickUnion(x: i64 | string | null): i64 | string {
+  return x ?? "none";
+}
+
+function main() {
+  const tri = "a??/b??!c??=d";
+  const sub = "abcdef";
+  console.log(tri, sub.substring(4, 1), sub.substring(-5, 3));
+
+  let calls: i64 = 0;
+  let arr: i64[] = [10, 20, 30];
+  const nextIdx = (): usize => {
+    const idx = calls as usize;
+    calls += 1;
+    return idx;
+  };
+  const prev = arr[nextIdx()]++;
+  arr[nextIdx()] += 5;
+
+  const makeStr = (): string => {
+    calls += 1;
+    return "hello";
+  };
+  const sliced = makeStr().slice(2);
+  console.log(prev, arr[0], arr[1], calls, sliced);
+
+  const a: A | B | null = { kind: "a", val: 7 };
+  const b: A | B | null = { kind: "b", val: 9 };
+  const n: A | B | null = null;
+  console.log(pickVal(a), pickVal(b), pickVal(n));
+
+  const u1: i64 | string | null = 42;
+  const u2: i64 | string | null = "hi";
+  const u3: i64 | string | null = null;
+  console.log(pickUnion(u1), pickUnion(u2), pickUnion(u3));
+}
+`;
+  assertParity("edge_semantics", src);
 });
