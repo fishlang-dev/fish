@@ -1,4 +1,5 @@
 import { checkStack } from "./compilation.fsh";
+import { soaElementClass } from "./soa.fsh";
 import { stdModuleAt, writtenSpan } from "./program.fsh";
 import { inherited, instantiated, shownName } from "./classes.fsh";
 import { openParam } from "./typefns.fsh";
@@ -1734,6 +1735,14 @@ export class Expressions<C extends Context> implements Union<C> {
             a.start,
             a.end,
           );
+        if (soaElementClass(this.typing(), inner) !== undefined)
+          throw catalogued(
+            "E1006",
+            "expr.soaDataPtr",
+            [callee.name, this.typing().show(held)],
+            a.start,
+            a.end,
+          );
         return {
           type: this.ctx.tables().typing.pointerType(rec.element, mutable),
           what: `'${callee.name}'`,
@@ -1754,6 +1763,14 @@ export class Expressions<C extends Context> implements Union<C> {
           "E1006",
           "expr.dataPtrFloat16",
           [callee.name],
+          a.start,
+          a.end,
+        );
+      if (soaElementClass(this.typing(), inner) !== undefined)
+        throw catalogued(
+          "E1006",
+          "expr.soaDataPtr",
+          [callee.name, this.typing().show(held)],
           a.start,
           a.end,
         );

@@ -8,6 +8,7 @@ import type { Expr, MatchArm, Pattern, Stmt, SwitchCase } from "./parser.fsh";
 import { cloneExpr } from "./rebuild.fsh";
 import { walk } from "./nodes.fsh";
 import { ARRAY, DYN, Conversions } from "./layout.fsh";
+import { soaElementClass, soaFields } from "./soa.fsh";
 import { bindings, made, type PatternInfo } from "./match.fsh";
 import { dispatchOf, HASHED_ARMS, i32Text, type Dispatch } from "./perfect.fsh";
 import {
@@ -1813,12 +1814,14 @@ export class Statements<H extends CodegenHost> {
           }
         }
         const type = this.host.valueType(s.right) as ArrayType;
+        const soaLoop = soaElementClass(this.host.tables.typing, type);
+        const arrLlvm = soaLoop !== undefined ? this.host.llvm(type) : ARRAY;
         const local = this.host.resolved(s.left as Stmt);
         this.host.scopes.push({ transient: false, held: [] });
         // The array, and the position reached, live in slots: a generator's loop may stop at a
         // `yield` and go on in a later call.
         const [held, counter] = [
-          this.loopSlot(s, 0, ARRAY),
+          this.loopSlot(s, 0, arrLlvm),
           this.loopSlot(s, 1, "i64"),
         ];
         // In a generator, the frame says whether the loop owns its array.
@@ -1826,18 +1829,18 @@ export class Statements<H extends CodegenHost> {
         const chosen = this.loopChosen(s, s.right);
         if (chosen !== undefined) {
           const v = this.host.temp();
-          this.host.emit(`${v} = load ${ARRAY}, ptr ${chosen}`);
-          this.host.emit(`store ${ARRAY} ${v}, ptr ${held}`);
+          this.host.emit(`${v} = load ${arrLlvm}, ptr ${chosen}`);
+          this.host.emit(`store ${arrLlvm} ${v}, ptr ${held}`);
         } else if (
           kept !== undefined
             ? this.host.kindOf(kept) === "array"
             : loopOwns(this.host.tables, this.host.current, s.right)
         ) {
           this.transfers().own(held, type);
-          const line = `store ${ARRAY} ${this.transfers().owned(s.right)}, ptr ${held}`;
+          const line = `store ${arrLlvm} ${this.transfers().owned(s.right)}, ptr ${held}`;
           this.host.emit(line);
         } else {
-          const line2 = `store ${ARRAY} ${this.host.value(s.right, false)}, ptr ${held}`;
+          const line2 = `store ${arrLlvm} ${this.host.value(s.right, false)}, ptr ${held}`;
           this.host.emit(line2);
         }
         this.transfers().settle();
@@ -1859,8 +1862,12 @@ export class Statements<H extends CodegenHost> {
           this.host.temp(),
         ];
         this.host.emit(`${i} = load i64, ptr ${counter}`);
-        this.host.emit(`${array} = load ${ARRAY}, ptr ${held}`);
-        this.host.emit(`${length} = extractvalue ${ARRAY} ${array}, 1`);
+        this.host.emit(`${array} = load ${arrLlvm}, ptr ${held}`);
+        if (soaLoop !== undefined) {
+          this.host.emit(`${length} = extractvalue ${arrLlvm} ${array}, 0, 1`);
+        } else {
+          this.host.emit(`${length} = extractvalue ${ARRAY} ${array}, 1`);
+        }
         this.host.emit(`${more} = icmp ult i64 ${i}, ${length}`);
         this.host.emit(`br i1 ${more}, label %${loop}, label %${end}`);
         this.host.startBlock(loop);
@@ -1874,57 +1881,99 @@ export class Statements<H extends CodegenHost> {
         const slot2 = this.slot(local);
         const part2 = this.host.loc(local).type;
         this.transfers().own(slot2, part2);
-        const at = this.host.temp();
-        this.host.emit(`${data} = extractvalue ${ARRAY} ${array}, 0`);
-        const halfLoop =
-          this.host.tables.typing.typedName(type) === "Float16Array";
-        this.host.emit(
-          `${at} = getelementptr ${halfLoop ? "half" : this.host.llvm(this.host.tables.typing.rec(type).element)}, ptr ${data}, i64 ${i}`,
-        );
-        // A reference element is itself the loop's value; any other reference borrows the slot.
         const part6 = this.host.loc(local).type;
-        if (
-          this.host.isRef(part6) &&
-          !this.host.isRef(this.host.tables.typing.rec(type).element)
-        ) {
-          if (halfLoop) {
-            const [h, bits, v] = [
+        if (soaLoop !== undefined) {
+          const clsLlvm = this.host.llvm(soaLoop);
+          const fields = soaFields(this.host.tables.typing, soaLoop);
+          let assembled = "undef";
+          for (let k: usize = 0; k < fields.length; k++) {
+            const f: Ref<Field> = fields[k]!;
+            const fLlvm = this.host.llvm(f.type);
+            const [colData, colSlot, colVal, nextVal] = [
+              this.host.temp(),
               this.host.temp(),
               this.host.temp(),
               this.host.temp(),
             ];
-            const tmp = this.host.alloca("double");
-            this.host.emit(`${h} = load half, ptr ${at}`);
-            this.host.emit(`${bits} = bitcast half ${h} to i16`);
             this.host.emit(
-              `${v} = call double @fsh_rt_f16_to_f64(i16 ${bits})`,
+              `${colData} = extractvalue ${arrLlvm} ${array}, ${k}, 0`,
             );
-            this.host.emit(`store double ${v}, ptr ${tmp}`);
+            this.host.emit(
+              `${colSlot} = getelementptr ${fLlvm}, ptr ${colData}, i64 ${i}`,
+            );
+            this.host.emit(`${colVal} = load ${fLlvm}, ptr ${colSlot}`);
+            const path = this.host.tables.typing
+              .fieldPath(soaLoop, f.name)
+              .join(", ");
+            this.host.emit(
+              `${nextVal} = insertvalue ${clsLlvm} ${assembled}, ${fLlvm} ${colVal}, ${path}`,
+            );
+            assembled = nextVal;
+          }
+          if (
+            this.host.isRef(part6) &&
+            !this.host.isRef(this.host.tables.typing.rec(type).element)
+          ) {
+            const tmp = this.host.alloca(clsLlvm);
+            this.host.emit(`store ${clsLlvm} ${assembled}, ptr ${tmp}`);
             const localSlot = this.slot(local);
             this.host.emit(`store ptr ${tmp}, ptr ${localSlot}`);
           } else {
-            const line3 = `store ptr ${at}, ptr ${this.slot(local)}`;
-            this.host.emit(line3);
+            const line4 = `store ${this.host.llvm(part6)} ${this.copied(assembled, this.host.tables.typing.rec(type).element)}, ptr ${this.slot(local)}`;
+            this.host.emit(line4);
           }
         } else {
-          let v: string;
-          if (halfLoop) {
-            const [h, bits] = [this.host.temp(), this.host.temp()];
-            v = this.host.temp();
-            this.host.emit(`${h} = load half, ptr ${at}`);
-            this.host.emit(`${bits} = bitcast half ${h} to i16`);
-            this.host.emit(
-              `${v} = call double @fsh_rt_f16_to_f64(i16 ${bits})`,
-            );
+          const at = this.host.temp();
+          this.host.emit(`${data} = extractvalue ${ARRAY} ${array}, 0`);
+          const halfLoop =
+            this.host.tables.typing.typedName(type) === "Float16Array";
+          this.host.emit(
+            `${at} = getelementptr ${halfLoop ? "half" : this.host.llvm(this.host.tables.typing.rec(type).element)}, ptr ${data}, i64 ${i}`,
+          );
+          // A reference element is itself the loop's value; any other reference borrows the slot.
+          if (
+            this.host.isRef(part6) &&
+            !this.host.isRef(this.host.tables.typing.rec(type).element)
+          ) {
+            if (halfLoop) {
+              const [h, bits, v] = [
+                this.host.temp(),
+                this.host.temp(),
+                this.host.temp(),
+              ];
+              const tmp = this.host.alloca("double");
+              this.host.emit(`${h} = load half, ptr ${at}`);
+              this.host.emit(`${bits} = bitcast half ${h} to i16`);
+              this.host.emit(
+                `${v} = call double @fsh_rt_f16_to_f64(i16 ${bits})`,
+              );
+              this.host.emit(`store double ${v}, ptr ${tmp}`);
+              const localSlot = this.slot(local);
+              this.host.emit(`store ptr ${tmp}, ptr ${localSlot}`);
+            } else {
+              const line3 = `store ptr ${at}, ptr ${this.slot(local)}`;
+              this.host.emit(line3);
+            }
           } else {
-            v = this.host.temp();
-            this.host.emit(
-              `${v} = load ${this.host.llvm(this.host.tables.typing.rec(type).element)}, ptr ${at}`,
-            );
+            let v: string;
+            if (halfLoop) {
+              const [h, bits] = [this.host.temp(), this.host.temp()];
+              v = this.host.temp();
+              this.host.emit(`${h} = load half, ptr ${at}`);
+              this.host.emit(`${bits} = bitcast half ${h} to i16`);
+              this.host.emit(
+                `${v} = call double @fsh_rt_f16_to_f64(i16 ${bits})`,
+              );
+            } else {
+              v = this.host.temp();
+              this.host.emit(
+                `${v} = load ${this.host.llvm(this.host.tables.typing.rec(type).element)}, ptr ${at}`,
+              );
+            }
+            const part7 = this.host.loc(local).type;
+            const line4 = `store ${this.host.llvm(part7)} ${this.copied(v, this.host.tables.typing.rec(type).element)}, ptr ${this.slot(local)}`;
+            this.host.emit(line4);
           }
-          const part7 = this.host.loc(local).type;
-          const line4 = `store ${this.host.llvm(part7)} ${this.copied(v, this.host.tables.typing.rec(type).element)}, ptr ${this.slot(local)}`;
-          this.host.emit(line4);
         }
         for (const each of s.body) this.host.statement(each);
         this.transfers().drop(this.host.scopes.length - 1);

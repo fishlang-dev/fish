@@ -2,6 +2,7 @@ import { type InstanceId, type LocalId } from "./arenas.fsh";
 import { type Crossing } from "./rust.fsh";
 import type { Expr, Span } from "./parser.fsh";
 import { ARRAY, Conversions, literalOf } from "./layout.fsh";
+import { soaElementClass, soaFieldIndex } from "./soa.fsh";
 import {
   type SharedType,
   bare,
@@ -606,6 +607,31 @@ export class Invocation<H extends CodegenHost> {
       return this.host.convert(size, "usize", get7);
     }
     if (sharedRec?.kind === "array") {
+      const soa = soaElementClass(this.host.tables.typing, shared);
+      if (soa !== undefined) {
+        const soaTy = this.host.llvm(shared);
+        if (e.name === "capacity") {
+          const arr = whole(this.host);
+          const cap = this.host.temp();
+          this.host.emit(`${cap} = extractvalue ${soaTy} ${arr}, 0, 2`);
+          const get8 = this.host.typeAt(e)!;
+          return this.host.convert(cap, "usize", get8);
+        }
+        if (e.name === "length") {
+          const arr = whole(this.host);
+          const length = this.host.temp();
+          this.host.emit(`${length} = extractvalue ${soaTy} ${arr}, 0, 1`);
+          const get8 = this.host.typeAt(e)!;
+          return this.host.convert(length, "usize", get8);
+        }
+        const colIdx = soaFieldIndex(this.host.tables.typing, soa, e.name)!;
+        const at = this.host.receiver(e.object, false);
+        const colPtr = this.host.temp();
+        this.host.emit(
+          `${colPtr} = getelementptr ${soaTy}, ptr ${at}, i32 0, i32 ${colIdx}`,
+        );
+        return colPtr;
+      }
       const arr = whole(this.host);
       if (e.name === "capacity") {
         const [cap, len, isStatic, effective] = [

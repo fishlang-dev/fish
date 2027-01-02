@@ -1153,6 +1153,10 @@ To fix it, remove or invert the offending import, move shared types or helpers i
     title:
       "an invalid @client island: must decorate a non-generic synchronous component function with JSON-serializable props",
   },
+  E1128: {
+    title:
+      "an invalid @kernel function: one with unsupported GPU parameter or return types, heap allocation, strings, closures, exceptions, syscalls, or recursion",
+  },
 
   W0001: {
     title: "unused binding",

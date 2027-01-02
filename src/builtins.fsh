@@ -1,4 +1,5 @@
 import { collection } from "./typefns.fsh";
+import { soaElementClass } from "./soa.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
 import type {
@@ -2347,6 +2348,14 @@ export class Builtins<C extends Context> {
     const held = isRefType(this.typing(), array)
       ? this.typing().rec(array).to
       : array;
+    if (soaElementClass(this.typing(), held) !== undefined)
+      throw catalogued(
+        "E0801",
+        "expr.soaSpreadUnsupported",
+        [this.typing().show(held)],
+        x.start,
+        x.end,
+      );
     const lowered = this.ctx.tables().typing.lowerKeepingBrands(held);
     if (isRefType(this.typing(), array))
       this.ctx.coercions().set(x.value, lowered);

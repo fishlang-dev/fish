@@ -35,6 +35,7 @@ import {
 import { hostKey, unpacked } from "./stage0.fsh";
 
 const ROOT = resolve(import.meta.dir, "..");
+const BUNDLED_STD_IMAGE_REL = join("share", "fishc", "std.fshimg");
 
 function fail(message: string): never {
   console.error(`release: ${message}`);
@@ -332,6 +333,18 @@ async function pack(
   run("cp", [join(tree, "LICENSE-MIT"), join(tree, "LICENSE-APACHE"), stage]);
   const bundled = bundleRuntimeObjects(packedBin, stage);
   console.log(`bundled ${bundled} runtime object(s) in ${BUNDLED_RUNTIME_REL}`);
+  const stdImageOut = join(stage, BUNDLED_STD_IMAGE_REL);
+  const emittedStd = spawnSync(
+    packedBin,
+    ["emit-std-image", "-o", stdImageOut],
+    { cwd: ROOT, encoding: "utf8" },
+  );
+  if (emittedStd.status !== 0 || !existsSync(stdImageOut)) {
+    fail(
+      `packed fishc couldn't emit std check image at ${stdImageOut}: ${emittedStd.stderr.trim()}`,
+    );
+  }
+  console.log(emittedStd.stdout.trim());
   const tarball = join(dist, `${name}.tar.gz`);
   run("tar", ["-czf", tarball, "-C", dist, name]);
   rmSync(stage, { recursive: true, force: true });
@@ -364,8 +377,11 @@ function verifyTarball(tarball: string, name: string): void throws IoError {
         readdirSync(runtimeDir).some(
           (f) => f.startsWith("runtime-") && f.endsWith(".o"),
         );
+      const stdImagePath = join(dir, name, BUNDLED_STD_IMAGE_REL);
       if (!hasRuntimeObj) {
         err = `packed tarball has no runtime-*.o under ${BUNDLED_RUNTIME_REL}`;
+      } else if (!existsSync(stdImagePath)) {
+        err = `packed tarball is missing bundled std check image at ${BUNDLED_STD_IMAGE_REL}`;
       } else {
         const bin = join(dir, name, "bin", "fishc");
         const cache = join(dir, "cache");

@@ -1,3 +1,4 @@
+import assert from "std:assert";
 import type { Expr, Span, Stmt } from "./parser.fsh";
 import type { Arenas, InstanceId, LocalId } from "./arenas.fsh";
 import { statementsOf } from "./arenas.fsh";
@@ -9,8 +10,10 @@ import { madeConst } from "./startup.fsh";
 import { made } from "./match.fsh";
 import { innerOf, membersOf, partOf } from "./places.fsh";
 import {
+  type ClassType,
   type ClosureType,
   type DynType,
+  type Field,
   type FixedType,
   type FutureType,
   bare,
@@ -36,6 +39,12 @@ import {
   NEWEST,
 } from "./emit.fsh";
 import { rustClassOf } from "./rust.fsh";
+import {
+  soaColumnType,
+  soaElementClass,
+  soaFieldIndex,
+  soaFields,
+} from "./soa.fsh";
 import { Transfers } from "./transfers.fsh";
 import { Futures } from "./futures.fsh";
 import { Dynamic } from "./dynamic.fsh";
@@ -343,6 +352,18 @@ export class Arrays<H extends CodegenHost> {
   }
 
   dropArray(this: Mut<this>, type: ArrayType): string {
+    const soa = soaElementClass(this.host.tables.typing, type);
+    if (soa !== undefined) {
+      const soaTy = this.host.llvm(type);
+      const fields = soaFields(this.host.tables.typing, soa);
+      for (let k: usize = 0; k < fields.length; k++) {
+        const col = this.host.temp();
+        this.host.emit(`${col} = extractvalue ${soaTy} %v, ${k}`);
+        const colType = soaColumnType(this.host.tables.typing, soa, k);
+        this.host.dispose(col, colType);
+      }
+      return "%v";
+    }
     const [data, length] = [this.host.temp(), this.host.temp()];
     this.host.emit(`${data} = extractvalue ${ARRAY} %v, 0`);
     this.host.emit(`${length} = extractvalue ${ARRAY} %v, 1`);
@@ -442,6 +463,28 @@ export class Arrays<H extends CodegenHost> {
 
   // In an array's copy function: a new buffer just long enough, holding a copy of each element.
   copyArray(this: Mut<this>, type: ArrayType): string {
+    const soa = soaElementClass(this.host.tables.typing, type);
+    if (soa !== undefined) {
+      const soaTy = this.host.llvm(type);
+      const fields = soaFields(this.host.tables.typing, soa);
+      let out = "undef";
+      let madeCols: { v: string; type: Type }[] = [];
+      for (let k: usize = 0; k < fields.length; k++) {
+        const col = this.host.temp();
+        this.host.emit(`${col} = extractvalue ${soaTy} %v, ${k}`);
+        const colType = soaColumnType(this.host.tables.typing, soa, k);
+        const copied = this.host.copied(col, colType);
+        this.host.pending.push({ v: copied, type: colType });
+        madeCols.push({ v: copied, type: colType });
+        const next = this.host.temp();
+        this.host.emit(
+          `${next} = insertvalue ${soaTy} ${out}, ${ARRAY} ${copied}, ${k}`,
+        );
+        out = next;
+      }
+      for (const m of madeCols) this.transfers().unpend(m.v, m.type);
+      return out;
+    }
     const [data, length, copy] = [
       this.host.temp(),
       this.host.temp(),
@@ -2593,12 +2636,356 @@ export class Arrays<H extends CodegenHost> {
 
   // `push` moves its argument in at the end, growing the buffer when full; `pop` takes the last
   // element out as an Option, empty when there is none. Both work on the array where it lives.
+  // Evaluates a `@soa` array expression and its index, bounds-checking against column 0's length.
+  private soaEvaluatedIndex(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "index" }>>,
+    type: ArrayType,
+  ): { arr: string; index: string; soaTy: string } {
+    const soaTy = this.host.llvm(type);
+    let index = this.host.fixed.get(e.index);
+    let arr: string;
+    if (index === undefined && !this.host.lendable(e.object, false)) {
+      arr = this.host.value(e.object, false);
+      index = this.host.value(e.index, false);
+    } else {
+      if (index === undefined) index = this.host.value(e.index, false);
+      arr = this.host.value(e.object, false);
+    }
+    const length = this.host.temp();
+    this.host.emit(`${length} = extractvalue ${soaTy} ${arr}, 0, 1`);
+    if (!this.host.proven.has(e.id))
+      this.host.bounds(
+        length,
+        index,
+        { start: e.start, end: e.end },
+        (this.host.tables.restStarts.get(e.object) ?? 0) as i64,
+      );
+    return { arr, index, soaTy };
+  }
+
+  // Assembles a `@soa` class instance value by gathering field `k` from column `k` at `index`.
+  soaLoadElement(
+    this: Mut<this>,
+    soaTy: string,
+    cls: ClassType,
+    arrVal: string,
+    indexVal: string,
+  ): string {
+    const clsLlvm = this.host.llvm(cls);
+    const fields = soaFields(this.host.tables.typing, cls);
+    let whole = "undef";
+    for (let k: usize = 0; k < fields.length; k++) {
+      const f: Ref<Field> = fields[k]!;
+      const fLlvm = this.host.llvm(f.type);
+      const [data, slot, val, next] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+      ];
+      this.host.emit(`${data} = extractvalue ${soaTy} ${arrVal}, ${k}, 0`);
+      this.host.emit(
+        `${slot} = getelementptr ${fLlvm}, ptr ${data}, i64 ${indexVal}`,
+      );
+      this.host.emit(`${val} = load ${fLlvm}, ptr ${slot}`);
+      const path = this.host.tables.typing.fieldPath(cls, f.name).join(", ");
+      this.host.emit(
+        `${next} = insertvalue ${clsLlvm} ${whole}, ${fLlvm} ${val}, ${path}`,
+      );
+      whole = next;
+    }
+    return whole;
+  }
+
+  // Evaluates `arr[i]` on a `@soa` array, bounds-checking `i` and assembling the element value.
+  soaIndexLoad(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "index" }>>,
+    type: ArrayType,
+    cls: ClassType,
+  ): string {
+    const { arr, index, soaTy } = this.soaEvaluatedIndex(e, type);
+    return this.soaLoadElement(soaTy, cls, arr, index);
+  }
+
+  // Address of `arr[i].fieldName` inside column `k` of a `@soa` array, after bounds-checking `i`.
+  soaFieldPtr(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "index" }>>,
+    fieldName: string,
+    _write: boolean,
+  ): string {
+    const type = this.host.valueType(e.object) as ArrayType;
+    const cls = soaElementClass(this.host.tables.typing, type)!;
+    const colIdx = soaFieldIndex(this.host.tables.typing, cls, fieldName)!;
+    const fields = soaFields(this.host.tables.typing, cls);
+    const fLlvm = this.host.llvm(fields[colIdx]!.type);
+    const { arr, index, soaTy } = this.soaEvaluatedIndex(e, type);
+    const [data, slot] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${data} = extractvalue ${soaTy} ${arr}, ${colIdx}, 0`);
+    this.host.emit(
+      `${slot} = getelementptr ${fLlvm}, ptr ${data}, i64 ${index}`,
+    );
+    return slot;
+  }
+
+  // Builds a `@soa` array literal by scattering each element's fields into its column arrays.
+  soaArrayLiteral(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "array" }>>,
+    type: ArrayType,
+    cls: ClassType,
+  ): string {
+    if (e.elements.length === 0) return "zeroinitializer";
+    const soaTy = this.host.llvm(type);
+    const clsLlvm = this.host.llvm(cls);
+    const fields = soaFields(this.host.tables.typing, cls);
+    const values = this.transfers().delivered((cg) =>
+      e.elements.map((x) => {
+        const owned = new Transfers(cg).owned(x!);
+        return new Transfers(cg).hand(owned, cls);
+      }),
+    );
+    const out = this.host.alloca(soaTy);
+    this.host.emit(`store ${soaTy} zeroinitializer, ptr ${out}`);
+    for (const v of values) {
+      for (let k: usize = 0; k < fields.length; k++) {
+        const f: Ref<Field> = fields[k]!;
+        const path = this.host.tables.typing.fieldPath(cls, f.name).join(", ");
+        const [fv, colAt] = [this.host.temp(), this.host.temp()];
+        this.host.emit(`${fv} = extractvalue ${clsLlvm} ${v}, ${path}`);
+        this.host.emit(
+          `${colAt} = getelementptr ${soaTy}, ptr ${out}, i32 0, i32 ${k}`,
+        );
+        this.appended(colAt, f.type, fv, false);
+      }
+    }
+    const res = this.host.temp();
+    this.host.emit(`${res} = load ${soaTy}, ptr ${out}`);
+    return res;
+  }
+
+  // Method calls on a `@soa` array: `col`, `push`, `pop`, `reserve`, `shrinkToFit`, `reverse`, `at`.
+  private soaArrayCall(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    callee: Ref<Extract<Expr, { kind: "member" }>>,
+    type: ArrayType,
+    cls: ClassType,
+    at: string,
+  ): string | undefined {
+    const soaTy = this.host.llvm(type);
+    const clsLlvm = this.host.llvm(cls);
+    const fields = soaFields(this.host.tables.typing, cls);
+    if (callee.name === "col") {
+      const arg: Ref<Expr> = e.args[0]!;
+      const fieldName = arg.kind === "string" ? arg.value : "";
+      const colIdx = soaFieldIndex(this.host.tables.typing, cls, fieldName)!;
+      const colPtr = this.host.temp();
+      this.host.emit(
+        `${colPtr} = getelementptr ${soaTy}, ptr ${at}, i32 0, i32 ${colIdx}`,
+      );
+      return colPtr;
+    }
+    if (callee.name === "push") {
+      const owned = this.transfers().owned(e.args[0]!);
+      for (let k: usize = 0; k < fields.length; k++) {
+        const f: Ref<Field> = fields[k]!;
+        const path = this.host.tables.typing.fieldPath(cls, f.name).join(", ");
+        const [fv, colAt] = [this.host.temp(), this.host.temp()];
+        this.host.emit(`${fv} = extractvalue ${clsLlvm} ${owned}, ${path}`);
+        this.host.emit(
+          `${colAt} = getelementptr ${soaTy}, ptr ${at}, i32 0, i32 ${k}`,
+        );
+        this.appended(colAt, f.type, fv, false);
+      }
+      return undefined;
+    }
+    if (callee.name === "reserve") {
+      const count = this.host.value(e.args[0]!, false);
+      const panicLoc = this.host.panicAt({ start: e.start, end: e.end });
+      for (let k: usize = 0; k < fields.length; k++) {
+        const f: Ref<Field> = fields[k]!;
+        const colAt = this.host.temp();
+        this.host.emit(
+          `${colAt} = getelementptr ${soaTy}, ptr ${at}, i32 0, i32 ${k}`,
+        );
+        const line = `call void @fsh_rt_array_grow(ptr ${colAt}, i64 ${count}, i64 ${this.bytes(f.type, "1")}, ptr ${panicLoc})`;
+        this.transfers().unwinding(line);
+      }
+      return undefined;
+    }
+    if (callee.name === "shrinkToFit") {
+      for (let k: usize = 0; k < fields.length; k++) {
+        const f: Ref<Field> = fields[k]!;
+        const colAt = this.host.temp();
+        this.host.emit(
+          `${colAt} = getelementptr ${soaTy}, ptr ${at}, i32 0, i32 ${k}`,
+        );
+        const sz = this.bytes(f.type, "1");
+        this.host.emit(
+          `call void @fsh_rt_array_shrink(ptr ${colAt}, i64 ${sz})`,
+        );
+      }
+      return undefined;
+    }
+    if (callee.name === "reverse") {
+      for (let k: usize = 0; k < fields.length; k++) {
+        const f: Ref<Field> = fields[k]!;
+        const colAt = this.host.temp();
+        this.host.emit(
+          `${colAt} = getelementptr ${soaTy}, ptr ${at}, i32 0, i32 ${k}`,
+        );
+        const sz = this.bytes(f.type, "1");
+        this.host.emit(
+          `call void @fsh_rt_array_reverse(ptr ${colAt}, i64 ${sz})`,
+        );
+      }
+      return undefined;
+    }
+    if (callee.name === "at") {
+      const option = this.host.tables.typing.unionType([cls, "null"]);
+      const i = this.host.value(e.args[0]!, false);
+      const [lenAt, length, negative, fromEnd, kIdx, low, high, outside] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+      ];
+      this.host.emit(
+        `${lenAt} = getelementptr ${soaTy}, ptr ${at}, i32 0, i32 0, i32 1`,
+      );
+      this.host.emit(`${length} = load i64, ptr ${lenAt}`);
+      this.host.emit(`${negative} = icmp slt i64 ${i}, 0`);
+      this.host.emit(`${fromEnd} = add i64 ${length}, ${i}`);
+      this.host.emit(
+        `${kIdx} = select i1 ${negative}, i64 ${fromEnd}, i64 ${i}`,
+      );
+      this.host.emit(`${low} = icmp slt i64 ${kIdx}, 0`);
+      this.host.emit(`${high} = icmp sge i64 ${kIdx}, ${length}`);
+      this.host.emit(`${outside} = or i1 ${low}, ${high}`);
+      const [some, none, end] = [
+        this.host.label(),
+        this.host.label(),
+        this.host.label(),
+      ];
+      this.host.emit(`br i1 ${outside}, label %${none}, label %${some}`);
+      this.host.startBlock(some);
+      const arrVal = this.host.temp();
+      this.host.emit(`${arrVal} = load ${soaTy}, ptr ${at}`);
+      const v = this.soaLoadElement(soaTy, cls, arrVal, kIdx);
+      const copied = this.host.copied(v, cls);
+      const held = this.host.convert(copied, cls, option);
+      const someEnd = this.host.block;
+      this.host.emit(`br label %${end}`);
+      this.host.startBlock(none);
+      const nothing = this.host.convert("zeroinitializer", "null", option);
+      const noneEnd = this.host.block;
+      this.host.emit(`br label %${end}`);
+      this.host.startBlock(end);
+      const result = this.host.temp();
+      this.host.emit(
+        `${result} = phi ${this.host.llvm(option)} [ ${held}, %${someEnd} ], [ ${nothing}, %${noneEnd} ]`,
+      );
+      if (this.host.typed(e)) {
+        const get2 = this.host.typeAt(e)!;
+        return this.host.convert(result, option, get2);
+      }
+      this.host.pending.push({ v: result, type: option });
+      return result;
+    }
+    // `pop`: decrement every column's length and assemble the popped element.
+    if (callee.name !== "pop") {
+      assert(
+        false,
+        `internal error: unsupported @soa array method '${callee.name}'`,
+      );
+      return undefined;
+    }
+    const option = this.host.tables.typing.unionType([cls, "null"]);
+    const lenAt0 = this.host.temp();
+    this.host.emit(
+      `${lenAt0} = getelementptr ${soaTy}, ptr ${at}, i32 0, i32 0, i32 1`,
+    );
+    const [length, empty, some, none, end] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
+    this.host.emit(`${length} = load i64, ptr ${lenAt0}`);
+    this.host.emit(`${empty} = icmp eq i64 ${length}, 0`);
+    this.host.emit(`br i1 ${empty}, label %${none}, label %${some}`);
+    this.host.startBlock(some);
+    const last = this.host.temp();
+    this.host.emit(`${last} = sub i64 ${length}, 1`);
+    let whole = "undef";
+    for (let k: usize = 0; k < fields.length; k++) {
+      const f: Ref<Field> = fields[k]!;
+      const fLlvm = this.host.llvm(f.type);
+      const [colLenAt, colDataAt, data, slot, val, next] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+      ];
+      this.host.emit(
+        `${colLenAt} = getelementptr ${soaTy}, ptr ${at}, i32 0, i32 ${k}, i32 1`,
+      );
+      this.host.emit(`store i64 ${last}, ptr ${colLenAt}`);
+      this.host.emit(
+        `${colDataAt} = getelementptr ${soaTy}, ptr ${at}, i32 0, i32 ${k}, i32 0`,
+      );
+      this.host.emit(`${data} = load ptr, ptr ${colDataAt}`);
+      this.host.emit(
+        `${slot} = getelementptr ${fLlvm}, ptr ${data}, i64 ${last}`,
+      );
+      this.host.emit(`${val} = load ${fLlvm}, ptr ${slot}`);
+      const path = this.host.tables.typing.fieldPath(cls, f.name).join(", ");
+      this.host.emit(
+        `${next} = insertvalue ${clsLlvm} ${whole}, ${fLlvm} ${val}, ${path}`,
+      );
+      whole = next;
+    }
+    const held = this.host.convert(whole, cls, option);
+    const someEnd = this.host.block;
+    this.host.emit(`br label %${end}`);
+    this.host.startBlock(none);
+    const nothing = this.host.convert("zeroinitializer", "null", option);
+    const noneEnd = this.host.block;
+    this.host.emit(`br label %${end}`);
+    this.host.startBlock(end);
+    const result = this.host.temp();
+    this.host.emit(
+      `${result} = phi ${this.host.llvm(option)} [ ${held}, %${someEnd} ], [ ${nothing}, %${noneEnd} ]`,
+    );
+    if (this.host.typed(e)) {
+      const get2 = this.host.typeAt(e)!;
+      return this.host.convert(result, option, get2);
+    }
+    this.host.pending.push({ v: result, type: option });
+    return result;
+  }
+
   arrayCall(
     this: Mut<this>,
     e: Ref<Extract<Expr, { kind: "call" }>>,
     callee: Ref<Extract<Expr, { kind: "member" }>>,
   ): string | undefined {
     const type = this.host.valueType(callee.object) as ArrayType;
+    const soa = soaElementClass(this.host.tables.typing, type);
+    if (soa !== undefined) {
+      const at = this.host.receiver(callee.object, false);
+      return this.soaArrayCall(e, callee, type, soa, at);
+    }
     const half = this.isHalf(type);
     const t = this.storageType(type);
     const at = this.host.receiver(callee.object, false);
@@ -3236,6 +3623,7 @@ function eligibleStackArray(
   if (t === undefined) return false;
   const r = typing.recOf(t);
   if (r?.kind !== "array") return false;
+  if (soaElementClass(typing, t) !== undefined) return false;
   const coerced = hir.coercionOf(e.id);
   if (coerced !== undefined && coerced !== t) {
     if (!allowRefCoercion) return false;

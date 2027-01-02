@@ -3,6 +3,7 @@ import type { CompileError } from "./diag.fsh";
 import type { Expr, Param, Span, TypeNode, TypeParam } from "./parser.fsh";
 import { NodeMap, type Id } from "./nodes.fsh";
 import { IdSet } from "./idmap.fsh";
+import { NameInterner, NameMap, type NameId } from "./interner.fsh";
 import { cloneParam, cloneTypeNode, cloneTypeParam } from "./rebuild.fsh";
 
 // The checker's types: a primitive's name, or the id of a record in its program's arena, read
@@ -197,6 +198,7 @@ export type ClassRecord = {
   changesLate?: true;
   c?: true;
   cUnion?: true;
+  soa?: true;
   align?: usize;
   fieldSlots?: usize[];
   copy?: true;
@@ -1622,6 +1624,10 @@ function shuffledOrder(seed: u64, fields: Ref<Field[]>): usize[] {
 }
 
 export class Typing {
+  // Per-typing name interner for field names, symbols, and compiler identifiers.
+  names: NameInterner = new NameInterner();
+  // Cached NameId -> logical field index maps per type, cleared when type records change.
+  private fieldNameIndex = new TypeMap<Exclude<Type, string>, NameMap<usize>>();
   // Optional seed for shuffled-layout test mode; undefined uses size/alignment optimal order.
   layoutSeed?: u64;
   // Cached physical-to-logical field orders populated before codegen (empty during checking).
@@ -1745,6 +1751,7 @@ export class Typing {
     if (this.membersForCache.size > 0) this.membersForCache.clear();
     if (this.loweredBrands.size > 0) this.loweredBrands.clear();
     if (this.loweredBrandsPatterns.size > 0) this.loweredBrandsPatterns.clear();
+    if (this.fieldNameIndex.size > 0) this.fieldNameIndex.clear();
   }
 
   // The record of a type that isn't a primitive, or undefined for a primitive or no type.
@@ -1923,7 +1930,28 @@ export class Typing {
         case "union":
           parts = r.members.slice();
           break;
-        case "array":
+        case "array": {
+          let el: Type = r.element;
+          while (typeof el !== "string") {
+            const er = this.recRef(el);
+            if (er.kind === "brand") {
+              el = er.base;
+              continue;
+            }
+            if (
+              er.kind === "param" &&
+              er.concrete !== undefined &&
+              er.within !== true
+            ) {
+              el = er.concrete;
+              continue;
+            }
+            if (er.kind === "class" && er.soa === true) return t;
+            break;
+          }
+          parts = [r.element];
+          break;
+        }
         case "fixed":
           parts = [r.element];
           break;
@@ -2928,7 +2956,28 @@ export class Typing {
     if (r.kind === "param" && r.concrete !== undefined && r.within !== true)
       return this.layoutSizeAlign(r.concrete, memo, visiting, cycle);
     if (r.kind === "pattern") return [8, 8];
-    if (r.kind === "array") return [24, 8];
+    if (r.kind === "array") {
+      let el: Type = r.element;
+      while (typeof el !== "string") {
+        const er = this.recRef(el);
+        if (er.kind === "brand") {
+          el = er.base;
+          continue;
+        }
+        if (
+          er.kind === "param" &&
+          er.concrete !== undefined &&
+          er.within !== true
+        ) {
+          el = er.concrete;
+          continue;
+        }
+        if (er.kind === "class" && er.soa === true)
+          return [24 * this.storedFields(el).length, 8];
+        break;
+      }
+      return [24, 8];
+    }
     if (r.kind === "fixed") {
       const [bytes, align] = this.layoutSizeAlign(
         r.element,
@@ -3200,6 +3249,92 @@ export class Typing {
     for (let slot: usize = 0; slot < order.length; slot++)
       if (order[slot]! === index) return slot + baseOffset;
     return index + baseOffset;
+  }
+
+  // Interns a name into this typing's name table and returns its compact NameId.
+  internName(this: Mut<this>, name: string): NameId {
+    return this.names.intern(name);
+  }
+
+  // Looks up the NameId of `name` without inserting it.
+  lookupName(this: Ref<this>, name: string): NameId | undefined {
+    return this.names.lookup(name);
+  }
+
+  // Resolves `id` back to its string in this typing's name table.
+  nameOf(this: Ref<this>, id: NameId): string {
+    return this.names.text(id);
+  }
+
+  // Interns and returns the NameId of own field `index` on `t`.
+  fieldId(this: Mut<this>, t: Exclude<Type, string>, index: usize): NameId {
+    const name = this.recRef(t).fields[index]!.name;
+    return this.names.intern(name);
+  }
+
+  // Interns and returns the NameIds of all own fields of `t` in logical order.
+  fieldIds(this: Mut<this>, t: Exclude<Type, string>): NameId[] {
+    const fields = this.fieldsOf(t);
+    let out: NameId[] = [];
+    for (let i: usize = 0; i < fields.length; i++)
+      out.push(this.names.intern(fields[i]!.name));
+    return out;
+  }
+
+  // Populates the NameId -> logical field index cache for `t`.
+  indexFields(this: Mut<this>, t: Exclude<Type, string>): void {
+    const fields = this.fieldsOf(t);
+    let map = new NameMap<usize>();
+    for (let i: usize = 0; i < fields.length; i++) {
+      const id = this.names.intern(fields[i]!.name);
+      map.set(id, i);
+    }
+    this.fieldNameIndex.set(t, map);
+  }
+
+  // Returns the logical field index of own field `nameId` on `t`, or undefined if absent.
+  fieldIndexById(
+    this: Ref<this>,
+    t: Exclude<Type, string>,
+    nameId: NameId,
+  ): usize | undefined {
+    const cached = this.fieldNameIndex.getRef(t);
+    if (cached !== undefined) return cached!.get(nameId);
+    const target = this.names.tryText(nameId);
+    if (target === undefined) return undefined;
+    const fields: Ref<Field[]> = this.recRef(t).fields;
+    for (let i: usize = 0; i < fields.length; i++) {
+      if (fields[i]!.name === target) return i;
+    }
+    return undefined;
+  }
+
+  // Returns the physical LLVM struct slot of own field `nameId` on `t`, or undefined if absent.
+  // Matches `fieldSlot(t, logicalIndex)` across both canonical and reordered struct layouts.
+  fieldSlotById(
+    this: Ref<this>,
+    t: Exclude<Type, string>,
+    nameId: NameId,
+  ): usize | undefined {
+    const index = this.fieldIndexById(t, nameId);
+    if (index === undefined) return undefined;
+    return this.fieldSlot(t, index!);
+  }
+
+  // Returns the physical GEP path to field `nameId` through any embedded base classes.
+  fieldPathById(
+    this: Ref<this>,
+    t: Exclude<Type, string>,
+    nameId: NameId,
+  ): usize[] | undefined {
+    const slot = this.fieldSlotById(t, nameId);
+    if (slot !== undefined) return [slot!];
+    const r = this.recRef(t);
+    if (r.kind === "class" && r.base !== undefined) {
+      const parent = this.fieldPathById(r.base, nameId);
+      if (parent !== undefined) return [0, ...parent!];
+    }
+    return undefined;
   }
 
   // The indices that reach a field inside a value of `t`, through any embedded bases.
@@ -5197,7 +5332,28 @@ export class Typing {
         case "union":
           parts = r.members.slice();
           break;
-        case "array":
+        case "array": {
+          let el: Type = r.element;
+          while (typeof el !== "string") {
+            const er = this.recRef(el);
+            if (er.kind === "brand") {
+              el = er.base;
+              continue;
+            }
+            if (
+              er.kind === "param" &&
+              er.concrete !== undefined &&
+              er.within !== true
+            ) {
+              el = er.concrete;
+              continue;
+            }
+            if (er.kind === "class" && er.soa === true) return t;
+            break;
+          }
+          parts = [r.element];
+          break;
+        }
         case "fixed":
           parts = [r.element];
           break;
@@ -10722,6 +10878,8 @@ export class Typing {
   // maps empty since move checking never consults them.
   cloneForWorker(this: Ref<this>): Typing {
     let copy = new Typing();
+    copy.names = this.names.clone();
+    copy.fieldNameIndex = this.fieldNameIndex.clone();
     copy.layoutSeed = this.layoutSeed;
     copy.layoutOrders = this.layoutOrders.clone();
     copy.openWithin = this.openWithin;

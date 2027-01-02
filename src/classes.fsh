@@ -21,9 +21,11 @@ import {
   budgetMark,
   hasConstantTimeMark,
   hasSignalSafeMark,
+  hasSoaMark,
   hasNoAllocMark,
   hintsFromMarks,
   markNote,
+  soaExpr,
 } from "./parser.fsh";
 import {
   cloneExpr,
@@ -188,6 +190,20 @@ export function declareClass(
   if (classAlign !== undefined) {
     let r = tables.typing.rec(type);
     r.align = classAlign;
+    tables.typing.setRec(type, r);
+  }
+  if (hasSoaMark(node.marks)) {
+    const soaAt = soaExpr(node.marks);
+    const sStart = soaAt !== undefined ? soaAt.start : node.start;
+    const sEnd = soaAt !== undefined ? soaAt.end : node.end;
+    let r = tables.typing.rec(type);
+    if (r.c === true || r.cUnion === true)
+      throw catalogued("E1104", "classes.soaC", [], sStart, sEnd);
+    if (node.extends !== undefined)
+      throw catalogued("E1104", "classes.soaExtends", [], sStart, sEnd);
+    if (node.abstract)
+      throw catalogued("E1104", "classes.soaAbstract", [], sStart, sEnd);
+    r.soa = true;
     tables.typing.setRec(type, r);
   }
   const json: JsonAttributes[] =
@@ -358,6 +374,8 @@ export function declareClass(
     );
   if (d.methods.has(DISPOSE) && tables.typing.rec(type).copy === true)
     throw catalogued("E1104", "classes.copyDispose", [], node.start, node.end);
+  if (d.methods.has(DISPOSE) && tables.typing.rec(type).soa === true)
+    throw catalogued("E1104", "classes.soaDispose", [], node.start, node.end);
   if (d.methods.has(DISPOSE)) {
     let r = tables.typing.rec(type);
     r.disposes = true;
@@ -412,6 +430,16 @@ export function declareClass(
       add(d, cloneFieldDecl(f));
       properties.push(f);
     }
+  }
+  if (tables.typing.rec(type).soa === true && d.fields.length === 0) {
+    const soaAt = soaExpr(node.marks);
+    throw catalogued(
+      "E1104",
+      "classes.soaEmpty",
+      [],
+      soaAt !== undefined ? soaAt.start : node.start,
+      soaAt !== undefined ? soaAt.end : node.end,
+    );
   }
 
   for (const [field, f] of d.staticFields) {

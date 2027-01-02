@@ -114,6 +114,8 @@ export const ENGLISH: Record<string, string> = {
   "parser.constantTimeArg": "'@constantTime' takes no arguments",
   "parser.signalSafe": "'@signalSafe' marks a function, method, or 'declare function'",
   "parser.signalSafeArg": "'@signalSafe' takes no arguments",
+  "parser.kernel": "'@kernel' marks a top-level non-async function with a body",
+  "parser.kernelArg": "'@kernel' takes no arguments",
   "parser.noalloc": "'@noalloc' marks a function or method with a body",
   "parser.noallocArg": "'@noalloc' takes no arguments",
   "parser.contractArg": "'@{0}' takes one boolean expression, as in '@{0}(x > 0)'",
@@ -130,6 +132,28 @@ export const ENGLISH: Record<string, string> = {
   "parser.alignDuplicate": "a declaration takes at most one '@align'",
   "parser.alignTarget":
     "'@align' marks a class, a '@c union', or an instance field",
+  "parser.soaArg": "'@soa' takes no arguments",
+  "parser.soaDuplicate": "a class takes at most one '@soa'",
+  "parser.soaTarget": "'@soa' marks a class",
+  "classes.soaC": "a '@c' struct or union cannot be '@soa'",
+  "classes.soaExtends": "a '@soa' class cannot extend another class",
+  "classes.soaAbstract": "an abstract class cannot be '@soa'",
+  "classes.soaEmpty": "a '@soa' class must declare at least one instance field",
+  "classes.soaDispose": "a '@soa' class cannot declare '[Symbol.dispose]'",
+  "expr.soaBorrowElement":
+    "cannot borrow an element of '@soa' array '{0}' as a reference; fields live in separate column arrays (borrow a field like 'arr[i].field' or copy the element instead)",
+  "expr.soaMutForOf":
+    "cannot mutably iterate over '@soa' array '{0}'; fields live in separate column arrays (index elements by position and mutate fields like 'arr[i].field = ...' instead)",
+  "expr.soaDataPtr":
+    "'{0}' does not support '@soa' array '{1}' because its fields live in separate column arrays (use a field column like 'arr.field' instead)",
+  "expr.soaColArg":
+    "'col' takes one string literal naming a field of '{0}', as in 'arr.col(\"x\")'",
+  "expr.soaMethodUnsupported":
+    "array method '{0}' is not supported on '@soa' array '{1}'",
+  "expr.soaSpreadUnsupported":
+    "spread syntax is not supported on '@soa' array '{0}'; iterate and push elements instead",
+  "expr.soaPatternUnsupported":
+    "array pattern matching is not supported on '@soa' array '{0}'; index elements by position instead",
   "parser.cUnionRequiresC": "a 'union' declaration requires '@c'",
   "parser.cUnionImplements": "a '@c union' can't implement interfaces",
   "expr.abortAnySignals":
@@ -5226,6 +5250,40 @@ export const ENGLISH: Record<string, string> = {
     "'@signalSafe' function '{0}' may panic here ({1}); panics allocate, lock stderr, and unwind",
   "ss.lazy":
     "'@signalSafe' function '{0}' cannot read lazy or runtime-initialized const '{1}'",
+  "gpu.noKernels": "no '@kernel' functions found to compile for GPU",
+  "gpu.async":
+    "'@kernel' function '{0}' cannot be async or a generator, or use '{1}'",
+  "gpu.exception":
+    "'@kernel' function '{0}' cannot throw or catch exceptions ('{1}')",
+  "gpu.topLevel":
+    "'@kernel' function '{0}' must be a top-level function, not a method or closure",
+  "gpu.generic":
+    "'@kernel' function '{0}' cannot have generic type parameters",
+  "gpu.main": "'@kernel' cannot mark 'main'",
+  "gpu.returnType":
+    "'@kernel' function '{0}' must return 'void', not '{1}'",
+  "gpu.paramType":
+    "'@kernel' function '{0}' parameter '{1}' has unsupported GPU type '{2}'; use a scalar number/boolean or 'GpuBuffer<Scalar>'",
+  "gpu.string":
+    "'@kernel' function '{0}' cannot use strings or template literals on the GPU",
+  "gpu.heapAlloc":
+    "'@kernel' function '{0}' cannot allocate on the heap ({1})",
+  "gpu.heapType":
+    "'@kernel' function '{0}' local '{1}' has unsupported GPU type '{2}'; use scalar numbers/booleans or 'GpuBuffer<Scalar>'",
+  "gpu.closure":
+    "'@kernel' function '{0}' cannot create or call closures or dynamic function values",
+  "gpu.syscall":
+    "'@kernel' function '{0}' cannot perform syscalls or host I/O ('{1}')",
+  "gpu.hostCall":
+    "'@kernel' function '{0}' cannot call host function '{1}'",
+  "gpu.recursion":
+    "'@kernel' function '{0}' cannot use recursion (cycle through '{1}')",
+  "gpu.global":
+    "'@kernel' function '{0}' cannot access module-level or global variable '{1}'",
+  "gpu.kernelCall":
+    "'@kernel' function '{0}' cannot call another '@kernel' function '{1}'",
+  "gpu.unsupported":
+    "'@kernel' function '{0}' uses '{1}', which is not supported in GPU kernels",
   "effects.noallocDirect":
     "'@noalloc' function '{0}' allocates on the heap here ({1})",
   "effects.noallocTransitive":
