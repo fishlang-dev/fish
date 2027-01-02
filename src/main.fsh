@@ -779,6 +779,7 @@ import {
 import { coverageReport, parseMinCoverage, withCoverage } from "./coverage.fsh";
 import { mutantsIn, mutated } from "./mutate.fsh";
 import { emitC } from "./cgen.fsh";
+import { irToBitcode } from "./bitcode.fsh";
 import {
   compileGpuIrToPtx,
   compileGpuIrToSpirvObj,
@@ -4304,6 +4305,59 @@ function refuseForeignRust(target: Ref<Target>) {
     throw new Error(
       `fishc build: ${UNINSTRUMENTED} Rust crates; build with '--sanitize address' instead`,
     );
+}
+
+// The flags `--emit-bc` goes with: it writes LLVM 15+ bitcode for the program's IR.
+const EMIT_BC_FLAGS = [
+  "emit-bc",
+  "out",
+  "release",
+  "debug",
+  "deny-warnings",
+  "panic",
+  "locked",
+  "offline",
+  "flag",
+  "move-workers",
+];
+
+// `fishc build --emit-bc`: compiles `file` to LLVM 15+ bitcode and writes it to `written`.
+/** @throws {Error | IoError} */
+function emitBcFile(
+  sessionFor: () => BuildSession,
+  file: string,
+  written: string,
+  release: boolean,
+  debug: boolean,
+  panic: Panic,
+  denyWarnings: boolean,
+): i64 {
+  const src = readFileSync(file, "utf8");
+  try {
+    let looked: string[] = [];
+    const made = compiledIn(
+      newCompilation(plain(sessionFor())),
+      src,
+      file,
+      release,
+      panic,
+      false,
+      false,
+      debug,
+      looked,
+      false,
+    );
+    for (const w of made.checked.warnings)
+      console.error(painted(w, file, src, "warning"));
+    if (denyWarnings && made.checked.warnings.length > 0) return 1;
+    const bc = irToBitcode(made.ir.join("\n"));
+    writeFileSync(written, bc);
+    return 0;
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, src));
+    else console.error((e as { message: string }).message);
+    return 1;
+  }
 }
 
 // The flags `--emit-c` goes with: it emits portable C11 instead of LLVM IR, so flags
@@ -14666,6 +14720,7 @@ async function main(): Promise<void> {
           batch: { type: "boolean" },
           socket: { type: "string" },
           "emit-llvm": { type: "boolean" },
+          "emit-bc": { type: "boolean" },
           "emit-asm": { type: "boolean" },
           "emit-obj": { type: "boolean" },
           "emit-c": { type: "boolean" },
@@ -19009,6 +19064,7 @@ async function main(): Promise<void> {
     asJson &&
     command === "build" &&
     (llvm ||
+      values["emit-bc"] === true ||
       values["emit-c"] === true ||
       values["emit-ptx"] === true ||
       values["emit-spirv"] === true ||
@@ -19033,6 +19089,7 @@ async function main(): Promise<void> {
     values.sbom === true &&
     (command !== "build" ||
       llvm ||
+      values["emit-bc"] === true ||
       values["emit-c"] === true ||
       values["emit-ptx"] === true ||
       values["emit-spirv"] === true ||
@@ -19059,6 +19116,7 @@ async function main(): Promise<void> {
     signingRequested &&
     (command !== "build" ||
       llvm ||
+      values["emit-bc"] === true ||
       values["emit-asm"] === true ||
       values["emit-obj"] === true ||
       values["emit-c"] === true ||
@@ -19095,6 +19153,7 @@ async function main(): Promise<void> {
     attestRequested &&
     (command !== "build" ||
       llvm ||
+      values["emit-bc"] === true ||
       values["emit-asm"] === true ||
       values["emit-obj"] === true ||
       values["emit-c"] === true ||
@@ -19135,6 +19194,7 @@ async function main(): Promise<void> {
   if (
     tracing &&
     (asm ||
+      values["emit-bc"] === true ||
       values["emit-obj"] === true ||
       values["emit-c"] === true ||
       values["emit-ptx"] === true ||
@@ -19198,6 +19258,7 @@ async function main(): Promise<void> {
       "deny-warnings",
       "json",
       "emit-llvm",
+      "emit-bc",
       "emit-asm",
       "emit-obj",
       "emit-c",
@@ -19281,6 +19342,29 @@ async function main(): Promise<void> {
     } catch (e) {
       fail((e as { message: string }).message);
     }
+  }
+  if (command === "build" && values["emit-bc"] === true) {
+    if (
+      target === undefined ||
+      (panicName !== "unwind" && panicName !== "abort") ||
+      !flags.every((k) => EMIT_BC_FLAGS.includes(k))
+    ) {
+      fail(
+        "fishc build: '--emit-bc' writes LLVM 15+ bitcode for a Fish program; give a file and no more than -o, --release, -g, --panic, --deny-warnings, --locked, --offline and --flag",
+      );
+    }
+    const written = values.out ?? `${out ?? stem(target!)}.bc`;
+    process.exit(
+      emitBcFile(
+        sessionFor,
+        target!,
+        written,
+        release,
+        values.debug === true,
+        panicName === "abort" ? "abort" : "unwind",
+        deny,
+      ),
+    );
   }
   if (command === "build" && values["emit-c"] === true) {
     if (
