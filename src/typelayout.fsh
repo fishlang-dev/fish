@@ -8,7 +8,14 @@ import { cachedSession } from "./mathlib.fsh";
 import { needsDrop, partsOf } from "./places.fsh";
 import { checkedSource } from "./queries.fsh";
 import { rustClassOf } from "./rust.fsh";
-import { allWords, boxMembers, placedParts, sizeOf, words } from "./sizes.fsh";
+import {
+  allWords,
+  boxMembers,
+  nullPointerMember,
+  placedParts,
+  sizeOf,
+  words,
+} from "./sizes.fsh";
 import {
   ASYNC_DISPOSE,
   isLock,
@@ -145,6 +152,7 @@ export function layoutReport(
     parts: [],
   };
   if (r?.kind === "union") {
+    const niche = nullPointerMember(typing, t) !== undefined;
     let members: Member[] = [];
     for (const m of r.members) {
       const [n] = sizeOf(typing, m);
@@ -157,7 +165,7 @@ export function layoutReport(
       });
     }
     out.union = {
-      words: words(typing, t as UnionType),
+      words: niche ? 0 : words(typing, t as UnionType),
       unknown: r.unknown === true,
       members,
     };
@@ -305,7 +313,11 @@ function formatLayout(l: Ref<Layout>, withOwnership: boolean): string {
   if (l.union !== undefined) {
     const u: Ref<{ words: usize; unknown: boolean; members: Member[] }> =
       l.union!;
-    out += `  union  ${u.unknown ? "unknown, " : ""}an i32 tag at offset 0, then ${plural(u.words, "i64 word")} at offset 8, for ${plural(u.members.length, "member")}\n\n`;
+    if (l.llvm === "ptr") {
+      out += `  union  null-pointer niche (ptr, 0x0 for null), for ${plural(u.members.length, "member")}\n\n`;
+    } else {
+      out += `  union  ${u.unknown ? "unknown, " : ""}an i32 tag at offset 0, then ${plural(u.words, "i64 word")} at offset 8, for ${plural(u.members.length, "member")}\n\n`;
+    }
     out += `${"tag".padStart(8)}${"size".padStart(8)}${"words".padStart(7)}  llvm, member\n`;
     for (const m of u.members)
       out += `${`${m.tag}`.padStart(8)}${`${m.size}`.padStart(8)}${`${m.words}`.padStart(7)}  ${m.llvm}  ${cut(m.type)}\n`;

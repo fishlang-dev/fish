@@ -133,6 +133,7 @@ import {
   boxMembers,
   byteSize,
   llvmAlignOf,
+  nullPointerMember,
   sizeOf,
   unboxMembers,
 } from "./sizes.fsh";
@@ -2540,32 +2541,49 @@ class Codegen implements PrintHost, CodegenHost {
     } else if (r.kind === "union") {
       const held = `%frame.union${this.temps++}`;
       const end = this.label();
-      let cases: string[] = [];
-      let bodies: string[] = [];
-      for (let k: usize = 0; k < r.members.length; k++) {
-        const member = r.members[k]!;
+      const other = nullPointerMember(this.tables.typing, type);
+      if (other !== undefined) {
         let body: string[] = [];
-        this.shiftIn(member, this.llvm(member), held, "i32 0", body, within);
-        if (body.length === 0) continue;
-        const at = this.label();
-        cases.push(`i32 ${k}, label %${at}`);
-        bodies.push(`${at}:`);
-        for (const line of body) bodies.push(line);
-        bodies.push(`  br label %${end}`);
-      }
-      if (cases.length > 0) {
-        lines.push(
-          `  ${held}.at = getelementptr ${of}, ptr ${base}, ${path}, i32 0`,
-        );
-        lines.push(`  ${held}.tag = load i32, ptr ${held}.at`);
-        lines.push(
-          `  ${held} = getelementptr ${of}, ptr ${base}, ${path}, i32 1`,
-        );
-        lines.push(
-          `  switch i32 ${held}.tag, label %${end} [ ${cases.join(" ")} ]`,
-        );
-        for (const line of bodies) lines.push(line);
-        lines.push(`${end}:`);
+        this.shiftIn(other, this.llvm(other), held, "i32 0", body, within);
+        if (body.length > 0) {
+          const at = this.label();
+          lines.push(`  ${held} = getelementptr ${of}, ptr ${base}, ${path}`);
+          lines.push(`  ${held}.val = load ptr, ptr ${held}`);
+          lines.push(`  ${held}.some = icmp ne ptr ${held}.val, null`);
+          lines.push(`  br i1 ${held}.some, label %${at}, label %${end}`);
+          lines.push(`${at}:`);
+          for (const line of body) lines.push(line);
+          lines.push(`  br label %${end}`);
+          lines.push(`${end}:`);
+        }
+      } else {
+        let cases: string[] = [];
+        let bodies: string[] = [];
+        for (let k: usize = 0; k < r.members.length; k++) {
+          const member = r.members[k]!;
+          let body: string[] = [];
+          this.shiftIn(member, this.llvm(member), held, "i32 0", body, within);
+          if (body.length === 0) continue;
+          const at = this.label();
+          cases.push(`i32 ${k}, label %${at}`);
+          bodies.push(`${at}:`);
+          for (const line of body) bodies.push(line);
+          bodies.push(`  br label %${end}`);
+        }
+        if (cases.length > 0) {
+          lines.push(
+            `  ${held}.at = getelementptr ${of}, ptr ${base}, ${path}, i32 0`,
+          );
+          lines.push(`  ${held}.tag = load i32, ptr ${held}.at`);
+          lines.push(
+            `  ${held} = getelementptr ${of}, ptr ${base}, ${path}, i32 1`,
+          );
+          lines.push(
+            `  switch i32 ${held}.tag, label %${end} [ ${cases.join(" ")} ]`,
+          );
+          for (const line of bodies) lines.push(line);
+          lines.push(`${end}:`);
+        }
       }
     }
     within.pop();
@@ -3710,8 +3728,7 @@ class Codegen implements PrintHost, CodegenHost {
   // its members that aren't numbers.
   numberOf(this: Mut<this>, v: string, union: UnionType, to: Numeric): string {
     const members = this.tables.typing.rec(union).members.slice();
-    const tag = this.temp();
-    this.emit(`${tag} = extractvalue ${this.llvm(union)} ${v}, 0`);
+    const tag = this.conversions().unionTag(v, union);
     const done = this.label();
     let arms: string[] = [];
     for (let i: usize = 0; i < members.length; i++) {
@@ -4257,8 +4274,7 @@ class Codegen implements PrintHost, CodegenHost {
         }
       }
       if (ioIdx >= 0) {
-        const tag = this.temp();
-        this.emit(`${tag} = extractvalue ${this.llvm(t)} ${error}, 0`);
+        const tag = this.conversions().unionTag(error, t as UnionType);
         const isIo = this.temp();
         this.emit(`${isIo} = icmp eq i32 ${tag}, ${ioIdx}`);
         const [yes, no, done] = [this.label(), this.label(), this.label()];
