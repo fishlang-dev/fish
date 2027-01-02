@@ -1119,6 +1119,10 @@ To fix it, remove or invert the offending import, move shared types or helpers i
     title:
       "an invalid @states union: one that isn't a type alias of a union of classes its file declares",
   },
+  E1127: {
+    title:
+      "an invalid @client island: must decorate a non-generic synchronous component function with JSON-serializable props",
+  },
 
   W0001: {
     title: "unused binding",

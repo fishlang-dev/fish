@@ -74,7 +74,7 @@ function __htmlChild(
 ): string {
   if (x === null) return "";
   if (typeof x === "string") return __htmlEscape(x);
-  if (typeof x === "number") return JSON.stringify(x);
+  if (typeof x === "number") return String(x);
   if (x instanceof Html) return x.toString();
   let parts: string[] = [];
   for (const h of x) parts.push(h.toString());
@@ -108,7 +108,7 @@ function __htmlAttr(
     " " +
     name +
     '="' +
-    __htmlEscape(typeof value === "string" ? value : JSON.stringify(value)) +
+    __htmlEscape(typeof value === "string" ? value : String(value)) +
     '"'
   );
 }

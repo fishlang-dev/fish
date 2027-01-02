@@ -5621,12 +5621,13 @@ class JsEmitter {
       }
     }
     const kind = this.kind(this.typeOf(e));
-    if (
-      kind === "interior" ||
-      kind === "shared" ||
-      kind === "handle" ||
-      kind === "block"
-    )
+    if (kind === "interior") {
+      if (e.callee.kind === "ident" && e.callee.name === "Lock") {
+        return `({ _v: ${args}, update(f) { return f(this._v); }, read(f) { return f(this._v); }, get() { return this._v; }, set(v) { this._v = v; } })`;
+      }
+      throw this.refused("cells", e);
+    }
+    if (kind === "shared" || kind === "handle" || kind === "block")
       throw this.refused("cells", e);
     if (kind === "map") {
       const key = this.partsOf(this.typeOf(e))[0]!;

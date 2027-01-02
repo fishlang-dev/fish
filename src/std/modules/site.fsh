@@ -35,7 +35,19 @@ export type SiteOptions = {
   headingIds?: boolean;
   headingAnchors?: boolean;
   highlight?: boolean;
+  islandsScript?: string;
 };
+
+// Emits a `<script type="module" src="...">` tag to hydrate `<fish-island>` markers on the page.
+export function islandScriptTag(src: string): Html {
+  const safe = src
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+  return Html.raw('<script type="module" src="' + safe + '"></script>');
+}
 
 // What `fishc site serve` puts in each page: it asks for the build number twice a second and
 // reloads the page when the number changes.
@@ -122,6 +134,18 @@ export function buildSite(options: SiteOptions): i64 throws IoError {
     };
     let html = options.layout(page).toString();
     if (!html.startsWith("<!")) html = "<!DOCTYPE html>" + html;
+    if (
+      options.islandsScript !== undefined &&
+      options.islandsScript !== "" &&
+      html.includes("<fish-island")
+    ) {
+      const tag = islandScriptTag(options.islandsScript!).toString();
+      const close = html.lastIndexOf("</body>");
+      html =
+        close < 0
+          ? html + tag
+          : html.slice(0, close) + tag + html.slice(close);
+    }
     if (options.reload === true) {
       const close = html.lastIndexOf("</body>");
       html =
