@@ -888,7 +888,8 @@ function builtin(d: Ref<Expr>, macros: Ref<Map<string, Func>>): boolean {
       callee.name === "version" ||
       ((callee.name === "c" || callee.name === "durable") &&
         d.kind === "ident") ||
-      callee.name === "actor") &&
+      callee.name === "actor" ||
+      callee.name === "pg") &&
     !macros.has(callee.name)
   );
 }
@@ -935,6 +936,8 @@ function derivedFrom(
     return versionedType(compilation, d, exported, pending);
   if (callee.kind === "ident" && callee.name === "binary")
     return binaryField(compilation, d, exported, pending);
+  if (callee.kind === "ident" && callee.name === "pg")
+    return pgExport(compilation, d, pending);
   const jsonAttr = jsonAttribute(callee);
   if (jsonAttr === "strict")
     return jsonStrict(compilation, d, exported, pending);
@@ -1126,6 +1129,34 @@ function cStruct(
     derives: derivesWith(d.derives, ["C"]),
   };
   if (!exported) return [decl];
+  const start = decl.start;
+  const end = decl.end;
+  return [
+    { id: nextId(compilation.ids), kind: "export", body: decl, start, end },
+  ];
+}
+
+// `@pg` / `@pg(...)`: marks a function for export in a Postgres extension built with
+// `fishc build --pg-extension`, ensuring it is exported so the generated entry can import it.
+/** @throws {CompileError} */
+function pgExport(
+  compilation: Mut<Compilation>,
+  d: Ref<Stmt>,
+  pending: Ref<Pending>,
+): Stmt[] {
+  const at: Ref<Expr> = pending.decorator;
+  if (pending.where !== "own" || d.kind !== "function")
+    throw new CompileError(
+      "E1104",
+      "'@pg' can only decorate a function",
+      at.start,
+      at.end,
+    );
+  const decl: Stmt = {
+    ...d,
+    id: nextId(compilation.ids),
+    decorators: withoutLast(d.decorators),
+  };
   const start = decl.start;
   const end = decl.end;
   return [
