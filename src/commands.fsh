@@ -185,6 +185,12 @@ export const COMMANDS: Command[] = [
     usage: ["fishc boundaries [<file.fsh>] [--json] [--locked] [--offline]"],
   },
   {
+    name: "package-graph",
+    summary:
+      "inspect the compiler's 5-package split graph and emit a workspace package plan",
+    usage: ["fishc package-graph [<src-dir>] [--json] [--emit-plan]"],
+  },
+  {
     name: "publish",
     summary: "pack a package and submit it to the registry",
     usage: [
