@@ -440,19 +440,27 @@ function bigintToI64(v: bigint): i64 {
   return (hi << 32) | (lo & 0xffffffff);
 }
 
+/** @throws {Error} */
 function parseDecimalBigInt(text: string): bigint {
+  if (text.length === 0) {
+    throw new Error("FlatAst invalid empty bigint string");
+  }
   let neg = false;
   let start: usize = 0;
-  if (text.length > 0 && text.charCodeAt(0) === 45) {
+  if (text.charCodeAt(0) === 45) {
     neg = true;
     start = 1;
+  }
+  if (start >= text.length) {
+    throw new Error(`FlatAst invalid bigint string '${text}'`);
   }
   let acc: bigint = 0n;
   for (let i: usize = start; i < text.length; i++) {
     const ch = text.charCodeAt(i);
-    if (ch >= 48 && ch <= 57) {
-      acc = acc * 10n + BigInt(ch - 48);
+    if (ch < 48 || ch > 57) {
+      throw new Error(`FlatAst invalid decimal digit in bigint string '${text}'`);
     }
+    acc = acc * 10n + BigInt(ch - 48);
   }
   return neg ? -acc : acc;
 }
@@ -550,13 +558,6 @@ function pushBigIntPayload(ctx: Mut<FlattenCtx>, v: bigint): u32 {
   const idx = ctx.flat.bigints.length as u32;
   ctx.flat.bigints.push(v.toString());
   return (idx << 1) | 1;
-}
-
-function readBigIntPayload(flat: Ref<FlatAst>, payload: u32): bigint {
-  const isBig = (payload & 1) !== 0;
-  const idx = (payload >> 1) as usize;
-  if (!isBig) return BigInt(flat.ints[idx]!);
-  return parseDecimalBigInt(flat.bigints[idx]!);
 }
 
 function pushFloat(ctx: Mut<FlattenCtx>, v: f64): u32 {
@@ -2281,170 +2282,402 @@ function flattenJsName(ctx: Mut<FlattenCtx>, js: Ref<JsName>): FlatNodeId {
 // Inflation: FlatAst -> AST
 // ============================================================================
 
-function getStr(flat: Ref<FlatAst>, idx: u32): string {
+const MAX_FLAT_DEPTH: usize = 4096;
+
+class InflateCtx {
+  visited: boolean[] = [];
+}
+
+/** @throws {Error} */
+function checkParallelArrays(flat: Ref<FlatAst>): void {
+  const n = flat.kinds.length;
+  if (
+    flat.starts.length !== n ||
+    flat.ends.length !== n ||
+    flat.astIds.length !== n ||
+    flat.childOffsets.length !== n ||
+    flat.childLens.length !== n ||
+    flat.payloads.length !== n
+  ) {
+    throw new Error("FlatAst per-node parallel arrays have mismatched lengths");
+  }
+}
+
+/** @throws {Error} */
+function enterNode(
+  flat: Ref<FlatAst>,
+  ic: Mut<InflateCtx>,
+  id: FlatNodeId,
+  depth: usize,
+): usize {
+  if (id === FLAT_NONE || (id as usize) >= flat.kinds.length) {
+    throw new Error(`FlatAst node id ${id} is out of bounds`);
+  }
+  if (depth > MAX_FLAT_DEPTH) {
+    throw new Error(`FlatAst nesting exceeds maximum depth ${MAX_FLAT_DEPTH}`);
+  }
+  const idx = id as usize;
+  if (ic.visited[idx]!) {
+    throw new Error(`FlatAst contains cycle or shared DAG node ${id}`);
+  }
+  ic.visited[idx] = true;
+  const cOff = flat.childOffsets[idx]! as usize;
+  const cLen = flat.childLens[idx]! as usize;
+  if (cOff > flat.children.length || cLen > flat.children.length - cOff) {
+    throw new Error(`FlatAst node ${id} has out-of-bounds child range`);
+  }
+  return idx;
+}
+
+/** @throws {Error} */
+function checkedKind(flat: Ref<FlatAst>, idx: usize, expected: u8, what: string): void {
+  const got = flat.kinds[idx]!;
+  if (got !== expected) {
+    throw new Error(`FlatAst expected ${what} (kind ${expected}), got kind ${got}`);
+  }
+}
+
+/** @throws {Error} */
+function checkedChild(
+  flat: Ref<FlatAst>,
+  off: usize,
+  len: usize,
+  rel: usize,
+): FlatNodeId {
+  if (rel >= len || off > flat.children.length || rel >= flat.children.length - off) {
+    throw new Error("FlatAst child index is out of bounds");
+  }
+  return flat.children[off + rel]!;
+}
+
+/** @throws {Error} */
+function checkedExtra(flat: Ref<FlatAst>, at: usize): u32 {
+  if (at >= flat.extra.length) {
+    throw new Error(`FlatAst extra index ${at} is out of bounds`);
+  }
+  return flat.extra[at]!;
+}
+
+/** @throws {Error} */
+function checkedStr(flat: Ref<FlatAst>, idx: u32): string {
+  if (idx === FLAT_NONE || (idx as usize) >= flat.strings.length) {
+    throw new Error(`FlatAst string index ${idx} is out of bounds`);
+  }
   return flat.strings[idx as usize]!;
 }
 
-function getOptStr(flat: Ref<FlatAst>, idx: u32): string | undefined {
-  return idx === FLAT_NONE ? undefined : flat.strings[idx as usize]!;
+/** @throws {Error} */
+function checkedOptStr(flat: Ref<FlatAst>, idx: u32): string | undefined {
+  if (idx === FLAT_NONE) return undefined;
+  if ((idx as usize) >= flat.strings.length) {
+    throw new Error(`FlatAst optional string index ${idx} is out of bounds`);
+  }
+  return flat.strings[idx as usize]!;
 }
 
+/** @throws {Error} */
+function checkedFloat(flat: Ref<FlatAst>, idx: u32): f64 {
+  if ((idx as usize) >= flat.floats.length) {
+    throw new Error(`FlatAst float index ${idx} is out of bounds`);
+  }
+  return flat.floats[idx as usize]!;
+}
+
+/** @throws {Error} */
+function checkedBigInt(flat: Ref<FlatAst>, payload: u32): bigint {
+  const isBig = (payload & 1) !== 0;
+  const idx = (payload >> 1) as usize;
+  if (!isBig) {
+    if (idx >= flat.ints.length) {
+      throw new Error(`FlatAst int index ${idx} is out of bounds`);
+    }
+    return BigInt(flat.ints[idx]!);
+  }
+  if (idx >= flat.bigints.length) {
+    throw new Error(`FlatAst bigint index ${idx} is out of bounds`);
+  }
+  return parseDecimalBigInt(flat.bigints[idx]!);
+}
+
+/** @throws {Error} */
 function readExtraStringList(
   flat: Ref<FlatAst>,
   at: usize,
 ): { list: string[]; next: usize } {
-  const len = flat.extra[at]! as usize;
+  const len = checkedExtra(flat, at) as usize;
+  if (len > flat.extra.length - (at + 1)) {
+    throw new Error("FlatAst extra string list is out of bounds");
+  }
   let list: string[] = [];
   for (let i: usize = 0; i < len; i++) {
-    list.push(getStr(flat, flat.extra[at + 1 + i]!));
+    list.push(checkedStr(flat, checkedExtra(flat, at + 1 + i)));
   }
   return { list, next: at + 1 + len };
 }
 
+/** @throws {Error} */
 function readExtraOptStringList(
   flat: Ref<FlatAst>,
   at: usize,
 ): { list: string[] | undefined; next: usize } {
-  const raw = flat.extra[at]!;
+  const raw = checkedExtra(flat, at);
   if (raw === FLAT_NONE) return { list: undefined, next: at + 1 };
   const len = raw as usize;
+  if (len > flat.extra.length - (at + 1)) {
+    throw new Error("FlatAst extra optional string list is out of bounds");
+  }
   let list: string[] = [];
   for (let i: usize = 0; i < len; i++) {
-    list.push(getStr(flat, flat.extra[at + 1 + i]!));
+    list.push(checkedStr(flat, checkedExtra(flat, at + 1 + i)));
   }
   return { list, next: at + 1 + len };
 }
 
+/** @throws {Error} */
 function readExtraModifiers(
   flat: Ref<FlatAst>,
   at: usize,
 ): { mods: Modifier[]; next: usize } {
-  const len = flat.extra[at]! as usize;
+  const len = checkedExtra(flat, at) as usize;
+  if (len > flat.extra.length - (at + 1)) {
+    throw new Error("FlatAst extra modifier list is out of bounds");
+  }
   let mods: Modifier[] = [];
   for (let i: usize = 0; i < len; i++) {
-    mods.push(decodeModifier(flat.extra[at + 1 + i]!));
+    mods.push(decodeModifier(checkedExtra(flat, at + 1 + i)));
   }
   return { mods, next: at + 1 + len };
 }
 
+/** @throws {Error} */
+function checkedSliceCount(nodeLen: usize, startRel: usize, count: usize): void {
+  if (startRel > nodeLen || count > nodeLen - startRel) {
+    throw new Error("FlatAst child slice is out of bounds");
+  }
+}
+
+/** @throws {Error} */
 function inflateExprSlice(
   flat: Ref<FlatAst>,
+  ic: Mut<InflateCtx>,
   off: usize,
-  len: usize,
+  nodeLen: usize,
+  startRel: usize,
+  count: usize,
+  depth: usize,
 ): Expr[] {
+  checkedSliceCount(nodeLen, startRel, count);
   let out: Expr[] = [];
-  for (let i: usize = 0; i < len; i++) {
-    out.push(inflateExpr(flat, flat.children[off + i]!));
-  }
-  return out;
-}
-
-function inflateStmtSlice(
-  flat: Ref<FlatAst>,
-  off: usize,
-  len: usize,
-): Stmt[] {
-  let out: Stmt[] = [];
-  for (let i: usize = 0; i < len; i++) {
-    out.push(inflateStmt(flat, flat.children[off + i]!));
-  }
-  return out;
-}
-
-function inflateTypeSlice(
-  flat: Ref<FlatAst>,
-  off: usize,
-  len: usize,
-): TypeNode[] {
-  let out: TypeNode[] = [];
-  for (let i: usize = 0; i < len; i++) {
-    out.push(inflateTypeNode(flat, flat.children[off + i]!));
-  }
-  return out;
-}
-
-function inflateTypeParamSlice(
-  flat: Ref<FlatAst>,
-  off: usize,
-  len: usize,
-): TypeParam[] {
-  let out: TypeParam[] = [];
-  for (let i: usize = 0; i < len; i++) {
-    out.push(inflateTypeParam(flat, flat.children[off + i]!));
-  }
-  return out;
-}
-
-function inflateParamSlice(
-  flat: Ref<FlatAst>,
-  off: usize,
-  len: usize,
-): Param[] {
-  let out: Param[] = [];
-  for (let i: usize = 0; i < len; i++) {
-    out.push(inflateParam(flat, flat.children[off + i]!));
-  }
-  return out;
-}
-
-function inflatePatternSlice(
-  flat: Ref<FlatAst>,
-  off: usize,
-  len: usize,
-): Pattern[] {
-  let out: Pattern[] = [];
-  for (let i: usize = 0; i < len; i++) {
-    out.push(inflatePattern(flat, flat.children[off + i]!));
+  for (let i: usize = 0; i < count; i++) {
+    out.push(inflateExpr(flat, ic, checkedChild(flat, off, nodeLen, startRel + i), depth));
   }
   return out;
 }
 
 /** @throws {Error} */
-export function inflateProgram(flat: Ref<FlatAst>): Program {
-  if (flat.kinds.length === 0) return [];
-  const root = flat.root as usize;
-  if (root >= flat.kinds.length || flat.kinds[root]! !== NK_PROGRAM) {
-    throw new Error("FlatAst root is not a program node");
+function inflateStmtSlice(
+  flat: Ref<FlatAst>,
+  ic: Mut<InflateCtx>,
+  off: usize,
+  nodeLen: usize,
+  startRel: usize,
+  count: usize,
+  depth: usize,
+): Stmt[] {
+  checkedSliceCount(nodeLen, startRel, count);
+  let out: Stmt[] = [];
+  for (let i: usize = 0; i < count; i++) {
+    out.push(inflateStmt(flat, ic, checkedChild(flat, off, nodeLen, startRel + i), depth));
   }
-  const off = flat.childOffsets[root]! as usize;
-  const len = flat.childLens[root]! as usize;
-  return inflateStmtSlice(flat, off, len);
+  return out;
 }
 
-function inflateClassNode(flat: Ref<FlatAst>, id: FlatNodeId): ClassNode {
-  const idx = id as usize;
+/** @throws {Error} */
+function inflateStmtTail(
+  flat: Ref<FlatAst>,
+  ic: Mut<InflateCtx>,
+  off: usize,
+  nodeLen: usize,
+  startRel: usize,
+  depth: usize,
+): Stmt[] {
+  if (nodeLen < startRel) {
+    throw new Error("FlatAst statement list has fewer children than required");
+  }
+  return inflateStmtSlice(flat, ic, off, nodeLen, startRel, nodeLen - startRel, depth);
+}
+
+/** @throws {Error} */
+function inflateTypeSlice(
+  flat: Ref<FlatAst>,
+  ic: Mut<InflateCtx>,
+  off: usize,
+  nodeLen: usize,
+  startRel: usize,
+  count: usize,
+  depth: usize,
+): TypeNode[] {
+  checkedSliceCount(nodeLen, startRel, count);
+  let out: TypeNode[] = [];
+  for (let i: usize = 0; i < count; i++) {
+    out.push(inflateTypeNode(flat, ic, checkedChild(flat, off, nodeLen, startRel + i), depth));
+  }
+  return out;
+}
+
+/** @throws {Error} */
+function inflateTypeTail(
+  flat: Ref<FlatAst>,
+  ic: Mut<InflateCtx>,
+  off: usize,
+  nodeLen: usize,
+  startRel: usize,
+  depth: usize,
+): TypeNode[] {
+  if (nodeLen < startRel) {
+    throw new Error("FlatAst type list has fewer children than required");
+  }
+  return inflateTypeSlice(flat, ic, off, nodeLen, startRel, nodeLen - startRel, depth);
+}
+
+/** @throws {Error} */
+function inflateTypeParamSlice(
+  flat: Ref<FlatAst>,
+  ic: Mut<InflateCtx>,
+  off: usize,
+  nodeLen: usize,
+  startRel: usize,
+  count: usize,
+  depth: usize,
+): TypeParam[] {
+  checkedSliceCount(nodeLen, startRel, count);
+  let out: TypeParam[] = [];
+  for (let i: usize = 0; i < count; i++) {
+    out.push(inflateTypeParam(flat, ic, checkedChild(flat, off, nodeLen, startRel + i), depth));
+  }
+  return out;
+}
+
+/** @throws {Error} */
+function inflateParamSlice(
+  flat: Ref<FlatAst>,
+  ic: Mut<InflateCtx>,
+  off: usize,
+  nodeLen: usize,
+  startRel: usize,
+  count: usize,
+  depth: usize,
+): Param[] {
+  checkedSliceCount(nodeLen, startRel, count);
+  let out: Param[] = [];
+  for (let i: usize = 0; i < count; i++) {
+    out.push(inflateParam(flat, ic, checkedChild(flat, off, nodeLen, startRel + i), depth));
+  }
+  return out;
+}
+
+/** @throws {Error} */
+function inflateParamTail(
+  flat: Ref<FlatAst>,
+  ic: Mut<InflateCtx>,
+  off: usize,
+  nodeLen: usize,
+  startRel: usize,
+  depth: usize,
+): Param[] {
+  if (nodeLen < startRel) {
+    throw new Error("FlatAst parameter list has fewer children than required");
+  }
+  return inflateParamSlice(flat, ic, off, nodeLen, startRel, nodeLen - startRel, depth);
+}
+
+/** @throws {Error} */
+function inflatePatternSlice(
+  flat: Ref<FlatAst>,
+  ic: Mut<InflateCtx>,
+  off: usize,
+  nodeLen: usize,
+  startRel: usize,
+  count: usize,
+  depth: usize,
+): Pattern[] {
+  checkedSliceCount(nodeLen, startRel, count);
+  let out: Pattern[] = [];
+  for (let i: usize = 0; i < count; i++) {
+    out.push(inflatePattern(flat, ic, checkedChild(flat, off, nodeLen, startRel + i), depth));
+  }
+  return out;
+}
+
+/** @throws {Error} */
+function inflatePatternTail(
+  flat: Ref<FlatAst>,
+  ic: Mut<InflateCtx>,
+  off: usize,
+  nodeLen: usize,
+  startRel: usize,
+  depth: usize,
+): Pattern[] {
+  if (nodeLen < startRel) {
+    throw new Error("FlatAst pattern list has fewer children than required");
+  }
+  return inflatePatternSlice(flat, ic, off, nodeLen, startRel, nodeLen - startRel, depth);
+}
+
+/** @throws {Error} */
+export function inflateProgram(flat: Ref<FlatAst>): Program {
+  checkParallelArrays(flat);
+  if (flat.kinds.length === 0) {
+    if (flat.root !== 0) {
+      throw new Error("FlatAst empty store must have root=0");
+    }
+    return [];
+  }
+  let ic = new InflateCtx();
+  for (let i: usize = 0; i < flat.kinds.length; i++) ic.visited.push(false);
+  const root = enterNode(flat, ic, flat.root, 0);
+  checkedKind(flat, root, NK_PROGRAM, "program");
+  const off = flat.childOffsets[root]! as usize;
+  const len = flat.childLens[root]! as usize;
+  return inflateStmtSlice(flat, ic, off, len, 0, len, 1);
+}
+
+/** @throws {Error} */
+function inflateClassBody(flat: Ref<FlatAst>, ic: Mut<InflateCtx>, idx: usize, depth: usize): ClassNode {
+  const off = flat.childOffsets[idx]! as usize;
+  const len = flat.childLens[idx]! as usize;
   const start = flat.starts[idx]! as usize;
   const end = flat.ends[idx]! as usize;
   const astId = flat.astIds[idx]! as usize;
   const ex = flat.payloads[idx]! as usize;
-  const name = getOptStr(flat, flat.extra[ex]!);
-  const isAbstract = flat.extra[ex + 1]! !== 0;
-  const doc = getOptStr(flat, flat.extra[ex + 2]!);
-  const decCount = flat.extra[ex + 3]! as usize;
-  const tpCount = flat.extra[ex + 4]! as usize;
-  const implCount = flat.extra[ex + 5]! as usize;
-  const memCount = flat.extra[ex + 6]! as usize;
-  const marksRaw = flat.extra[ex + 7]!;
+  const name = checkedOptStr(flat, checkedExtra(flat, ex));
+  const isAbstract = checkedExtra(flat, ex + 1) !== 0;
+  const doc = checkedOptStr(flat, checkedExtra(flat, ex + 2));
+  const decCount = checkedExtra(flat, ex + 3) as usize;
+  const tpCount = checkedExtra(flat, ex + 4) as usize;
+  const implCount = checkedExtra(flat, ex + 5) as usize;
+  const memCount = checkedExtra(flat, ex + 6) as usize;
+  const marksRaw = checkedExtra(flat, ex + 7);
   const derivesRes = readExtraOptStringList(flat, ex + 8);
 
-  let cur = flat.childOffsets[idx]! as usize;
-  const decorators = inflateExprSlice(flat, cur, decCount);
+  let cur: usize = 0;
+  const decorators = inflateExprSlice(flat, ic, off, len, cur, decCount, depth + 1);
   cur += decCount;
-  const typeParams = inflateTypeParamSlice(flat, cur, tpCount);
+  const typeParams = inflateTypeParamSlice(flat, ic, off, len, cur, tpCount, depth + 1);
   cur += tpCount;
-  const extCid = flat.children[cur]!;
+  const extCid = checkedChild(flat, off, len, cur);
   cur += 1;
-  const extExpr = extCid === FLAT_NONE ? undefined : inflateExpr(flat, extCid);
-  const impls = inflateTypeSlice(flat, cur, implCount);
+  const extExpr = extCid === FLAT_NONE ? undefined : inflateExpr(flat, ic, extCid, depth + 1);
+  const impls = inflateTypeSlice(flat, ic, off, len, cur, implCount, depth + 1);
   cur += implCount;
   let members: ClassMember[] = [];
   for (let i: usize = 0; i < memCount; i++) {
-    members.push(inflateClassMember(flat, flat.children[cur + i]!));
+    members.push(inflateClassMember(flat, ic, checkedChild(flat, off, len, cur + i), depth + 1));
   }
   cur += memCount;
   let marks: Expr[] | undefined = undefined;
   if (marksRaw !== FLAT_NONE) {
-    marks = inflateExprSlice(flat, cur, marksRaw as usize);
+    marks = inflateExprSlice(flat, ic, off, len, cur, marksRaw as usize, depth + 1);
   }
 
   let node: ClassNode = {
@@ -2465,8 +2698,9 @@ function inflateClassNode(flat: Ref<FlatAst>, id: FlatNodeId): ClassNode {
   return node;
 }
 
-function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
-  const idx = id as usize;
+/** @throws {Error} */
+function inflateExpr(flat: Ref<FlatAst>, ic: Mut<InflateCtx>, id: FlatNodeId, depth: usize): Expr {
+  const idx = enterNode(flat, ic, id, depth);
   const kind = flat.kinds[idx]!;
   const start = flat.starts[idx]! as usize;
   const end = flat.ends[idx]! as usize;
@@ -2482,7 +2716,7 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         end,
         id: astId,
         kind: "int",
-        value: readBigIntPayload(flat, payload),
+        value: checkedBigInt(flat, payload),
       };
     case NK_EXPR_FLOAT:
       return {
@@ -2490,7 +2724,7 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         end,
         id: astId,
         kind: "float",
-        value: flat.floats[payload as usize]!,
+        value: checkedFloat(flat, payload),
       };
     case NK_EXPR_BIGINT:
       return {
@@ -2498,7 +2732,7 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         end,
         id: astId,
         kind: "bigint",
-        value: readBigIntPayload(flat, payload),
+        value: checkedBigInt(flat, payload),
       };
     case NK_EXPR_NULL:
       return { start, end, id: astId, kind: "null" };
@@ -2513,8 +2747,8 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         end,
         id: astId,
         kind: "regex",
-        pattern: getStr(flat, flat.extra[ex]!),
-        flags: getStr(flat, flat.extra[ex + 1]!),
+        pattern: checkedStr(flat, checkedExtra(flat, ex)),
+        flags: checkedStr(flat, checkedExtra(flat, ex + 1)),
       };
     }
     case NK_EXPR_TEMPLATE: {
@@ -2527,14 +2761,14 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         kind: "template",
         quasis: q.list,
         raw: r.list,
-        exprs: inflateExprSlice(flat, off, len),
+        exprs: inflateExprSlice(flat, ic, off, len, 0, len, depth + 1),
       };
     }
     case NK_EXPR_TAGGED: {
       const taCount = payload as usize;
-      const tag = inflateExpr(flat, flat.children[off]!);
-      const typeArgs = inflateTypeSlice(flat, off + 1, taCount);
-      const template = inflateExpr(flat, flat.children[off + 1 + taCount]!);
+      const tag = inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1);
+      const typeArgs = inflateTypeSlice(flat, ic, off, len, 1, taCount, depth + 1);
+      const template = inflateExpr(flat, ic, checkedChild(flat, off, len, 1 + taCount), depth + 1);
       return {
         start,
         end,
@@ -2553,7 +2787,7 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         end,
         id: astId,
         kind: "string",
-        value: getStr(flat, payload),
+        value: checkedStr(flat, payload),
       };
     case NK_EXPR_IDENT:
       return {
@@ -2561,7 +2795,7 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         end,
         id: astId,
         kind: "ident",
-        name: getStr(flat, payload),
+        name: checkedStr(flat, payload),
       };
     case NK_EXPR_SPREAD:
       return {
@@ -2569,16 +2803,16 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         end,
         id: astId,
         kind: "spread",
-        value: inflateExpr(flat, flat.children[off]!),
+        value: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
       };
     case NK_EXPR_ARRAY: {
       let elements: Extract<Expr, { kind: "array" }>["elements"] = [];
       for (let i: usize = 0; i < len; i++) {
-        const cid = flat.children[off + i]!;
+        const cid = checkedChild(flat, off, len, i);
         if (cid === FLAT_NONE) {
           elements.push(undefined);
         } else {
-          elements.push(inflateExpr(flat, cid));
+          elements.push(inflateExpr(flat, ic, cid, depth + 1));
         }
       }
       return { start, end, id: astId, kind: "array", elements };
@@ -2586,27 +2820,27 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
     case NK_EXPR_OBJECT: {
       let props: ObjectProp[] = [];
       for (let i: usize = 0; i < len; i++) {
-        props.push(inflateObjectProp(flat, flat.children[off + i]!));
+        props.push(inflateObjectProp(flat, ic, checkedChild(flat, off, len, i), depth + 1));
       }
       return { start, end, id: astId, kind: "object", props };
     }
     case NK_EXPR_FUNCTION: {
       const ex = payload as usize;
-      const name = getOptStr(flat, flat.extra[ex]!);
-      const flags = flat.extra[ex + 1]!;
-      const tpCount = flat.extra[ex + 2]! as usize;
-      const pCount = flat.extra[ex + 3]! as usize;
-      const bCount = flat.extra[ex + 4]! as usize;
-      let cur = off;
-      const typeParams = inflateTypeParamSlice(flat, cur, tpCount);
+      const name = checkedOptStr(flat, checkedExtra(flat, ex));
+      const flags = checkedExtra(flat, ex + 1);
+      const tpCount = checkedExtra(flat, ex + 2) as usize;
+      const pCount = checkedExtra(flat, ex + 3) as usize;
+      const bCount = checkedExtra(flat, ex + 4) as usize;
+      let cur: usize = 0;
+      const typeParams = inflateTypeParamSlice(flat, ic, off, len, cur, tpCount, depth + 1);
       cur += tpCount;
-      const params = inflateParamSlice(flat, cur, pCount);
+      const params = inflateParamSlice(flat, ic, off, len, cur, pCount, depth + 1);
       cur += pCount;
-      const rtCid = flat.children[cur]!;
+      const rtCid = checkedChild(flat, off, len, cur);
       cur += 1;
       const returnType =
-        rtCid === FLAT_NONE ? undefined : inflateTypeNode(flat, rtCid);
-      const body = inflateStmtSlice(flat, cur, bCount);
+        rtCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, rtCid, depth + 1);
+      const body = inflateStmtSlice(flat, ic, off, len, cur, bCount, depth + 1);
       return {
         start,
         end,
@@ -2623,27 +2857,27 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
     }
     case NK_EXPR_ARROW: {
       const ex = payload as usize;
-      const flags = flat.extra[ex]!;
-      const tpCount = flat.extra[ex + 1]! as usize;
-      const pCount = flat.extra[ex + 2]! as usize;
-      const bCount = flat.extra[ex + 3]! as usize;
-      let cur = off;
-      const typeParams = inflateTypeParamSlice(flat, cur, tpCount);
+      const flags = checkedExtra(flat, ex);
+      const tpCount = checkedExtra(flat, ex + 1) as usize;
+      const pCount = checkedExtra(flat, ex + 2) as usize;
+      const bCount = checkedExtra(flat, ex + 3) as usize;
+      let cur: usize = 0;
+      const typeParams = inflateTypeParamSlice(flat, ic, off, len, cur, tpCount, depth + 1);
       cur += tpCount;
-      const params = inflateParamSlice(flat, cur, pCount);
+      const params = inflateParamSlice(flat, ic, off, len, cur, pCount, depth + 1);
       cur += pCount;
-      const rtCid = flat.children[cur]!;
+      const rtCid = checkedChild(flat, off, len, cur);
       cur += 1;
       const returnType =
-        rtCid === FLAT_NONE ? undefined : inflateTypeNode(flat, rtCid);
-      const thCid = flat.children[cur]!;
+        rtCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, rtCid, depth + 1);
+      const thCid = checkedChild(flat, off, len, cur);
       cur += 1;
       const throwsType =
-        thCid === FLAT_NONE ? undefined : inflateTypeNode(flat, thCid);
+        thCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, thCid, depth + 1);
       const bodyIsExpr = (flags & 4) !== 0;
       const body: Expr | Stmt[] = bodyIsExpr
-        ? inflateExpr(flat, flat.children[cur]!)
-        : inflateStmtSlice(flat, cur, bCount);
+        ? inflateExpr(flat, ic, checkedChild(flat, off, len, cur), depth + 1)
+        : inflateStmtSlice(flat, ic, off, len, cur, bCount, depth + 1);
       if (throwsType !== undefined) {
         return {
           start,
@@ -2678,8 +2912,8 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         end,
         id: astId,
         kind: "member",
-        object: inflateExpr(flat, flat.children[off]!),
-        name: getStr(flat, payload >> 1),
+        object: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
+        name: checkedStr(flat, payload >> 1),
         optional: (payload & 1) !== 0,
       };
     case NK_EXPR_INDEX:
@@ -2688,19 +2922,19 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         end,
         id: astId,
         kind: "index",
-        object: inflateExpr(flat, flat.children[off]!),
-        index: inflateExpr(flat, flat.children[off + 1]!),
+        object: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
+        index: inflateExpr(flat, ic, checkedChild(flat, off, len, 1), depth + 1),
         optional: payload !== 0,
       };
     case NK_EXPR_CALL: {
       const ex = payload as usize;
-      const flags = flat.extra[ex]!;
-      const taCount = flat.extra[ex + 1]! as usize;
-      const argCount = flat.extra[ex + 2]! as usize;
-      const shown = getOptStr(flat, flat.extra[ex + 3]!);
-      const callee = inflateExpr(flat, flat.children[off]!);
-      const typeArgs = inflateTypeSlice(flat, off + 1, taCount);
-      const args = inflateExprSlice(flat, off + 1 + taCount, argCount);
+      const flags = checkedExtra(flat, ex);
+      const taCount = checkedExtra(flat, ex + 1) as usize;
+      const argCount = checkedExtra(flat, ex + 2) as usize;
+      const shown = checkedOptStr(flat, checkedExtra(flat, ex + 3));
+      const callee = inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1);
+      const typeArgs = inflateTypeSlice(flat, ic, off, len, 1, taCount, depth + 1);
+      const args = inflateExprSlice(flat, ic, off, len, 1 + taCount, argCount, depth + 1);
       const optional = (flags & 1) !== 0;
       const isImpl = (flags & 2) !== 0;
       if (isImpl && shown !== undefined) {
@@ -2756,14 +2990,14 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
     }
     case NK_EXPR_NEW: {
       const ex = payload as usize;
-      const taCount = flat.extra[ex]! as usize;
-      const argRaw = flat.extra[ex + 1]!;
-      const callee = inflateExpr(flat, flat.children[off]!);
-      const typeArgs = inflateTypeSlice(flat, off + 1, taCount);
+      const taCount = checkedExtra(flat, ex) as usize;
+      const argRaw = checkedExtra(flat, ex + 1);
+      const callee = inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1);
+      const typeArgs = inflateTypeSlice(flat, ic, off, len, 1, taCount, depth + 1);
       const args =
         argRaw === FLAT_NONE
           ? undefined
-          : inflateExprSlice(flat, off + 1 + taCount, argRaw as usize);
+          : inflateExprSlice(flat, ic, off, len, 1 + taCount, argRaw as usize, depth + 1);
       return { start, end, id: astId, kind: "new", callee, typeArgs, args };
     }
     case NK_EXPR_INSTANTIATION:
@@ -2772,8 +3006,8 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         end,
         id: astId,
         kind: "instantiation",
-        expr: inflateExpr(flat, flat.children[off]!),
-        typeArgs: inflateTypeSlice(flat, off + 1, len - 1),
+        expr: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
+        typeArgs: inflateTypeTail(flat, ic, off, len, 1, depth + 1),
       };
     case NK_EXPR_META:
       if (payload === 0) {
@@ -2786,16 +3020,16 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         end,
         id: astId,
         kind: "import",
-        args: inflateExprSlice(flat, off, len),
+        args: inflateExprSlice(flat, ic, off, len, 0, len, depth + 1),
       };
     case NK_EXPR_NON_NULL: {
       const ex = payload as usize;
-      const redCode = flat.extra[ex]!;
-      const reason = getOptStr(flat, flat.extra[ex + 1]!);
-      const expr = inflateExpr(flat, flat.children[off]!);
-      const nCid = flat.children[off + 1]!;
+      const redCode = checkedExtra(flat, ex);
+      const reason = checkedOptStr(flat, checkedExtra(flat, ex + 1));
+      const expr = inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1);
+      const nCid = checkedChild(flat, off, len, 1);
       const narrows =
-        nCid === FLAT_NONE ? undefined : inflateTypeNode(flat, nCid);
+        nCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, nCid, depth + 1);
       const redundant: boolean | undefined =
         redCode === 0 ? undefined : redCode === 2;
       let node: Extract<Expr, { kind: "nonNull" }> = {
@@ -2816,10 +3050,10 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         end,
         id: astId,
         kind: "throw",
-        value: inflateExpr(flat, flat.children[off]!),
+        value: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
       };
     case NK_EXPR_CLASS: {
-      const c = inflateClassNode(flat, id);
+      const c = inflateClassBody(flat, ic, idx, depth);
       return { ...c, kind: "class" };
     }
     case NK_EXPR_PRIVATE_NAME:
@@ -2828,7 +3062,7 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         end,
         id: astId,
         kind: "privateName",
-        name: getStr(flat, payload),
+        name: checkedStr(flat, payload),
       };
     case NK_EXPR_UNARY:
       return {
@@ -2837,10 +3071,10 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         id: astId,
         kind: "unary",
         op: decodeUnaryOp(payload),
-        operand: inflateExpr(flat, flat.children[off]!),
+        operand: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
       };
     case NK_EXPR_UPDATE: {
-      const operand = inflateExpr(flat, flat.children[off]!);
+      const operand = inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1);
       const prefix = (payload & 1) !== 0;
       if ((payload & 2) === 0) {
         return {
@@ -2870,8 +3104,8 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         id: astId,
         kind: "binary",
         op: decodeBinaryOp(payload),
-        left: inflateExpr(flat, flat.children[off]!),
-        right: inflateExpr(flat, flat.children[off + 1]!),
+        left: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
+        right: inflateExpr(flat, ic, checkedChild(flat, off, len, 1), depth + 1),
       };
     case NK_EXPR_CONDITIONAL:
       return {
@@ -2879,9 +3113,9 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         end,
         id: astId,
         kind: "conditional",
-        cond: inflateExpr(flat, flat.children[off]!),
-        then: inflateExpr(flat, flat.children[off + 1]!),
-        else: inflateExpr(flat, flat.children[off + 2]!),
+        cond: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
+        then: inflateExpr(flat, ic, checkedChild(flat, off, len, 1), depth + 1),
+        else: inflateExpr(flat, ic, checkedChild(flat, off, len, 2), depth + 1),
       };
     case NK_EXPR_ASSIGN:
       return {
@@ -2890,8 +3124,8 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         id: astId,
         kind: "assign",
         op: decodeAssignOp(payload),
-        target: inflateExpr(flat, flat.children[off]!),
-        value: inflateExpr(flat, flat.children[off + 1]!),
+        target: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
+        value: inflateExpr(flat, ic, checkedChild(flat, off, len, 1), depth + 1),
       };
     case NK_EXPR_PIPE:
       return {
@@ -2899,16 +3133,16 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         end,
         id: astId,
         kind: "pipe",
-        value: inflateExpr(flat, flat.children[off]!),
-        body: inflateExpr(flat, flat.children[off + 1]!),
+        value: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
+        body: inflateExpr(flat, ic, checkedChild(flat, off, len, 1), depth + 1),
       };
     case NK_EXPR_TOPIC:
       return { start, end, id: astId, kind: "topic" };
     case NK_EXPR_MATCH: {
-      const subject = inflateExpr(flat, flat.children[off]!);
+      const subject = inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1);
       let arms: MatchArm[] = [];
       for (let i: usize = 1; i < len; i++) {
-        arms.push(inflateMatchArm(flat, flat.children[off + i]!));
+        arms.push(inflateMatchArm(flat, ic, checkedChild(flat, off, len, i), depth + 1));
       }
       return { start, end, id: astId, kind: "match", subject, arms };
     }
@@ -2918,7 +3152,7 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         end,
         id: astId,
         kind: "comptime",
-        expr: inflateExpr(flat, flat.children[off]!),
+        expr: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
       };
     case NK_EXPR_UNSAFE:
       return {
@@ -2926,7 +3160,7 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         end,
         id: astId,
         kind: "unsafe",
-        expr: inflateExpr(flat, flat.children[off]!),
+        expr: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
       };
     case NK_EXPR_DESTRUCTURE:
       return {
@@ -2934,8 +3168,8 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         end,
         id: astId,
         kind: "destructure",
-        pattern: inflatePattern(flat, flat.children[off]!),
-        value: inflateExpr(flat, flat.children[off + 1]!),
+        pattern: inflatePattern(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
+        value: inflateExpr(flat, ic, checkedChild(flat, off, len, 1), depth + 1),
       };
     case NK_EXPR_SEQUENCE:
       return {
@@ -2943,16 +3177,16 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         end,
         id: astId,
         kind: "sequence",
-        exprs: inflateExprSlice(flat, off, len),
+        exprs: inflateExprSlice(flat, ic, off, len, 0, len, depth + 1),
       };
     case NK_EXPR_YIELD: {
-      const vCid = flat.children[off]!;
+      const vCid = checkedChild(flat, off, len, 0);
       return {
         start,
         end,
         id: astId,
         kind: "yield",
-        value: vCid === FLAT_NONE ? undefined : inflateExpr(flat, vCid),
+        value: vCid === FLAT_NONE ? undefined : inflateExpr(flat, ic, vCid, depth + 1),
         delegate: payload !== 0,
       };
     }
@@ -2962,8 +3196,8 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         end,
         id: astId,
         kind: "as",
-        expr: inflateExpr(flat, flat.children[off]!),
-        type: inflateTypeNode(flat, flat.children[off + 1]!),
+        expr: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
+        type: inflateTypeNode(flat, ic, checkedChild(flat, off, len, 1), depth + 1),
       };
     case NK_EXPR_SATISFIES:
       return {
@@ -2971,8 +3205,8 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         end,
         id: astId,
         kind: "satisfies",
-        expr: inflateExpr(flat, flat.children[off]!),
-        type: inflateTypeNode(flat, flat.children[off + 1]!),
+        expr: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
+        type: inflateTypeNode(flat, ic, checkedChild(flat, off, len, 1), depth + 1),
       };
     case NK_EXPR_MATCHES:
       return {
@@ -2980,8 +3214,8 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         end,
         id: astId,
         kind: "matches",
-        expr: inflateExpr(flat, flat.children[off]!),
-        type: inflateTypeNode(flat, flat.children[off + 1]!),
+        expr: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
+        type: inflateTypeNode(flat, ic, checkedChild(flat, off, len, 1), depth + 1),
       };
     case NK_EXPR_MATCHES_PATTERN:
       return {
@@ -2989,23 +3223,26 @@ function inflateExpr(flat: Ref<FlatAst>, id: FlatNodeId): Expr {
         end,
         id: astId,
         kind: "matchesPattern",
-        expr: inflateExpr(flat, flat.children[off]!),
-        pattern: inflatePattern(flat, flat.children[off + 1]!),
+        expr: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
+        pattern: inflatePattern(flat, ic, checkedChild(flat, off, len, 1), depth + 1),
       };
-    default:
+    case NK_EXPR_ASSERTION:
       return {
         start,
         end,
         id: astId,
         kind: "assertion",
-        type: inflateTypeNode(flat, flat.children[off]!),
-        expr: inflateExpr(flat, flat.children[off + 1]!),
+        type: inflateTypeNode(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
+        expr: inflateExpr(flat, ic, checkedChild(flat, off, len, 1), depth + 1),
       };
+    default:
+      throw new Error(`FlatAst unexpected Expr node kind ${kind}`);
   }
 }
 
-function inflateTypeNode(flat: Ref<FlatAst>, id: FlatNodeId): TypeNode {
-  const idx = id as usize;
+/** @throws {Error} */
+function inflateTypeNode(flat: Ref<FlatAst>, ic: Mut<InflateCtx>, id: FlatNodeId, depth: usize): TypeNode {
+  const idx = enterNode(flat, ic, id, depth);
   const kind = flat.kinds[idx]!;
   const start = flat.starts[idx]! as usize;
   const end = flat.ends[idx]! as usize;
@@ -3021,8 +3258,8 @@ function inflateTypeNode(flat: Ref<FlatAst>, id: FlatNodeId): TypeNode {
         end,
         id: astId,
         kind: "ref",
-        name: getStr(flat, payload),
-        args: inflateTypeSlice(flat, off, len),
+        name: checkedStr(flat, payload),
+        args: inflateTypeSlice(flat, ic, off, len, 0, len, depth + 1),
       };
     case NK_TYPE_LITERAL:
       return {
@@ -3030,7 +3267,7 @@ function inflateTypeNode(flat: Ref<FlatAst>, id: FlatNodeId): TypeNode {
         end,
         id: astId,
         kind: "literal",
-        value: inflateExpr(flat, flat.children[off]!),
+        value: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
       };
     case NK_TYPE_ARRAY:
       return {
@@ -3038,36 +3275,36 @@ function inflateTypeNode(flat: Ref<FlatAst>, id: FlatNodeId): TypeNode {
         end,
         id: astId,
         kind: "array",
-        element: inflateTypeNode(flat, flat.children[off]!),
+        element: inflateTypeNode(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
       };
     case NK_TYPE_TUPLE: {
       let elements: TupleElement[] = [];
       for (let i: usize = 0; i < len; i++) {
-        elements.push(inflateTupleElement(flat, flat.children[off + i]!));
+        elements.push(inflateTupleElement(flat, ic, checkedChild(flat, off, len, i), depth + 1));
       }
       return { start, end, id: astId, kind: "tuple", elements };
     }
     case NK_TYPE_OBJECT: {
       let members: TypeMember[] = [];
       for (let i: usize = 0; i < len; i++) {
-        members.push(inflateTypeMember(flat, flat.children[off + i]!));
+        members.push(inflateTypeMember(flat, ic, checkedChild(flat, off, len, i), depth + 1));
       }
       return { start, end, id: astId, kind: "object", members };
     }
     case NK_TYPE_FUNCTION: {
       const ex = payload as usize;
-      const flags = flat.extra[ex]!;
-      const tpCount = flat.extra[ex + 1]! as usize;
-      const pCount = flat.extra[ex + 2]! as usize;
-      let cur = off;
-      const typeParams = inflateTypeParamSlice(flat, cur, tpCount);
+      const flags = checkedExtra(flat, ex);
+      const tpCount = checkedExtra(flat, ex + 1) as usize;
+      const pCount = checkedExtra(flat, ex + 2) as usize;
+      let cur: usize = 0;
+      const typeParams = inflateTypeParamSlice(flat, ic, off, len, cur, tpCount, depth + 1);
       cur += tpCount;
-      const params = inflateParamSlice(flat, cur, pCount);
+      const params = inflateParamSlice(flat, ic, off, len, cur, pCount, depth + 1);
       cur += pCount;
-      const returns = inflateTypeNode(flat, flat.children[cur]!);
-      const thCid = flat.children[cur + 1]!;
+      const returns = inflateTypeNode(flat, ic, checkedChild(flat, off, len, cur), depth + 1);
+      const thCid = checkedChild(flat, off, len, cur + 1);
       const throwsType =
-        thCid === FLAT_NONE ? undefined : inflateTypeNode(flat, thCid);
+        thCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, thCid, depth + 1);
       let node: Extract<TypeNode, { kind: "function" }> = {
         start,
         end,
@@ -3088,7 +3325,7 @@ function inflateTypeNode(flat: Ref<FlatAst>, id: FlatNodeId): TypeNode {
         end,
         id: astId,
         kind: "union",
-        types: inflateTypeSlice(flat, off, len),
+        types: inflateTypeSlice(flat, ic, off, len, 0, len, depth + 1),
       };
     case NK_TYPE_INTERSECTION:
       return {
@@ -3096,7 +3333,7 @@ function inflateTypeNode(flat: Ref<FlatAst>, id: FlatNodeId): TypeNode {
         end,
         id: astId,
         kind: "intersection",
-        types: inflateTypeSlice(flat, off, len),
+        types: inflateTypeSlice(flat, ic, off, len, 0, len, depth + 1),
       };
     case NK_TYPE_OPERATOR:
       return {
@@ -3105,7 +3342,7 @@ function inflateTypeNode(flat: Ref<FlatAst>, id: FlatNodeId): TypeNode {
         id: astId,
         kind: "operator",
         op: decodeTypeOp(payload),
-        type: inflateTypeNode(flat, flat.children[off]!),
+        type: inflateTypeNode(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
       };
     case NK_TYPE_INDEXED:
       return {
@@ -3113,8 +3350,8 @@ function inflateTypeNode(flat: Ref<FlatAst>, id: FlatNodeId): TypeNode {
         end,
         id: astId,
         kind: "indexed",
-        object: inflateTypeNode(flat, flat.children[off]!),
-        index: inflateTypeNode(flat, flat.children[off + 1]!),
+        object: inflateTypeNode(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
+        index: inflateTypeNode(flat, ic, checkedChild(flat, off, len, 1), depth + 1),
       };
     case NK_TYPE_QUERY:
       return {
@@ -3122,7 +3359,7 @@ function inflateTypeNode(flat: Ref<FlatAst>, id: FlatNodeId): TypeNode {
         end,
         id: astId,
         kind: "query",
-        target: inflateTypeNode(flat, flat.children[off]!),
+        target: inflateTypeNode(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
       };
     case NK_TYPE_IMPORT: {
       const ex = payload as usize;
@@ -3131,9 +3368,9 @@ function inflateTypeNode(flat: Ref<FlatAst>, id: FlatNodeId): TypeNode {
         end,
         id: astId,
         kind: "import",
-        module: getStr(flat, flat.extra[ex]!),
-        name: getOptStr(flat, flat.extra[ex + 1]!),
-        args: inflateTypeSlice(flat, off, len),
+        module: checkedStr(flat, checkedExtra(flat, ex)),
+        name: checkedOptStr(flat, checkedExtra(flat, ex + 1)),
+        args: inflateTypeSlice(flat, ic, off, len, 0, len, depth + 1),
       };
     }
     case NK_TYPE_CONDITIONAL:
@@ -3142,21 +3379,21 @@ function inflateTypeNode(flat: Ref<FlatAst>, id: FlatNodeId): TypeNode {
         end,
         id: astId,
         kind: "conditional",
-        check: inflateTypeNode(flat, flat.children[off]!),
-        extends: inflateTypeNode(flat, flat.children[off + 1]!),
-        then: inflateTypeNode(flat, flat.children[off + 2]!),
-        else: inflateTypeNode(flat, flat.children[off + 3]!),
+        check: inflateTypeNode(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
+        extends: inflateTypeNode(flat, ic, checkedChild(flat, off, len, 1), depth + 1),
+        then: inflateTypeNode(flat, ic, checkedChild(flat, off, len, 2), depth + 1),
+        else: inflateTypeNode(flat, ic, checkedChild(flat, off, len, 3), depth + 1),
       };
     case NK_TYPE_INFER: {
-      const cCid = flat.children[off]!;
+      const cCid = checkedChild(flat, off, len, 0);
       return {
         start,
         end,
         id: astId,
         kind: "infer",
-        name: getStr(flat, payload),
+        name: checkedStr(flat, payload),
         constraint:
-          cCid === FLAT_NONE ? undefined : inflateTypeNode(flat, cCid),
+          cCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, cCid, depth + 1),
       };
     }
     case NK_TYPE_TEMPLATE: {
@@ -3167,93 +3404,96 @@ function inflateTypeNode(flat: Ref<FlatAst>, id: FlatNodeId): TypeNode {
         id: astId,
         kind: "template",
         quasis: q.list,
-        types: inflateTypeSlice(flat, off, len),
+        types: inflateTypeSlice(flat, ic, off, len, 0, len, depth + 1),
       };
     }
     case NK_TYPE_MAPPED: {
       const ex = payload as usize;
-      const name = getStr(flat, flat.extra[ex]!);
-      const flags = flat.extra[ex + 1]!;
-      const asCid = flat.children[off + 1]!;
-      const tCid = flat.children[off + 2]!;
+      const name = checkedStr(flat, checkedExtra(flat, ex));
+      const flags = checkedExtra(flat, ex + 1);
+      const asCid = checkedChild(flat, off, len, 1);
+      const tCid = checkedChild(flat, off, len, 2);
       return {
         start,
         end,
         id: astId,
         kind: "mapped",
         name,
-        constraint: inflateTypeNode(flat, flat.children[off]!),
-        as: asCid === FLAT_NONE ? undefined : inflateTypeNode(flat, asCid),
-        type: tCid === FLAT_NONE ? undefined : inflateTypeNode(flat, tCid),
+        constraint: inflateTypeNode(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
+        as: asCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, asCid, depth + 1),
+        type: tCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, tCid, depth + 1),
         readonly: decodeMappedSign(flags & 3),
         optional: decodeMappedSign((flags >> 2) & 3),
       };
     }
-    default: {
-      const tCid = flat.children[off]!;
+    case NK_TYPE_PREDICATE: {
+      const tCid = checkedChild(flat, off, len, 0);
       return {
         start,
         end,
         id: astId,
         kind: "predicate",
         asserts: (payload & 1) !== 0,
-        name: getStr(flat, payload >> 1),
-        type: tCid === FLAT_NONE ? undefined : inflateTypeNode(flat, tCid),
+        name: checkedStr(flat, payload >> 1),
+        type: tCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, tCid, depth + 1),
       };
     }
+    default:
+      throw new Error(`FlatAst unexpected TypeNode kind ${kind}`);
   }
 }
 
-function inflateFunc(flat: Ref<FlatAst>, id: FlatNodeId): Func {
-  const idx = id as usize;
+/** @throws {Error} */
+function inflateFuncBody(flat: Ref<FlatAst>, ic: Mut<InflateCtx>, idx: usize, depth: usize): Func {
+  const len = flat.childLens[idx]! as usize;
   const start = flat.starts[idx]! as usize;
   const end = flat.ends[idx]! as usize;
   const astId = flat.astIds[idx]! as usize;
   const off = flat.childOffsets[idx]! as usize;
   const ex = flat.payloads[idx]! as usize;
 
-  const name = getStr(flat, flat.extra[ex]!);
-  const flags = flat.extra[ex + 1]!;
-  const doc = getOptStr(flat, flat.extra[ex + 2]!);
-  const tpCount = flat.extra[ex + 3]! as usize;
-  const pCount = flat.extra[ex + 4]! as usize;
-  const bodyRaw = flat.extra[ex + 5]!;
-  const decRaw = flat.extra[ex + 6]!;
-  const marksRaw = flat.extra[ex + 7]!;
+  const name = checkedStr(flat, checkedExtra(flat, ex));
+  const flags = checkedExtra(flat, ex + 1);
+  const doc = checkedOptStr(flat, checkedExtra(flat, ex + 2));
+  const tpCount = checkedExtra(flat, ex + 3) as usize;
+  const pCount = checkedExtra(flat, ex + 4) as usize;
+  const bodyRaw = checkedExtra(flat, ex + 5);
+  const decRaw = checkedExtra(flat, ex + 6);
+  const marksRaw = checkedExtra(flat, ex + 7);
   const overloadRes = readExtraOptStringList(flat, ex + 8);
   const hintsRes = readExtraOptStringList(flat, overloadRes.next);
 
-  let cur = off;
-  const typeParams = inflateTypeParamSlice(flat, cur, tpCount);
+  let cur: usize = 0;
+  const typeParams = inflateTypeParamSlice(flat, ic, off, len, cur, tpCount, depth + 1);
   cur += tpCount;
-  const params = inflateParamSlice(flat, cur, pCount);
+  const params = inflateParamSlice(flat, ic, off, len, cur, pCount, depth + 1);
   cur += pCount;
-  const rtCid = flat.children[cur]!;
+  const rtCid = checkedChild(flat, off, len, cur);
   cur += 1;
   const returnType =
-    rtCid === FLAT_NONE ? undefined : inflateTypeNode(flat, rtCid);
-  const thCid = flat.children[cur]!;
+    rtCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, rtCid, depth + 1);
+  const thCid = checkedChild(flat, off, len, cur);
   cur += 1;
   const throwsType =
-    thCid === FLAT_NONE ? undefined : inflateTypeNode(flat, thCid);
+    thCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, thCid, depth + 1);
   let body: Stmt[] | undefined = undefined;
   if (bodyRaw !== FLAT_NONE) {
     const bCount = bodyRaw as usize;
-    body = inflateStmtSlice(flat, cur, bCount);
+    body = inflateStmtSlice(flat, ic, off, len, cur, bCount, depth + 1);
     cur += bCount;
   }
   let decorators: Expr[] | undefined = undefined;
   if (decRaw !== FLAT_NONE) {
     const dCount = decRaw as usize;
-    decorators = inflateExprSlice(flat, cur, dCount);
+    decorators = inflateExprSlice(flat, ic, off, len, cur, dCount, depth + 1);
     cur += dCount;
   }
-  const jsCid = flat.children[cur]!;
+  const jsCid = checkedChild(flat, off, len, cur);
   cur += 1;
-  const js = jsCid === FLAT_NONE ? undefined : inflateJsName(flat, jsCid);
+  const js = jsCid === FLAT_NONE ? undefined : inflateJsName(flat, ic, jsCid, depth + 1);
   let marks: Expr[] | undefined = undefined;
   if (marksRaw !== FLAT_NONE) {
-    marks = inflateExprSlice(flat, cur, marksRaw as usize);
+    marks = inflateExprSlice(flat, ic, off, len, cur, marksRaw as usize, depth + 1);
   }
 
   let fn: Func = {
@@ -3288,8 +3528,9 @@ function inflateFunc(flat: Ref<FlatAst>, id: FlatNodeId): Func {
   return fn;
 }
 
-function inflateStmt(flat: Ref<FlatAst>, id: FlatNodeId): Stmt {
-  const idx = id as usize;
+/** @throws {Error} */
+function inflateStmt(flat: Ref<FlatAst>, ic: Mut<InflateCtx>, id: FlatNodeId, depth: usize): Stmt {
+  const idx = enterNode(flat, ic, id, depth);
   const kind = flat.kinds[idx]!;
   const start = flat.starts[idx]! as usize;
   const end = flat.ends[idx]! as usize;
@@ -3305,15 +3546,15 @@ function inflateStmt(flat: Ref<FlatAst>, id: FlatNodeId): Stmt {
         end,
         id: astId,
         kind: "expr",
-        expr: inflateExpr(flat, flat.children[off]!),
+        expr: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
       };
     case NK_STMT_LET: {
       const ex = payload as usize;
-      const flags = flat.extra[ex]!;
-      const doc = getOptStr(flat, flat.extra[ex + 1]!);
+      const flags = checkedExtra(flat, ex);
+      const doc = checkedOptStr(flat, checkedExtra(flat, ex + 1));
       let declarations: Declarator[] = [];
       for (let i: usize = 0; i < len; i++) {
-        declarations.push(inflateDeclarator(flat, flat.children[off + i]!));
+        declarations.push(inflateDeclarator(flat, ic, checkedChild(flat, off, len, i), depth + 1));
       }
       let node: Extract<Stmt, { kind: "let" }> = {
         start,
@@ -3328,27 +3569,27 @@ function inflateStmt(flat: Ref<FlatAst>, id: FlatNodeId): Stmt {
       return node;
     }
     case NK_STMT_RETURN: {
-      const vCid = flat.children[off]!;
+      const vCid = checkedChild(flat, off, len, 0);
       let node: Extract<Stmt, { kind: "return" }> = {
         start,
         end,
         id: astId,
         kind: "return",
-        value: vCid === FLAT_NONE ? undefined : inflateExpr(flat, vCid),
+        value: vCid === FLAT_NONE ? undefined : inflateExpr(flat, ic, vCid, depth + 1),
       };
       if (payload !== 0) node.musttail = true;
       return node;
     }
     case NK_STMT_IF: {
       const ex = payload as usize;
-      const thenCount = flat.extra[ex]! as usize;
-      const elseRaw = flat.extra[ex + 1]!;
-      const cond = inflateExpr(flat, flat.children[off]!);
-      const thenStmts = inflateStmtSlice(flat, off + 1, thenCount);
+      const thenCount = checkedExtra(flat, ex) as usize;
+      const elseRaw = checkedExtra(flat, ex + 1);
+      const cond = inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1);
+      const thenStmts = inflateStmtSlice(flat, ic, off, len, 1, thenCount, depth + 1);
       const elseStmts =
         elseRaw === FLAT_NONE
           ? undefined
-          : inflateStmtSlice(flat, off + 1 + thenCount, elseRaw as usize);
+          : inflateStmtSlice(flat, ic, off, len, 1 + thenCount, elseRaw as usize, depth + 1);
       return {
         start,
         end,
@@ -3365,8 +3606,8 @@ function inflateStmt(flat: Ref<FlatAst>, id: FlatNodeId): Stmt {
         end,
         id: astId,
         kind: "while",
-        cond: inflateExpr(flat, flat.children[off]!),
-        body: inflateStmtSlice(flat, off + 1, len - 1),
+        cond: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
+        body: inflateStmtTail(flat, ic, off, len, 1, depth + 1),
       };
     case NK_STMT_DO_WHILE:
       return {
@@ -3374,14 +3615,14 @@ function inflateStmt(flat: Ref<FlatAst>, id: FlatNodeId): Stmt {
         end,
         id: astId,
         kind: "doWhile",
-        body: inflateStmtSlice(flat, off + 1, len - 1),
-        cond: inflateExpr(flat, flat.children[off]!),
+        body: inflateStmtTail(flat, ic, off, len, 1, depth + 1),
+        cond: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
       };
     case NK_STMT_SWITCH: {
-      const discriminant = inflateExpr(flat, flat.children[off]!);
+      const discriminant = inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1);
       let cases: SwitchCase[] = [];
       for (let i: usize = 1; i < len; i++) {
-        cases.push(inflateSwitchCase(flat, flat.children[off + i]!));
+        cases.push(inflateSwitchCase(flat, ic, checkedChild(flat, off, len, i), depth + 1));
       }
       let node: Extract<Stmt, { kind: "switch" }> = {
         start,
@@ -3400,8 +3641,8 @@ function inflateStmt(flat: Ref<FlatAst>, id: FlatNodeId): Stmt {
         end,
         id: astId,
         kind: "labeled",
-        label: getStr(flat, payload),
-        body: inflateStmt(flat, flat.children[off]!),
+        label: checkedStr(flat, payload),
+        body: inflateStmt(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
       };
     case NK_STMT_BREAK:
       return {
@@ -3409,7 +3650,7 @@ function inflateStmt(flat: Ref<FlatAst>, id: FlatNodeId): Stmt {
         end,
         id: astId,
         kind: "break",
-        label: getOptStr(flat, payload),
+        label: checkedOptStr(flat, payload),
       };
     case NK_STMT_CONTINUE:
       return {
@@ -3417,7 +3658,7 @@ function inflateStmt(flat: Ref<FlatAst>, id: FlatNodeId): Stmt {
         end,
         id: astId,
         kind: "continue",
-        label: getOptStr(flat, payload),
+        label: checkedOptStr(flat, payload),
       };
     case NK_STMT_THROW:
       return {
@@ -3425,27 +3666,27 @@ function inflateStmt(flat: Ref<FlatAst>, id: FlatNodeId): Stmt {
         end,
         id: astId,
         kind: "throw",
-        value: inflateExpr(flat, flat.children[off]!),
+        value: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
       };
     case NK_STMT_TRY: {
       const ex = payload as usize;
-      const blockCount = flat.extra[ex]! as usize;
-      const handlerRaw = flat.extra[ex + 1]!;
-      const finRaw = flat.extra[ex + 2]!;
-      const pCid = flat.children[off]!;
-      const ptCid = flat.children[off + 1]!;
-      let cur = off + 2;
-      const block = inflateStmtSlice(flat, cur, blockCount);
+      const blockCount = checkedExtra(flat, ex) as usize;
+      const handlerRaw = checkedExtra(flat, ex + 1);
+      const finRaw = checkedExtra(flat, ex + 2);
+      const pCid = checkedChild(flat, off, len, 0);
+      const ptCid = checkedChild(flat, off, len, 1);
+      let cur: usize = 2;
+      const block = inflateStmtSlice(flat, ic, off, len, cur, blockCount, depth + 1);
       cur += blockCount;
       let handler: Stmt[] | undefined = undefined;
       if (handlerRaw !== FLAT_NONE) {
         const hCount = handlerRaw as usize;
-        handler = inflateStmtSlice(flat, cur, hCount);
+        handler = inflateStmtSlice(flat, ic, off, len, cur, hCount, depth + 1);
         cur += hCount;
       }
       let finalizer: Stmt[] | undefined = undefined;
       if (finRaw !== FLAT_NONE) {
-        finalizer = inflateStmtSlice(flat, cur, finRaw as usize);
+        finalizer = inflateStmtSlice(flat, ic, off, len, cur, finRaw as usize, depth + 1);
       }
       return {
         start,
@@ -3453,36 +3694,36 @@ function inflateStmt(flat: Ref<FlatAst>, id: FlatNodeId): Stmt {
         id: astId,
         kind: "try",
         block,
-        param: pCid === FLAT_NONE ? undefined : inflatePattern(flat, pCid),
+        param: pCid === FLAT_NONE ? undefined : inflatePattern(flat, ic, pCid, depth + 1),
         paramType:
-          ptCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ptCid),
+          ptCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, ptCid, depth + 1),
         handler,
         finalizer,
       };
     }
     case NK_STMT_FOR: {
-      const initCid = flat.children[off]!;
-      const testCid = flat.children[off + 1]!;
-      const updCid = flat.children[off + 2]!;
+      const initCid = checkedChild(flat, off, len, 0);
+      const testCid = checkedChild(flat, off, len, 1);
+      const updCid = checkedChild(flat, off, len, 2);
       return {
         start,
         end,
         id: astId,
         kind: "for",
-        init: initCid === FLAT_NONE ? undefined : inflateStmt(flat, initCid),
-        test: testCid === FLAT_NONE ? undefined : inflateExpr(flat, testCid),
-        update: updCid === FLAT_NONE ? undefined : inflateExpr(flat, updCid),
-        body: inflateStmtSlice(flat, off + 3, len - 3),
+        init: initCid === FLAT_NONE ? undefined : inflateStmt(flat, ic, initCid, depth + 1),
+        test: testCid === FLAT_NONE ? undefined : inflateExpr(flat, ic, testCid, depth + 1),
+        update: updCid === FLAT_NONE ? undefined : inflateExpr(flat, ic, updCid, depth + 1),
+        body: inflateStmtTail(flat, ic, off, len, 3, depth + 1),
       };
     }
     case NK_STMT_FOR_IN:
     case NK_STMT_FOR_OF: {
       const leftIsStmt = (payload & 4) !== 0;
       const left: Stmt | Pattern = leftIsStmt
-        ? inflateStmt(flat, flat.children[off]!)
-        : inflatePattern(flat, flat.children[off]!);
-      const right = inflateExpr(flat, flat.children[off + 1]!);
-      const body = inflateStmtSlice(flat, off + 2, len - 2);
+        ? inflateStmt(flat, ic, checkedChild(flat, off, len, 0), depth + 1)
+        : inflatePattern(flat, ic, checkedChild(flat, off, len, 0), depth + 1);
+      const right = inflateExpr(flat, ic, checkedChild(flat, off, len, 1), depth + 1);
+      const body = inflateStmtTail(flat, ic, off, len, 2, depth + 1);
       const isAwait = (payload & 1) !== 0;
       const isMut = (payload & 2) !== 0;
       if (kind === NK_STMT_FOR_IN) {
@@ -3540,7 +3781,7 @@ function inflateStmt(flat: Ref<FlatAst>, id: FlatNodeId): Stmt {
         end,
         id: astId,
         kind: "block",
-        body: inflateStmtSlice(flat, off, len),
+        body: inflateStmtSlice(flat, ic, off, len, 0, len, depth + 1),
       };
     case NK_STMT_EMPTY:
       return { start, end, id: astId, kind: "empty" };
@@ -3548,24 +3789,24 @@ function inflateStmt(flat: Ref<FlatAst>, id: FlatNodeId): Stmt {
       return { start, end, id: astId, kind: "debugger" };
     case NK_STMT_ENUM: {
       const ex = payload as usize;
-      const name = getStr(flat, flat.extra[ex]!);
-      const isConst = flat.extra[ex + 1]! !== 0;
-      const doc = getOptStr(flat, flat.extra[ex + 2]!);
-      const tpCount = flat.extra[ex + 3]! as usize;
-      const memCount = flat.extra[ex + 4]! as usize;
-      const decRaw = flat.extra[ex + 5]!;
+      const name = checkedStr(flat, checkedExtra(flat, ex));
+      const isConst = checkedExtra(flat, ex + 1) !== 0;
+      const doc = checkedOptStr(flat, checkedExtra(flat, ex + 2));
+      const tpCount = checkedExtra(flat, ex + 3) as usize;
+      const memCount = checkedExtra(flat, ex + 4) as usize;
+      const decRaw = checkedExtra(flat, ex + 5);
       const derivesRes = readExtraOptStringList(flat, ex + 6);
-      let cur = off;
-      const typeParams = inflateTypeParamSlice(flat, cur, tpCount);
+      let cur: usize = 0;
+      const typeParams = inflateTypeParamSlice(flat, ic, off, len, cur, tpCount, depth + 1);
       cur += tpCount;
       let members: EnumMember[] = [];
       for (let i: usize = 0; i < memCount; i++) {
-        members.push(inflateEnumMember(flat, flat.children[cur + i]!));
+        members.push(inflateEnumMember(flat, ic, checkedChild(flat, off, len, cur + i), depth + 1));
       }
       cur += memCount;
       let decorators: Expr[] | undefined = undefined;
       if (decRaw !== FLAT_NONE) {
-        decorators = inflateExprSlice(flat, cur, decRaw as usize);
+        decorators = inflateExprSlice(flat, ic, off, len, cur, decRaw as usize, depth + 1);
       }
       let node: Extract<Stmt, { kind: "enum" }> = {
         start,
@@ -3584,10 +3825,10 @@ function inflateStmt(flat: Ref<FlatAst>, id: FlatNodeId): Stmt {
     }
     case NK_STMT_NAMESPACE: {
       const ex = payload as usize;
-      const name = getStr(flat, flat.extra[ex]!);
-      const flags = flat.extra[ex + 1]!;
+      const name = checkedStr(flat, checkedExtra(flat, ex));
+      const flags = checkedExtra(flat, ex + 1);
       const body =
-        (flags & 4) !== 0 ? inflateStmtSlice(flat, off, len) : undefined;
+        (flags & 4) !== 0 ? inflateStmtSlice(flat, ic, off, len, 0, len, depth + 1) : undefined;
       return {
         start,
         end,
@@ -3605,7 +3846,7 @@ function inflateStmt(flat: Ref<FlatAst>, id: FlatNodeId): Stmt {
         end,
         id: astId,
         kind: "declare",
-        body: inflateStmt(flat, flat.children[off]!),
+        body: inflateStmt(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
       };
     case NK_STMT_COMPTIME:
       return {
@@ -3613,7 +3854,7 @@ function inflateStmt(flat: Ref<FlatAst>, id: FlatNodeId): Stmt {
         end,
         id: astId,
         kind: "comptime",
-        body: inflateStmtSlice(flat, off, len),
+        body: inflateStmtSlice(flat, ic, off, len, 0, len, depth + 1),
       };
     case NK_STMT_UNSAFE:
       return {
@@ -3621,20 +3862,20 @@ function inflateStmt(flat: Ref<FlatAst>, id: FlatNodeId): Stmt {
         end,
         id: astId,
         kind: "unsafe",
-        body: inflateStmtSlice(flat, off, len),
+        body: inflateStmtSlice(flat, ic, off, len, 0, len, depth + 1),
       };
     case NK_STMT_IMPORT: {
       const ex = payload as usize;
-      const flags = flat.extra[ex]!;
-      const def = getOptStr(flat, flat.extra[ex + 1]!);
-      const ns = getOptStr(flat, flat.extra[ex + 2]!);
-      const mod = getStr(flat, flat.extra[ex + 3]!);
-      const attrCid = flat.children[off]!;
+      const flags = checkedExtra(flat, ex);
+      const def = checkedOptStr(flat, checkedExtra(flat, ex + 1));
+      const ns = checkedOptStr(flat, checkedExtra(flat, ex + 2));
+      const mod = checkedStr(flat, checkedExtra(flat, ex + 3));
+      const attrCid = checkedChild(flat, off, len, 0);
       let named: Specifier[] | undefined = undefined;
       if ((flags & 4) !== 0) {
         let specs: Specifier[] = [];
         for (let i: usize = 1; i < len; i++) {
-          specs.push(inflateSpecifier(flat, flat.children[off + i]!));
+          specs.push(inflateSpecifier(flat, ic, checkedChild(flat, off, len, i), depth + 1));
         }
         named = specs;
       }
@@ -3649,7 +3890,7 @@ function inflateStmt(flat: Ref<FlatAst>, id: FlatNodeId): Stmt {
         namespace: ns,
         named,
         module: mod,
-        attributes: attrCid === FLAT_NONE ? undefined : inflateExpr(flat, attrCid),
+        attributes: attrCid === FLAT_NONE ? undefined : inflateExpr(flat, ic, attrCid, depth + 1),
       };
     }
     case NK_STMT_IMPORT_EQUALS: {
@@ -3659,10 +3900,10 @@ function inflateStmt(flat: Ref<FlatAst>, id: FlatNodeId): Stmt {
         end,
         id: astId,
         kind: "importEquals",
-        typeOnly: flat.extra[ex]! !== 0,
-        name: getStr(flat, flat.extra[ex + 1]!),
-        require: getOptStr(flat, flat.extra[ex + 2]!),
-        entity: getOptStr(flat, flat.extra[ex + 3]!),
+        typeOnly: checkedExtra(flat, ex) !== 0,
+        name: checkedStr(flat, checkedExtra(flat, ex + 1)),
+        require: checkedOptStr(flat, checkedExtra(flat, ex + 2)),
+        entity: checkedOptStr(flat, checkedExtra(flat, ex + 3)),
       };
     }
     case NK_STMT_EXPORT:
@@ -3671,34 +3912,34 @@ function inflateStmt(flat: Ref<FlatAst>, id: FlatNodeId): Stmt {
         end,
         id: astId,
         kind: "export",
-        body: inflateStmt(flat, flat.children[off]!),
+        body: inflateStmt(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
       };
     case NK_STMT_EXPORT_DEFAULT: {
-      const dCid = flat.children[off]!;
-      const vCid = flat.children[off + 1]!;
+      const dCid = checkedChild(flat, off, len, 0);
+      const vCid = checkedChild(flat, off, len, 1);
       return {
         start,
         end,
         id: astId,
         kind: "exportDefault",
-        declaration: dCid === FLAT_NONE ? undefined : inflateStmt(flat, dCid),
-        value: vCid === FLAT_NONE ? undefined : inflateExpr(flat, vCid),
+        declaration: dCid === FLAT_NONE ? undefined : inflateStmt(flat, ic, dCid, depth + 1),
+        value: vCid === FLAT_NONE ? undefined : inflateExpr(flat, ic, vCid, depth + 1),
       };
     }
     case NK_STMT_EXPORT_NAMED: {
       const ex = payload as usize;
       let specifiers: Specifier[] = [];
       for (let i: usize = 0; i < len; i++) {
-        specifiers.push(inflateSpecifier(flat, flat.children[off + i]!));
+        specifiers.push(inflateSpecifier(flat, ic, checkedChild(flat, off, len, i), depth + 1));
       }
       return {
         start,
         end,
         id: astId,
         kind: "exportNamed",
-        typeOnly: flat.extra[ex]! !== 0,
+        typeOnly: checkedExtra(flat, ex) !== 0,
         specifiers,
-        module: getOptStr(flat, flat.extra[ex + 1]!),
+        module: checkedOptStr(flat, checkedExtra(flat, ex + 1)),
       };
     }
     case NK_STMT_EXPORT_ALL: {
@@ -3708,9 +3949,9 @@ function inflateStmt(flat: Ref<FlatAst>, id: FlatNodeId): Stmt {
         end,
         id: astId,
         kind: "exportAll",
-        typeOnly: flat.extra[ex]! !== 0,
-        alias: getOptStr(flat, flat.extra[ex + 1]!),
-        module: getStr(flat, flat.extra[ex + 2]!),
+        typeOnly: checkedExtra(flat, ex) !== 0,
+        alias: checkedOptStr(flat, checkedExtra(flat, ex + 1)),
+        module: checkedStr(flat, checkedExtra(flat, ex + 2)),
       };
     }
     case NK_STMT_EXPORT_ASSIGN:
@@ -3719,7 +3960,7 @@ function inflateStmt(flat: Ref<FlatAst>, id: FlatNodeId): Stmt {
         end,
         id: astId,
         kind: "exportAssign",
-        value: inflateExpr(flat, flat.children[off]!),
+        value: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
       };
     case NK_STMT_EXPORT_AS_NAMESPACE:
       return {
@@ -3727,28 +3968,28 @@ function inflateStmt(flat: Ref<FlatAst>, id: FlatNodeId): Stmt {
         end,
         id: astId,
         kind: "exportAsNamespace",
-        name: getStr(flat, payload),
+        name: checkedStr(flat, payload),
       };
     case NK_STMT_TYPE_ALIAS: {
       const ex = payload as usize;
-      const name = getStr(flat, flat.extra[ex]!);
-      const tpCount = flat.extra[ex + 1]! as usize;
-      const decRaw = flat.extra[ex + 2]!;
-      const shown = getOptStr(flat, flat.extra[ex + 3]!);
-      const doc = getOptStr(flat, flat.extra[ex + 4]!);
-      let cur = off;
-      const type = inflateTypeNode(flat, flat.children[cur]!);
+      const name = checkedStr(flat, checkedExtra(flat, ex));
+      const tpCount = checkedExtra(flat, ex + 1) as usize;
+      const decRaw = checkedExtra(flat, ex + 2);
+      const shown = checkedOptStr(flat, checkedExtra(flat, ex + 3));
+      const doc = checkedOptStr(flat, checkedExtra(flat, ex + 4));
+      let cur: usize = 0;
+      const type = inflateTypeNode(flat, ic, checkedChild(flat, off, len, cur), depth + 1);
       cur += 1;
-      const typeParams = inflateTypeParamSlice(flat, cur, tpCount);
+      const typeParams = inflateTypeParamSlice(flat, ic, off, len, cur, tpCount, depth + 1);
       cur += tpCount;
       let decorators: Expr[] | undefined = undefined;
       if (decRaw !== FLAT_NONE) {
         const dCount = decRaw as usize;
-        decorators = inflateExprSlice(flat, cur, dCount);
+        decorators = inflateExprSlice(flat, ic, off, len, cur, dCount, depth + 1);
         cur += dCount;
       }
-      const jsCid = flat.children[cur]!;
-      const js = jsCid === FLAT_NONE ? undefined : inflateJsName(flat, jsCid);
+      const jsCid = checkedChild(flat, off, len, cur);
+      const js = jsCid === FLAT_NONE ? undefined : inflateJsName(flat, ic, jsCid, depth + 1);
       let node: TypeAlias = {
         start,
         end,
@@ -3766,38 +4007,38 @@ function inflateStmt(flat: Ref<FlatAst>, id: FlatNodeId): Stmt {
     }
     case NK_STMT_INTERFACE: {
       const ex = payload as usize;
-      const name = getStr(flat, flat.extra[ex]!);
-      const doc = getOptStr(flat, flat.extra[ex + 1]!);
-      const tpCount = flat.extra[ex + 2]! as usize;
-      const extCount = flat.extra[ex + 3]! as usize;
-      const memCount = flat.extra[ex + 4]! as usize;
-      const decRaw = flat.extra[ex + 5]!;
-      const ctorListRaw = flat.extra[ex + 6]!;
-      const staticsRaw = flat.extra[ex + 7]!;
+      const name = checkedStr(flat, checkedExtra(flat, ex));
+      const doc = checkedOptStr(flat, checkedExtra(flat, ex + 1));
+      const tpCount = checkedExtra(flat, ex + 2) as usize;
+      const extCount = checkedExtra(flat, ex + 3) as usize;
+      const memCount = checkedExtra(flat, ex + 4) as usize;
+      const decRaw = checkedExtra(flat, ex + 5);
+      const ctorListRaw = checkedExtra(flat, ex + 6);
+      const staticsRaw = checkedExtra(flat, ex + 7);
 
-      let cur = off;
-      const typeParams = inflateTypeParamSlice(flat, cur, tpCount);
+      let cur: usize = 0;
+      const typeParams = inflateTypeParamSlice(flat, ic, off, len, cur, tpCount, depth + 1);
       cur += tpCount;
-      const extTypes = inflateTypeSlice(flat, cur, extCount);
+      const extTypes = inflateTypeSlice(flat, ic, off, len, cur, extCount, depth + 1);
       cur += extCount;
       let members: TypeMember[] = [];
       for (let i: usize = 0; i < memCount; i++) {
-        members.push(inflateTypeMember(flat, flat.children[cur + i]!));
+        members.push(inflateTypeMember(flat, ic, checkedChild(flat, off, len, cur + i), depth + 1));
       }
       cur += memCount;
       let decorators: Expr[] | undefined = undefined;
       if (decRaw !== FLAT_NONE) {
         const dCount = decRaw as usize;
-        decorators = inflateExprSlice(flat, cur, dCount);
+        decorators = inflateExprSlice(flat, ic, off, len, cur, dCount, depth + 1);
         cur += dCount;
       }
-      const jsCid = flat.children[cur]!;
+      const jsCid = checkedChild(flat, off, len, cur);
       cur += 1;
-      const js = jsCid === FLAT_NONE ? undefined : inflateJsName(flat, jsCid);
-      const jsSrcCid = flat.children[cur]!;
+      const js = jsCid === FLAT_NONE ? undefined : inflateJsName(flat, ic, jsCid, depth + 1);
+      const jsSrcCid = checkedChild(flat, off, len, cur);
       cur += 1;
       const jsSource =
-        jsSrcCid === FLAT_NONE ? undefined : inflateStmt(flat, jsSrcCid);
+        jsSrcCid === FLAT_NONE ? undefined : inflateStmt(flat, ic, jsSrcCid, depth + 1);
 
       let jsClass: { constructors: Param[][]; statics: TypeMember[] } | undefined =
         undefined;
@@ -3805,14 +4046,14 @@ function inflateStmt(flat: Ref<FlatAst>, id: FlatNodeId): Stmt {
         const ctorCount = ctorListRaw as usize;
         let constructors: Param[][] = [];
         for (let i: usize = 0; i < ctorCount; i++) {
-          const pc = flat.extra[ex + 8 + i]! as usize;
-          constructors.push(inflateParamSlice(flat, cur, pc));
+          const pc = checkedExtra(flat, ex + 8 + i) as usize;
+          constructors.push(inflateParamSlice(flat, ic, off, len, cur, pc, depth + 1));
           cur += pc;
         }
         const stCount = staticsRaw as usize;
         let statics: TypeMember[] = [];
         for (let i: usize = 0; i < stCount; i++) {
-          statics.push(inflateTypeMember(flat, flat.children[cur + i]!));
+          statics.push(inflateTypeMember(flat, ic, checkedChild(flat, off, len, cur + i), depth + 1));
         }
         jsClass = { constructors, statics };
       }
@@ -3835,16 +4076,19 @@ function inflateStmt(flat: Ref<FlatAst>, id: FlatNodeId): Stmt {
       return node;
     }
     case NK_STMT_FUNCTION:
-      return inflateFunc(flat, id);
-    default: {
-      const c = inflateClassNode(flat, id);
+      return inflateFuncBody(flat, ic, idx, depth);
+    case NK_STMT_CLASS: {
+      const c = inflateClassBody(flat, ic, idx, depth);
       return { ...c, kind: "class" };
     }
+    default:
+      throw new Error(`FlatAst unexpected Stmt node kind ${kind}`);
   }
 }
 
-function inflatePattern(flat: Ref<FlatAst>, id: FlatNodeId): Pattern {
-  const idx = id as usize;
+/** @throws {Error} */
+function inflatePattern(flat: Ref<FlatAst>, ic: Mut<InflateCtx>, id: FlatNodeId, depth: usize): Pattern {
+  const idx = enterNode(flat, ic, id, depth);
   const kind = flat.kinds[idx]!;
   const start = flat.starts[idx]! as usize;
   const end = flat.ends[idx]! as usize;
@@ -3860,13 +4104,13 @@ function inflatePattern(flat: Ref<FlatAst>, id: FlatNodeId): Pattern {
         end,
         id: astId,
         kind: "ident",
-        name: getStr(flat, payload),
+        name: checkedStr(flat, payload),
       };
     case NK_PAT_OBJECT: {
-      const restCid = flat.children[off]!;
+      const restCid = checkedChild(flat, off, len, 0);
       let props: PatternProp[] = [];
       for (let i: usize = 1; i < len; i++) {
-        props.push(inflatePatternProp(flat, flat.children[off + i]!));
+        props.push(inflatePatternProp(flat, ic, checkedChild(flat, off, len, i), depth + 1));
       }
       return {
         start,
@@ -3874,18 +4118,18 @@ function inflatePattern(flat: Ref<FlatAst>, id: FlatNodeId): Pattern {
         id: astId,
         kind: "object",
         props,
-        rest: restCid === FLAT_NONE ? undefined : inflatePattern(flat, restCid),
+        rest: restCid === FLAT_NONE ? undefined : inflatePattern(flat, ic, restCid, depth + 1),
       };
     }
     case NK_PAT_ARRAY: {
-      const restCid = flat.children[off]!;
+      const restCid = checkedChild(flat, off, len, 0);
       let elements: Extract<Pattern, { kind: "array" }>["elements"] = [];
       for (let i: usize = 1; i < len; i++) {
-        const cid = flat.children[off + i]!;
+        const cid = checkedChild(flat, off, len, i);
         if (cid === FLAT_NONE) {
           elements.push(undefined);
         } else {
-          elements.push(inflatePattern(flat, cid));
+          elements.push(inflatePattern(flat, ic, cid, depth + 1));
         }
       }
       return {
@@ -3894,7 +4138,7 @@ function inflatePattern(flat: Ref<FlatAst>, id: FlatNodeId): Pattern {
         id: astId,
         kind: "array",
         elements,
-        rest: restCid === FLAT_NONE ? undefined : inflatePattern(flat, restCid),
+        rest: restCid === FLAT_NONE ? undefined : inflatePattern(flat, ic, restCid, depth + 1),
       };
     }
     case NK_PAT_DEFAULT:
@@ -3903,8 +4147,8 @@ function inflatePattern(flat: Ref<FlatAst>, id: FlatNodeId): Pattern {
         end,
         id: astId,
         kind: "default",
-        target: inflatePattern(flat, flat.children[off]!),
-        value: inflateExpr(flat, flat.children[off + 1]!),
+        target: inflatePattern(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
+        value: inflateExpr(flat, ic, checkedChild(flat, off, len, 1), depth + 1),
       };
     case NK_PAT_EXPR:
       return {
@@ -3912,7 +4156,7 @@ function inflatePattern(flat: Ref<FlatAst>, id: FlatNodeId): Pattern {
         end,
         id: astId,
         kind: "expr",
-        expr: inflateExpr(flat, flat.children[off]!),
+        expr: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
       };
     case NK_PAT_WILDCARD:
       return { start, end, id: astId, kind: "wildcard" };
@@ -3922,7 +4166,7 @@ function inflatePattern(flat: Ref<FlatAst>, id: FlatNodeId): Pattern {
         end,
         id: astId,
         kind: "literal",
-        value: inflateExpr(flat, flat.children[off]!),
+        value: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
       };
     case NK_PAT_RANGE:
       return {
@@ -3930,8 +4174,8 @@ function inflatePattern(flat: Ref<FlatAst>, id: FlatNodeId): Pattern {
         end,
         id: astId,
         kind: "range",
-        low: inflateExpr(flat, flat.children[off]!),
-        high: inflateExpr(flat, flat.children[off + 1]!),
+        low: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
+        high: inflateExpr(flat, ic, checkedChild(flat, off, len, 1), depth + 1),
       };
     case NK_PAT_TEMPLATE: {
       const q = readExtraStringList(flat, payload as usize);
@@ -3941,7 +4185,7 @@ function inflatePattern(flat: Ref<FlatAst>, id: FlatNodeId): Pattern {
         id: astId,
         kind: "template",
         quasis: q.list,
-        holes: inflatePatternSlice(flat, off, len),
+        holes: inflatePatternSlice(flat, ic, off, len, 0, len, depth + 1),
       };
     }
     case NK_PAT_REGEX:
@@ -3950,8 +4194,8 @@ function inflatePattern(flat: Ref<FlatAst>, id: FlatNodeId): Pattern {
         end,
         id: astId,
         kind: "regex",
-        value: inflateExpr(flat, flat.children[off]!),
-        holes: inflatePatternSlice(flat, off + 1, len - 1),
+        value: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
+        holes: inflatePatternTail(flat, ic, off, len, 1, depth + 1),
       };
     case NK_PAT_TYPED:
       return {
@@ -3959,8 +4203,8 @@ function inflatePattern(flat: Ref<FlatAst>, id: FlatNodeId): Pattern {
         end,
         id: astId,
         kind: "typed",
-        target: inflatePattern(flat, flat.children[off]!),
-        type: inflateTypeNode(flat, flat.children[off + 1]!),
+        target: inflatePattern(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
+        type: inflateTypeNode(flat, ic, checkedChild(flat, off, len, 1), depth + 1),
       };
     case NK_PAT_AT:
       return {
@@ -3968,8 +4212,8 @@ function inflatePattern(flat: Ref<FlatAst>, id: FlatNodeId): Pattern {
         end,
         id: astId,
         kind: "at",
-        target: inflatePattern(flat, flat.children[off]!),
-        pattern: inflatePattern(flat, flat.children[off + 1]!),
+        target: inflatePattern(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
+        pattern: inflatePattern(flat, ic, checkedChild(flat, off, len, 1), depth + 1),
       };
     case NK_PAT_VARIANT: {
       const hasArgs = (payload & 1) !== 0;
@@ -3978,41 +4222,50 @@ function inflatePattern(flat: Ref<FlatAst>, id: FlatNodeId): Pattern {
         end,
         id: astId,
         kind: "variant",
-        name: getStr(flat, payload >> 1),
-        args: hasArgs ? inflatePatternSlice(flat, off, len) : undefined,
+        name: checkedStr(flat, payload >> 1),
+        args: hasArgs ? inflatePatternSlice(flat, ic, off, len, 0, len, depth + 1) : undefined,
       };
     }
-    default:
+    case NK_PAT_OR:
       return {
         start,
         end,
         id: astId,
         kind: "or",
-        patterns: inflatePatternSlice(flat, off, len),
+        patterns: inflatePatternSlice(flat, ic, off, len, 0, len, depth + 1),
       };
+    default:
+      throw new Error(`FlatAst unexpected Pattern node kind ${kind}`);
   }
 }
 
+/** @throws {Error} */
 function inflateTupleElement(
   flat: Ref<FlatAst>,
+  ic: Mut<InflateCtx>,
   id: FlatNodeId,
+  depth: usize,
 ): TupleElement {
-  const idx = id as usize;
+  const idx = enterNode(flat, ic, id, depth);
+  checkedKind(flat, idx, NK_TUPLE_ELEMENT, "tupleElement");
+  const off = flat.childOffsets[idx]! as usize;
+  const len = flat.childLens[idx]! as usize;
   const ex = flat.payloads[idx]! as usize;
-  const flags = flat.extra[ex + 1]!;
+  const flags = checkedExtra(flat, ex + 1);
   return {
     start: flat.starts[idx]! as usize,
     end: flat.ends[idx]! as usize,
     id: flat.astIds[idx]! as usize,
-    name: getOptStr(flat, flat.extra[ex]!),
+    name: checkedOptStr(flat, checkedExtra(flat, ex)),
     optional: (flags & 1) !== 0,
     rest: (flags & 2) !== 0,
-    type: inflateTypeNode(flat, flat.children[flat.childOffsets[idx]! as usize]!),
+    type: inflateTypeNode(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
   };
 }
 
-function inflateTypeMember(flat: Ref<FlatAst>, id: FlatNodeId): TypeMember {
-  const idx = id as usize;
+/** @throws {Error} */
+function inflateTypeMember(flat: Ref<FlatAst>, ic: Mut<InflateCtx>, id: FlatNodeId, depth: usize): TypeMember {
+  const idx = enterNode(flat, ic, id, depth);
   const kind = flat.kinds[idx]!;
   const start = flat.starts[idx]! as usize;
   const end = flat.ends[idx]! as usize;
@@ -4024,18 +4277,18 @@ function inflateTypeMember(flat: Ref<FlatAst>, id: FlatNodeId): TypeMember {
   switch (kind) {
     case NK_TM_PROPERTY: {
       const ex = payload as usize;
-      const flags = flat.extra[ex]!;
-      const nameStr = flat.extra[ex + 1]!;
-      const doc = getOptStr(flat, flat.extra[ex + 2]!);
-      let cur = off;
+      const flags = checkedExtra(flat, ex);
+      const nameStr = checkedExtra(flat, ex + 1);
+      const doc = checkedOptStr(flat, checkedExtra(flat, ex + 2));
+      let cur: usize = 0;
       let name: PropertyName = "";
       if ((flags & 4) !== 0) {
-        name = inflateExpr(flat, flat.children[cur]!);
+        name = inflateExpr(flat, ic, checkedChild(flat, off, len, cur), depth + 1);
         cur += 1;
       } else {
-        name = getStr(flat, nameStr);
+        name = checkedStr(flat, nameStr);
       }
-      const tCid = flat.children[cur]!;
+      const tCid = checkedChild(flat, off, len, cur);
       let node: Extract<TypeMember, { kind: "property" }> = {
         start,
         end,
@@ -4044,34 +4297,34 @@ function inflateTypeMember(flat: Ref<FlatAst>, id: FlatNodeId): TypeMember {
         name,
         optional: (flags & 1) !== 0,
         readonly: (flags & 2) !== 0,
-        type: tCid === FLAT_NONE ? undefined : inflateTypeNode(flat, tCid),
+        type: tCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, tCid, depth + 1),
       };
       if (doc !== undefined) node.doc = doc;
       return node;
     }
     case NK_TM_METHOD: {
       const ex = payload as usize;
-      const flags = flat.extra[ex]!;
-      const nameStr = flat.extra[ex + 1]!;
-      const doc = getOptStr(flat, flat.extra[ex + 2]!);
-      const tpCount = flat.extra[ex + 3]! as usize;
-      const pCount = flat.extra[ex + 4]! as usize;
-      let cur = off;
+      const flags = checkedExtra(flat, ex);
+      const nameStr = checkedExtra(flat, ex + 1);
+      const doc = checkedOptStr(flat, checkedExtra(flat, ex + 2));
+      const tpCount = checkedExtra(flat, ex + 3) as usize;
+      const pCount = checkedExtra(flat, ex + 4) as usize;
+      let cur: usize = 0;
       let name: PropertyName = "";
       if ((flags & 4) !== 0) {
-        name = inflateExpr(flat, flat.children[cur]!);
+        name = inflateExpr(flat, ic, checkedChild(flat, off, len, cur), depth + 1);
         cur += 1;
       } else {
-        name = getStr(flat, nameStr);
+        name = checkedStr(flat, nameStr);
       }
-      const typeParams = inflateTypeParamSlice(flat, cur, tpCount);
+      const typeParams = inflateTypeParamSlice(flat, ic, off, len, cur, tpCount, depth + 1);
       cur += tpCount;
-      const params = inflateParamSlice(flat, cur, pCount);
+      const params = inflateParamSlice(flat, ic, off, len, cur, pCount, depth + 1);
       cur += pCount;
-      const rCid = flat.children[cur]!;
-      const thCid = flat.children[cur + 1]!;
+      const rCid = checkedChild(flat, off, len, cur);
+      const thCid = checkedChild(flat, off, len, cur + 1);
       const throwsType =
-        thCid === FLAT_NONE ? undefined : inflateTypeNode(flat, thCid);
+        thCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, thCid, depth + 1);
       let node: Extract<TypeMember, { kind: "method" }> = {
         start,
         end,
@@ -4081,7 +4334,7 @@ function inflateTypeMember(flat: Ref<FlatAst>, id: FlatNodeId): TypeMember {
         optional: (flags & 1) !== 0,
         typeParams,
         params,
-        returns: rCid === FLAT_NONE ? undefined : inflateTypeNode(flat, rCid),
+        returns: rCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, rCid, depth + 1),
       };
       if (throwsType !== undefined) node.throws = throwsType;
       if (doc !== undefined) node.doc = doc;
@@ -4091,16 +4344,16 @@ function inflateTypeMember(flat: Ref<FlatAst>, id: FlatNodeId): TypeMember {
     case NK_TM_CALL:
     case NK_TM_CONSTRUCT: {
       const ex = payload as usize;
-      const tpCount = flat.extra[ex]! as usize;
-      const pCount = flat.extra[ex + 1]! as usize;
-      let cur = off;
-      const typeParams = inflateTypeParamSlice(flat, cur, tpCount);
+      const tpCount = checkedExtra(flat, ex) as usize;
+      const pCount = checkedExtra(flat, ex + 1) as usize;
+      let cur: usize = 0;
+      const typeParams = inflateTypeParamSlice(flat, ic, off, len, cur, tpCount, depth + 1);
       cur += tpCount;
-      const params = inflateParamSlice(flat, cur, pCount);
+      const params = inflateParamSlice(flat, ic, off, len, cur, pCount, depth + 1);
       cur += pCount;
-      const rCid = flat.children[cur]!;
+      const rCid = checkedChild(flat, off, len, cur);
       const returns =
-        rCid === FLAT_NONE ? undefined : inflateTypeNode(flat, rCid);
+        rCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, rCid, depth + 1);
       if (kind === NK_TM_CALL) {
         return {
           start,
@@ -4129,27 +4382,28 @@ function inflateTypeMember(flat: Ref<FlatAst>, id: FlatNodeId): TypeMember {
         id: astId,
         kind: "index",
         readonly: payload !== 0,
-        params: inflateParamSlice(flat, off + 1, len - 1),
-        type: inflateTypeNode(flat, flat.children[off]!),
+        params: inflateParamTail(flat, ic, off, len, 1, depth + 1),
+        type: inflateTypeNode(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
       };
-    default: {
+    case NK_TM_GET:
+    case NK_TM_SET: {
       const ex = payload as usize;
-      const keyIsExpr = flat.extra[ex]! !== 0;
-      const nameStr = flat.extra[ex + 1]!;
-      const pCount = flat.extra[ex + 2]! as usize;
-      let cur = off;
+      const keyIsExpr = checkedExtra(flat, ex) !== 0;
+      const nameStr = checkedExtra(flat, ex + 1);
+      const pCount = checkedExtra(flat, ex + 2) as usize;
+      let cur: usize = 0;
       let name: PropertyName = "";
       if (keyIsExpr) {
-        name = inflateExpr(flat, flat.children[cur]!);
+        name = inflateExpr(flat, ic, checkedChild(flat, off, len, cur), depth + 1);
         cur += 1;
       } else {
-        name = getStr(flat, nameStr);
+        name = checkedStr(flat, nameStr);
       }
-      const params = inflateParamSlice(flat, cur, pCount);
+      const params = inflateParamSlice(flat, ic, off, len, cur, pCount, depth + 1);
       cur += pCount;
-      const rCid = flat.children[cur]!;
+      const rCid = checkedChild(flat, off, len, cur);
       const returns =
-        rCid === FLAT_NONE ? undefined : inflateTypeNode(flat, rCid);
+        rCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, rCid, depth + 1);
       if (kind === NK_TM_GET) {
         return {
           start,
@@ -4171,27 +4425,31 @@ function inflateTypeMember(flat: Ref<FlatAst>, id: FlatNodeId): TypeMember {
         returns,
       };
     }
+    default:
+      throw new Error(`FlatAst unexpected TypeMember node kind ${kind}`);
   }
 }
 
-function inflateObjectProp(flat: Ref<FlatAst>, id: FlatNodeId): ObjectProp {
-  const idx = id as usize;
+/** @throws {Error} */
+function inflateObjectProp(flat: Ref<FlatAst>, ic: Mut<InflateCtx>, id: FlatNodeId, depth: usize): ObjectProp {
+  const idx = enterNode(flat, ic, id, depth);
   const kind = flat.kinds[idx]!;
   const start = flat.starts[idx]! as usize;
   const end = flat.ends[idx]! as usize;
   const astId = flat.astIds[idx]! as usize;
   const off = flat.childOffsets[idx]! as usize;
+  const len = flat.childLens[idx]! as usize;
   const payload = flat.payloads[idx]!;
 
   switch (kind) {
     case NK_OP_PROPERTY: {
-      let cur = off;
+      let cur: usize = 0;
       let key: PropertyName = "";
       if (payload === FLAT_NONE) {
-        key = inflateExpr(flat, flat.children[cur]!);
+        key = inflateExpr(flat, ic, checkedChild(flat, off, len, cur), depth + 1);
         cur += 1;
       } else {
-        key = getStr(flat, payload);
+        key = checkedStr(flat, payload);
       }
       return {
         start,
@@ -4199,18 +4457,18 @@ function inflateObjectProp(flat: Ref<FlatAst>, id: FlatNodeId): ObjectProp {
         id: astId,
         kind: "property",
         key,
-        value: inflateExpr(flat, flat.children[cur]!),
+        value: inflateExpr(flat, ic, checkedChild(flat, off, len, cur), depth + 1),
       };
     }
     case NK_OP_SHORTHAND: {
-      const dCid = flat.children[off]!;
+      const dCid = checkedChild(flat, off, len, 0);
       return {
         start,
         end,
         id: astId,
         kind: "shorthand",
-        name: getStr(flat, payload),
-        default: dCid === FLAT_NONE ? undefined : inflateExpr(flat, dCid),
+        name: checkedStr(flat, payload),
+        default: dCid === FLAT_NONE ? undefined : inflateExpr(flat, ic, dCid, depth + 1),
       };
     }
     case NK_OP_SPREAD:
@@ -4219,28 +4477,28 @@ function inflateObjectProp(flat: Ref<FlatAst>, id: FlatNodeId): ObjectProp {
         end,
         id: astId,
         kind: "spread",
-        value: inflateExpr(flat, flat.children[off]!),
+        value: inflateExpr(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
       };
     case NK_OP_METHOD: {
       const ex = payload as usize;
-      const flags = flat.extra[ex]!;
-      const keyStr = flat.extra[ex + 1]!;
-      const tpCount = flat.extra[ex + 2]! as usize;
-      const pCount = flat.extra[ex + 3]! as usize;
-      const bCount = flat.extra[ex + 4]! as usize;
-      let cur = off;
+      const flags = checkedExtra(flat, ex);
+      const keyStr = checkedExtra(flat, ex + 1);
+      const tpCount = checkedExtra(flat, ex + 2) as usize;
+      const pCount = checkedExtra(flat, ex + 3) as usize;
+      const bCount = checkedExtra(flat, ex + 4) as usize;
+      let cur: usize = 0;
       let key: PropertyName = "";
       if ((flags & 4) !== 0) {
-        key = inflateExpr(flat, flat.children[cur]!);
+        key = inflateExpr(flat, ic, checkedChild(flat, off, len, cur), depth + 1);
         cur += 1;
       } else {
-        key = getStr(flat, keyStr);
+        key = checkedStr(flat, keyStr);
       }
-      const typeParams = inflateTypeParamSlice(flat, cur, tpCount);
+      const typeParams = inflateTypeParamSlice(flat, ic, off, len, cur, tpCount, depth + 1);
       cur += tpCount;
-      const params = inflateParamSlice(flat, cur, pCount);
+      const params = inflateParamSlice(flat, ic, off, len, cur, pCount, depth + 1);
       cur += pCount;
-      const rtCid = flat.children[cur]!;
+      const rtCid = checkedChild(flat, off, len, cur);
       cur += 1;
       return {
         start,
@@ -4253,31 +4511,32 @@ function inflateObjectProp(flat: Ref<FlatAst>, id: FlatNodeId): ObjectProp {
         typeParams,
         params,
         returnType:
-          rtCid === FLAT_NONE ? undefined : inflateTypeNode(flat, rtCid),
-        body: inflateStmtSlice(flat, cur, bCount),
+          rtCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, rtCid, depth + 1),
+        body: inflateStmtSlice(flat, ic, off, len, cur, bCount, depth + 1),
       };
     }
-    default: {
+    case NK_OP_GET:
+    case NK_OP_SET: {
       const ex = payload as usize;
-      const keyIsExpr = flat.extra[ex]! !== 0;
-      const keyStr = flat.extra[ex + 1]!;
-      const pCount = flat.extra[ex + 2]! as usize;
-      const bCount = flat.extra[ex + 3]! as usize;
-      let cur = off;
+      const keyIsExpr = checkedExtra(flat, ex) !== 0;
+      const keyStr = checkedExtra(flat, ex + 1);
+      const pCount = checkedExtra(flat, ex + 2) as usize;
+      const bCount = checkedExtra(flat, ex + 3) as usize;
+      let cur: usize = 0;
       let key: PropertyName = "";
       if (keyIsExpr) {
-        key = inflateExpr(flat, flat.children[cur]!);
+        key = inflateExpr(flat, ic, checkedChild(flat, off, len, cur), depth + 1);
         cur += 1;
       } else {
-        key = getStr(flat, keyStr);
+        key = checkedStr(flat, keyStr);
       }
-      const params = inflateParamSlice(flat, cur, pCount);
+      const params = inflateParamSlice(flat, ic, off, len, cur, pCount, depth + 1);
       cur += pCount;
-      const rtCid = flat.children[cur]!;
+      const rtCid = checkedChild(flat, off, len, cur);
       cur += 1;
       const returnType =
-        rtCid === FLAT_NONE ? undefined : inflateTypeNode(flat, rtCid);
-      const body = inflateStmtSlice(flat, cur, bCount);
+        rtCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, rtCid, depth + 1);
+      const body = inflateStmtSlice(flat, ic, off, len, cur, bCount, depth + 1);
       if (kind === NK_OP_GET) {
         return {
           start,
@@ -4301,45 +4560,49 @@ function inflateObjectProp(flat: Ref<FlatAst>, id: FlatNodeId): ObjectProp {
         body,
       };
     }
+    default:
+      throw new Error(`FlatAst unexpected ObjectProp node kind ${kind}`);
   }
 }
 
-function inflateClassMember(flat: Ref<FlatAst>, id: FlatNodeId): ClassMember {
-  const idx = id as usize;
+/** @throws {Error} */
+function inflateClassMember(flat: Ref<FlatAst>, ic: Mut<InflateCtx>, id: FlatNodeId, depth: usize): ClassMember {
+  const idx = enterNode(flat, ic, id, depth);
   const kind = flat.kinds[idx]!;
   const start = flat.starts[idx]! as usize;
   const end = flat.ends[idx]! as usize;
   const astId = flat.astIds[idx]! as usize;
   const off = flat.childOffsets[idx]! as usize;
+  const len = flat.childLens[idx]! as usize;
   const ex = flat.payloads[idx]! as usize;
 
-  const doc = getOptStr(flat, flat.extra[ex]!);
-  const decCount = flat.extra[ex + 1]! as usize;
-  const marksRaw = flat.extra[ex + 2]!;
-  let cur = off;
-  const decorators = inflateExprSlice(flat, cur, decCount);
+  const doc = checkedOptStr(flat, checkedExtra(flat, ex));
+  const decCount = checkedExtra(flat, ex + 1) as usize;
+  const marksRaw = checkedExtra(flat, ex + 2);
+  let cur: usize = 0;
+  const decorators = inflateExprSlice(flat, ic, off, len, cur, decCount, depth + 1);
   cur += decCount;
   let marks: Expr[] | undefined = undefined;
   if (marksRaw !== FLAT_NONE) {
     const mCount = marksRaw as usize;
-    marks = inflateExprSlice(flat, cur, mCount);
+    marks = inflateExprSlice(flat, ic, off, len, cur, mCount, depth + 1);
     cur += mCount;
   }
 
   switch (kind) {
     case NK_CM_FIELD: {
-      const flags = flat.extra[ex + 3]!;
-      const nameStr = flat.extra[ex + 4]!;
+      const flags = checkedExtra(flat, ex + 3);
+      const nameStr = checkedExtra(flat, ex + 4);
       const modRes = readExtraModifiers(flat, ex + 5);
       let name: PropertyName = "";
       if ((flags & 4) !== 0) {
-        name = inflateExpr(flat, flat.children[cur]!);
+        name = inflateExpr(flat, ic, checkedChild(flat, off, len, cur), depth + 1);
         cur += 1;
       } else {
-        name = getStr(flat, nameStr);
+        name = checkedStr(flat, nameStr);
       }
-      const tCid = flat.children[cur]!;
-      const iCid = flat.children[cur + 1]!;
+      const tCid = checkedChild(flat, off, len, cur);
+      const iCid = checkedChild(flat, off, len, cur + 1);
       let node: Extract<ClassMember, { kind: "field" }> = {
         start,
         end,
@@ -4350,41 +4613,41 @@ function inflateClassMember(flat: Ref<FlatAst>, id: FlatNodeId): ClassMember {
         name,
         optional: (flags & 1) !== 0,
         definite: (flags & 2) !== 0,
-        type: tCid === FLAT_NONE ? undefined : inflateTypeNode(flat, tCid),
-        init: iCid === FLAT_NONE ? undefined : inflateExpr(flat, iCid),
+        type: tCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, tCid, depth + 1),
+        init: iCid === FLAT_NONE ? undefined : inflateExpr(flat, ic, iCid, depth + 1),
       };
       if (doc !== undefined) node.doc = doc;
       if (marks !== undefined) node.marks = marks;
       return node;
     }
     case NK_CM_METHOD: {
-      const flags = flat.extra[ex + 3]!;
-      const nameStr = flat.extra[ex + 4]!;
-      const tpCount = flat.extra[ex + 5]! as usize;
-      const pCount = flat.extra[ex + 6]! as usize;
-      const bRaw = flat.extra[ex + 7]!;
+      const flags = checkedExtra(flat, ex + 3);
+      const nameStr = checkedExtra(flat, ex + 4);
+      const tpCount = checkedExtra(flat, ex + 5) as usize;
+      const pCount = checkedExtra(flat, ex + 6) as usize;
+      const bRaw = checkedExtra(flat, ex + 7);
       const modRes = readExtraModifiers(flat, ex + 8);
       const ovRes = readExtraOptStringList(flat, modRes.next);
       let name: PropertyName = "";
       if ((flags & 8) !== 0) {
-        name = inflateExpr(flat, flat.children[cur]!);
+        name = inflateExpr(flat, ic, checkedChild(flat, off, len, cur), depth + 1);
         cur += 1;
       } else {
-        name = getStr(flat, nameStr);
+        name = checkedStr(flat, nameStr);
       }
-      const typeParams = inflateTypeParamSlice(flat, cur, tpCount);
+      const typeParams = inflateTypeParamSlice(flat, ic, off, len, cur, tpCount, depth + 1);
       cur += tpCount;
-      const params = inflateParamSlice(flat, cur, pCount);
+      const params = inflateParamSlice(flat, ic, off, len, cur, pCount, depth + 1);
       cur += pCount;
-      const rtCid = flat.children[cur]!;
-      const thCid = flat.children[cur + 1]!;
+      const rtCid = checkedChild(flat, off, len, cur);
+      const thCid = checkedChild(flat, off, len, cur + 1);
       cur += 2;
       const throwsType =
-        thCid === FLAT_NONE ? undefined : inflateTypeNode(flat, thCid);
+        thCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, thCid, depth + 1);
       const body =
         bRaw === FLAT_NONE
           ? undefined
-          : inflateStmtSlice(flat, cur, bRaw as usize);
+          : inflateStmtSlice(flat, ic, off, len, cur, bRaw as usize, depth + 1);
       let node: Extract<ClassMember, { kind: "method" }> = {
         start,
         end,
@@ -4398,7 +4661,7 @@ function inflateClassMember(flat: Ref<FlatAst>, id: FlatNodeId): ClassMember {
         typeParams,
         params,
         returnType:
-          rtCid === FLAT_NONE ? undefined : inflateTypeNode(flat, rtCid),
+          rtCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, rtCid, depth + 1),
         body,
       };
       if (throwsType !== undefined) node.throws = throwsType;
@@ -4409,19 +4672,19 @@ function inflateClassMember(flat: Ref<FlatAst>, id: FlatNodeId): ClassMember {
       return node;
     }
     case NK_CM_CONSTRUCTOR: {
-      const pCount = flat.extra[ex + 3]! as usize;
-      const bRaw = flat.extra[ex + 4]!;
+      const pCount = checkedExtra(flat, ex + 3) as usize;
+      const bRaw = checkedExtra(flat, ex + 4);
       const modRes = readExtraModifiers(flat, ex + 5);
-      const params = inflateParamSlice(flat, cur, pCount);
+      const params = inflateParamSlice(flat, ic, off, len, cur, pCount, depth + 1);
       cur += pCount;
-      const thCid = flat.children[cur]!;
+      const thCid = checkedChild(flat, off, len, cur);
       cur += 1;
       const throwsType =
-        thCid === FLAT_NONE ? undefined : inflateTypeNode(flat, thCid);
+        thCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, thCid, depth + 1);
       const body =
         bRaw === FLAT_NONE
           ? undefined
-          : inflateStmtSlice(flat, cur, bRaw as usize);
+          : inflateStmtSlice(flat, ic, off, len, cur, bRaw as usize, depth + 1);
       let node: Extract<ClassMember, { kind: "constructor" }> = {
         start,
         end,
@@ -4439,31 +4702,31 @@ function inflateClassMember(flat: Ref<FlatAst>, id: FlatNodeId): ClassMember {
     }
     case NK_CM_GET:
     case NK_CM_SET: {
-      const keyIsExpr = flat.extra[ex + 3]! !== 0;
-      const nameStr = flat.extra[ex + 4]!;
-      const pCount = flat.extra[ex + 5]! as usize;
-      const bRaw = flat.extra[ex + 6]!;
+      const keyIsExpr = checkedExtra(flat, ex + 3) !== 0;
+      const nameStr = checkedExtra(flat, ex + 4);
+      const pCount = checkedExtra(flat, ex + 5) as usize;
+      const bRaw = checkedExtra(flat, ex + 6);
       const modRes = readExtraModifiers(flat, ex + 7);
       let name: PropertyName = "";
       if (keyIsExpr) {
-        name = inflateExpr(flat, flat.children[cur]!);
+        name = inflateExpr(flat, ic, checkedChild(flat, off, len, cur), depth + 1);
         cur += 1;
       } else {
-        name = getStr(flat, nameStr);
+        name = checkedStr(flat, nameStr);
       }
-      const params = inflateParamSlice(flat, cur, pCount);
+      const params = inflateParamSlice(flat, ic, off, len, cur, pCount, depth + 1);
       cur += pCount;
-      const rtCid = flat.children[cur]!;
-      const thCid = flat.children[cur + 1]!;
+      const rtCid = checkedChild(flat, off, len, cur);
+      const thCid = checkedChild(flat, off, len, cur + 1);
       cur += 2;
       const throwsType =
-        thCid === FLAT_NONE ? undefined : inflateTypeNode(flat, thCid);
+        thCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, thCid, depth + 1);
       const body =
         bRaw === FLAT_NONE
           ? undefined
-          : inflateStmtSlice(flat, cur, bRaw as usize);
+          : inflateStmtSlice(flat, ic, off, len, cur, bRaw as usize, depth + 1);
       const returnType =
-        rtCid === FLAT_NONE ? undefined : inflateTypeNode(flat, rtCid);
+        rtCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, rtCid, depth + 1);
       let node: Extract<ClassMember, { kind: "get" | "set" }> =
         kind === NK_CM_GET
           ? {
@@ -4496,11 +4759,11 @@ function inflateClassMember(flat: Ref<FlatAst>, id: FlatNodeId): ClassMember {
       return node;
     }
     case NK_CM_INDEX: {
-      const pCount = flat.extra[ex + 3]! as usize;
+      const pCount = checkedExtra(flat, ex + 3) as usize;
       const modRes = readExtraModifiers(flat, ex + 4);
-      const params = inflateParamSlice(flat, cur, pCount);
+      const params = inflateParamSlice(flat, ic, off, len, cur, pCount, depth + 1);
       cur += pCount;
-      const type = inflateTypeNode(flat, flat.children[cur]!);
+      const type = inflateTypeNode(flat, ic, checkedChild(flat, off, len, cur), depth + 1);
       let node: Extract<ClassMember, { kind: "index" }> = {
         start,
         end,
@@ -4515,8 +4778,8 @@ function inflateClassMember(flat: Ref<FlatAst>, id: FlatNodeId): ClassMember {
       if (marks !== undefined) node.marks = marks;
       return node;
     }
-    default: {
-      const bCount = flat.extra[ex + 3]! as usize;
+    case NK_CM_STATIC_BLOCK: {
+      const bCount = checkedExtra(flat, ex + 3) as usize;
       const modRes = readExtraModifiers(flat, ex + 4);
       let node: Extract<ClassMember, { kind: "staticBlock" }> = {
         start,
@@ -4525,48 +4788,57 @@ function inflateClassMember(flat: Ref<FlatAst>, id: FlatNodeId): ClassMember {
         modifiers: modRes.mods,
         decorators,
         kind: "staticBlock",
-        body: inflateStmtSlice(flat, cur, bCount),
+        body: inflateStmtSlice(flat, ic, off, len, cur, bCount, depth + 1),
       };
       if (doc !== undefined) node.doc = doc;
       if (marks !== undefined) node.marks = marks;
       return node;
     }
+    default:
+      throw new Error(`FlatAst unexpected ClassMember node kind ${kind}`);
   }
 }
 
-function inflateParam(flat: Ref<FlatAst>, id: FlatNodeId): Param {
-  const idx = id as usize;
+/** @throws {Error} */
+function inflateParam(flat: Ref<FlatAst>, ic: Mut<InflateCtx>, id: FlatNodeId, depth: usize): Param {
+  const idx = enterNode(flat, ic, id, depth);
+  checkedKind(flat, idx, NK_PARAM, "param");
+  const len = flat.childLens[idx]! as usize;
   const off = flat.childOffsets[idx]! as usize;
   const ex = flat.payloads[idx]! as usize;
-  const flags = flat.extra[ex]!;
-  const decCount = flat.extra[ex + 1]! as usize;
+  const flags = checkedExtra(flat, ex);
+  const decCount = checkedExtra(flat, ex + 1) as usize;
   const modRes = readExtraModifiers(flat, ex + 2);
-  const tCid = flat.children[off + 1]!;
-  const dCid = flat.children[off + 2]!;
+  const tCid = checkedChild(flat, off, len, 1);
+  const dCid = checkedChild(flat, off, len, 2);
   return {
     start: flat.starts[idx]! as usize,
     end: flat.ends[idx]! as usize,
     id: flat.astIds[idx]! as usize,
-    pattern: inflatePattern(flat, flat.children[off]!),
-    type: tCid === FLAT_NONE ? undefined : inflateTypeNode(flat, tCid),
+    pattern: inflatePattern(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
+    type: tCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, tCid, depth + 1),
     optional: (flags & 1) !== 0,
     rest: (flags & 2) !== 0,
-    default: dCid === FLAT_NONE ? undefined : inflateExpr(flat, dCid),
+    default: dCid === FLAT_NONE ? undefined : inflateExpr(flat, ic, dCid, depth + 1),
     modifiers: modRes.mods,
-    decorators: inflateExprSlice(flat, off + 3, decCount),
+    decorators: inflateExprSlice(flat, ic, off, len, 3, decCount, depth + 1),
     comptime: (flags & 4) !== 0,
   };
 }
 
-function inflateMatchArm(flat: Ref<FlatAst>, id: FlatNodeId): MatchArm {
-  const idx = id as usize;
+/** @throws {Error} */
+function inflateMatchArm(flat: Ref<FlatAst>, ic: Mut<InflateCtx>, id: FlatNodeId, depth: usize): MatchArm {
+  const idx = enterNode(flat, ic, id, depth);
+  checkedKind(flat, idx, NK_MATCH_ARM, "matchArm");
+  const len = flat.childLens[idx]! as usize;
   const off = flat.childOffsets[idx]! as usize;
   const isBlock = flat.payloads[idx]! !== 0;
-  const gCid = flat.children[off + 1]!;
-  const bCid = flat.children[off + 2]!;
+  const gCid = checkedChild(flat, off, len, 1);
+  const bCid = checkedChild(flat, off, len, 2);
   let body: Expr | Extract<Stmt, { kind: "block" }>;
   if (isBlock) {
-    const bIdx = bCid as usize;
+    const bIdx = enterNode(flat, ic, bCid, depth + 1);
+    checkedKind(flat, bIdx, NK_STMT_BLOCK, "block");
     const bOff = flat.childOffsets[bIdx]! as usize;
     const bLen = flat.childLens[bIdx]! as usize;
     body = {
@@ -4574,145 +4846,164 @@ function inflateMatchArm(flat: Ref<FlatAst>, id: FlatNodeId): MatchArm {
       end: flat.ends[bIdx]! as usize,
       id: flat.astIds[bIdx]! as usize,
       kind: "block",
-      body: inflateStmtSlice(flat, bOff, bLen),
+      body: inflateStmtSlice(flat, ic, bOff, bLen, 0, bLen, depth + 2),
     };
   } else {
-    body = inflateExpr(flat, bCid);
+    body = inflateExpr(flat, ic, bCid, depth + 1);
   }
   return {
     start: flat.starts[idx]! as usize,
     end: flat.ends[idx]! as usize,
     id: flat.astIds[idx]! as usize,
-    pattern: inflatePattern(flat, flat.children[off]!),
-    guard: gCid === FLAT_NONE ? undefined : inflateExpr(flat, gCid),
+    pattern: inflatePattern(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
+    guard: gCid === FLAT_NONE ? undefined : inflateExpr(flat, ic, gCid, depth + 1),
     body,
   };
 }
 
-function inflatePatternProp(flat: Ref<FlatAst>, id: FlatNodeId): PatternProp {
-  const idx = id as usize;
+/** @throws {Error} */
+function inflatePatternProp(flat: Ref<FlatAst>, ic: Mut<InflateCtx>, id: FlatNodeId, depth: usize): PatternProp {
+  const idx = enterNode(flat, ic, id, depth);
+  checkedKind(flat, idx, NK_PATTERN_PROP, "patternProp");
+  const len = flat.childLens[idx]! as usize;
   const off = flat.childOffsets[idx]! as usize;
   const payload = flat.payloads[idx]!;
-  let cur = off;
+  let cur: usize = 0;
   let key: PropertyName = "";
   if (payload === FLAT_NONE) {
-    key = inflateExpr(flat, flat.children[cur]!);
+    key = inflateExpr(flat, ic, checkedChild(flat, off, len, cur), depth + 1);
     cur += 1;
   } else {
-    key = getStr(flat, payload);
+    key = checkedStr(flat, payload);
   }
   return {
     start: flat.starts[idx]! as usize,
     end: flat.ends[idx]! as usize,
     id: flat.astIds[idx]! as usize,
     key,
-    value: inflatePattern(flat, flat.children[cur]!),
+    value: inflatePattern(flat, ic, checkedChild(flat, off, len, cur), depth + 1),
   };
 }
 
-function inflateSpecifier(flat: Ref<FlatAst>, id: FlatNodeId): Specifier {
-  const idx = id as usize;
+/** @throws {Error} */
+function inflateSpecifier(flat: Ref<FlatAst>, ic: Mut<InflateCtx>, id: FlatNodeId, depth: usize): Specifier {
+  const idx = enterNode(flat, ic, id, depth);
+  checkedKind(flat, idx, NK_SPECIFIER, "specifier");
   const ex = flat.payloads[idx]! as usize;
   return {
     start: flat.starts[idx]! as usize,
     end: flat.ends[idx]! as usize,
     id: flat.astIds[idx]! as usize,
-    name: getStr(flat, flat.extra[ex]!),
-    alias: getOptStr(flat, flat.extra[ex + 1]!),
-    typeOnly: flat.extra[ex + 2]! !== 0,
+    name: checkedStr(flat, checkedExtra(flat, ex)),
+    alias: checkedOptStr(flat, checkedExtra(flat, ex + 1)),
+    typeOnly: checkedExtra(flat, ex + 2) !== 0,
   };
 }
 
-function inflateEnumMember(flat: Ref<FlatAst>, id: FlatNodeId): EnumMember {
-  const idx = id as usize;
+/** @throws {Error} */
+function inflateEnumMember(flat: Ref<FlatAst>, ic: Mut<InflateCtx>, id: FlatNodeId, depth: usize): EnumMember {
+  const idx = enterNode(flat, ic, id, depth);
+  checkedKind(flat, idx, NK_ENUM_MEMBER, "enumMember");
   const off = flat.childOffsets[idx]! as usize;
   const len = flat.childLens[idx]! as usize;
   const ex = flat.payloads[idx]! as usize;
-  const name = getStr(flat, flat.extra[ex]!);
-  const hasPayload = flat.extra[ex + 1]! !== 0;
-  const doc = getOptStr(flat, flat.extra[ex + 2]!);
-  const iCid = flat.children[off]!;
+  const name = checkedStr(flat, checkedExtra(flat, ex));
+  const hasPayload = checkedExtra(flat, ex + 1) !== 0;
+  const doc = checkedOptStr(flat, checkedExtra(flat, ex + 2));
+  const iCid = checkedChild(flat, off, len, 0);
   let node: EnumMember = {
     start: flat.starts[idx]! as usize,
     end: flat.ends[idx]! as usize,
     id: flat.astIds[idx]! as usize,
     name,
-    init: iCid === FLAT_NONE ? undefined : inflateExpr(flat, iCid),
-    payload: hasPayload ? inflateTypeSlice(flat, off + 1, len - 1) : undefined,
+    init: iCid === FLAT_NONE ? undefined : inflateExpr(flat, ic, iCid, depth + 1),
+    payload: hasPayload ? inflateTypeTail(flat, ic, off, len, 1, depth + 1) : undefined,
   };
   if (doc !== undefined) node.doc = doc;
   return node;
 }
 
-function inflateSwitchCase(flat: Ref<FlatAst>, id: FlatNodeId): SwitchCase {
-  const idx = id as usize;
+/** @throws {Error} */
+function inflateSwitchCase(flat: Ref<FlatAst>, ic: Mut<InflateCtx>, id: FlatNodeId, depth: usize): SwitchCase {
+  const idx = enterNode(flat, ic, id, depth);
+  checkedKind(flat, idx, NK_SWITCH_CASE, "switchCase");
   const off = flat.childOffsets[idx]! as usize;
   const len = flat.childLens[idx]! as usize;
-  const tCid = flat.children[off]!;
+  const tCid = checkedChild(flat, off, len, 0);
   return {
     start: flat.starts[idx]! as usize,
     end: flat.ends[idx]! as usize,
     id: flat.astIds[idx]! as usize,
-    test: tCid === FLAT_NONE ? undefined : inflateExpr(flat, tCid),
-    body: inflateStmtSlice(flat, off + 1, len - 1),
+    test: tCid === FLAT_NONE ? undefined : inflateExpr(flat, ic, tCid, depth + 1),
+    body: inflateStmtTail(flat, ic, off, len, 1, depth + 1),
   };
 }
 
-function inflateDeclarator(flat: Ref<FlatAst>, id: FlatNodeId): Declarator {
-  const idx = id as usize;
+/** @throws {Error} */
+function inflateDeclarator(flat: Ref<FlatAst>, ic: Mut<InflateCtx>, id: FlatNodeId, depth: usize): Declarator {
+  const idx = enterNode(flat, ic, id, depth);
+  checkedKind(flat, idx, NK_DECLARATOR, "declarator");
+  const len = flat.childLens[idx]! as usize;
   const off = flat.childOffsets[idx]! as usize;
-  const tCid = flat.children[off + 1]!;
-  const iCid = flat.children[off + 2]!;
+  const tCid = checkedChild(flat, off, len, 1);
+  const iCid = checkedChild(flat, off, len, 2);
   return {
     start: flat.starts[idx]! as usize,
     end: flat.ends[idx]! as usize,
     id: flat.astIds[idx]! as usize,
-    target: inflatePattern(flat, flat.children[off]!),
-    type: tCid === FLAT_NONE ? undefined : inflateTypeNode(flat, tCid),
-    init: iCid === FLAT_NONE ? undefined : inflateExpr(flat, iCid),
+    target: inflatePattern(flat, ic, checkedChild(flat, off, len, 0), depth + 1),
+    type: tCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, tCid, depth + 1),
+    init: iCid === FLAT_NONE ? undefined : inflateExpr(flat, ic, iCid, depth + 1),
   };
 }
 
-function inflateTypeParam(flat: Ref<FlatAst>, id: FlatNodeId): TypeParam {
-  const idx = id as usize;
+/** @throws {Error} */
+function inflateTypeParam(flat: Ref<FlatAst>, ic: Mut<InflateCtx>, id: FlatNodeId, depth: usize): TypeParam {
+  const idx = enterNode(flat, ic, id, depth);
+  checkedKind(flat, idx, NK_TYPE_PARAM, "typeParam");
+  const len = flat.childLens[idx]! as usize;
   const off = flat.childOffsets[idx]! as usize;
   const ex = flat.payloads[idx]! as usize;
-  const name = getStr(flat, flat.extra[ex]!);
-  const mLen = flat.extra[ex + 1]! as usize;
+  const name = checkedStr(flat, checkedExtra(flat, ex));
+  const mLen = checkedExtra(flat, ex + 1) as usize;
   let modifiers: ("const" | "in" | "out")[] = [];
   for (let i: usize = 0; i < mLen; i++) {
-    modifiers.push(decodeTypeParamMod(flat.extra[ex + 2 + i]!));
+    modifiers.push(decodeTypeParamMod(checkedExtra(flat, ex + 2 + i)));
   }
-  const cCid = flat.children[off]!;
-  const dCid = flat.children[off + 1]!;
+  const cCid = checkedChild(flat, off, len, 0);
+  const dCid = checkedChild(flat, off, len, 1);
   return {
     start: flat.starts[idx]! as usize,
     end: flat.ends[idx]! as usize,
     id: flat.astIds[idx]! as usize,
     name,
-    constraint: cCid === FLAT_NONE ? undefined : inflateTypeNode(flat, cCid),
-    default: dCid === FLAT_NONE ? undefined : inflateTypeNode(flat, dCid),
+    constraint: cCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, cCid, depth + 1),
+    default: dCid === FLAT_NONE ? undefined : inflateTypeNode(flat, ic, dCid, depth + 1),
     modifiers,
   };
 }
 
-function inflateJsName(flat: Ref<FlatAst>, id: FlatNodeId): JsName {
-  const idx = id as usize;
+/** @throws {Error} */
+function inflateJsName(flat: Ref<FlatAst>, ic: Mut<InflateCtx>, id: FlatNodeId, depth: usize): JsName {
+  const idx = enterNode(flat, ic, id, depth);
+  checkedKind(flat, idx, NK_JS_NAME, "jsName");
   const off = flat.childOffsets[idx]! as usize;
   const len = flat.childLens[idx]! as usize;
   const ex = flat.payloads[idx]! as usize;
-  const flags = flat.extra[ex + 3]!;
-  const declared = getOptStr(flat, flat.extra[ex + 4]!);
+  const flags = checkedExtra(flat, ex + 3);
+  const declared = checkedOptStr(flat, checkedExtra(flat, ex + 4));
   let node: JsName = {
-    module: getStr(flat, flat.extra[ex]!),
-    package: flat.extra[ex + 1]! as usize,
-    name: getStr(flat, flat.extra[ex + 2]!),
+    module: checkedStr(flat, checkedExtra(flat, ex)),
+    package: checkedExtra(flat, ex + 1) as usize,
+    name: checkedStr(flat, checkedExtra(flat, ex + 2)),
   };
   if ((flags & 1) !== 0) node.const = true;
   if ((flags & 2) !== 0) {
     let overloads: Func[] = [];
     for (let i: usize = 0; i < len; i++) {
-      overloads.push(inflateFunc(flat, flat.children[off + i]!));
+      const oIdx = enterNode(flat, ic, checkedChild(flat, off, len, i), depth + 1);
+      checkedKind(flat, oIdx, NK_STMT_FUNCTION, "function");
+      overloads.push(inflateFuncBody(flat, ic, oIdx, depth + 1));
     }
     node.overloads = overloads;
   }
@@ -4757,25 +5048,49 @@ export function childrenOf(flat: Ref<FlatAst>, id: FlatNodeId): FlatNodeId[] {
 
 // Iterative pre-order walk over the flat AST starting at `flat.root`.
 // Returning `false` from `visit` skips the current node's descendants.
+// Rejects cycles, shared DAG children, out-of-bounds references, and excessive depth.
+/** @throws {Error} */
 export function walkFlatAst(
   flat: Ref<FlatAst>,
   visit: (id: FlatNodeId, kind: u8, depth: usize) => boolean,
 ): void {
-  if (flat.kinds.length === 0) return;
+  checkParallelArrays(flat);
+  const n = flat.kinds.length;
+  if (n === 0) return;
+  if ((flat.root as usize) >= n) {
+    throw new Error("FlatAst root id is out of bounds");
+  }
+  let visited: boolean[] = [];
+  for (let i: usize = 0; i < n; i++) visited.push(false);
+  visited[flat.root as usize] = true;
+
   let stackIds: FlatNodeId[] = [flat.root];
   let stackDepths: usize[] = [0];
   while (stackIds.length > 0) {
     const id = stackIds.pop()!;
     const depth = stackDepths.pop()!;
+    if (depth > MAX_FLAT_DEPTH) {
+      throw new Error(`FlatAst walk exceeded maximum depth ${MAX_FLAT_DEPTH}`);
+    }
     const idx = id as usize;
     const kind = flat.kinds[idx]!;
     if (!visit(id, kind, depth)) continue;
     const off = flat.childOffsets[idx]! as usize;
     const len = flat.childLens[idx]! as usize;
-    // Push in reverse order so the stack pops children left-to-right.
+    if (off > flat.children.length || len > flat.children.length - off) {
+      throw new Error(`FlatAst node ${id} has out-of-bounds child range`);
+    }
+    // Validate children and push in reverse order so the stack pops left-to-right.
     for (let i: usize = len; i > 0; i--) {
       const cid = flat.children[off + i - 1]!;
       if (cid !== FLAT_NONE) {
+        if ((cid as usize) >= n) {
+          throw new Error(`FlatAst child id ${cid} is out of bounds`);
+        }
+        if (visited[cid as usize]!) {
+          throw new Error(`FlatAst contains cycle or shared DAG node ${cid}`);
+        }
+        visited[cid as usize] = true;
         stackIds.push(cid);
         stackDepths.push(depth + 1);
       }
@@ -5066,8 +5381,17 @@ export function decodeFlatAst(bytes: Ref<u8[]>): FlatAst {
   const bigintCount = readU32LE(bytes, r, "bigintCount") as usize;
   const floatCount = readU32LE(bytes, r, "floatCount") as usize;
 
-  if (nodeCount > 0 && (root as usize) >= nodeCount) {
+  if (nodeCount === 0) {
+    if (root !== 0 || childrenLen !== 0) {
+      throw new Error("FlatAst empty binary must have root=0 and childrenLen=0");
+    }
+  } else if ((root as usize) >= nodeCount) {
     throw new Error("FlatAst binary root id is out of bounds");
+  }
+
+  // Each node requires at least 25 bytes (1 kind + 6 u32 fields).
+  if (nodeCount > (bytes.length - r.pos) / 25) {
+    throw new Error("FlatAst binary nodeCount exceeds remaining payload size");
   }
 
   ensureRoom(bytes, r, nodeCount, "kinds");
@@ -5114,12 +5438,29 @@ export function decodeFlatAst(bytes: Ref<u8[]>): FlatAst {
     throw new Error("FlatAst binary has unexpected trailing bytes");
   }
 
-  // Structural integrity checks on child ranges and child node references.
+  // Structural integrity checks: child ranges, child node references, and strict
+  // O(N) tree check rejecting cycles, root re-entry, and shared DAG children.
+  let seen: boolean[] = [];
+  for (let i: usize = 0; i < nodeCount; i++) seen.push(false);
+  if (nodeCount > 0) {
+    seen[root as usize] = true;
+  }
   for (let i: usize = 0; i < nodeCount; i++) {
     const cOff = flat.childOffsets[i]! as usize;
     const cLen = flat.childLens[i]! as usize;
     if (cOff > childrenLen || cLen > childrenLen - cOff) {
       throw new Error("FlatAst binary has out-of-bounds child range");
+    }
+    for (let j: usize = 0; j < cLen; j++) {
+      const cid = flat.children[cOff + j]!;
+      if (cid === FLAT_NONE) continue;
+      if ((cid as usize) >= nodeCount) {
+        throw new Error("FlatAst binary has out-of-bounds child node id");
+      }
+      if (seen[cid as usize]!) {
+        throw new Error("FlatAst binary contains cycle, root re-entry, or shared DAG child");
+      }
+      seen[cid as usize] = true;
     }
   }
   for (let i: usize = 0; i < childrenLen; i++) {

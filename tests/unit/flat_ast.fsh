@@ -7,13 +7,24 @@ import {
   decodeFlatAst,
   encodeFlatAst,
   FLAT_NONE,
+  FlatAst,
   flatAstStats,
   flattenProgram,
   inflateProgram,
   kindOf,
+  NK_EXPR_BIGINT,
+  NK_EXPR_BINARY,
+  NK_EXPR_FLOAT,
+  NK_EXPR_INT,
+  NK_EXPR_STRING,
   NK_MAX,
   NK_PROGRAM,
+  NK_STMT_EXPR,
+  NK_STMT_FOR,
   NK_STMT_FUNCTION,
+  NK_STMT_LET,
+  NK_STMT_RETURN,
+  NK_STMT_WHILE,
   spanOf,
   walkFlatAst,
   type FlatNodeId,
@@ -768,12 +779,16 @@ test("direct FlatAst accessors, iterative walkFlatAst, and footprint stats", () 
   let visited: usize = 0;
   let maxDepth: usize = 0;
   let fnCount: usize = 0;
-  walkFlatAst(flat, (_id, kind, depth) => {
-    visited += 1;
-    if (depth > maxDepth) maxDepth = depth;
-    if (kind === NK_STMT_FUNCTION) fnCount += 1;
-    return true;
-  });
+  try {
+    walkFlatAst(flat, (_id, kind, depth) => {
+      visited += 1;
+      if (depth > maxDepth) maxDepth = depth;
+      if (kind === NK_STMT_FUNCTION) fnCount += 1;
+      return true;
+    });
+  } catch (e) {
+    assert(false, `walkFlatAst failed unexpectedly: ${e.message}`);
+  }
   assert(
     visited === flat.kinds.length,
     `walkFlatAst visited ${visited} nodes, expected ${flat.kinds.length}`,
@@ -783,10 +798,14 @@ test("direct FlatAst accessors, iterative walkFlatAst, and footprint stats", () 
 
   // Early skip in walkFlatAst (returning false at depth 1 skips statement bodies).
   let shallowVisited: usize = 0;
-  walkFlatAst(flat, (_id, _kind, depth) => {
-    shallowVisited += 1;
-    return depth === 0;
-  });
+  try {
+    walkFlatAst(flat, (_id, _kind, depth) => {
+      shallowVisited += 1;
+      return depth === 0;
+    });
+  } catch (e) {
+    assert(false, `shallow walkFlatAst failed unexpectedly: ${e.message}`);
+  }
   assert(
     shallowVisited === 1 + prog.length,
     `shallow walk should visit root + top-level stmts (${1 + prog.length}), got ${shallowVisited}`,
@@ -908,4 +927,319 @@ test("decodeFlatAst rejects corrupted, truncated, and out-of-bounds buffers", ()
 
   // Verify FLAT_NONE constant is 0xffffffff
   assert(FLAT_NONE === 0xffffffff, "FLAT_NONE sentinel value");
+
+  // 13. Empty binary (nodeCount=0) with non-zero root
+  let emptyNonZeroRoot = new FlatAst();
+  emptyNonZeroRoot.root = 1;
+  expectDecodeError(
+    encodeFlatAst(emptyNonZeroRoot),
+    "nodeCount=0 with non-zero root",
+  );
+});
+
+function expectInflateError(flat: Ref<FlatAst>, label: string): void {
+  let threw = false;
+  try {
+    inflateProgram(flat);
+  } catch (_e) {
+    threw = true;
+  }
+  assert(threw, `expected inflateProgram to reject: ${label}`);
+}
+
+function expectWalkError(flat: Ref<FlatAst>, label: string): void {
+  let threw = false;
+  try {
+    walkFlatAst(flat, (_id, _kind, _depth) => true);
+  } catch (_e) {
+    threw = true;
+  }
+  assert(threw, `expected walkFlatAst to reject: ${label}`);
+}
+
+test("cyclic and diamond DAG FlatAst rejected by decodeFlatAst, walkFlatAst, and inflateProgram", () => {
+  // Self-loop: root (0) -> stmt (1) -> stmt (1)
+  let selfLoop = new FlatAst();
+  selfLoop.root = 0;
+  selfLoop.kinds = [NK_PROGRAM, NK_STMT_EXPR];
+  selfLoop.starts = [0, 0];
+  selfLoop.ends = [0, 1];
+  selfLoop.astIds = [0, 1];
+  selfLoop.childOffsets = [0, 1];
+  selfLoop.childLens = [1, 1];
+  selfLoop.payloads = [0, 0];
+  selfLoop.children = [1, 1];
+
+  expectDecodeError(encodeFlatAst(selfLoop), "self-loop cycle");
+  expectWalkError(selfLoop, "self-loop cycle");
+  expectInflateError(selfLoop, "self-loop cycle");
+
+  // Root re-entry cycle: root (0) -> stmt (1) -> root (0)
+  let rootCycle = new FlatAst();
+  rootCycle.root = 0;
+  rootCycle.kinds = [NK_PROGRAM, NK_STMT_EXPR];
+  rootCycle.starts = [0, 0];
+  rootCycle.ends = [0, 1];
+  rootCycle.astIds = [0, 1];
+  rootCycle.childOffsets = [0, 1];
+  rootCycle.childLens = [1, 1];
+  rootCycle.payloads = [0, 0];
+  rootCycle.children = [1, 0];
+
+  expectDecodeError(encodeFlatAst(rootCycle), "root re-entry cycle");
+  expectWalkError(rootCycle, "root re-entry cycle");
+  expectInflateError(rootCycle, "root re-entry cycle");
+
+  // Diamond DAG: root (0) -> stmt (1) -> binary (2) -> [int (3), int (3)]
+  let diamond = new FlatAst();
+  diamond.root = 0;
+  diamond.kinds = [NK_PROGRAM, NK_STMT_EXPR, NK_EXPR_BINARY, NK_EXPR_INT];
+  diamond.starts = [0, 0, 0, 0];
+  diamond.ends = [0, 1, 1, 1];
+  diamond.astIds = [0, 1, 2, 3];
+  diamond.childOffsets = [0, 1, 2, 0];
+  diamond.childLens = [1, 1, 2, 0];
+  diamond.payloads = [0, 0, 19, 0];
+  diamond.children = [1, 2, 3, 3];
+  diamond.ints = [42];
+
+  expectDecodeError(encodeFlatAst(diamond), "diamond DAG shared child");
+  expectWalkError(diamond, "diamond DAG shared child");
+  expectInflateError(diamond, "diamond DAG shared child");
+});
+
+test("inflateProgram rejects OOB tables, FLAT_NONE required child, short childLens, bad bigint, and mismatched kinds", () => {
+  // 1. OOB string index
+  let oobStr = new FlatAst();
+  oobStr.root = 0;
+  oobStr.kinds = [NK_PROGRAM, NK_STMT_EXPR, NK_EXPR_STRING];
+  oobStr.starts = [0, 0, 0];
+  oobStr.ends = [0, 1, 1];
+  oobStr.astIds = [0, 1, 2];
+  oobStr.childOffsets = [0, 1, 0];
+  oobStr.childLens = [1, 1, 0];
+  oobStr.payloads = [0, 0, 99];
+  oobStr.children = [1, 2];
+  expectInflateError(oobStr, "OOB string index");
+
+  // 2. OOB int index
+  let oobInt = new FlatAst();
+  oobInt.root = 0;
+  oobInt.kinds = [NK_PROGRAM, NK_STMT_EXPR, NK_EXPR_INT];
+  oobInt.starts = [0, 0, 0];
+  oobInt.ends = [0, 1, 1];
+  oobInt.astIds = [0, 1, 2];
+  oobInt.childOffsets = [0, 1, 0];
+  oobInt.childLens = [1, 1, 0];
+  oobInt.payloads = [0, 0, 10]; // idx=5, isBig=0
+  oobInt.children = [1, 2];
+  expectInflateError(oobInt, "OOB int index");
+
+  // 3. OOB bigint index & invalid non-decimal bigint string
+  let oobBig = new FlatAst();
+  oobBig.root = 0;
+  oobBig.kinds = [NK_PROGRAM, NK_STMT_EXPR, NK_EXPR_BIGINT];
+  oobBig.starts = [0, 0, 0];
+  oobBig.ends = [0, 1, 1];
+  oobBig.astIds = [0, 1, 2];
+  oobBig.childOffsets = [0, 1, 0];
+  oobBig.childLens = [1, 1, 0];
+  oobBig.payloads = [0, 0, 1]; // idx=0, isBig=1
+  oobBig.children = [1, 2];
+  expectInflateError(oobBig, "OOB bigint index");
+
+  oobBig.bigints = ["12abc"];
+  expectInflateError(oobBig, "non-decimal bigint string");
+
+  oobBig.bigints = ["-"];
+  expectInflateError(oobBig, "bare minus bigint string");
+
+  // 4. OOB float index
+  let oobFloat = new FlatAst();
+  oobFloat.root = 0;
+  oobFloat.kinds = [NK_PROGRAM, NK_STMT_EXPR, NK_EXPR_FLOAT];
+  oobFloat.starts = [0, 0, 0];
+  oobFloat.ends = [0, 1, 1];
+  oobFloat.astIds = [0, 1, 2];
+  oobFloat.childOffsets = [0, 1, 0];
+  oobFloat.childLens = [1, 1, 0];
+  oobFloat.payloads = [0, 0, 7];
+  oobFloat.children = [1, 2];
+  expectInflateError(oobFloat, "OOB float index");
+
+  // 5. OOB extra index (NK_STMT_LET reads extra[payload])
+  let oobExtra = new FlatAst();
+  oobExtra.root = 0;
+  oobExtra.kinds = [NK_PROGRAM, NK_STMT_LET];
+  oobExtra.starts = [0, 0];
+  oobExtra.ends = [0, 1];
+  oobExtra.astIds = [0, 1];
+  oobExtra.childOffsets = [0, 0];
+  oobExtra.childLens = [1, 0];
+  oobExtra.payloads = [0, 42];
+  oobExtra.children = [1];
+  expectInflateError(oobExtra, "OOB extra index");
+
+  // 6. FLAT_NONE in a required child slot (binary expr with FLAT_NONE operand)
+  let noneChild = new FlatAst();
+  noneChild.root = 0;
+  noneChild.kinds = [NK_PROGRAM, NK_STMT_EXPR, NK_EXPR_BINARY, NK_EXPR_INT];
+  noneChild.starts = [0, 0, 0, 0];
+  noneChild.ends = [0, 1, 1, 1];
+  noneChild.astIds = [0, 1, 2, 3];
+  noneChild.childOffsets = [0, 1, 2, 0];
+  noneChild.childLens = [1, 1, 2, 0];
+  noneChild.payloads = [0, 0, 19, 0];
+  noneChild.children = [1, 2, 3, FLAT_NONE];
+  noneChild.ints = [1];
+  expectInflateError(noneChild, "FLAT_NONE in required binary rhs");
+
+  // 7. Short childLens underflow attempt (NK_STMT_FOR needs >= 3, NK_STMT_WHILE needs >= 1)
+  let shortFor = new FlatAst();
+  shortFor.root = 0;
+  shortFor.kinds = [NK_PROGRAM, NK_STMT_FOR];
+  shortFor.starts = [0, 0];
+  shortFor.ends = [0, 1];
+  shortFor.astIds = [0, 1];
+  shortFor.childOffsets = [0, 0];
+  shortFor.childLens = [1, 1];
+  shortFor.payloads = [0, 0];
+  shortFor.children = [1];
+  expectInflateError(shortFor, "NK_STMT_FOR short childLens underflow");
+
+  let shortWhile = new FlatAst();
+  shortWhile.root = 0;
+  shortWhile.kinds = [NK_PROGRAM, NK_STMT_WHILE];
+  shortWhile.starts = [0, 0];
+  shortWhile.ends = [0, 1];
+  shortWhile.astIds = [0, 1];
+  shortWhile.childOffsets = [0, 0];
+  shortWhile.childLens = [1, 0];
+  shortWhile.payloads = [0, 0];
+  shortWhile.children = [1];
+  expectInflateError(shortWhile, "NK_STMT_WHILE short childLens underflow");
+
+  // 8. Mismatched child kinds (Stmt in Expr slot, Expr in Stmt slot)
+  let stmtInExpr = new FlatAst();
+  stmtInExpr.root = 0;
+  stmtInExpr.kinds = [NK_PROGRAM, NK_STMT_EXPR, NK_STMT_RETURN];
+  stmtInExpr.starts = [0, 0, 0];
+  stmtInExpr.ends = [0, 1, 1];
+  stmtInExpr.astIds = [0, 1, 2];
+  stmtInExpr.childOffsets = [0, 1, 2];
+  stmtInExpr.childLens = [1, 1, 1];
+  stmtInExpr.payloads = [0, 0, 0];
+  stmtInExpr.children = [1, 2, FLAT_NONE];
+  expectInflateError(stmtInExpr, "Stmt kind inside Expr slot");
+
+  let exprInStmt = new FlatAst();
+  exprInStmt.root = 0;
+  exprInStmt.kinds = [NK_PROGRAM, NK_EXPR_INT];
+  exprInStmt.starts = [0, 0];
+  exprInStmt.ends = [0, 1];
+  exprInStmt.astIds = [0, 1];
+  exprInStmt.childOffsets = [0, 0];
+  exprInStmt.childLens = [1, 0];
+  exprInStmt.payloads = [0, 0];
+  exprInStmt.children = [1];
+  exprInStmt.ints = [7];
+  expectInflateError(exprInStmt, "Expr kind inside Stmt slot");
+});
+
+test("direct AST round-trip for IEEE 754 edge floats and i64 boundary bigints", () => {
+  const edgeFloats: f64[] = [
+    -0.0,
+    0.0 / 0.0, // NaN
+    1.0 / 0.0, // +Infinity
+    -1.0 / 0.0, // -Infinity
+    5e-324, // smallest positive subnormal
+  ];
+  const edgeBigInts: bigint[] = [
+    -9223372036854775809n, // MIN_I64 - 1 (overflow bigint table)
+    -9223372036854775808n, // exact MIN_I64 (i64 table)
+    9223372036854775807n, // exact MAX_I64 (i64 table)
+    9223372036854775808n, // MAX_I64 + 1 (overflow bigint table)
+  ];
+
+  let prog: Stmt[] = [];
+  let nextAstId: usize = 1;
+  for (let i: usize = 0; i < edgeFloats.length; i++) {
+    const eid = nextAstId++;
+    const sid = nextAstId++;
+    prog.push({
+      start: i,
+      end: i + 1,
+      id: sid,
+      kind: "expr",
+      expr: {
+        start: i,
+        end: i + 1,
+        id: eid,
+        kind: "float",
+        value: edgeFloats[i]!,
+      },
+    });
+  }
+  for (let i: usize = 0; i < edgeBigInts.length; i++) {
+    const eid = nextAstId++;
+    const sid = nextAstId++;
+    prog.push({
+      start: 100 + i,
+      end: 101 + i,
+      id: sid,
+      kind: "expr",
+      expr: {
+        start: 100 + i,
+        end: 101 + i,
+        id: eid,
+        kind: "bigint",
+        value: edgeBigInts[i]!,
+      },
+    });
+  }
+
+  const expected = stmtListSig(prog);
+  const flat = flattenProgram(prog);
+  // 2 bigints fit in i64, 2 overflow into decimal bigint side table.
+  assert(flat.ints.length === 2, `expected 2 i64 entries, got ${flat.ints.length}`);
+  assert(
+    flat.bigints.length === 2,
+    `expected 2 overflow bigint entries, got ${flat.bigints.length}`,
+  );
+  assert(
+    flat.floats.length === edgeFloats.length,
+    "expected all edge floats stored in float table",
+  );
+
+  let inflated: Stmt[] = [];
+  try {
+    inflated = inflateProgram(flat);
+  } catch (e) {
+    assert(false, `edge round-trip inflateProgram failed: ${e.message}`);
+    return;
+  }
+  assert(
+    expected === stmtListSig(inflated),
+    "edge float/bigint flatten -> inflate bit-exact mismatch",
+  );
+
+  const bytes = encodeFlatAst(flat);
+  let decoded = flat;
+  try {
+    decoded = decodeFlatAst(bytes);
+  } catch (e) {
+    assert(false, `edge round-trip decodeFlatAst failed: ${e.message}`);
+    return;
+  }
+  let inflated2: Stmt[] = [];
+  try {
+    inflated2 = inflateProgram(decoded);
+  } catch (e) {
+    assert(false, `edge round-trip inflate after decode failed: ${e.message}`);
+    return;
+  }
+  assert(
+    expected === stmtListSig(inflated2),
+    "edge float/bigint binary round-trip bit-exact mismatch",
+  );
 });
