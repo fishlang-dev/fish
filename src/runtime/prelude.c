@@ -1060,6 +1060,65 @@ static void fsh_alloc_budget_uncharge(int64_t size);
 #include <jemalloc/jemalloc.h>
 #define fsh_malloc(n) mallocx((n) ? (size_t)(n) : 1, 0)
 #define fsh_free(p) dallocx(p, 0)
+#elif defined(FSH_ALLOC_FISH)
+extern void *fsh_fish_alloc(int64_t size);
+extern void fsh_fish_free(void *p);
+extern int64_t fsh_fish_usable_size(void *p);
+extern void *fsh_fish_alloc_thread_state(void);
+extern void fsh_fish_alloc_thread_exit_state(void *state);
+static _Thread_local int fsh_fish_tls_registered = 0;
+#if defined(_WIN32)
+static INIT_ONCE fsh_fish_fls_once = INIT_ONCE_STATIC_INIT;
+static DWORD fsh_fish_fls_index = FLS_OUT_OF_INDEXES;
+static VOID WINAPI fsh_fish_fls_dtor(PVOID arg) {
+  fsh_fish_tls_registered = 0;
+  if (arg) fsh_fish_alloc_thread_exit_state(arg);
+}
+static BOOL CALLBACK fsh_fish_fls_init(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+  (void)once;
+  (void)param;
+  (void)ctx;
+  fsh_fish_fls_index = FlsAlloc(fsh_fish_fls_dtor);
+  return TRUE;
+}
+static inline void fsh_fish_alloc_register_thread(void) {
+  if (!fsh_fish_tls_registered) {
+    void *state = fsh_fish_alloc_thread_state();
+    if (state) {
+      fsh_fish_tls_registered = 1;
+      InitOnceExecuteOnce(&fsh_fish_fls_once, fsh_fish_fls_init, NULL, NULL);
+      if (fsh_fish_fls_index != FLS_OUT_OF_INDEXES)
+        FlsSetValue(fsh_fish_fls_index, state);
+    }
+  }
+}
+#else
+static pthread_once_t fsh_fish_tls_once = PTHREAD_ONCE_INIT;
+static pthread_key_t fsh_fish_tls_key;
+static void fsh_fish_tls_dtor(void *arg) {
+  fsh_fish_tls_registered = 0;
+  if (arg) fsh_fish_alloc_thread_exit_state(arg);
+}
+static void fsh_fish_tls_init(void) {
+  pthread_key_create(&fsh_fish_tls_key, fsh_fish_tls_dtor);
+}
+static inline void fsh_fish_alloc_register_thread(void) {
+  if (!fsh_fish_tls_registered) {
+    void *state = fsh_fish_alloc_thread_state();
+    if (state) {
+      fsh_fish_tls_registered = 1;
+      pthread_once(&fsh_fish_tls_once, fsh_fish_tls_init);
+      pthread_setspecific(fsh_fish_tls_key, state);
+    }
+  }
+}
+#endif
+static inline void *fsh_fish_malloc_entry(size_t n) {
+  fsh_fish_alloc_register_thread();
+  return fsh_fish_alloc((int64_t)n);
+}
+#define fsh_malloc(n) fsh_fish_malloc_entry(n)
+#define fsh_free(p) fsh_fish_free(p)
 #else
 #define fsh_malloc(n) malloc(n)
 #define fsh_free(p) free(p)
@@ -1071,6 +1130,8 @@ static void fsh_alloc_budget_uncharge(int64_t size);
 #define fsh_block_bytes(p) (int64_t)mi_usable_size(p)
 #elif defined(FSH_ALLOC_JEMALLOC)
 #define fsh_block_bytes(p) (int64_t)sallocx(p, 0)
+#elif defined(FSH_ALLOC_FISH)
+#define fsh_block_bytes(p) fsh_fish_usable_size(p)
 #elif defined(__APPLE__)
 #include <malloc/malloc.h>
 #define fsh_block_bytes(p) (int64_t)malloc_size(p)
