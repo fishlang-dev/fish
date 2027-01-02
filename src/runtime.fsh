@@ -1,4 +1,5 @@
 import { ARRAY, llvmOf, type Slots } from "./layout.fsh";
+import { nullPointerMember } from "./sizes.fsh";
 import {
   integerInfo,
   isInteger,
@@ -651,13 +652,23 @@ export class Printer<H extends PrintHost> {
       this.values.push(`, ptr ${text}`);
     } else if (kind === "union") {
       this.flush();
-      const tag = this.host.temp();
-      this.host.emit(
-        `${tag} = extractvalue ${llvmOf(this.host.tables.typing, type)} ${v}, 0`,
-      );
       let members: Type[] = [];
       const union = this.host.tables.typing.rec(type as UnionType);
       for (const m of union.members) members.push(m);
+      const tag = this.host.temp();
+      if (nullPointerMember(this.host.tables.typing, type) !== undefined) {
+        const nullIdx = members.indexOf("null");
+        const otherIdx = 1 - nullIdx;
+        const isNull = this.host.temp();
+        this.host.emit(`${isNull} = icmp eq ptr ${v}, null`);
+        this.host.emit(
+          `${tag} = select i1 ${isNull}, i32 ${nullIdx}, i32 ${otherIdx}`,
+        );
+      } else {
+        this.host.emit(
+          `${tag} = extractvalue ${llvmOf(this.host.tables.typing, type)} ${v}, 0`,
+        );
+      }
       let cases: string[] = [];
       for (let i: usize = 0; i < members.length; i++)
         cases.push(this.host.label());

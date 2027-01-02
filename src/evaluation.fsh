@@ -12,6 +12,7 @@ import {
 } from "./comptime.fsh";
 import type { Expr, ObjectProp } from "./parser.fsh";
 import { ARRAY, Conversions, type Wanted } from "./layout.fsh";
+import { nullPointerMember } from "./sizes.fsh";
 import { made } from "./match.fsh";
 import { makingProven } from "./nopanic.fsh";
 import {
@@ -1650,10 +1651,13 @@ export class Evaluation<H extends CodegenHost> {
       return this.narrowedPlace(block, r.of, want);
     }
     if (r.kind !== "union") return at;
-    const payload = this.host.temp();
-    this.host.emit(
-      `${payload} = getelementptr ${this.host.llvm(whole)}, ptr ${at}, i32 0, i32 1`,
-    );
+    let payload = at;
+    if (nullPointerMember(this.host.tables.typing, whole) === undefined) {
+      payload = this.host.temp();
+      this.host.emit(
+        `${payload} = getelementptr ${this.host.llvm(whole)}, ptr ${at}, i32 0, i32 1`,
+      );
+    }
     if (r.members.includes(want)) return payload;
     for (const m of r.members)
       if (this.host.kindOf(m) !== "recursive" && this.laidAlike(m, want))
@@ -1922,10 +1926,7 @@ export class Evaluation<H extends CodegenHost> {
         `${objVal} = load ${this.host.llvm(union)}, ptr ${objPtr}`,
       );
       const members = new Conversions(this.host).membersOf(union);
-      const tag = this.host.temp();
-      this.host.emit(
-        `${tag} = extractvalue ${this.host.llvm(union)} ${objVal}, 0`,
-      );
+      const tag = new Conversions(this.host).unionTag(objVal, union);
       let labels: string[] = [];
       for (let i: usize = 0; i < members.length; i++)
         labels.push(this.host.label());

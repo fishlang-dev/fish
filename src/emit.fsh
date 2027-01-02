@@ -57,7 +57,7 @@ import {
   shortened,
   LONGEST_ARGUMENTS,
 } from "./typing.fsh";
-import { placedParts, sizeOf } from "./sizes.fsh";
+import { nullPointerMember, placedParts, sizeOf } from "./sizes.fsh";
 import { NodeMap } from "./nodes.fsh";
 import type { Hir } from "./hir.fsh";
 import { PlaceFaults, Places } from "./places.fsh";
@@ -1020,39 +1020,55 @@ export function debugType(typing: Ref<Typing>, t: Type, depth: usize): string {
     members.push(debugMember("(length)", count, 8, 8));
     members.push(debugMember("(capacity)", count, 8, 16));
   } else if (kind === "union" && depth < 3) {
-    // Each member sits at the payload's start, in the order its tag numbers it.
-    let held: string[] = [];
-    const holds = typing.rec(t as UnionType).members;
-    for (const m of holds) {
-      const inner = typing.unboxed(m);
+    const other = nullPointerMember(typing, t);
+    if (other !== undefined) {
+      const inner = typing.unboxed(other);
       const type = debugType(typing, inner, depth + 1);
-      held.push(
+      members.push(
         debugMember(
-          typing.show(m),
-          inner === m
+          typing.show(other),
+          inner === other
             ? type
             : `!DIDerivedType(tag: DW_TAG_pointer_type, baseType: ${type}, size: 64)`,
-          sizeOf(typing, m)[0],
+          8,
           0,
         ),
       );
+    } else {
+      // Each member sits at the payload's start, in the order its tag numbers it.
+      let held: string[] = [];
+      const holds = typing.rec(t as UnionType).members;
+      for (const m of holds) {
+        const inner = typing.unboxed(m);
+        const type = debugType(typing, inner, depth + 1);
+        held.push(
+          debugMember(
+            typing.show(m),
+            inner === m
+              ? type
+              : `!DIDerivedType(tag: DW_TAG_pointer_type, baseType: ${type}, size: 64)`,
+            sizeOf(typing, m)[0],
+            0,
+          ),
+        );
+      }
+      members.push(
+        debugMember(
+          "(tag)",
+          `!DIBasicType(name: "u32", size: 32, encoding: DW_ATE_unsigned)`,
+          4,
+          0,
+        ),
+      );
+      members.push(
+        debugMember(
+          "(payload)",
+          `!DICompositeType(tag: DW_TAG_union_type, size: ${(bytes - 8) * 8}, elements: !{${held.join(", ")}})`,
+          bytes - 8,
+          8,
+        ),
+      );
     }
-    members.push(
-      debugMember(
-        "(tag)",
-        `!DIBasicType(name: "u32", size: 32, encoding: DW_ATE_unsigned)`,
-        4,
-        0,
-      ),
-    );
-    members.push(
-      debugMember(
-        "(payload)",
-        `!DICompositeType(tag: DW_TAG_union_type, size: ${(bytes - 8) * 8}, elements: !{${held.join(", ")}})`,
-        bytes - 8,
-        8,
-      ),
-    );
   } else if ((kind === "object" || kind === "class") && depth < 3) {
     for (const p of placedParts(typing, t))
       members.push(
@@ -1632,6 +1648,7 @@ export type Options = {
   holds?: usize;
   target?: string;
   hotPatch?: boolean;
+  fnReach?: boolean;
 };
 
 // The owner a generated symbol is made for, when that is a type.

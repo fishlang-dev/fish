@@ -192,6 +192,8 @@ struct fsh_task {
   int64_t home;
   // Monotonic timestamp when this task was last queued while event-loop delay monitoring was active.
   int64_t queued_ns;
+  // Virtual source IP inherited by tasks spawned inside a simulated service node, or empty.
+  char sim_node_ip[64];
   char memory[];
 };
 
@@ -263,6 +265,7 @@ static _Thread_local fsh_task *fsh_current = NULL;
 static _Thread_local int64_t fsh_trace_root[4];
 static _Thread_local int64_t fsh_log_root;
 static _Thread_local int64_t fsh_context_root;
+static _Thread_local char fsh_sim_root_ip[64];
 // Set by the claim that starts the timer task, for the task its thread makes next: the timer
 // task has no context, so a timer's callback starts a trace of its own, whichever span was
 // current when the first timer was set.
